@@ -5368,7 +5368,16 @@ _LAB_CLAIM_MAIN_SHARE = 0.8       # the claim's largest connected piece
                                   # through scatter is not)
 _LAB_REFIT_ANGLE_DEG = 5.0        # below this, two planes are one face...
 _LAB_REFIT_OFFSET_M = 0.45        # ...when this close over the claim
-_LAB_SPLIT_MAX_ACCEPTED = 3       # split-pass planes per house
+_LAB_SPLIT_MAX_ACCEPTED = 4       # split-pass planes per house
+                                  # (Phase 5f: raised from 3 — a
+                                  # mega-component's sub-faces could
+                                  # exhaust the budget before a real
+                                  # outlying face was judged; measured
+                                  # on Miramar, whose east wing's
+                                  # step-parallel face passed every
+                                  # acceptance gate but was never
+                                  # reached at 3. The arbitration, not
+                                  # this budget, decides what ships.)
 _LAB_BOUNDARY_TOL_M = 0.12        # boundary pass seeds above this...
 _LAB_BOUNDARY_MAX_ACCEPTED = 3    # boundary-pass planes per house
 _LAB_BOUNDARY_MIN_ANGLE_DEG = 8.0  # vs the planes it displaces
