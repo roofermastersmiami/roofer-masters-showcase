@@ -7,11 +7,33 @@ import { getPublicLeadCompanyId } from "./public-lead-company";
 /**
  * tenant-audit: reviewed — privileged Supabase access is server-only. Public lead
  * writes derive company_id from validated server env, never request data; rate limits
- * include that company. Chat follow-ups require the per-lead opaque chat_token.
+ * include that company when the schema supports it. While the company migration is
+ * not yet applied to a database, a missing leads.company_id column — and only that
+ * exact error — falls back to the pre-migration write without the column; company_id
+ * is never taken from the request either way. Chat follow-ups require the per-lead
+ * opaque chat_token.
  */
 async function admin() {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   return supabaseAdmin;
+}
+
+type PostgrestLikeError = { code?: string; message?: string } | null | undefined;
+
+/**
+ * True only when the database reports that leads.company_id does not exist yet —
+ * the pre-migration schema. PostgREST surfaces the Postgres undefined-column error
+ * as code 42703 ("column leads.company_id does not exist", raised by the rate-limit
+ * filter and the startChat select) and its own schema-cache miss for insert
+ * payloads as PGRST204 ("Could not find the 'company_id' column of 'leads' in the
+ * schema cache"). Requiring BOTH a known code AND company_id in the message means
+ * a missing column anywhere else, or any other failure, never triggers the
+ * schema fallback.
+ */
+function isMissingLeadCompanyColumn(error: PostgrestLikeError): boolean {
+  if (!error) return false;
+  if (error.code !== "42703" && error.code !== "PGRST204") return false;
+  return (error.message ?? "").includes("company_id");
 }
 
 export const submitInstantEstimate = createServerFn({ method: "POST" })
@@ -64,12 +86,20 @@ async function tooManyRecent(phone: string, email: string, companyId: string) {
     .filter(Boolean)
     .join(",");
   if (!filters) return false;
-  const { count, error } = await db
-    .from("leads")
-    .select("id", { count: "exact", head: true })
-    .eq("company_id", companyId)
-    .gte("created_at", since)
-    .or(filters);
+  const countRecent = (scopedToCompany: boolean) => {
+    const query = db.from("leads").select("id", { count: "exact", head: true });
+    return (scopedToCompany ? query.eq("company_id", companyId) : query)
+      .gte("created_at", since)
+      .or(filters);
+  };
+  let { count, error } = await countRecent(true);
+  if (error && isMissingLeadCompanyColumn(error)) {
+    // Pre-migration schema: leads has no company_id column yet, so the company
+    // scope cannot be applied. Count without it rather than rejecting every
+    // public submission until the migration lands.
+    console.warn("Lead rate-limit check using pre-migration schema fallback");
+    ({ count, error } = await countRecent(false));
+  }
   if (error || count === null) {
     console.error("Lead rate-limit check failed", error);
     throw new Error("We could not verify your request right now. Please call 305-942-3093.");
@@ -86,8 +116,7 @@ export const submitLead = createServerFn({ method: "POST" })
       throw new Error("We already received your request. We'll be in touch shortly!");
     }
     const db = await admin();
-    const { error } = await db.from("leads").insert({
-      company_id: companyId,
+    const leadRow = {
       name: data.name,
       phone: data.phone,
       email: data.email || null,
@@ -96,7 +125,13 @@ export const submitLead = createServerFn({ method: "POST" })
       message: data.message || null,
       source: data.source,
       page: data.page || null,
-    });
+    };
+    let { error } = await db.from("leads").insert({ company_id: companyId, ...leadRow });
+    if (error && isMissingLeadCompanyColumn(error)) {
+      // Pre-migration schema: retry the identical insert without company_id.
+      console.warn("submitLead using pre-migration schema fallback");
+      ({ error } = await db.from("leads").insert(leadRow));
+    }
     if (error) {
       console.error("submitLead failed", error);
       throw new Error("Something went wrong. Please call us at 305-942-3093.");
@@ -112,26 +147,41 @@ export const startChat = createServerFn({ method: "POST" })
       throw new Error("You've started several chats recently. Please call 305-942-3093.");
     }
     const db = await admin();
-    const { data: lead, error } = await db
+    const leadRow = {
+      name: data.name,
+      phone: data.phone || null,
+      email: data.email || null,
+      message: data.message,
+      source: "chat" as const,
+      page: "chat",
+    };
+    let { data: lead, error } = await db
       .from("leads")
-      .insert({
-        company_id: companyId,
-        name: data.name,
-        phone: data.phone || null,
-        email: data.email || null,
-        message: data.message,
-        source: "chat",
-        page: "chat",
-      })
+      .insert({ company_id: companyId, ...leadRow })
       .select("id, chat_token, company_id")
       .single();
+    if (error && isMissingLeadCompanyColumn(error)) {
+      // Pre-migration schema: retry the identical insert without company_id,
+      // and the select must not demand the column either.
+      console.warn("startChat using pre-migration schema fallback");
+      ({ data: lead, error } = await db
+        .from("leads")
+        .insert(leadRow)
+        .select("id, chat_token")
+        .single());
+    }
     if (error || !lead) {
       console.error("startChat failed", error);
       throw new Error("Chat is unavailable right now. Please call 305-942-3093.");
     }
+    // On the pre-migration schema neither leads nor lead_messages has a
+    // company_id column yet, so the first message must omit it there too.
+    const leadCompanyId = (lead as { company_id?: unknown }).company_id;
     const { error: messageError } = await db.from("lead_messages").insert({
       lead_id: lead.id,
-      company_id: lead.company_id,
+      ...(typeof leadCompanyId === "string" && leadCompanyId
+        ? { company_id: leadCompanyId }
+        : {}),
       sender: "customer",
       body: data.message,
     });
