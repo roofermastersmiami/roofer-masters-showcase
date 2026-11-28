@@ -26,10 +26,10 @@
     "graph_totals": {
       "ridge": 53.9,
       "hip": 0.0,
-      "valley": 26.6,
+      "valley": 36.8,
       "eave": 61.4,
       "rake": 119.1,
-      "pitch_change": 10.2
+      "pitch_change": 0.0
     },
     "divergent_after_ft": 24.2
   },

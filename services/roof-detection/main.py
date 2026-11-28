@@ -3386,6 +3386,19 @@ _STEP_LINE_MIN_DIST_M = 3.0    # and the intersection line must
                                # border sample (the Phase 3
                                # prototype's invented-adjacency
                                # distance, inverted)
+# STEP FACETS ARE HELD (owner decision, 2026-11-28, after the
+# Phase 5e gate): a discovered facet admitted by the Phase 5c/5d
+# passes whose border is a step pair does not ship yet. The one
+# measured admission (Ave148) reshuffled multipart resolution of
+# its fragmented host facet and moved the drawing's eave/rake
+# totals away from the pro report; the facet stays held until
+# multipart resolution is stable under step-facet admission. The
+# hold lives in the arbitration (_labelled_attempt_once computes
+# `admits_step_facet`; _labelled_drawing_attempt treats such
+# attempts as ineligible). The step CLASSIFICATION above still
+# applies to a discovered facet's border when one ships as part
+# of the baseline (Phase 4) facet set; fitted~fitted pairs keep
+# their chord-test class (see _graph_edge_totals).
 # Junction clusters — a Phase 5e mechanism that was BUILT,
 # MEASURED, and deliberately NOT shipped; the record lives here
 # so the next phase does not rebuild it blind. Where a junction's
@@ -4554,6 +4567,7 @@ def _classify_pair_local_chord(
     geom_j: Polygon,
     plane_j: tuple[float, float, float],
     pitch_j: float,
+    allow_step: bool = True,
 ) -> str | None:
     """Classify a facet pair's shared edge with a LOCAL chord test
     (the Phase 1 prototype's classify_pair_local): the seam itself
@@ -4571,7 +4585,7 @@ def _classify_pair_local_chord(
     survives only where the local test cannot be evaluated (parallel
     planes — a flat pair's pitch-change seam — or an indeterminate
     side). Returns None when the pair shares no span at all."""
-    if _pair_step_signature(geom_i, plane_i, geom_j, plane_j):
+    if allow_step and _pair_step_signature(geom_i, plane_i, geom_j, plane_j):
         # Phase 5e step pair: the border is a physical step between
         # two sections of the same slope at different heights, drawn
         # along the tiling border itself. The span seam
@@ -4582,6 +4596,16 @@ def _classify_pair_local_chord(
         # phantom valley). The step class is the drawing model's
         # pitch_change; the caller still sums the pair's real
         # chain lengths.
+        #
+        # The step interpretation belongs to borders a DISCOVERED
+        # facet owns: that border is a construction of the
+        # labelling tiling, not a seam the fitter measured. A pair
+        # of fitted facets keeps the chord classification it has
+        # always shipped with — reclassifying fitted seams would
+        # silently rewrite production totals (Ave148's fitted step
+        # pair is part of its production valley figure). Callers
+        # pass allow_step=False for fitted~fitted pairs (see
+        # _graph_edge_totals' step_from_index).
         return "pitch_change"
     span = _shared_edge_span(
         geom_i, plane_i[0], plane_i[1], plane_i[2], pitch_i,
@@ -4967,6 +4991,7 @@ def _graph_edge_totals(
     pitches: list[float],
     outline: Polygon,
     curved: dict[int, dict[str, Any]] | None = None,
+    step_from_index: int | None = None,
 ) -> dict[str, float]:
     """EagleView-style edge totals measured on the drawing's boundary
     graph itself: for each facet pair, the summed 3D length of the
@@ -4980,7 +5005,16 @@ def _graph_edge_totals(
     reshaped polygons — means the totals describe exactly the lines
     the drawing ships, and a pair's class cannot drift when a polygon
     is rebuilt. Chains shorter than _GRAPH_MIN_SEAM_M are corner
-    noise and do not count toward a pair's total."""
+    noise and do not count toward a pair's total.
+
+    `step_from_index` bounds the Phase 5e step classification:
+    only a pair touching a facet at or beyond that index (the
+    discovered facets, in the labelled tiling's index space) may
+    classify as a step (pitch_change) — a pair of fitted facets
+    keeps its chord-test class. The hull call passes its facet
+    count (no discovered facets exist there); the labelled call
+    passes the fitted-facet count. None leaves every pair
+    eligible, the pre-gate behaviour."""
     totals = {
         "ridge": 0.0, "hip": 0.0, "valley": 0.0,
         "eave": 0.0, "rake": 0.0, "pitch_change": 0.0,
@@ -5052,6 +5086,11 @@ def _graph_edge_totals(
         classification = _classify_pair_local_chord(
             polygons[i], plane_models[i], pitches[i],
             polygons[j], plane_models[j], pitches[j],
+            allow_step=(
+                step_from_index is None
+                or i >= step_from_index
+                or j >= step_from_index
+            ),
         )
         if classification is None:
             continue
@@ -7730,7 +7769,12 @@ def _drawing_partition(
                 result.append(region)
         if fully_partitioned and totals_out is not None:
             totals_out.update(
-                _graph_edge_totals(result, plane_models, pitches, outline)
+                _graph_edge_totals(
+                    result, plane_models, pitches, outline,
+                    # The fitted drawing has no discovered facets:
+                    # no pair may take the step classification.
+                    step_from_index=len(plane_models),
+                )
             )
         if (
             fully_partitioned
@@ -7869,6 +7913,45 @@ def _labelled_attempt_once(
     resolved_regions, parts_moved = _resolve_multipart_regions(
         labelled["regions"]
     )
+    # Phase 5e HOLD (owner decision, 2026-11-28): a STEP FACET
+    # admitted by the arbitrated passes does not ship yet. A step
+    # facet is a split/boundary/curved admission whose border with
+    # another facet is a step pair — near-parallel planes offset
+    # along the whole border, the surfaces never meeting (Ave148's
+    # split facet sits +1.19 m over the slope it crosses). The
+    # facet is real, but admitting it redraws its host's territory
+    # through multipart resolution: on Ave148 the fragmented
+    # crossing facet (9 raw parts) resolved 24.3 -> 15.2 m2, the
+    # step facet picked up outline frontage the raw tiling gives
+    # to another facet, and the drawing's eave/rake totals moved
+    # AWAY from the pro report. Until multipart resolution is
+    # stable under a step facet's admission, the arbitration
+    # treats any attempt that admits one as ineligible and ships
+    # the best rung without one. Phase 4 discovery facets are the
+    # baseline facet set — never arbitrated, never held.
+    tiling_stats = labelled["stats"]
+    n_arbitrated = (
+        int(tiling_stats.get("split", 0))
+        + int(tiling_stats.get("boundary", 0))
+        + int(tiling_stats.get("curved", 0))
+    )
+    first_arbitrated = len(labelled["discovered"]) - n_arbitrated
+    admits_step_facet = False
+    tiling_regions = labelled["regions"]
+    for di in range(first_arbitrated, len(labelled["discovered"])):
+        k = len(fitted_polygons) + di
+        if tiling_regions[k].is_empty:
+            continue
+        for j, other in enumerate(tiling_regions):
+            if j == k or other.is_empty:
+                continue
+            if _pair_step_signature(
+                tiling_regions[k], ext_planes[k], other, ext_planes[j]
+            ):
+                admits_step_facet = True
+                break
+        if admits_step_facet:
+            break
     surgeried, surgery_stats = _surgery_partition_boundaries(
         resolved_regions,
         ext_planes,
@@ -7899,7 +7982,12 @@ def _labelled_attempt_once(
             return None
         result.append(region)
     totals = _graph_edge_totals(
-        result, ext_planes, ext_pitches, outline, curved=curved_map or None
+        result, ext_planes, ext_pitches, outline,
+        curved=curved_map or None,
+        # Tiling index space: fitted facets first, then the
+        # discovered ones — only a discovered facet's border may
+        # take the step classification.
+        step_from_index=len(fitted_polygons),
     )
     extension = {
         "areas_sqft": labelled["areas_sqft"],
@@ -7907,6 +7995,7 @@ def _labelled_attempt_once(
         "stats": {
             **labelled["stats"],
             "multipart_parts_reassigned": parts_moved,
+            "admits_step_facet": admits_step_facet,
             "tiling_invented": _tiling_invented_count(
                 resolved_regions, ext_planes, curved=curved_map or None
             ),
@@ -7946,7 +8035,14 @@ def _labelled_drawing_attempt(
     arbitrates labelled-vs-hull exactly as in Phase 4, so
     arbitration can improve the labelled candidate but never
     weaken the hull fallback. Houses with no Phase 5c admissions
-    never pay for the ladder."""
+    never pay for the ladder.
+
+    Phase 5e hold: an attempt that admits a step facet (see
+    _labelled_attempt_once's `admits_step_facet`) is INELIGIBLE,
+    however it scores — step facets do not ship until multipart
+    resolution is stable under their admission. The Phase 4 rung
+    admits no arbitrated facet, so it is always eligible and the
+    ladder always has a candidate when any attempt succeeds."""
     try:
         full = _labelled_attempt_once(
             fitted_polygons, plane_models, pitches, facet_areas_sqft,
@@ -7976,31 +8072,40 @@ def _labelled_drawing_attempt(
             # fixed ruler reads 0.0 for held and shipped rungs
             # alike — what still separates Miramar's fuller rungs
             # from its shipped one is a tiling-level invented
-            # adjacency in the core, while Francisco's and
-            # Ave148's fuller rungs tie their shipped ones on both
-            # geometry scores (invented 0, and step-excused 1) and
-            # win on facet count — the wins the old ruler's
-            # proximity artifact was holding back.
+            # adjacency in the core, while Francisco's fuller rung
+            # ties its shipped one on both geometry scores and wins
+            # on facet count — the win the old ruler's proximity
+            # artifact was holding back.
             return (
                 candidate[3],
                 int(candidate[2]["stats"].get("tiling_invented", 0)),
                 -len(candidate[2]["discovered"]),
             )
 
-        best = full
-        best_key = rung_key(full)
+        def eligible(candidate):
+            # The step-facet hold: an attempt admitting a step
+            # facet is not a shipping candidate (see the hold note
+            # in _labelled_attempt_once).
+            return not candidate[2]["stats"].get(
+                "admits_step_facet", False
+            )
+
+        best = full if eligible(full) else None
+        best_key = rung_key(full) if best is not None else None
         for keep in range(n_total - 1, n_total - n_phase5c - 1, -1):
             candidate = _labelled_attempt_once(
                 fitted_polygons, plane_models, pitches, facet_areas_sqft,
                 points, outline, partition, max_discovered=keep,
             )
-            if candidate is None:
+            if candidate is None or not eligible(candidate):
                 continue
             key = rung_key(candidate)
-            if key < best_key:
+            if best is None or key < best_key:
                 best, best_key = candidate, key
                 if best_key[0] <= 0.0 and best_key[1] <= 0:
                     break
+        if best is None:
+            return None
         if best is not full:
             best[2]["stats"]["arbitrated_to_discovered"] = len(
                 best[2]["discovered"]
