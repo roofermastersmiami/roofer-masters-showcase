@@ -202,6 +202,16 @@ EMISSION_GAP_M = float(os.getenv("EMISSION_GAP_M", "0.02"))
 CACHE_TTL_SECONDS = max(60, int(os.getenv("CACHE_TTL_SECONDS", "86400")))
 MAX_RESPONSE_CACHE = 200
 CANDIDATE_SEARCH_RADIUS_M = 80.0
+# Overall budget for one /v1/roof/locate request (geocoding + the
+# footprint lookup). The hosting proxy kills requests at ~34 s (a
+# stalled locate surfaced as a 502 after ~34 s on 2026-11-28), so the
+# budget stays well clear of it: uncontended, the providers answer in
+# ~1 s each and a locate completes in ~2-4 s; the budget only binds
+# when a provider genuinely hangs (its own timeout is 12-25 s) or the
+# single instance is busy with an analysis — in which case the lookup
+# answers from whichever providers already responded, or with the
+# 503 provider-outage contract, instead of dying at the proxy.
+LOCATE_DEADLINE_S = float(os.getenv("ROOF_LOCATE_DEADLINE_S", "25"))
 _RESPONSE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 # --- Asynchronous analysis jobs -------------------------------------------
 # A cold-cache analysis is dominated by USGS tile downloads (~180 MB at
@@ -717,23 +727,21 @@ async def resolve_miramar_parcel(lat: float, lon: float) -> tuple[Polygon | None
         return None, {"status": "provider_error", "provider": "City of Miramar GIS"}
 
 
-async def get_footprint(lat: float, lon: float, street_address: str | None = None, selected_candidate_id: str | None = None) -> tuple[Polygon, dict[str, Any]]:
-    # Use a nationwide ArcGIS structures layer first. It is independent of
-    # Overpass and covers US building polygons; OSM remains a secondary source.
-    address_point = Point(lon, lat)
-    raw_candidates: list[tuple[Polygon, dict[str, Any]]] = []
-    provider_errors: list[str] = []
-    providers_succeeded = 0
-    arcgis_feature_count = 0
-    broward_feature_count = 0
-    miamidade_feature_count = 0
-    overpass_element_count = 0
+async def _fetch_arcgis_candidates(
+    client: httpx.AsyncClient, lat: float, lon: float, street_address: str | None
+) -> dict[str, Any]:
+    """Nationwide USA Structures lookup (one footprint provider).
 
-    arcgis_url = (
+    Returns an outcome dict — candidate polygons with their source
+    metadata, the provider's raw feature count, formatted errors, and
+    a success flag — and never raises for provider failures, so
+    callers can fan the providers out concurrently and assemble the
+    pool in a fixed order afterwards."""
+    url = (
         "https://services2.arcgis.com/VNo0ht0YPXJoI4oE/"
         "ArcGIS/rest/services/USA_Buildings/FeatureServer/0/query"
     )
-    arcgis_params = {
+    params = {
         "where": "1=1",
         "geometry": f"{lon},{lat}",
         "geometryType": "esriGeometryPoint",
@@ -746,208 +754,366 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         "outSR": "4326",
         "f": "geojson",
     }
+    try:
+        response = await client.get(url, params=params)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("error"):
+            raise ValueError(str(payload["error"]))
+        candidates: list[tuple[Polygon, dict[str, Any]]] = []
+        features = payload.get("features", [])
+        for feature in features:
+            geometry = feature.get("geometry")
+            if not geometry:
+                continue
+            try:
+                parsed = shape(geometry)
+            except (TypeError, ValueError):
+                continue
+            parts = (
+                list(parsed.geoms)
+                if parsed.geom_type == "MultiPolygon"
+                else [parsed]
+            )
+            properties = feature.get("properties") or {}
+            address_key = _normalize_street_address(street_address)
+            feature_address_key = _normalize_street_address(properties.get("PROP_ADDR"))
+            address_attribute_match = bool(
+                address_key and feature_address_key and address_key == feature_address_key
+            )
+            for polygon in parts:
+                if polygon.geom_type != "Polygon" or polygon.is_empty:
+                    continue
+                candidates.append((polygon, {
+                    "provider": "ArcGIS USA Structures",
+                    "source_id": properties.get("OBJECTID"),
+                    "address_attribute_match": address_attribute_match,
+                    "building_tags": {
+                        key: properties.get(key)
+                        for key in ("OCC_CLS", "PROP_ADDR", "PROP_CITY", "PROP_ST", "PROP_ZIP", "SOURCE", "PROD_DATE")
+                        if properties.get(key) is not None
+                    },
+                }))
+        return {"candidates": candidates, "feature_count": len(features),
+                "errors": [], "succeeded": True}
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        return {"candidates": [], "feature_count": 0,
+                "errors": [f"ArcGIS USA Structures: {type(exc).__name__}"],
+                "succeeded": False}
+
+
+async def _fetch_broward_candidates(
+    client: httpx.AsyncClient, lat: float, lon: float
+) -> dict[str, Any]:
+    """Broward County's own current building-footprint layer.
+
+    A geographically authoritative source for properties in Broward
+    when the nationwide layer has no coverage. Same outcome contract
+    as `_fetch_arcgis_candidates`."""
+    url = (
+        "https://services.arcgis.com/JMAJrTsHNLrSsWf5/"
+        "ArcGIS/rest/services/Broward_BuildingFootPrints/FeatureServer/0/query"
+    )
+    params = {
+        "where": "1=1",
+        "geometry": f"{lon},{lat}",
+        "geometryType": "esriGeometryPoint",
+        "inSR": "4326",
+        "spatialRel": "esriSpatialRelIntersects",
+        "distance": str(int(CANDIDATE_SEARCH_RADIUS_M)),
+        "units": "esriSRUnit_Meter",
+        "outFields": "OBJECTID,AREA,COUNTY_NAM,capture_dates_range",
+        "returnGeometry": "true",
+        "outSR": "4326",
+        "f": "geojson",
+    }
+    try:
+        response = await client.get(url, params=params)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("error"):
+            raise ValueError(str(payload["error"]))
+        candidates: list[tuple[Polygon, dict[str, Any]]] = []
+        features = payload.get("features", [])
+        for feature in features:
+            geometry = feature.get("geometry")
+            if not geometry:
+                continue
+            try:
+                parsed = shape(geometry)
+            except (TypeError, ValueError):
+                continue
+            parts = list(parsed.geoms) if parsed.geom_type == "MultiPolygon" else [parsed]
+            properties = feature.get("properties") or {}
+            for polygon in parts:
+                if polygon.geom_type != "Polygon" or polygon.is_empty:
+                    continue
+                candidates.append((polygon, {
+                    "provider": "Broward County Building Footprints",
+                    "source_id": properties.get("OBJECTID"),
+                    "building_tags": {
+                        key: properties.get(key)
+                        for key in ("AREA", "COUNTY_NAM", "capture_dates_range")
+                        if properties.get(key) is not None
+                    },
+                }))
+        return {"candidates": candidates, "feature_count": len(features),
+                "errors": [], "succeeded": True}
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        return {"candidates": [], "feature_count": 0,
+                "errors": [f"Broward County Building Footprints: {type(exc).__name__}"],
+                "succeeded": False}
+
+
+async def _fetch_miamidade_candidates(
+    client: httpx.AsyncClient, lat: float, lon: float
+) -> dict[str, Any]:
+    """Miami-Dade County's LiDAR-derived building footprints
+    (BuildingFootprint2D). The nationwide structures layer has no
+    coverage for much of Miami-Dade, so this county layer is the
+    authoritative source there. Same outcome contract as
+    `_fetch_arcgis_candidates`."""
+    url = (
+        "https://services.arcgis.com/8Pc9XBTAsYuxx9Ny/"
+        "ArcGIS/rest/services/BuildingFootprint2D_gdb/FeatureServer/0/query"
+    )
+    params = {
+        "where": "1=1",
+        "geometry": f"{lon},{lat}",
+        "geometryType": "esriGeometryPoint",
+        "inSR": "4326",
+        "spatialRel": "esriSpatialRelIntersects",
+        "distance": str(int(CANDIDATE_SEARCH_RADIUS_M)),
+        "units": "esriSRUnit_Meter",
+        "outFields": "OBJECTID,UNIQUEID,SOURCE,YEARUPDATE",
+        "returnGeometry": "true",
+        "outSR": "4326",
+        "f": "geojson",
+    }
+    try:
+        response = await client.get(url, params=params)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("error"):
+            raise ValueError(str(payload["error"]))
+        candidates: list[tuple[Polygon, dict[str, Any]]] = []
+        features = payload.get("features", [])
+        for feature in features:
+            geometry = feature.get("geometry")
+            if not geometry:
+                continue
+            try:
+                parsed = shape(geometry)
+            except (TypeError, ValueError):
+                continue
+            parts = list(parsed.geoms) if parsed.geom_type == "MultiPolygon" else [parsed]
+            properties = feature.get("properties") or {}
+            for polygon in parts:
+                if polygon.geom_type != "Polygon" or polygon.is_empty:
+                    continue
+                candidates.append((polygon, {
+                    "provider": "Miami-Dade County Building Footprints",
+                    "source_id": properties.get("OBJECTID"),
+                    "building_tags": {
+                        key: properties.get(key)
+                        for key in ("UNIQUEID", "SOURCE", "YEARUPDATE")
+                        if properties.get(key) is not None
+                    },
+                }))
+        return {"candidates": candidates, "feature_count": len(features),
+                "errors": [], "succeeded": True}
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        return {"candidates": [], "feature_count": 0,
+                "errors": [f"Miami-Dade County Building Footprints: {type(exc).__name__}"],
+                "succeeded": False}
+
+
+async def _fetch_overpass_candidates(
+    client: httpx.AsyncClient, lat: float, lon: float
+) -> dict[str, Any]:
+    """OpenStreetMap Overpass lookup across the mirror endpoints.
+
+    The mirrors are queried CONCURRENTLY, but the outcome mirrors the
+    old sequential fallback chain exactly: the first endpoint in the
+    listed order that answers supplies the elements, and errors are
+    reported only for the endpoints the chain would have tried before
+    it. All three mirrors serve the same OSM data, so which mirror
+    answers does not change the candidate pool. Same outcome contract
+    as `_fetch_arcgis_candidates`."""
+    query = f"""
+    [out:json][timeout:20];
+    way(around:{int(CANDIDATE_SEARCH_RADIUS_M)},{lat},{lon})[building];
+    out geom;
+    """
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    endpoints = (
+        OVERPASS_URL,
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+    )
+
+    async def _query(endpoint: str) -> tuple[list[tuple[Polygon, dict[str, Any]]], int]:
+        response = await client.post(endpoint, data={"data": query}, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+        elements = payload.get("elements", [])
+        candidates: list[tuple[Polygon, dict[str, Any]]] = []
+        for element in elements:
+            coords = element.get("geometry") or []
+            if len(coords) < 4:
+                continue
+            ring = [(float(point["lon"]), float(point["lat"])) for point in coords]
+            polygon = make_valid(Polygon(ring))
+            parts = (
+                list(polygon.geoms)
+                if polygon.geom_type == "MultiPolygon"
+                else [polygon]
+            )
+            for part in parts:
+                if part.geom_type == "Polygon" and not part.is_empty:
+                    candidates.append((part, {
+                        "provider": "OpenStreetMap",
+                        "source_id": element.get("id"),
+                        "building_tags": element.get("tags", {}),
+                    }))
+        return candidates, len(elements)
+
+    results = await asyncio.gather(
+        *(_query(endpoint) for endpoint in endpoints), return_exceptions=True
+    )
+    errors: list[str] = []
+    for endpoint, result in zip(endpoints, results):
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+        if isinstance(result, Exception):
+            errors.append(f"{endpoint}: {type(result).__name__}")
+            continue
+        candidates, element_count = result
+        return {"candidates": candidates, "feature_count": element_count,
+                "errors": errors, "succeeded": True}
+    return {"candidates": [], "feature_count": 0, "errors": errors, "succeeded": False}
+
+
+# Canonical assembly order for the footprint providers. Provider
+# outcomes are always merged in this order — never in completion
+# order — so the candidate pool (and therefore deduplication and the
+# deterministic selection) is identical to the old sequential
+# implementation whenever the same providers answer.
+_FOOTPRINT_PROVIDER_ORDER = ("arcgis", "broward", "miamidade", "overpass")
+_FOOTPRINT_PROVIDER_LABELS = {
+    "arcgis": "ArcGIS USA Structures",
+    "broward": "Broward County Building Footprints",
+    "miamidade": "Miami-Dade County Building Footprints",
+    "overpass": "OpenStreetMap Overpass",
+}
+
+
+def _discard_task_exception(task: asyncio.Task) -> None:
+    """Done-callback for a background task abandoned at a deadline:
+    retrieve (and drop) its outcome so an abandoned fetch or parcel
+    lookup can never surface as an unretrieved-exception warning."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def get_footprint(lat: float, lon: float, street_address: str | None = None, selected_candidate_id: str | None = None, *, overall_deadline_s: float | None = None) -> tuple[Polygon, dict[str, Any]]:
+    # Use a nationwide ArcGIS structures layer first. It is independent of
+    # Overpass and covers US building polygons; OSM remains a secondary source.
+    address_point = Point(lon, lat)
+    fetch_started = monotonic()
+    # The Miramar parcel lookup depends only on the geocoded point, so
+    # it runs concurrently with the footprint providers instead of
+    # adding its own latency after theirs; it is awaited at the same
+    # point in the flow as before and its result is used identically.
+    parcel_task: asyncio.Task | None = None
+    if street_address and re.search(r"\bMIRAMAR\b", street_address, re.IGNORECASE):
+        parcel_task = asyncio.ensure_future(resolve_miramar_parcel(lat, lon))
+
+    # The four footprint providers are independent lookups against the
+    # same point. They used to run strictly sequentially, so the total
+    # lookup time was the SUM of their latencies (each with a 12-25 s
+    # timeout); under CPU contention from a concurrent analysis that
+    # sum regularly exceeded the host proxy's limit and lookups died
+    # even though every provider was healthy. They now run
+    # concurrently and their outcomes are assembled below in the
+    # canonical provider order, so only the wall-clock time changes.
+    #
+    # `overall_deadline_s` (the /v1/roof/locate path) bounds the whole
+    # fetch: when the budget runs out, whichever providers have
+    # already answered are assembled into a partial pool and selection
+    # proceeds from it; when no provider has answered, the caller gets
+    # the existing 503 provider-outage contract instead of a hang.
+    # The measurement path passes no deadline and always waits for
+    # every provider, exactly as before.
+    outcomes: dict[str, dict[str, Any]] = {}
+
+    async def _record(key: str, provider_coro: Any) -> None:
+        outcomes[key] = await provider_coro
+
     headers = {"User-Agent": USER_AGENT}
     async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=7.0), headers=headers) as client:
-        try:
-            response = await client.get(arcgis_url, params=arcgis_params)
-            response.raise_for_status()
-            payload = response.json()
-            if payload.get("error"):
-                raise ValueError(str(payload["error"]))
-            providers_succeeded += 1
-            arcgis_features = payload.get("features", [])
-            arcgis_feature_count = len(arcgis_features)
-            for feature in arcgis_features:
-                geometry = feature.get("geometry")
-                if not geometry:
-                    continue
-                try:
-                    parsed = shape(geometry)
-                except (TypeError, ValueError):
-                    continue
-                parts = (
-                    list(parsed.geoms)
-                    if parsed.geom_type == "MultiPolygon"
-                    else [parsed]
-                )
-                properties = feature.get("properties") or {}
-                address_key = _normalize_street_address(street_address)
-                feature_address_key = _normalize_street_address(properties.get("PROP_ADDR"))
-                address_attribute_match = bool(
-                    address_key and feature_address_key and address_key == feature_address_key
-                )
-                for polygon in parts:
-                    if polygon.geom_type != "Polygon" or polygon.is_empty:
-                        continue
-                    raw_candidates.append((polygon, {
-                        "provider": "ArcGIS USA Structures",
-                        "source_id": properties.get("OBJECTID"),
-                        "address_attribute_match": address_attribute_match,
-                        "building_tags": {
-                            key: properties.get(key)
-                            for key in ("OCC_CLS", "PROP_ADDR", "PROP_CITY", "PROP_ST", "PROP_ZIP", "SOURCE", "PROD_DATE")
-                            if properties.get(key) is not None
-                        },
-                    }))
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
-            provider_errors.append(f"ArcGIS USA Structures: {type(exc).__name__}")
+        fetch_task = asyncio.ensure_future(asyncio.gather(
+            _record("arcgis", _fetch_arcgis_candidates(client, lat, lon, street_address)),
+            _record("broward", _fetch_broward_candidates(client, lat, lon)),
+            _record("miamidade", _fetch_miamidade_candidates(client, lat, lon)),
+            _record("overpass", _fetch_overpass_candidates(client, lat, lon)),
+        ))
+        deadline_exceeded = False
+        if overall_deadline_s is None:
+            await fetch_task
+        else:
+            # asyncio.wait, deliberately not wait_for: on expiry the
+            # lookup answers from the outcomes already recorded
+            # instead of waiting for the in-flight providers to
+            # unwind — under load that unwind is itself slow, and the
+            # deadline exists precisely for the loaded case. The fetch
+            # task is cancelled; the assembly below reads a snapshot,
+            # so its late writes can never affect this response, and
+            # the client close on block exit aborts the stragglers.
+            await asyncio.wait({fetch_task}, timeout=max(overall_deadline_s, 0.0))
+            if not fetch_task.done():
+                deadline_exceeded = True
+                fetch_task.cancel()
+                fetch_task.add_done_callback(_discard_task_exception)
+            elif not fetch_task.cancelled() and fetch_task.exception() is not None:
+                # Provider helpers convert provider failures into
+                # outcome dicts, so an exception here is a bug, not an
+                # outage — surface it exactly as the plain await did.
+                raise fetch_task.exception()
 
-        # Broward County publishes its own current building-footprint layer.
-        # Use it as a geographically authoritative fallback for properties
-        # in Broward when the nationwide layer has no coverage.
-        broward_url = (
-            "https://services.arcgis.com/JMAJrTsHNLrSsWf5/"
-            "ArcGIS/rest/services/Broward_BuildingFootPrints/FeatureServer/0/query"
-        )
-        broward_params = {
-            "where": "1=1",
-            "geometry": f"{lon},{lat}",
-            "geometryType": "esriGeometryPoint",
-            "inSR": "4326",
-            "spatialRel": "esriSpatialRelIntersects",
-            "distance": str(int(CANDIDATE_SEARCH_RADIUS_M)),
-            "units": "esriSRUnit_Meter",
-            "outFields": "OBJECTID,AREA,COUNTY_NAM,capture_dates_range",
-            "returnGeometry": "true",
-            "outSR": "4326",
-            "f": "geojson",
-        }
-        try:
-            response = await client.get(broward_url, params=broward_params)
-            response.raise_for_status()
-            payload = response.json()
-            if payload.get("error"):
-                raise ValueError(str(payload["error"]))
+    harvested = dict(outcomes)
+    raw_candidates: list[tuple[Polygon, dict[str, Any]]] = []
+    provider_errors: list[str] = []
+    providers_succeeded = 0
+    arcgis_feature_count = 0
+    broward_feature_count = 0
+    miamidade_feature_count = 0
+    overpass_element_count = 0
+    for key in _FOOTPRINT_PROVIDER_ORDER:
+        outcome = harvested.get(key)
+        if outcome is None:
+            # Reachable only past an overall deadline: this provider
+            # was still in flight when the budget ran out.
+            provider_errors.append(
+                f"{_FOOTPRINT_PROVIDER_LABELS[key]}: overall deadline exceeded"
+            )
+            continue
+        raw_candidates.extend(outcome["candidates"])
+        provider_errors.extend(outcome["errors"])
+        if outcome["succeeded"]:
             providers_succeeded += 1
-            broward_features = payload.get("features", [])
-            broward_feature_count = len(broward_features)
-            for feature in broward_features:
-                geometry = feature.get("geometry")
-                if not geometry:
-                    continue
-                try:
-                    parsed = shape(geometry)
-                except (TypeError, ValueError):
-                    continue
-                parts = list(parsed.geoms) if parsed.geom_type == "MultiPolygon" else [parsed]
-                properties = feature.get("properties") or {}
-                for polygon in parts:
-                    if polygon.geom_type != "Polygon" or polygon.is_empty:
-                        continue
-                    raw_candidates.append((polygon, {
-                        "provider": "Broward County Building Footprints",
-                        "source_id": properties.get("OBJECTID"),
-                        "building_tags": {
-                            key: properties.get(key)
-                            for key in ("AREA", "COUNTY_NAM", "capture_dates_range")
-                            if properties.get(key) is not None
-                        },
-                    }))
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
-            provider_errors.append(f"Broward County Building Footprints: {type(exc).__name__}")
-
-        # Miami-Dade County publishes its own LiDAR-derived building
-        # footprints (BuildingFootprint2D). The nationwide structures layer
-        # has no coverage for much of Miami-Dade, so this county layer is the
-        # authoritative source there, mirroring the Broward fallback above.
-        miamidade_url = (
-            "https://services.arcgis.com/8Pc9XBTAsYuxx9Ny/"
-            "ArcGIS/rest/services/BuildingFootprint2D_gdb/FeatureServer/0/query"
-        )
-        miamidade_params = {
-            "where": "1=1",
-            "geometry": f"{lon},{lat}",
-            "geometryType": "esriGeometryPoint",
-            "inSR": "4326",
-            "spatialRel": "esriSpatialRelIntersects",
-            "distance": str(int(CANDIDATE_SEARCH_RADIUS_M)),
-            "units": "esriSRUnit_Meter",
-            "outFields": "OBJECTID,UNIQUEID,SOURCE,YEARUPDATE",
-            "returnGeometry": "true",
-            "outSR": "4326",
-            "f": "geojson",
-        }
-        try:
-            response = await client.get(miamidade_url, params=miamidade_params)
-            response.raise_for_status()
-            payload = response.json()
-            if payload.get("error"):
-                raise ValueError(str(payload["error"]))
-            providers_succeeded += 1
-            miamidade_features = payload.get("features", [])
-            miamidade_feature_count = len(miamidade_features)
-            for feature in miamidade_features:
-                geometry = feature.get("geometry")
-                if not geometry:
-                    continue
-                try:
-                    parsed = shape(geometry)
-                except (TypeError, ValueError):
-                    continue
-                parts = list(parsed.geoms) if parsed.geom_type == "MultiPolygon" else [parsed]
-                properties = feature.get("properties") or {}
-                for polygon in parts:
-                    if polygon.geom_type != "Polygon" or polygon.is_empty:
-                        continue
-                    raw_candidates.append((polygon, {
-                        "provider": "Miami-Dade County Building Footprints",
-                        "source_id": properties.get("OBJECTID"),
-                        "building_tags": {
-                            key: properties.get(key)
-                            for key in ("UNIQUEID", "SOURCE", "YEARUPDATE")
-                            if properties.get(key) is not None
-                        },
-                    }))
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
-            provider_errors.append(f"Miami-Dade County Building Footprints: {type(exc).__name__}")
-
-        # Query independent OSM Overpass endpoints as a fallback and to fill
-        # coverage gaps in the nationwide structures layer.
-        query = f"""
-        [out:json][timeout:20];
-        way(around:{int(CANDIDATE_SEARCH_RADIUS_M)},{lat},{lon})[building];
-        out geom;
-        """
-        overpass_headers = {
-            "User-Agent": USER_AGENT,
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
-        endpoints = (
-            OVERPASS_URL,
-            "https://overpass.kumi.systems/api/interpreter",
-            "https://overpass.private.coffee/api/interpreter",
-        )
-        for endpoint in endpoints:
-            try:
-                response = await client.post(endpoint, data={"data": query}, headers=overpass_headers)
-                response.raise_for_status()
-                payload = response.json()
-                providers_succeeded += 1
-                overpass_elements = payload.get("elements", [])
-                overpass_element_count = len(overpass_elements)
-                for element in overpass_elements:
-                    coords = element.get("geometry") or []
-                    if len(coords) < 4:
-                        continue
-                    ring = [(float(point["lon"]), float(point["lat"])) for point in coords]
-                    polygon = make_valid(Polygon(ring))
-                    parts = (
-                        list(polygon.geoms)
-                        if polygon.geom_type == "MultiPolygon"
-                        else [polygon]
-                    )
-                    for part in parts:
-                        if part.geom_type == "Polygon" and not part.is_empty:
-                            raw_candidates.append((part, {
-                                "provider": "OpenStreetMap",
-                                "source_id": element.get("id"),
-                                "building_tags": element.get("tags", {}),
-                            }))
-                # One healthy Overpass endpoint is enough; avoid duplicate
-                # requests and unnecessary latency.
-                break
-            except (httpx.HTTPError, ValueError, KeyError) as exc:
-                provider_errors.append(f"{endpoint}: {type(exc).__name__}")
+        if key == "arcgis":
+            arcgis_feature_count = outcome["feature_count"]
+        elif key == "broward":
+            broward_feature_count = outcome["feature_count"]
+        elif key == "miamidade":
+            miamidade_feature_count = outcome["feature_count"]
+        else:
+            overpass_element_count = outcome["feature_count"]
+    pool_complete = len(harvested) == len(_FOOTPRINT_PROVIDER_ORDER)
 
     candidates: list[tuple[float, Polygon, dict[str, Any]]] = []
     rejected_by_area = 0
@@ -1025,8 +1191,28 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
     # Parcel membership is corroborating evidence only; parcels may contain
     # multiple buildings and cannot independently establish the primary roof.
     parcel_metadata: dict[str, Any] = {"status": "not_applicable"}
-    if street_address and re.search(r"\bMIRAMAR\b", street_address, re.IGNORECASE):
-        parcel_polygon, parcel_metadata = await resolve_miramar_parcel(lat, lon)
+    if parcel_task is not None:
+        # The lookup has been running concurrently with the footprint
+        # providers since the top of this function. Without an overall
+        # deadline it is awaited in full, exactly as before; with one,
+        # only the remaining budget is left for it — past the deadline
+        # the selection proceeds without parcel evidence rather than
+        # hanging (today that case dies at the host proxy instead).
+        if overall_deadline_s is None or parcel_task.done():
+            parcel_polygon, parcel_metadata = await parcel_task
+        else:
+            # Same wait pattern as the provider fan-out: on expiry,
+            # proceed without parcel evidence instead of waiting for
+            # the lookup to unwind.
+            remaining_s = overall_deadline_s - (monotonic() - fetch_started)
+            await asyncio.wait({parcel_task}, timeout=max(remaining_s, 0.0))
+            if parcel_task.done() and not parcel_task.cancelled():
+                parcel_polygon, parcel_metadata = parcel_task.result()
+            else:
+                deadline_exceeded = True
+                parcel_task.cancel()
+                parcel_task.add_done_callback(_discard_task_exception)
+                parcel_polygon, parcel_metadata = None, {"status": "not_applicable"}
         if parcel_polygon is not None and not selected_candidate_id:
             parcel_candidates = [row for row in candidates
                 if parcel_polygon.intersection(row[1]).area / max(row[1].area, 1e-12) >= 0.50]
@@ -1043,7 +1229,11 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
 
 
     if not candidates:
-        if providers_succeeded == 0:
+        # Past an overall deadline with providers still in flight, an
+        # empty pool proves nothing about the address — the missing
+        # providers may hold the only coverage — so it keeps the 503
+        # provider-outage contract instead of the 404 below.
+        if providers_succeeded == 0 or (deadline_exceeded and not pool_complete):
             raise HTTPException(
                 status_code=503,
                 detail={
@@ -9738,18 +9928,44 @@ async def locate_building(request: LocateRequest):
     the honest visual and the stronger steering hint. A point with no
     eligible footprint nearby answers 200 {"status": "not_found"} so
     the form can fall back to the geocoded point; provider outages
-    keep the 503 contract of the underlying lookup.
+    keep the 503 contract of the underlying lookup. The request runs
+    against an overall deadline (LOCATE_DEADLINE_S): the footprint
+    providers are queried concurrently and, if the budget runs out,
+    the lookup answers from whichever providers already responded —
+    it never hangs past the deadline into a proxy 502.
     """
+    # The whole lookup — geocoding plus the footprint fan-out — runs
+    # against one overall deadline (LOCATE_DEADLINE_S). The geocoder
+    # chain is a fallback sequence and stays sequential, but it is
+    # bounded by the same budget; the footprint lookup spends whatever
+    # budget remains and answers from a partial provider pool rather
+    # than hanging past the proxy limit.
+    deadline = monotonic() + LOCATE_DEADLINE_S
     matched_address: str | None = None
     if request.lat is not None and request.lon is not None:
         lat, lon = float(request.lat), float(request.lon)
         matched_address = request.street_address
     else:
-        lat, lon, matched_address, _provenance = await geocode_with_provenance(
-            str(request.street_address)
-        )
+        try:
+            lat, lon, matched_address, _provenance = await asyncio.wait_for(
+                geocode_with_provenance(str(request.street_address)),
+                timeout=max(deadline - monotonic(), 0.0),
+            )
+        except asyncio.TimeoutError:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "building_footprint_provider_unavailable",
+                    "message": "The free building-footprint providers could not be reached. No roof measurement was generated. Retry later or use the CRM's manual footprint tracing tool.",
+                    "providers_tried": 5,
+                    "provider_errors": ["geocoding: overall deadline exceeded"],
+                },
+            )
     try:
-        polygon, metadata = await get_footprint(lat, lon, request.street_address)
+        polygon, metadata = await get_footprint(
+            lat, lon, request.street_address,
+            overall_deadline_s=max(deadline - monotonic(), 0.0),
+        )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         if exc.status_code == 404 and detail.get("code") == "building_footprint_not_found":
