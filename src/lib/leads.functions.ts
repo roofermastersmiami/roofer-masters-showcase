@@ -179,9 +179,7 @@ export const startChat = createServerFn({ method: "POST" })
     const leadCompanyId = (lead as { company_id?: unknown }).company_id;
     const { error: messageError } = await db.from("lead_messages").insert({
       lead_id: lead.id,
-      ...(typeof leadCompanyId === "string" && leadCompanyId
-        ? { company_id: leadCompanyId }
-        : {}),
+      ...(typeof leadCompanyId === "string" && leadCompanyId ? { company_id: leadCompanyId } : {}),
       sender: "customer",
       body: data.message,
     });

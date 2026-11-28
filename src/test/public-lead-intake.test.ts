@@ -154,8 +154,10 @@ vi.mock("@/integrations/supabase/client.server", () => ({
 vi.mock("@tanstack/react-start", () => ({
   createServerFn: () => ({
     inputValidator: (validate: (raw: unknown) => unknown) => ({
-      handler: (handle: (ctx: { data: unknown }) => unknown) =>
-        async ({ data }: { data: unknown }) => handle({ data: validate(data) }),
+      handler:
+        (handle: (ctx: { data: unknown }) => unknown) =>
+        async ({ data }: { data: unknown }) =>
+          handle({ data: validate(data) }),
     }),
   }),
 }));
@@ -212,9 +214,14 @@ function preMigration(call: RecordedCall): FakeResult {
   if (call.table === "instant_roof_rates") return { data: RATE_ROW, error: null, count: null };
   if (call.table === "leads") {
     if (usesCompanyId(call)) {
-      return { data: null, error: call.payload ? MISSING_ON_INSERT : MISSING_ON_FILTER, count: null };
+      return {
+        data: null,
+        error: call.payload ? MISSING_ON_INSERT : MISSING_ON_FILTER,
+        count: null,
+      };
     }
-    if (call.payload) return { data: { id: LEAD_ID, chat_token: CHAT_TOKEN }, error: null, count: null };
+    if (call.payload)
+      return { data: { id: LEAD_ID, chat_token: CHAT_TOKEN }, error: null, count: null };
     return { data: null, error: null, count: fakeAdmin.state.recentCount };
   }
   if (call.table === "lead_messages") {
@@ -237,7 +244,8 @@ function postMigration(call: RecordedCall): FakeResult {
       count: null,
     };
   }
-  if (call.table === "leads") return { data: null, error: null, count: fakeAdmin.state.recentCount };
+  if (call.table === "leads")
+    return { data: null, error: null, count: fakeAdmin.state.recentCount };
   return { data: null, error: null, count: null };
 }
 
@@ -279,7 +287,11 @@ describe("submitLead schema tolerance", () => {
 
     const counts = leadsCalls("select");
     expect(counts).toHaveLength(2);
-    expect(counts[0].filters).toContainEqual({ kind: "eq", column: "company_id", value: COMPANY_ID });
+    expect(counts[0].filters).toContainEqual({
+      kind: "eq",
+      column: "company_id",
+      value: COMPANY_ID,
+    });
     expect(counts[1].filters.some((f) => f.column === "company_id")).toBe(false);
     expect(counts[1].filters.some((f) => f.kind === "gte" && f.column === "created_at")).toBe(true);
     expect(counts[1].filters.some((f) => f.kind === "or")).toBe(true);
@@ -297,7 +309,11 @@ describe("submitLead schema tolerance", () => {
 
     const counts = leadsCalls("select");
     expect(counts).toHaveLength(1);
-    expect(counts[0].filters).toContainEqual({ kind: "eq", column: "company_id", value: COMPANY_ID });
+    expect(counts[0].filters).toContainEqual({
+      kind: "eq",
+      column: "company_id",
+      value: COMPANY_ID,
+    });
     const inserts = leadsCalls("insert");
     expect(inserts).toHaveLength(1);
     expect(inserts[0].payload).toMatchObject({ company_id: COMPANY_ID });
