@@ -2806,7 +2806,7 @@ def test_locate_endpoint_geocodes_an_address_only_request(monkeypatch):
     async def fake_geocode(_address):
         return 25.00005, -79.99995, "Endpoint test address", {"source": "Test geocoder"}
 
-    async def fake_get_footprint(_lat, _lon, _street_address=None, _selected_candidate_id=None):
+    async def fake_get_footprint(_lat, _lon, _street_address=None, _selected_candidate_id=None, **_kwargs):
         return polygon, {
             "provider": "Test footprints",
             "source_id": 5,

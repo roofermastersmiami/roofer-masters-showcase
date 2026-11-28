@@ -1,0 +1,395 @@
+"""Latency + deadline behaviour for the footprint lookup fan-out.
+
+The footprint providers used to be queried strictly sequentially, so
+a locate cost the SUM of the provider latencies and died at the host
+proxy (~34 s) whenever the single service instance was busy with an
+analysis. These tests pin the replacement behaviour:
+
+- providers (and the Overpass mirrors) are fetched concurrently;
+- with complete provider answers the deterministic selection is
+  byte-identical to the sequential implementation (frozen fixture
+  expectations, captured from the pre-change code);
+- an overall deadline lets a locate answer from a partial pool, and
+  returns the existing 503 provider-outage contract when no usable
+  pool exists — it never hangs past the deadline;
+- without a deadline (the measurement path) a slow provider is still
+  waited for: measurement behaviour is unchanged.
+"""
+import asyncio
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from shapely.geometry import Polygon, mapping
+
+import main as roof_service
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+def _feature(props, polygon):
+    return {"type": "Feature", "properties": props, "geometry": mapping(polygon)}
+
+
+# A house containing the Annel test point (25.74705, -80.34425).
+_HOUSE = Polygon([
+    (-80.34440, 25.74690), (-80.34410, 25.74690),
+    (-80.34410, 25.74720), (-80.34440, 25.74720),
+    (-80.34440, 25.74690),
+])
+_ARCGIS_FEATURE = _feature(
+    {"OBJECTID": 5001, "OCC_CLS": "Residential",
+     "PROP_ADDR": "9211 Southwest 24th Terrace", "PROP_CITY": "Miami",
+     "PROP_ST": "FL", "PROP_ZIP": "33165", "SQFEET": 2600,
+     "SOURCE": "fixture", "PROD_DATE": "2024-01-01"},
+    _HOUSE,
+)
+
+
+def _client_class(get_handler=None, post_handler=None, calls=None):
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, params=None):
+            if calls is not None:
+                calls.append(("GET", url))
+            if get_handler is not None:
+                return await get_handler(url)
+            return FakeResponse({"features": []})
+
+        async def post(self, url, data=None, headers=None):
+            if calls is not None:
+                calls.append(("POST", url))
+            if post_handler is not None:
+                return await post_handler(url)
+            return FakeResponse({"elements": []})
+
+    return FakeAsyncClient
+
+
+def test_footprint_providers_are_fetched_concurrently(monkeypatch):
+    calls = []
+
+    async def slow_get(_url):
+        await asyncio.sleep(0.4)
+        return FakeResponse({"features": []})
+
+    async def slow_post(_url):
+        await asyncio.sleep(0.4)
+        return FakeResponse({"elements": []})
+
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _client_class(slow_get, slow_post, calls),
+    )
+
+    started = time.monotonic()
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(roof_service.get_footprint(25.74705, -80.34425, "9211 Southwest 24th Terrace"))
+    elapsed = time.monotonic() - started
+
+    # Every provider answered (with no features), so this is the 404
+    # not-found path — and all four provider families plus all three
+    # Overpass mirrors were queried.
+    assert excinfo.value.status_code == 404
+    get_urls = [url for method, url in calls if method == "GET"]
+    post_urls = [url for method, url in calls if method == "POST"]
+    assert any("USA_Buildings" in url for url in get_urls)
+    assert any("Broward_BuildingFootPrints" in url for url in get_urls)
+    assert any("BuildingFootprint2D_gdb" in url for url in get_urls)
+    assert len(post_urls) == 3
+    # Sequentially this costs at least 3 x 0.4 s of GETs plus the first
+    # Overpass answer (0.4 s) = 1.6 s. Concurrently it is ~0.4 s.
+    assert elapsed < 1.0
+
+
+def test_footprint_without_deadline_waits_for_a_slow_provider(monkeypatch):
+    async def get_handler(url):
+        if "Broward_BuildingFootPrints" in url:
+            await asyncio.sleep(1.2)
+            return FakeResponse({"features": [_feature(
+                {"OBJECTID": 6001, "AREA": 2600, "COUNTY_NAM": "Broward",
+                 "capture_dates_range": "2020"}, _HOUSE)]})
+        return FakeResponse({"features": []})
+
+    monkeypatch.setattr(roof_service.httpx, "AsyncClient", _client_class(get_handler))
+
+    started = time.monotonic()
+    _polygon, metadata = asyncio.run(
+        roof_service.get_footprint(25.74705, -80.34425, "9211 Southwest 24th Terrace")
+    )
+    elapsed = time.monotonic() - started
+
+    # The measurement path passes no deadline: the slow provider is
+    # waited for and its candidate wins, exactly as before.
+    assert elapsed >= 1.2
+    assert metadata["provider"] == "Broward County Building Footprints"
+    assert metadata["source_id"] == 6001
+
+
+def test_footprint_deadline_selects_from_a_partial_pool(monkeypatch):
+    async def get_handler(url):
+        if "Broward_BuildingFootPrints" in url:
+            await asyncio.sleep(30)  # hangs well past the deadline
+            return FakeResponse({"features": []})
+        if "USA_Buildings" in url:
+            return FakeResponse({"features": [_ARCGIS_FEATURE]})
+        return FakeResponse({"features": []})
+
+    monkeypatch.setattr(roof_service.httpx, "AsyncClient", _client_class(get_handler))
+
+    async def run():
+        return await asyncio.wait_for(
+            roof_service.get_footprint(
+                25.74705, -80.34425, "9211 Southwest 24th Terrace",
+                overall_deadline_s=1.0,
+            ),
+            timeout=10,
+        )
+
+    started = time.monotonic()
+    _polygon, metadata = asyncio.run(run())
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5
+    assert metadata["provider"] == "ArcGIS USA Structures"
+    assert metadata["source_id"] == 5001
+
+
+def test_footprint_deadline_with_no_answers_returns_503(monkeypatch):
+    async def hang_get(_url):
+        await asyncio.sleep(30)
+        return FakeResponse({"features": []})
+
+    async def hang_post(_url):
+        await asyncio.sleep(30)
+        return FakeResponse({"elements": []})
+
+    monkeypatch.setattr(roof_service.httpx, "AsyncClient", _client_class(hang_get, hang_post))
+
+    async def run():
+        return await asyncio.wait_for(
+            roof_service.get_footprint(
+                25.74705, -80.34425, "9211 Southwest 24th Terrace",
+                overall_deadline_s=1.0,
+            ),
+            timeout=10,
+        )
+
+    started = time.monotonic()
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(run())
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5
+    assert excinfo.value.status_code == 503
+    assert excinfo.value.detail["code"] == "building_footprint_provider_unavailable"
+
+
+def test_footprint_deadline_empty_partial_pool_returns_503_not_404(monkeypatch):
+    # One provider answers in time (with no coverage); another hangs.
+    # The empty pool proves nothing — the hanging provider may hold
+    # the only footprint — so the contract is the 503, not a 404.
+    async def get_handler(url):
+        if "Broward_BuildingFootPrints" in url:
+            await asyncio.sleep(30)
+            return FakeResponse({"features": []})
+        return FakeResponse({"features": []})
+
+    monkeypatch.setattr(roof_service.httpx, "AsyncClient", _client_class(get_handler))
+
+    async def run():
+        return await asyncio.wait_for(
+            roof_service.get_footprint(
+                25.74705, -80.34425, "9211 Southwest 24th Terrace",
+                overall_deadline_s=1.0,
+            ),
+            timeout=10,
+        )
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(run())
+    assert excinfo.value.status_code == 503
+    assert excinfo.value.detail["code"] == "building_footprint_provider_unavailable"
+
+
+def test_locate_endpoint_geocode_deadline_returns_503(monkeypatch):
+    async def slow_geocode(_address):
+        await asyncio.sleep(30)
+        return 25.0, -80.0, "never", {"source": "test"}
+
+    monkeypatch.setattr(roof_service, "geocode_with_provenance", slow_geocode)
+    monkeypatch.setattr(roof_service, "LOCATE_DEADLINE_S", 0.5)
+
+    started = time.monotonic()
+    response = TestClient(roof_service.app).post(
+        "/v1/roof/locate", json={"street_address": "9211 Southwest 24th Terrace"}
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 10
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "building_footprint_provider_unavailable"
+
+
+# --- Selection parity with the sequential implementation --------------
+# Fixture payloads served by every provider at once — overlapping
+# duplicates across providers, an address-attribute match, area and
+# distance rejects, extra Overpass mirrors that must not contribute —
+# with the outcomes the PRE-CHANGE sequential implementation produced
+# (captured by running these exact fixtures through it).
+
+_NEIGHBOUR = Polygon([
+    (-80.34380, 25.74690), (-80.34355, 25.74690),
+    (-80.34355, 25.74715), (-80.34380, 25.74715),
+    (-80.34380, 25.74690),
+])
+_SHED = Polygon([
+    (-80.34405, 25.74700), (-80.34403, 25.74700),
+    (-80.34403, 25.74702), (-80.34405, 25.74702),
+    (-80.34405, 25.74700),
+])
+_FAR = Polygon([
+    (-80.34000, 25.75000), (-80.33970, 25.75000),
+    (-80.33970, 25.75030), (-80.34000, 25.75030),
+    (-80.34000, 25.75000),
+])
+
+
+def _osm_element(way_id, polygon):
+    return {
+        "type": "way",
+        "id": way_id,
+        "tags": {"building": "house"},
+        "geometry": [{"lon": x, "lat": y} for x, y in polygon.exterior.coords],
+    }
+
+
+def _parity_client_class():
+    arcgis = {"features": [
+        _ARCGIS_FEATURE,
+        _feature({"OBJECTID": 5002, "OCC_CLS": "Residential",
+                  "PROP_ADDR": "9215 Southwest 24th Terrace", "PROP_CITY": "Miami",
+                  "PROP_ST": "FL", "PROP_ZIP": "33165", "SQFEET": 2400,
+                  "SOURCE": "fixture", "PROD_DATE": "2024-01-01"}, _NEIGHBOUR),
+    ]}
+    broward = {"features": [
+        _feature({"OBJECTID": 6002, "AREA": 2400, "COUNTY_NAM": "Broward",
+                  "capture_dates_range": "2020"}, _NEIGHBOUR),
+    ]}
+    miamidade = {"features": [
+        _feature({"OBJECTID": 91246, "UNIQUEID": "D5_Small_Building_707",
+                  "SOURCE": "L", "YEARUPDATE": 2018}, _HOUSE),
+    ]}
+
+    async def get_handler(url):
+        if "USA_Buildings" in url:
+            return FakeResponse(arcgis)
+        if "Broward_BuildingFootPrints" in url:
+            return FakeResponse(broward)
+        if "BuildingFootprint2D_gdb" in url:
+            return FakeResponse(miamidade)
+        raise AssertionError(f"Unexpected provider URL: {url}")
+
+    async def post_handler(url):
+        if "overpass-api.de" in url:
+            return FakeResponse({"elements": [
+                _osm_element(777, _NEIGHBOUR), _osm_element(778, _SHED),
+                _osm_element(779, _FAR),
+            ]})
+        if "kumi.systems" in url:
+            return FakeResponse({"elements": [_osm_element(999, _HOUSE)]})
+        return FakeResponse({"elements": []})
+
+    return _client_class(get_handler, post_handler)
+
+
+def test_footprint_selection_parity_with_sequential_implementation(monkeypatch):
+    monkeypatch.setattr(roof_service.httpx, "AsyncClient", _parity_client_class())
+
+    _polygon, metadata = asyncio.run(
+        roof_service.get_footprint(25.74705, -80.34425, "9211 Southwest 24th Terrace")
+    )
+
+    assert metadata["candidate_id"] == "71df8c5fd3d8fdb9eab02450"
+    assert metadata["provider"] == "ArcGIS USA Structures"
+    assert metadata["source_id"] == 5001
+    assert metadata["selection"]["score"] == 180.0
+    assert metadata["selection"]["candidates_considered"] == 1
+    pool = metadata["_candidate_pool"]
+    assert [row[2]["candidate_id"] for row in pool] == [
+        "71df8c5fd3d8fdb9eab02450",
+        "3c0fdbb3c8eb8c5438e7e2d6",
+    ]
+
+
+def test_footprint_parcel_narrowing_parity_with_sequential_implementation(monkeypatch):
+    near = Polygon([
+        (-80.39944, 25.98013), (-80.39927, 25.98013),
+        (-80.39927, 25.98029), (-80.39944, 25.98029),
+        (-80.39944, 25.98013),
+    ])
+    far = Polygon([
+        (-80.39980, 25.98013), (-80.39963, 25.98013),
+        (-80.39963, 25.98029), (-80.39980, 25.98029),
+        (-80.39980, 25.98013),
+    ])
+    parcel = Polygon([
+        (-80.39985, 25.98008), (-80.39945, 25.98008),
+        (-80.39945, 25.98034), (-80.39985, 25.98034),
+        (-80.39985, 25.98008),
+    ])
+    broward = {"features": [
+        _feature({"OBJECTID": 101, "AREA": 1000, "COUNTY_NAM": "Broward",
+                  "capture_dates_range": "2020"}, near),
+        _feature({"OBJECTID": 102, "AREA": 1000, "COUNTY_NAM": "Broward",
+                  "capture_dates_range": "2020"}, far),
+    ]}
+    parcel_payload = {"type": "FeatureCollection", "features": [
+        {"type": "Feature",
+         "properties": {"OBJECTID": 42, "FOLIO": "5141-02-00-0010"},
+         "geometry": mapping(parcel)},
+    ]}
+
+    async def get_handler(url):
+        if "MiramarParcels" in url:
+            return FakeResponse(parcel_payload)
+        if "Broward_BuildingFootPrints" in url:
+            return FakeResponse(broward)
+        return FakeResponse({"features": []})
+
+    monkeypatch.setattr(roof_service.httpx, "AsyncClient", _client_class(get_handler))
+
+    _polygon, metadata = asyncio.run(
+        roof_service.get_footprint(
+            25.980179, -80.399509, "3062 Southwest 189th Avenue, Miramar, FL 33029"
+        )
+    )
+
+    # The parcel contains only the farther house, so parcel narrowing
+    # selects it over the nearer one — the pre-change outcome.
+    assert metadata["candidate_id"] == "fa988b6f9c890722795a468f"
+    assert metadata["source_id"] == 102
+    assert metadata["parcel_match"]["status"] == "matched"
+    assert metadata["selection"]["score"] == 32.88
