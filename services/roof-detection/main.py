@@ -3357,6 +3357,66 @@ _SURGERY_STRAIGHTEN_MAX_DEV_M = 1.25      # a straightened piece may
                                   # the facet it bows around
 _SURGERY_STRAIGHTEN_MAX_SPLIT_DEPTH = 2    # at most 4 straightened
                                   # pieces per labelled chain
+# ---------------------------------------------------------------------
+# Phase 5e: step pairs, junction clusters, and the tiling-level
+# invented-adjacency count.
+#
+# A STEP pair is two facets whose planes are near-parallel (the
+# same slope family, fitted independently) yet offset by a material
+# height along their whole shared border, with the planes'
+# intersection line sitting far from that border: the border is a
+# physical STEP between two sections of one slope at different
+# heights (Ave148's crossing face sits +1.19 m over the slope it
+# crosses), not a plane intersection. Forcing the border onto the
+# intersection line — tens of metres away — or classifying it by a
+# chord test around that line invents geometry; the border is
+# drawn where the tiling puts it and classified pitch_change.
+_STEP_PAIR_GRAD_MAX = 0.05     # |Δgradient| at or below this is
+                               # the same slope family (separates
+                               # Ave148's step pair, 0.0249, and
+                               # Francisco's stepped slopes, 0.0110,
+                               # from Maria's closest real pair,
+                               # 0.0645)
+_STEP_OFFSET_MIN_M = 0.25      # the height offset along the shared
+                               # border must reach at least this at
+                               # EVERY border sample — the two
+                               # surfaces never meet along the border
+_STEP_LINE_MIN_DIST_M = 3.0    # and the intersection line must
+                               # stay at least this far from every
+                               # border sample (the Phase 3
+                               # prototype's invented-adjacency
+                               # distance, inverted)
+# Junction clusters — a Phase 5e mechanism that was BUILT,
+# MEASURED, and deliberately NOT shipped; the record lives here
+# so the next phase does not rebuild it blind. Where a junction's
+# incident plane lines are near-parallel (a stepped slope's hip
+# tips), the per-junction solve was hypothesised to chase fit
+# noise, and a joint least-squares solve over the junction
+# cluster (unnormalised height residuals + a weak anchor per
+# junction) was implemented behind a border-fidelity A/B guard.
+# Measured on the validation houses, the joint targets agree
+# with the classic per-junction targets to within 0.04-0.36 m on
+# every cluster, the first-attempt face losses it was meant to
+# fix (Francisco's hip facet) occur under BOTH solves and are
+# recovered by the existing veto ladder, and its only
+# outcome-changing effect was a regression: on Ave148 a 0.04 m
+# target difference flipped a bistable polygonize face at a step
+# corner (facets 0/1 gained 34.7 ft of shared border the tiling
+# gives to the step facet). The binding constraints at these
+# junctions are the veto ladder and face assignment, not the
+# junction solve's conditioning. (Phase 3's near-parallel merge
+# lever met the same end: measured, never fired, not shipped.)
+# Tiling-level invented adjacencies (the arbitration's second
+# score): a facet pair sharing at least _INVENTED_MIN_SEAM_M of
+# border whose plane-intersection line never comes within
+# _STEP_LINE_MIN_DIST_M of that border is a border the planes
+# disown — unless the pair is a step pair (above) or a curved
+# pair whose surfaces demonstrably meet along the border.
+_INVENTED_MIN_SEAM_M = 1.0
+_INVENTED_CURVED_SURFACE_TOL_M = 0.35  # median |surface Δz| along
+                                   # the border at or below this
+                                   # means the surfaces meet (the
+                                   # Phase 5d gate's tolerance)
 _GRAPH_MIN_SEAM_M = 0.5           # shorter pair chains are corner noise
 _FT_PER_M = 3.280839895
 
@@ -3755,6 +3815,37 @@ def _simplify_boundary_chains(
         chain["verts"] = kept
 
 
+def _facet_across_segment(
+    polys: list[Polygon],
+    mine: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    mid: Point,
+) -> int | None:
+    """Index of the facet directly across a boundary segment from
+    facet ``mine``, or None. Probes 3 cm to each side of the
+    segment midpoint; the side ``mine`` does not cover is outward,
+    and the facet covering the outward probe is the one across.
+    None when the outward probe lands in a gap (no facet across)
+    or the segment is degenerate."""
+    dx, dy = x1 - x0, y1 - y0
+    seg = math.hypot(dx, dy)
+    if seg <= 1e-9:
+        return None
+    nx, ny = -dy / seg, dx / seg
+    for sign in (1.0, -1.0):
+        probe = Point(mid.x + sign * nx * 0.03, mid.y + sign * ny * 0.03)
+        if polys[mine].covers(probe):
+            continue
+        for k, poly in enumerate(polys):
+            if k != mine and not poly.is_empty and poly.covers(probe):
+                return k
+        return None
+    return None
+
+
 def _divergent_seam_ft(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -3766,7 +3857,25 @@ def _divergent_seam_ft(
     almost-parallel lines. A boundary segment counts when its
     midpoint sits within 0.75 m of the neighbour's polygon but more
     than 5 cm from the neighbour's boundary (and it is not perimeter).
-    Ported from the Phase 1 prototype's diagnose()."""
+    Ported from the Phase 1 prototype's diagnose().
+
+    Phase 5e: the count is ACROSS-AWARE. The Phase 1 form asked
+    only whether the segment was near SOME facet it did not
+    coincide with — in a dense junction cluster or beside a step,
+    a segment that coincides exactly with the boundary of the
+    facet actually across it was still counted whenever a THIRD
+    facet passed within 0.75 m on the far side, and counted twice
+    (once from each side's pair loop). Measured on the Phase 5c/5d
+    held attempts, every foot of the old count on an exact tiling
+    was this proximity artifact: Francisco's 17.9 ft was two spots
+    at the west hip's tips where facets passing 0.32-0.58 m away
+    were blamed for segments shared coincidently by the facets
+    across them; Ave148's 11.3 ft was one 5.65 ft segment shared
+    by the step pair, counted twice against a facet 0.53 m away.
+    A segment is now excused when the facet across it — probed at
+    the midpoint — has its boundary within the same 5 cm
+    coincidence tolerance. Segments facing a genuine gap or a
+    genuinely displaced neighbour still count exactly as before."""
     polys = [p for p in polygons]
     boundaries = [p.boundary if not p.is_empty else None for p in polys]
     outline_boundary = outline.boundary
@@ -3805,9 +3914,147 @@ def _divergent_seam_ft(
                             boundaries[theirs].distance(mid) <= 0.05
                         ):
                             continue  # coincident seam
-                        if polys[theirs].distance(mid) <= 0.75:
-                            divergent_m += math.hypot(x1 - x0, y1 - y0)
+                        if polys[theirs].distance(mid) > 0.75:
+                            continue
+                        across = _facet_across_segment(
+                            polys, mine, x0, y0, x1, y1, mid
+                        )
+                        if (
+                            across is not None
+                            and across != theirs
+                            and boundaries[across] is not None
+                            and boundaries[across].distance(mid) <= 0.05
+                        ):
+                            # Coincident with the facet actually
+                            # across it; `theirs` merely passes
+                            # nearby (Phase 5e, see docstring).
+                            continue
+                        divergent_m += math.hypot(x1 - x0, y1 - y0)
     return round(divergent_m * _FT_PER_M, 1)
+
+
+def _shared_border_samples(
+    geom_i: Polygon, geom_j: Polygon, step_m: float = 0.25
+) -> list[tuple[float, float]]:
+    """Sample points along two polygons' shared boundary, roughly
+    every ``step_m`` metres. Empty when the pair shares no border."""
+    shared = geom_i.boundary.intersection(geom_j.boundary)
+    if shared.is_empty:
+        return []
+    pts: list[tuple[float, float]] = []
+    for comp in _line_components(shared):
+        coords = list(comp.coords)
+        for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
+            seg = math.hypot(x1 - x0, y1 - y0)
+            steps = max(1, int(seg / step_m))
+            for s in range(steps + 1):
+                t = s / steps
+                pts.append((x0 + t * (x1 - x0), y0 + t * (y1 - y0)))
+    return pts
+
+
+def _pair_step_signature(
+    geom_i: Polygon,
+    plane_i: tuple[float, float, float],
+    geom_j: Polygon,
+    plane_j: tuple[float, float, float],
+) -> bool:
+    """True when the pair's shared border is a STEP (Phase 5e, see
+    the constants block): near-parallel planes whose height
+    difference along the WHOLE shared border stays material —
+    the surfaces never meet along the border — with the planes'
+    intersection line far from every border sample. A border the
+    line crosses, or where the offset pinches below
+    _STEP_OFFSET_MIN_M, is an ordinary intersection seam and
+    returns False."""
+    la = plane_i[0] - plane_j[0]
+    lb = plane_i[1] - plane_j[1]
+    lc = plane_i[2] - plane_j[2]
+    grad = math.hypot(la, lb)
+    if grad > _STEP_PAIR_GRAD_MAX:
+        return False
+    shared = geom_i.boundary.intersection(geom_j.boundary)
+    if shared.is_empty or shared.length < _GRAPH_MIN_SEAM_M:
+        return False
+    for x, y in _shared_border_samples(geom_i, geom_j):
+        dz = abs(la * x + lb * y + lc)
+        if dz < _STEP_OFFSET_MIN_M:
+            return False
+        if grad > 1e-9 and dz / grad < _STEP_LINE_MIN_DIST_M:
+            return False
+    return True
+
+
+def _tiling_invented_count(
+    regions: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    curved: dict[int, dict[str, Any]] | None = None,
+) -> int:
+    """Facet pairs whose shared border the planes disown (Phase
+    5e: the Phase 3 prototype's invented-adjacency test, ported
+    service-side as the facet-admission arbitration's second
+    score): at least _INVENTED_MIN_SEAM_M of shared border whose
+    intersection line never comes within _STEP_LINE_MIN_DIST_M of
+    it. Two excuses, both physical: a STEP pair's border is owned
+    by the step interpretation, not by an intersection line; and a
+    curved pair whose two SURFACES meet along the border (median
+    |Δz| over border samples at or below
+    _INVENTED_CURVED_SURFACE_TOL_M — the Phase 5d gate's test on
+    the cone's tangent pseudo-plane) is a real seam the plane-line
+    test cannot see. A curved pair whose surfaces do not meet
+    counts on its pseudo-plane's line, like any plane pair."""
+    count = 0
+    for i in range(len(regions)):
+        if regions[i].is_empty:
+            continue
+        for j in range(i + 1, len(regions)):
+            if regions[j].is_empty:
+                continue
+            shared = regions[i].boundary.intersection(regions[j].boundary)
+            if shared.is_empty or shared.length < _INVENTED_MIN_SEAM_M:
+                continue
+            if _pair_step_signature(
+                regions[i], plane_models[i], regions[j], plane_models[j]
+            ):
+                continue
+            samples = _shared_border_samples(regions[i], regions[j], 0.5)
+            if not samples:
+                continue
+            if curved and (i in curved or j in curved):
+                diffs = []
+                for x, y in samples:
+                    zi = (
+                        float(_curved_surface_z(curved[i], x, y))
+                        if i in curved
+                        else plane_models[i][0] * x
+                        + plane_models[i][1] * y
+                        + plane_models[i][2]
+                    )
+                    zj = (
+                        float(_curved_surface_z(curved[j], x, y))
+                        if j in curved
+                        else plane_models[j][0] * x
+                        + plane_models[j][1] * y
+                        + plane_models[j][2]
+                    )
+                    diffs.append(abs(zi - zj))
+                if diffs and float(np.median(diffs)) <= (
+                    _INVENTED_CURVED_SURFACE_TOL_M
+                ):
+                    continue
+            line = _plane_intersection_line(plane_models[i], plane_models[j])
+            if line is None:
+                continue  # exactly parallel and not a step: the
+                # prototype's "parallel" bucket, not invented
+            la, lb, lc = line
+            norm = math.hypot(la, lb)
+            if norm < 1e-9:
+                continue
+            if min(
+                abs(la * x + lb * y + lc) / norm for x, y in samples
+            ) > _STEP_LINE_MIN_DIST_M:
+                count += 1
+    return count
 
 
 def _surgery_partition_violation(
@@ -4324,6 +4571,18 @@ def _classify_pair_local_chord(
     survives only where the local test cannot be evaluated (parallel
     planes — a flat pair's pitch-change seam — or an indeterminate
     side). Returns None when the pair shares no span at all."""
+    if _pair_step_signature(geom_i, plane_i, geom_j, plane_j):
+        # Phase 5e step pair: the border is a physical step between
+        # two sections of the same slope at different heights, drawn
+        # along the tiling border itself. The span seam
+        # _shared_edge_span would report follows the planes'
+        # intersection line — metres to tens of metres away for
+        # this pair — and the chord test around it classifies a
+        # line that is not the border (Ave148's step seams read as
+        # phantom valley). The step class is the drawing model's
+        # pitch_change; the caller still sums the pair's real
+        # chain lengths.
+        return "pitch_change"
     span = _shared_edge_span(
         geom_i, plane_i[0], plane_i[1], plane_i[2], pitch_i,
         geom_j, plane_j[0], plane_j[1], plane_j[2], pitch_j,
@@ -7610,7 +7869,7 @@ def _labelled_attempt_once(
     resolved_regions, parts_moved = _resolve_multipart_regions(
         labelled["regions"]
     )
-    surgeried, _stats = _surgery_partition_boundaries(
+    surgeried, surgery_stats = _surgery_partition_boundaries(
         resolved_regions,
         ext_planes,
         ext_pitches,
@@ -7618,6 +7877,17 @@ def _labelled_attempt_once(
         simplify_tol_m=_LAB_CHAIN_SIMPLIFY_TOL_M,
         curved=curved_map or None,
     )
+    if surgery_stats.get("fallback_reason"):
+        # Phase 5e: a surgery that fell back returns the raw
+        # labelled tiling, raster staircases and all. Under the
+        # across-aware ruler such a tiling scores a perfect 0.0
+        # divergent — its segments coincide with the facets across
+        # them by construction — and would beat the hull drawing
+        # on a tie it has not earned (Annel's raw tiling carries
+        # totals no straighter than its hull's and a valley figure
+        # three times the pro report's). A fallback is not a
+        # drawing candidate at all: the hull stands.
+        return None
     result: list[Polygon] = []
     for fitted, region in zip(ext_fitted, surgeried):
         if region.is_empty or region.geom_type != "Polygon":
@@ -7637,6 +7907,9 @@ def _labelled_attempt_once(
         "stats": {
             **labelled["stats"],
             "multipart_parts_reassigned": parts_moved,
+            "tiling_invented": _tiling_invented_count(
+                resolved_regions, ext_planes, curved=curved_map or None
+            ),
         },
     }
     divergent = _divergent_seam_ft(
@@ -7662,20 +7935,18 @@ def _labelled_drawing_attempt(
 
     The full attempt admits every discovered facet (Phase 4
     discovery plus the Phase 5c split/boundary passes). When the
-    Phase 5c passes admitted facets and the full attempt's
-    shipped-ring divergent seam is not already perfect, the
-    attempt is retried with those facets withdrawn one at a
-    time, most recent admission first, down to the Phase 4 facet
-    set — a facet is only worth shipping if the drawing stays
-    self-consistent with it in. The best (lowest-divergent)
-    variant is returned; ties keep the variant with more facets,
-    so the labelled candidate never scores worse than the Phase
-    4 facet set's own attempt. The caller's divergent comparison
-    (`hull_divergent`, same ruler) still arbitrates
-    labelled-vs-hull exactly as in Phase 4, so arbitration can
-    improve the labelled candidate but never weaken the hull
-    fallback. Houses with no Phase 5c admissions, or a perfect
-    full score, never pay for the ladder."""
+    Phase 5c passes admitted facets, the attempt is retried with
+    those facets withdrawn one at a time, most recent admission
+    first, down to the Phase 4 facet set — a facet is only worth
+    shipping if the drawing stays self-consistent with it in.
+    Variants are ranked lexicographically (Phase 5e): shipped-ring
+    divergent under the across-aware ruler, then the tiling's
+    invented-adjacency count, then facet count. The caller's
+    divergent comparison (`hull_divergent`, same ruler) still
+    arbitrates labelled-vs-hull exactly as in Phase 4, so
+    arbitration can improve the labelled candidate but never
+    weaken the hull fallback. Houses with no Phase 5c admissions
+    never pay for the ladder."""
     try:
         full = _labelled_attempt_once(
             fitted_polygons, plane_models, pitches, facet_areas_sqft,
@@ -7693,9 +7964,31 @@ def _labelled_drawing_attempt(
             + int(stats.get("boundary", 0))
             + int(stats.get("curved", 0))
         )
-        if n_phase5c == 0 or full[3] <= 0.0:
+        if n_phase5c == 0:
             return full
+
+        def rung_key(candidate):
+            # Phase 5e arbitration score, lexicographic: shipped-
+            # ring divergent first (the across-aware ruler), then
+            # the tiling's invented-adjacency count, then facet
+            # count (more is better). The divergent term alone
+            # cannot arbitrate any more: on an exact tiling the
+            # fixed ruler reads 0.0 for held and shipped rungs
+            # alike — what still separates Miramar's fuller rungs
+            # from its shipped one is a tiling-level invented
+            # adjacency in the core, while Francisco's and
+            # Ave148's fuller rungs tie their shipped ones on both
+            # geometry scores (invented 0, and step-excused 1) and
+            # win on facet count — the wins the old ruler's
+            # proximity artifact was holding back.
+            return (
+                candidate[3],
+                int(candidate[2]["stats"].get("tiling_invented", 0)),
+                -len(candidate[2]["discovered"]),
+            )
+
         best = full
+        best_key = rung_key(full)
         for keep in range(n_total - 1, n_total - n_phase5c - 1, -1):
             candidate = _labelled_attempt_once(
                 fitted_polygons, plane_models, pitches, facet_areas_sqft,
@@ -7703,9 +7996,10 @@ def _labelled_drawing_attempt(
             )
             if candidate is None:
                 continue
-            if candidate[3] < best[3]:
-                best = candidate
-                if best[3] <= 0.0:
+            key = rung_key(candidate)
+            if key < best_key:
+                best, best_key = candidate, key
+                if best_key[0] <= 0.0 and best_key[1] <= 0:
                     break
         if best is not full:
             best[2]["stats"]["arbitrated_to_discovered"] = len(

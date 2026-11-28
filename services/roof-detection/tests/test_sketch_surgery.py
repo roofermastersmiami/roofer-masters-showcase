@@ -133,9 +133,18 @@ def test_local_chord_classifier_reads_valley_ridge_and_pitch_change():
         left, (0.01, 0.0, 1.0), 0.6, right, (0.01, 0.0, 1.2), 0.6
     )
     assert flat == "pitch_change"
-    # Parallel non-flat planes have no intersection line and no class.
-    none = _classify_pair_local_chord(
+    # Phase 5e: exactly parallel non-flat planes offset by a
+    # material height along the whole border are a STEP pair —
+    # two sections of one slope at different heights — and the
+    # seam is a pitch_change, drawn along the border itself.
+    step = _classify_pair_local_chord(
         left, (0.4, 0.0, 0.0), 21.8, right, (0.4, 0.0, 1.0), 21.8
+    )
+    assert step == "pitch_change"
+    # Parallel planes whose offset is below the step threshold
+    # have no intersection line and no class.
+    none = _classify_pair_local_chord(
+        left, (0.4, 0.0, 0.0), 21.8, right, (0.4, 0.0, 0.1), 21.8
     )
     assert none is None
 
