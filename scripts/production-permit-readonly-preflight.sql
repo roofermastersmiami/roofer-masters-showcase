@@ -145,7 +145,7 @@ WHERE n.nspname='public'
     'crm_company_permit_settings','roof_product_approvals',
     'roof_permit_noc_tracking'
   )
-ORDER BY table_name::text, c.conname;
+ORDER BY 1, c.conname;
 
 SELECT schemaname, tablename, indexname, indexdef
 FROM pg_indexes
