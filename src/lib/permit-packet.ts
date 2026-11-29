@@ -243,6 +243,9 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
     }
   }
   gap(12);
+  write("ROOF PLAN STATUS", { strong: true, size: 12 });
+  write(data.roofDrawing ? "Measured roof diagram included from the saved roof drawing." : "No roof diagram included: link a saved measured roof drawing to this job before submitting.");
+  gap(12);
   write(`Generated from the Roofer Masters CRM on ${new Date().toLocaleString()}.`, { size: 8 });
   write(
     "Verify all permit numbers, dates, fees, and inspection outcomes against the issuing authority's original records.",
@@ -260,8 +263,9 @@ export interface PermitPacketAttachment {
 
 /**
  * Creates a single filing bundle: CRM preparation cover sheet followed by
- * the actual uploaded PDF/JPEG/PNG source documents in upload order.
- * This does not fabricate an official municipality form or roof diagram.
+ * the measured roof plan (when saved geometry is available), then the actual
+ * uploaded PDF/JPEG/PNG source documents in upload order. It never fabricates
+ * official municipality forms or missing roof measurements.
  */
 export async function assemblePermitPacketPdf(
   data: PermitPacketData,
