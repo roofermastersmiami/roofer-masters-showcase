@@ -84,7 +84,8 @@ jobs:
             FOREACH missing_object IN ARRAY ARRAY[
               'public.roof_permit_applications',
               'public.roof_permit_inspections',
-              'public.roof_roof_product_approvals',
+              'public.roof_product_approvals',
+              'public.roof_permit_noc_tracking',
               'public.crm_notifications'
             ] LOOP
               IF to_regclass(missing_object) IS NULL THEN
