@@ -155,6 +155,7 @@ export function PermitRecords() {
   const refresh = async () => queryClient.invalidateQueries({ queryKey: ["permit-workspace"] });
   const saveQualifierSettings = useMutation({
     mutationFn: () => saveCompanyPermitSettings({
+      company_name: qualifierSettingsTouched.company_name ? qualifierSettings.company_name : workspace.data?.permitSettings?.company_name || "Roofer Masters",
       qualifier_name: qualifierSettingsTouched.qualifier_name ? qualifierSettings.qualifier_name : workspace.data?.permitSettings?.qualifier_name || "",
       ccc_license_number: qualifierSettingsTouched.ccc_license_number ? qualifierSettings.ccc_license_number : workspace.data?.permitSettings?.ccc_license_number || "",
       qualifier_phone: qualifierSettingsTouched.qualifier_phone ? qualifierSettings.qualifier_phone : workspace.data?.permitSettings?.qualifier_phone || "",
@@ -525,7 +526,8 @@ export function PermitRecords() {
       }));
       const mergedBytes = await assemblePermitPacketPdf({
         company: {
-          companyName: workspace.data?.permitSettings?.company_name,\n          qualifierName: workspace.data?.permitSettings?.qualifier_name,
+          companyName: workspace.data?.permitSettings?.company_name,
+          qualifierName: workspace.data?.permitSettings?.qualifier_name,
           cccLicenseNumber: workspace.data?.permitSettings?.ccc_license_number,
           phone: workspace.data?.permitSettings?.qualifier_phone,
           email: workspace.data?.permitSettings?.qualifier_email,
@@ -615,7 +617,8 @@ export function PermitRecords() {
         projectKind: savedDetails.projectKind,
         roofingSystem: savedDetails.roofingSystem,
         applicationNotes: application.notes ?? "",
-        permitFeeCents: application.fee_cents,\n        companyName: workspace.data?.permitSettings?.company_name ?? null,
+        permitFeeCents: application.fee_cents,
+        companyName: workspace.data?.permitSettings?.company_name ?? null,
         qualifier: workspace.data?.permitSettings ?? null,
         productApprovals: approvals.filter((item) => item.permit_application_id === application.id).map((item) => ({ kind: item.approval_kind, number: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name })),
         noticeOfCommencement: noc ? {
@@ -708,6 +711,7 @@ export function PermitRecords() {
             </CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2">
               {([
+                ["company_name", "Company name"],
                 ["qualifier_name", "Qualifier name"],
                 ["ccc_license_number", "Florida CCC license number"],
                 ["qualifier_phone", "Qualifier phone"],
