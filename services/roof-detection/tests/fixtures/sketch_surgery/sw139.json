@@ -27,10 +27,10 @@
   "expected_after": {
     "graph_totals": {
       "ridge": 18.8,
-      "hip": 188.4,
-      "valley": 24.3,
-      "eave": 138.6,
-      "rake": 67.7,
+      "hip": 147.6,
+      "valley": 25.9,
+      "eave": 170.1,
+      "rake": 31.0,
       "pitch_change": 0.0
     },
     "divergent_after_ft": 63.5

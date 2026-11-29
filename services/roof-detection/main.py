@@ -4630,7 +4630,34 @@ def _surgery_partition_boundaries(
             return None, f"faces_cover_{covered / outline.area:.3f}"
         buckets: list[list[Polygon]] = [[] for _ in range(count)]
         for face in faces:
-            owner = _tiling_side_label(face.representative_point(), labels)
+            # Phase 5g (owner-approved 2026-11-28; diagnosed in
+            # Phase 5f, results-phase5f/summary.md Workstream 2):
+            # the owner is the tiling region covering the LARGEST
+            # SHARE of the face, not the region that happens to
+            # contain the face's representative point. A rebuilt
+            # face can straddle several tiling regions, and a
+            # hair-thin sliver face along an eave whose
+            # representative point lands in a neighbour's thin
+            # tiling strip hands the whole face — and a long
+            # phantom border along the eave — to the wrong facet
+            # (Maria: a 0.29 m2 sliver, 83% over facet 1's
+            # territory, owned by facet 4, drawing a 9.1 m phantom
+            # 1~4 valley). Largest-overlap is the assignment the
+            # face's own geometry supports; the representative
+            # point survives as the fallback for a face no region
+            # overlaps.
+            owner = -1
+            best_overlap = 0.0
+            for k in range(count):
+                if labels[k].is_empty:
+                    continue
+                overlap = face.intersection(labels[k]).area
+                if overlap > best_overlap:
+                    best_overlap, owner = overlap, k
+            if owner < 0:
+                owner = _tiling_side_label(
+                    face.representative_point(), labels
+                )
             if owner < 0:
                 return None, "unowned_face"
             buckets[owner].append(face)
