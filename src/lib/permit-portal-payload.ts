@@ -115,25 +115,25 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     "HVHZ Sections A & B — General Information and Roof Plan",
   ];
   if (input.roofingSystem === "low_slope") {
-    miamiDadeFormNames.push("Section C — select the applicable single-ply membrane or built-up roof system form");
+    miamiDadeFormNames.push("HVHZ Section C — applicable low-slope assembly form(s)");
     miamiDadeOfficialSources.push(
       "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-single-ply-membrane-roof-systems.pdf",
       "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-built-up-roof-systems.pdf",
     );
   } else if (input.roofingSystem === "asphalt_shingle") {
-    miamiDadeFormNames.push("Section D — Shingle Roof System");
+    miamiDadeFormNames.push("HVHZ Section D — Shingle Roof System");
     miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-shingle-roof.pdf");
   } else if (input.roofingSystem === "metal") {
-    miamiDadeFormNames.push("Section D — Metal Roof System");
+    miamiDadeFormNames.push("HVHZ Section D — Metal Roof System");
     miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-metal-roof.pdf");
   } else if (input.roofingSystem === "tile") {
-    miamiDadeFormNames.push("Section D — Tile Roof System", "Section E — Tile Calculations");
+    miamiDadeFormNames.push("HVHZ Section D — Tile Roof System", "HVHZ Section E — Tile Calculations");
     miamiDadeOfficialSources.push(
       "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-tile-roof.pdf",
       "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-e.pdf",
     );
   } else if (input.roofingSystem === "wood_shake") {
-    miamiDadeFormNames.push("Section D — Wood Shingle / Shake Roof System");
+    miamiDadeFormNames.push("HVHZ Section D — Wood Shingle / Shake Roof System");
     miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-wood-shake.pdf");
   }
   if (["reroof", "multifamily_reroof", "commercial_reroof"].includes(input.projectKind ?? "unknown")) {
