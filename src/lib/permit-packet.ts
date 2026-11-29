@@ -6,6 +6,8 @@ export interface PermitPacketData {
   company?: { companyName?: string | null; qualifierName?: string | null; cccLicenseNumber?: string | null; phone?: string | null; email?: string | null };
   roofDrawing?: RoofDrawing | null;
   jurisdictionChecklist?: Pick<PermitChecklistResult, "items" | "requiredRoofingSections" | "authorityConfirmed" | "codeReferenceCurrent" | "warnings"> | null;
+  officialFormNames?: string[];
+  officialFormSources?: string[];
   jobTitle: string;
   propertyAddress: string;
   jurisdiction: string;
@@ -242,6 +244,13 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
       write(`Applies when: ${item.appliesWhen}`);
       write(`Official source: ${item.sourceUrl}`, { size: 8 });
     }
+  }
+  if (data.officialFormNames?.length || data.officialFormSources?.length) {
+    gap(10);
+    write("OFFICIAL MUNICIPAL FORMS TO COMPLETE / UPLOAD", { strong: true, size: 12 });
+    write("These are authority-published source forms for this jurisdiction and roof scope. Download and complete the applicable forms, then upload the completed copies. This CRM summary does not replace them.");
+    for (const formName of data.officialFormNames ?? []) write(`• ${formName}`);
+    for (const sourceUrl of data.officialFormSources ?? []) write(`Official form source: ${sourceUrl}`, { size: 8 });
   }
   gap(12);
   write("ROOF PLAN STATUS", { strong: true, size: 12 });
