@@ -741,15 +741,15 @@ export function PermitRecords() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Company permit qualifier profile</CardTitle>
-              <CardDescription>These company-scoped details are included in generated permit documents. Verify license and contact details before filing.</CardDescription>
+              <CardDescription>Company name, contractor contact, qualifier, and CCC license details are included in generated permit documents. Verify all details before filing.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2">
               {([
                 ["company_name", "Company name"],
                 ["qualifier_name", "Qualifier name"],
                 ["ccc_license_number", "Florida CCC license number"],
-                ["qualifier_phone", "Qualifier phone"],
-                ["qualifier_email", "Qualifier email"],
+                ["qualifier_phone", "Company phone"],
+                ["qualifier_email", "Company email"],
               ] as const).map(([field, label]) => (
                 <label key={field} className="text-xs font-medium text-muted-foreground">
                   {label}
