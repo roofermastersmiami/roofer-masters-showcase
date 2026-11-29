@@ -45,7 +45,7 @@ const MIAMI_DADE_ROOFING_URL =
 const MIAMI_DADE_APPLY_URL =
   "https://www.miamidade.gov/global/economy/building/how-to-apply-for-permit.page";
 const MIAMI_DADE_FORM_URL =
-  "https://www.miamidade.gov/resources/economy/permits/documents/roofing-permit.pdf";
+  "https://www.miamidade.gov/permits/library/roofing-permit.pdf";
 const BROWARD_BUILDING_URL = "https://www.broward.org/Building";
 const BROWARD_EPERMITS_URL = "https://www.broward.org/epermits/ParticipatingCities";
 const SUNRISE_CHECKLIST_URL =
