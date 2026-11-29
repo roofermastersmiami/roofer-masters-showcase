@@ -116,7 +116,7 @@ describe("permit portal handoff payload", () => {
       checklist,
     });
     expect(payload.jurisdiction.requiredRoofingSections).toEqual(["A", "B", "D"]);
-    expect(payload.jurisdiction.officialFormMap.formNames).toContain("Section D — Metal Roof System");
+    expect(payload.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section D — Metal Roof System");
     expect(payload.jurisdiction.officialFormMap.officialSources).toContain(
       "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-a-b.pdf",
     );
