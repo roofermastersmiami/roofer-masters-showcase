@@ -491,7 +491,10 @@ export function PermitRecords() {
     try {
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
       const savedDetails = parseSavedPermitDetails(application.notes);
-      const roofDrawing = workspace.data?.roofDrawings?.find((drawing) => drawing.property_id === job?.property_id)?.geometry as unknown as RoofDrawing | null;
+      const drawingsForJobProperty = workspace.data?.roofDrawings?.filter((drawing) => drawing.property_id === job?.property_id) ?? [];
+      const linkedRoofDrawing = job?.drawing_id ? drawingsForJobProperty.find((drawing) => drawing.id === job.drawing_id) : undefined;
+      const selectedRoofDrawing = linkedRoofDrawing ?? (drawingsForJobProperty.length === 1 ? drawingsForJobProperty[0] : undefined);
+      const roofDrawing = selectedRoofDrawing?.geometry as unknown as RoofDrawing | null;
       let jurisdictionChecklist: PermitChecklistResult | null = null;
       if (application.jurisdiction_code) {
         try {
@@ -583,7 +586,10 @@ export function PermitRecords() {
       if (!packetReady) throw new Error("Permit packet could not be generated; portal was not opened.");
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
       const savedDetails = parseSavedPermitDetails(application.notes);
-      const roofDrawing = workspace.data?.roofDrawings?.find((drawing) => drawing.property_id === job?.property_id)?.geometry ?? null;
+      const drawingsForJobProperty = workspace.data?.roofDrawings?.filter((drawing) => drawing.property_id === job?.property_id) ?? [];
+      const linkedRoofDrawing = job?.drawing_id ? drawingsForJobProperty.find((drawing) => drawing.id === job.drawing_id) : undefined;
+      const selectedRoofDrawing = linkedRoofDrawing ?? (drawingsForJobProperty.length === 1 ? drawingsForJobProperty[0] : undefined);
+      const roofDrawing = selectedRoofDrawing?.geometry as unknown as RoofDrawing | null;
       let jurisdictionChecklist: PermitChecklistResult | null = null;
       if (application.jurisdiction_code) {
         try {
