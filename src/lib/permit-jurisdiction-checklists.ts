@@ -1889,7 +1889,8 @@ function southFloridaCalendarDate(date = new Date()): string {
 
 export function getPermitChecklist(request: PermitChecklistRequest): PermitChecklistResult {
   const profiles: Record<string, JurisdictionPermitProfile> = {
-    [MIAMI_DADE_UNINCORPORATED_PROFILE.id]: MIAMI_DADE_UNINCORPORATED_PROFILE,\n    [MONROE_COUNTY_ROOFING_PROFILE.id]: MONROE_COUNTY_ROOFING_PROFILE,
+    [MIAMI_DADE_UNINCORPORATED_PROFILE.id]: MIAMI_DADE_UNINCORPORATED_PROFILE,
+    [MONROE_COUNTY_ROOFING_PROFILE.id]: MONROE_COUNTY_ROOFING_PROFILE,
     [CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE.id]: CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE,
     [CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE.id]:
       CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE,
@@ -1995,7 +1996,8 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
       profile.id === BROWARD_HALLANDALE_ROOFING_PROFILE.id ||
       profile.id === CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE.id ||
       profile.id === CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE.id ||
-      profile.id === CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE.id ||\n      profile.id === MONROE_COUNTY_ROOFING_PROFILE.id) &&
+      profile.id === CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE.id ||
+      profile.id === MONROE_COUNTY_ROOFING_PROFILE.id) &&
     !request.parcelAuthorityVerified
   ) {
     authorityConfirmed = false;
@@ -2105,7 +2107,9 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
 }
 
 export const PERMIT_JURISDICTION_REFERENCE_SOURCES = {
-  monroeCountyOnlinePermitting: "https://www.monroecounty-fl.gov/onlinepermitting",\n  monroeCountyForms: "https://www.monroecounty-fl.gov/buildingpermits",\n  miamiDadeRoofingPermits: MIAMI_DADE_ROOFING_URL,
+  monroeCountyOnlinePermitting: "https://www.monroecounty-fl.gov/onlinepermitting",
+  monroeCountyForms: "https://www.monroecounty-fl.gov/buildingpermits",
+  miamiDadeRoofingPermits: MIAMI_DADE_ROOFING_URL,
   miamiDadeHowToApply: MIAMI_DADE_APPLY_URL,
   miamiDadeUniformRoofingForm: MIAMI_DADE_FORM_URL,
   browardBuildingCode: BROWARD_BUILDING_URL,
