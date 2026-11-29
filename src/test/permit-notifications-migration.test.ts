@@ -27,7 +27,7 @@ describe("company-scoped permit notifications", () => {
     expect(coreRoleMatrix).toBeGreaterThan(-1);
     expect(notifications).toBeGreaterThan(coreRoleMatrix);
     expect(forwardMigration).toMatch(/crm_notifications[\\s\\S]*FORCE ROW LEVEL SECURITY/);
-    expect(forwardMigration).toMatch(/anon retains crm_notifications table privileges/);
+    expect(forwardMigration).toContain("anon retains crm_notifications table privileges");
   });
   it("creates the notifications table with the automation kinds", () => {
     expect(migration).toMatch(/CREATE TABLE public\.crm_notifications/);
