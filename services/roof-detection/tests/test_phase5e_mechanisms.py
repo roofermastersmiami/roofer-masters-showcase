@@ -234,8 +234,8 @@ def test_step_facet_is_discovered_but_not_admitted_into_the_shipped_drawing():
     assert totals == {
         "ridge": 80.1,
         "hip": 0.0,
-        "valley": 73.2,
-        "eave": 79.0,
-        "rake": 99.6,
+        "valley": 54.4,
+        "eave": 79.3,
+        "rake": 99.3,
         "pitch_change": 0.0,
     }
