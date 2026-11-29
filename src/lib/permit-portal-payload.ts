@@ -69,6 +69,8 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
 
   const qualifier = input.qualifier ?? {};
   const miamiDadeSections = input.checklist?.requiredRoofingSections ?? [];
+  const checklistFormNames = input.checklist?.items.map((item) => item.label) ?? [];
+  const checklistSourceUrls = input.checklist?.profile.sourceUrls ?? [];
   const commonBrowardFields = {
     "Job Address": input.propertyAddress || null,
     "Unit": null,
@@ -153,7 +155,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
   }
   const officialFormMap = input.profileId === "miami-dade-unincorporated"
     ? {
-        formNames: miamiDadeFormNames,
+        formNames: [...miamiDadeFormNames, ...checklistFormNames],
         officialSources: miamiDadeOfficialSources,
         fields: {
           "Contractor's Name": input.companyName,
@@ -173,7 +175,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
       }
     : input.profileId === "miami-city-residential-roofing"
       ? {
-          formNames: ["City of Miami Building Roofing Permit application through iBuild", "Uniform Roofing Application (upload as application document)", "NOA or Florida Product Approval for roofing materials", "City standard file-named drawing/document uploads", ...(input.projectKind === "reroof" || input.projectKind === "multifamily_reroof" || input.projectKind === "commercial_reroof" ? ["Owner Notification for Roofing Considerations / reroof disclosure — confirm the current form for this application"] : [])],
+          formNames: ["City of Miami Building Roofing Permit application through iBuild", "Uniform Roofing Application (upload as application document)", "NOA or Florida Product Approval for roofing materials", "City standard file-named drawing/document uploads", ...(input.projectKind === "reroof" || input.projectKind === "multifamily_reroof" || input.projectKind === "commercial_reroof" ? ["Owner Notification for Roofing Considerations / reroof disclosure — confirm the current form for this application"] : []), ...checklistFormNames],
           officialSources: ["https://www.miami.gov/Permits-Construction/Permit-Catalog/Get-a-Roofing-Permit", "https://www.miami.gov/files/sharedassets/public/v/1/building/8thed_fbc-b1525.pdf", "https://www.miami.gov/files/assets/public/v/2/document-resources/pdf-docs/building/checklists/residential-permit-re-roofing-shingle-roof-applicant-checklist_remediated.pdf"],
           fields: {
             "Property folio": input.propertyFolio,
@@ -192,19 +194,19 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
         }
       : input.profileId === "broward-coral-springs-residential-reroof"
         ? {
-            formNames: ["Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)", "Building Permit Application Zoning Addendum", "Roofers Application Packet"],
+            formNames: ["Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)", "Building Permit Application Zoning Addendum", "Roofers Application Packet", ...checklistFormNames],
             officialSources: ["https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf", "https://www.coralsprings.gov/files/assets/public/v/11/documents/building/checklists/013.0-roof-reroof-permit-application-checklist-ada.pdf"],
             fields: commonBrowardFields,
           }
         : input.profileId?.startsWith("broward-")
           ? {
-              formNames: ["Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)", "Jurisdiction-specific roofing checklist / attachments"],
+              formNames: ["Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)", "Jurisdiction-specific roofing checklist / attachments", ...checklistFormNames],
               officialSources: ["https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf", ...(input.checklist?.profile.sourceUrls ?? [])],
               fields: commonBrowardFields,
             }
           : input.profileId === "monroe-county-unincorporated-roofing"
             ? {
-                formNames: ["Monroe County online permit application — no paper application required for online filing"],
+                formNames: ["Monroe County online permit application — no paper application required for online filing", ...checklistFormNames],
                 officialSources: ["https://www.monroecounty-fl.gov/onlinepermitting", "https://www.monroecounty-fl.gov/buildingpermits", "https://www.monroecounty-fl.gov/DocumentCenter/View/11495", "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=", "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId="],
                 fields: {
                   "Property address": input.propertyAddress || null,
@@ -217,8 +219,8 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
                 },
               }
             : {
-                formNames: [],
-                officialSources: input.checklist?.profile.sourceUrls ?? [],
+                formNames: checklistFormNames,
+                officialSources: checklistSourceUrls,
                 fields: {},
               };
   const missingFieldValues: Array<[string, unknown]> = [
