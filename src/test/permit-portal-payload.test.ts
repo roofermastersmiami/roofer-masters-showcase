@@ -128,6 +128,42 @@ describe("permit portal handoff payload", () => {
     );
   });
 
+
+  it("maps Coral Springs to current Broward application fields without treating permit fees as job value", () => {
+    const payload = buildPermitPortalPayload({
+      jurisdiction: "City of Coral Springs, Broward County",
+      profileId: "broward-coral-springs-residential-reroof",
+      portalUrl: "https://www.coralsprings.gov/Building",
+      permitType: "Roof replacement",
+      propertyAddress: "100 Example Street, Coral Springs, FL",
+      propertyFolio: "4941-01-001",
+      projectKind: "reroof",
+      roofingSystem: "metal",
+      applicationNotes: "",
+      permitFeeCents: 25000,
+      companyName: "Roofer Masters",
+      qualifier: { qualifier_name: "Test Qualifier", ccc_license_number: "CCC1234567", qualifier_phone: "305-555-0100", qualifier_email: "permits@example.com" },
+      productApprovals: [],
+      noticeOfCommencement: null,
+      roofDrawing: null,
+      checklist: null,
+    });
+    const fields = payload.jurisdiction.officialFormMap.fields as Record<string, unknown>;
+    expect(fields["Job Address"]).toBe("100 Example Street, Coral Springs, FL");
+    expect(fields["Tax Folio No."]).toBe("4941-01-001");
+    expect(fields["Job Value"]).toBeNull();
+    expect(fields["Contracting Co."]).toBe("Roofer Masters");
+    expect(fields["Qualifier's Name"]).toBe("Test Qualifier");
+    expect(fields["License Number"]).toBe("CCC1234567");
+    expect(fields["Contracting Co. — Phone"]).toBe("305-555-0100");
+    expect(fields["Contracting Co. — Email"]).toBe("permits@example.com");
+    expect(String(fields["Owner / Agent Signature"])).toContain("notarized");
+    expect(payload.project.permitFeeCents).toBe(25000);
+    expect(payload.project.jobValueCents).toBeNull();
+    expect(payload.missingFields).toContain("property.ownerName");
+    expect(payload.missingFields).toContain("project.jobValueCents");
+  });
+
   it("marks roof geometry as missing instead of inventing measurements", () => {
     const payload = buildPermitPortalPayload({
       jurisdiction: "Unresolved authority",
