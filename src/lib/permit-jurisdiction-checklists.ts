@@ -31,7 +31,7 @@ export type ChecklistItem = {
 export type JurisdictionPermitProfile = {
   id: string;
   label: string;
-  county: "Miami-Dade" | "Broward";
+  county: "Miami-Dade" | "Broward" | "Monroe";
   authorityScope: string;
   authorityWarning: string;
   codeEdition: string;
@@ -1799,6 +1799,60 @@ export const CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE: JurisdictionPermi
   checklist: miamiGardensCommercialRoofingChecklist,
 };
 
+
+export const MONROE_COUNTY_ROOFING_PROFILE: JurisdictionPermitProfile = {
+  id: "monroe-county-unincorporated-roofing",
+  label: "Monroe County — unincorporated area roofing",
+  county: "Monroe",
+  authorityScope:
+    "Unincorporated Monroe County properties. Municipal jurisdictions such as Key West, Marathon, and Islamorada have separate permitting authorities; verify the parcel authority before using this profile.",
+  authorityWarning:
+    "This profile is limited to unincorporated Monroe County. Confirm the parcel is outside municipal limits and use the County's online permitting process. The County's published forms page does not establish a universal roofing-only document checklist.",
+  codeEdition: "Florida Building Code, 8th Edition (2023)",
+  codeEditionEffectiveThrough: "2026-12-30",
+  sourceUrls: [
+    "https://www.monroecounty-fl.gov/onlinepermitting",
+    "https://www.monroecounty-fl.gov/buildingpermits",
+  ],
+  checklist: [
+    {
+      id: "monroe-online-permit-application",
+      label: "Monroe County online permit application",
+      detail: "Submit the permit through the County's online permitting services. The County states paper applications are not required for online applications and should not be uploaded as a substitute.",
+      appliesWhen: "New permit applications handled by unincorporated Monroe County.",
+      sourceUrl: "https://www.monroecounty-fl.gov/onlinepermitting",
+    },
+    {
+      id: "monroe-roofing-supporting-documents",
+      label: "Roofing plans and supporting documents",
+      detail: "Upload the roof plan, product approvals, and other supporting documents requested for the selected permit type or plan-review conditions. The published forms page does not provide a universal roofing-only checklist.",
+      appliesWhen: "As requested by the County's online application and plan review.",
+      sourceUrl: "https://www.monroecounty-fl.gov/onlinepermitting",
+    },
+    {
+      id: "monroe-owner-builder-reroof",
+      label: "Owner-Builder Residential Re-Roof requirements",
+      detail: "Review and submit the County's owner-builder residential re-roof requirements when the owner is applying as owner-builder.",
+      appliesWhen: "Owner-builder residential reroof applications only.",
+      sourceUrl: "https://www.monroecounty-fl.gov/buildingpermits",
+    },
+    {
+      id: "monroe-notice-of-commencement",
+      label: "Notice of Commencement",
+      detail: "Use the County's Notice of Commencement form when a Notice of Commencement is required for the project. Confirm the applicable statutory threshold and local filing instructions.",
+      appliesWhen: "When required by Florida law for the project.",
+      sourceUrl: "https://www.monroecounty-fl.gov/buildingpermits",
+    },
+    {
+      id: "monroe-roof-inspection-affidavit",
+      label: "Roof Inspection Affidavit",
+      detail: "Use the County's roof inspection affidavit only when the permit conditions or Building Department instructions call for it.",
+      appliesWhen: "When required by the permit conditions or Building Department.",
+      sourceUrl: "https://www.monroecounty-fl.gov/buildingpermits",
+    },
+  ],
+};
+
 export type PermitChecklistRequest = {
   profileId: string;
   roofingSystem?: RoofingSystem;
@@ -1835,7 +1889,7 @@ function southFloridaCalendarDate(date = new Date()): string {
 
 export function getPermitChecklist(request: PermitChecklistRequest): PermitChecklistResult {
   const profiles: Record<string, JurisdictionPermitProfile> = {
-    [MIAMI_DADE_UNINCORPORATED_PROFILE.id]: MIAMI_DADE_UNINCORPORATED_PROFILE,
+    [MIAMI_DADE_UNINCORPORATED_PROFILE.id]: MIAMI_DADE_UNINCORPORATED_PROFILE,\n    [MONROE_COUNTY_ROOFING_PROFILE.id]: MONROE_COUNTY_ROOFING_PROFILE,
     [CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE.id]: CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE,
     [CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE.id]:
       CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE,
@@ -2051,7 +2105,7 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
 }
 
 export const PERMIT_JURISDICTION_REFERENCE_SOURCES = {
-  miamiDadeRoofingPermits: MIAMI_DADE_ROOFING_URL,
+  monroeCountyOnlinePermitting: "https://www.monroecounty-fl.gov/onlinepermitting",\n  monroeCountyForms: "https://www.monroecounty-fl.gov/buildingpermits",\n  miamiDadeRoofingPermits: MIAMI_DADE_ROOFING_URL,
   miamiDadeHowToApply: MIAMI_DADE_APPLY_URL,
   miamiDadeUniformRoofingForm: MIAMI_DADE_FORM_URL,
   browardBuildingCode: BROWARD_BUILDING_URL,
