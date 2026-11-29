@@ -49,6 +49,7 @@ describe("permit portal handoff payload", () => {
     expect(payload.contractor.phone).toBe("305-555-0100");
     expect(payload.contractor.email).toBe("permits@example.com");
     expect(payload.project.jobValueCents).toBeNull();
+    expect(payload.missingFields).toContain("project.jobValueCents");
     expect(payload.project.permitFeeCents).toBe(12500);
     expect(payload.roofMeasurement?.areaSqFt).toBeGreaterThan(0);
     expect(payload.missingFields).toContain("property.ownerName");
@@ -144,14 +145,22 @@ describe("permit portal handoff payload", () => {
       companyName: "Roofer Masters",
       qualifier: { qualifier_name: "Test Qualifier", ccc_license_number: "CCC1234567", qualifier_phone: "305-555-0100", qualifier_email: "permits@example.com" },
       productApprovals: [],
-      noticeOfCommencement: null,
+      noticeOfCommencement: {
+        assessmentStatus: "assessed",
+        recordingStatus: "recorded",
+        contractValueCents: 8_750_000,
+        thresholdAmountCents: 500_000,
+        recordingCounty: "Broward",
+        instrumentNumber: "2026-123",
+        recordedOn: "2026-11-01",
+      },
       roofDrawing: null,
       checklist: null,
     });
     const fields = payload.jurisdiction.officialFormMap.fields as Record<string, unknown>;
     expect(fields["Job Address"]).toBe("100 Example Street, Coral Springs, FL");
     expect(fields["Tax Folio No."]).toBe("4941-01-001");
-    expect(fields["Job Value"]).toBeNull();
+    expect(fields["Job Value"]).toBe(87_500);
     expect(fields["Contracting Co."]).toBe("Roofer Masters");
     expect(fields["Qualifier's Name"]).toBe("Test Qualifier");
     expect(fields["License Number"]).toBe("CCC1234567");
@@ -159,9 +168,9 @@ describe("permit portal handoff payload", () => {
     expect(fields["Contracting Co. — Email"]).toBe("permits@example.com");
     expect(String(fields["Owner / Agent Signature"])).toContain("notarized");
     expect(payload.project.permitFeeCents).toBe(25000);
-    expect(payload.project.jobValueCents).toBeNull();
+    expect(payload.project.jobValueCents).toBe(8_750_000);
     expect(payload.missingFields).toContain("property.ownerName");
-    expect(payload.missingFields).toContain("project.jobValueCents");
+    expect(payload.missingFields).not.toContain("project.jobValueCents");
   });
 
 

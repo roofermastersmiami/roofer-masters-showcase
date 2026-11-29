@@ -68,6 +68,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
   }
 
   const qualifier = input.qualifier ?? {};
+  const jobValueCents = input.noticeOfCommencement?.contractValueCents ?? null;
   const miamiDadeSections = input.checklist?.requiredRoofingSections ?? (input.roofingSystem === "low_slope" ? ["A", "B", "C"] : input.roofingSystem === "tile" ? ["A", "B", "D", "E"] : input.roofingSystem ? ["A", "B", "D"] : ["A", "B"]);
   const checklistFormNames = input.checklist?.items.map((item) => item.label) ?? [];
   const checklistSourceUrls = input.checklist?.profile.sourceUrls ?? [];
@@ -79,7 +80,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     "Flood Zn": null,
     "BFE": null,
     "Floor Area": null,
-    "Job Value": null,
+    "Job Value": jobValueCents == null ? null : jobValueCents / 100,
     "Building Use": null,
     "Construction Type": null,
     "Occupancy Group": null,
@@ -235,7 +236,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["property.floodZone", null],
     ["property.baseFloodElevation", null],
     ["property.floorArea", null],
-    ["project.jobValueCents", null],
+    ["project.jobValueCents", jobValueCents],
     ["project.buildingUse", null],
     ["project.constructionType", null],
     ["project.occupancyGroup", null],
@@ -306,7 +307,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
       presentUse: null,
       proposedUse: null,
       internalNotes: input.applicationNotes || null,
-      jobValueCents: null,
+      jobValueCents,
       permitFeeCents: input.permitFeeCents,
     },
     contractor: {
