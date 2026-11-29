@@ -29,7 +29,7 @@ import {
   type PermitEmailTransport,
 } from "@/lib/permit-notifications";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { getHvhzInspectionMilestones } from "@/lib/permit-inspection-schedule";
+import { getHvhzInspectionMilestones, isHvhzJurisdiction } from "@/lib/permit-inspection-schedule";
 
 const applicationStatuses = [
   "draft",
@@ -92,6 +92,7 @@ type PermitApplicationRow = {
   permit_type: string | null;
   permit_number: string | null;
   jurisdiction_name: string | null;
+  jurisdiction_code: string | null;
   application_status: string;
   expires_at: string | null;
 };
@@ -104,7 +105,7 @@ async function loadApplicationSummary(
   const { data } = await db
     .from("roof_permit_applications")
     .select(
-      "id,roof_job_id,permit_type,permit_number,jurisdiction_name,application_status,expires_at",
+      "id,roof_job_id,permit_type,permit_number,jurisdiction_name,jurisdiction_code,application_status,expires_at",
     )
     .eq("id", applicationId)
     .eq("company_id", companyId)
@@ -188,7 +189,7 @@ async function onPermitStatusChanged(
   fromStatus: string,
   toStatus: string,
 ): Promise<void> {
-  if (toStatus === "issued") {
+  if (toStatus === "issued" && isHvhzJurisdiction(application.jurisdiction_name, application.jurisdiction_code)) {
     try {
       await scheduleHvhzInspectionMilestones(db, companyId, application.id);
     } catch (error) {
