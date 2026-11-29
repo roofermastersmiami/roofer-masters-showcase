@@ -51,6 +51,7 @@ import {
   createRoofProductApproval,
   verifyRoofProductApproval,
   savePermitNocTracking,
+  saveCompanyPermitSettings,
 } from "@/lib/permitting.functions";
 
 const inputClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
@@ -129,8 +130,14 @@ export function PermitRecords() {
   const [nocRecordedOn, setNocRecordedOn] = useState("");
   const [nocClerkUrl, setNocClerkUrl] = useState("");
   const [nocNotes, setNocNotes] = useState("");
+  const [qualifierSettings, setQualifierSettings] = useState({ qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" });
 
   const refresh = async () => queryClient.invalidateQueries({ queryKey: ["permit-workspace"] });
+  const saveQualifierSettings = useMutation({
+    mutationFn: () => saveCompanyPermitSettings(qualifierSettings),
+    onSuccess: async () => { toast.success("Company permit qualifier settings saved."); await refresh(); },
+    onError: (error) => toast.error(error.message || "Could not save company permit settings."),
+  });
   const markNotificationRead = useMutation({
     mutationFn: (id: string) => markPermitNotificationRead({ id }),
     onSuccess: refresh,
@@ -602,6 +609,30 @@ export function PermitRecords() {
         </Card>
       ) : (
         <>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Company permit qualifier profile</CardTitle>
+              <CardDescription>These company-scoped details are included in generated permit documents. Verify license and contact details before filing.</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2">
+              {([
+                ["qualifier_name", "Qualifier name"],
+                ["ccc_license_number", "Florida CCC license number"],
+                ["qualifier_phone", "Qualifier phone"],
+                ["qualifier_email", "Qualifier email"],
+              ] as const).map(([field, label]) => (
+                <label key={field} className="text-xs font-medium text-muted-foreground">
+                  {label}
+                  <Input className="mt-1" value={qualifierSettings[field] || workspace.data?.permitSettings?.[field] || ""} onChange={(event) => setQualifierSettings((current) => ({ ...current, [field]: event.target.value }))} maxLength={field === "qualifier_name" ? 160 : field === "ccc_license_number" ? 64 : field === "qualifier_phone" ? 40 : 254} />
+                </label>
+              ))}
+              <div className="sm:col-span-2">
+                <Button size="sm" onClick={() => saveQualifierSettings.mutate()} disabled={saveQualifierSettings.isPending}>
+                  {saveQualifierSettings.isPending ? "Saving…" : "Save company permit profile"}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
           {notifications.length ? (
             <Card>
               <CardHeader>
