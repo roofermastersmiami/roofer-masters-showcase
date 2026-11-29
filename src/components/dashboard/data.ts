@@ -9,16 +9,37 @@ export type LeadMessage = Database["public"]["Tables"]["lead_messages"]["Row"];
 const LEAD_COLS =
   "id, created_at, updated_at, name, phone, email, address, service, message, source, status, notes, page, last_message_at, qualification, customer_id, pipeline_stage, company_id";
 
+// Production has not yet received the coordinated company-ownership migration.
+// Keep a legacy projection so the CRM remains usable until the approved cutover.
+const LEGACY_LEAD_COLS =
+  "id, created_at, updated_at, name, phone, email, address, service, message, source, status, notes, page, last_message_at, qualification, customer_id, pipeline_stage";
+
 export const leadsQuery = queryOptions({
   queryKey: ["leads"],
   queryFn: async (): Promise<Lead[]> => {
-    const { data, error } = await supabase
+    const primary = await supabase
       .from("leads")
       .select(LEAD_COLS)
       .order("created_at", { ascending: false })
       .limit(1000);
-    if (error) throw error;
-    return data ?? [];
+    if (!primary.error) return (primary.data ?? []) as Lead[];
+
+    // The live pre-cutover schema has no leads.company_id. Retry only for
+    // that specific schema-drift error; never mask permission/network failures.
+    if (primary.error.code !== "42703" || !/company_id/i.test(primary.error.message)) {
+      throw primary.error;
+    }
+
+    const legacy = await supabase
+      .from("leads")
+      .select(LEGACY_LEAD_COLS)
+      .order("created_at", { ascending: false })
+      .limit(1000);
+    if (legacy.error) throw legacy.error;
+    return (legacy.data ?? []).map((lead) => ({
+      ...lead,
+      company_id: null,
+    })) as Lead[];
   },
   refetchInterval: 30_000,
 });
