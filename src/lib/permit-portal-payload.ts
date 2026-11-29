@@ -222,7 +222,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["qualifier.name", qualifier.qualifier_name || null],
     ["qualifier.cccLicenseNumber", qualifier.ccc_license_number || null],
     ["roof.measuredGeometry", roofMeasurement],
-
+  ];
   const missingFields = missingFieldValues.filter(([, value]) => value == null).map(([field]) => field);
 
   return {
