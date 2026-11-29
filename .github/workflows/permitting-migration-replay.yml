@@ -1,0 +1,126 @@
+name: Permitting Full Migration Replay
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "drizzle/migrations/**"
+      - "supabase/config.toml"
+      - ".github/workflows/permitting-migration-replay.yml"
+  push:
+    branches: [main]
+    paths:
+      - "drizzle/migrations/**"
+      - "supabase/config.toml"
+      - ".github/workflows/permitting-migration-replay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: permitting-migration-replay-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    name: Replay every migration on clean local Supabase
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22.12.0
+
+      - name: Validate Drizzle migration journal
+        run: node scripts/check-migration-journal.mjs
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Stage the complete Drizzle migration history for local Supabase
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p supabase/migrations
+          if compgen -G "supabase/migrations/*.sql" > /dev/null; then
+            echo "Unexpected pre-existing Supabase migrations; refusing to mix migration histories."
+            exit 1
+          fi
+          cp drizzle/migrations/[0-9][0-9][0-9][0-9]_*.sql supabase/migrations/
+          count="$(find supabase/migrations -maxdepth 1 -type f -name '*.sql' | wc -l)"
+          echo "Staged $count migrations for clean replay."
+          test "$count" -eq 69
+
+      - name: Start isolated local Supabase services
+        run: supabase start --exclude studio,imgproxy,edge-runtime,logflare,vector,supavisor
+
+      - name: Replay the entire migration history from an empty database
+        run: supabase db reset --local --no-seed
+
+      - name: Verify replayed migration history and Permitting schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          eval "$(supabase status -o env)"
+          psql "$DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify$
+          DECLARE
+            applied_count integer;
+            missing_object text;
+          BEGIN
+            SELECT count(*) INTO applied_count
+            FROM supabase_migrations.schema_migrations;
+            IF applied_count <> 69 THEN
+              RAISE EXCEPTION 'Expected 69 applied migrations, found %', applied_count;
+            END IF;
+
+            FOREACH missing_object IN ARRAY ARRAY[
+              'public.roof_permit_applications',
+              'public.roof_permit_inspections',
+              'public.roof_roof_product_approvals',
+              'public.crm_notifications'
+            ] LOOP
+              IF to_regclass(missing_object) IS NULL THEN
+                RAISE EXCEPTION 'Missing expected Permitting object: %', missing_object;
+              END IF;
+            END LOOP;
+
+            IF NOT EXISTS (
+              SELECT 1 FROM storage.buckets
+              WHERE id = 'permit-documents' AND public = false
+            ) THEN
+              RAISE EXCEPTION 'Private permit-documents Storage bucket was not created';
+            END IF;
+
+            IF NOT (
+              SELECT c.relrowsecurity
+              FROM pg_class c
+              WHERE c.oid = 'public.roof_permit_applications'::regclass
+            ) THEN
+              RAISE EXCEPTION 'Permit applications RLS is not enabled';
+            END IF;
+
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'storage'
+                AND tablename = 'objects'
+                AND policyname = 'Company members read permit documents'
+            ) THEN
+              RAISE EXCEPTION 'Permit document read policy is missing';
+            END IF;
+
+            RAISE NOTICE 'Verified all 69 migrations, permit workflow tables, RLS, and private Storage bucket.';
+          END
+          $verify$;
+          SQL
+
+      - name: Stop local Supabase services
+        if: always()
+        run: supabase stop --no-backup
