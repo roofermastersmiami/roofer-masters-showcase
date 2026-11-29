@@ -134,7 +134,12 @@ export function PermitRecords() {
 
   const refresh = async () => queryClient.invalidateQueries({ queryKey: ["permit-workspace"] });
   const saveQualifierSettings = useMutation({
-    mutationFn: () => saveCompanyPermitSettings(qualifierSettings),
+    mutationFn: () => saveCompanyPermitSettings({
+      qualifier_name: qualifierSettings.qualifier_name || workspace.data?.permitSettings?.qualifier_name || "",
+      ccc_license_number: qualifierSettings.ccc_license_number || workspace.data?.permitSettings?.ccc_license_number || "",
+      qualifier_phone: qualifierSettings.qualifier_phone || workspace.data?.permitSettings?.qualifier_phone || "",
+      qualifier_email: qualifierSettings.qualifier_email || workspace.data?.permitSettings?.qualifier_email || "",
+    }),
     onSuccess: async () => { toast.success("Company permit qualifier settings saved."); await refresh(); },
     onError: (error) => toast.error(error.message || "Could not save company permit settings."),
   });
