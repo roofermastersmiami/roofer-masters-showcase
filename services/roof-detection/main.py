@@ -107,6 +107,43 @@ MERGE_HULL_GAP_M = float(os.getenv("MERGE_HULL_GAP_M", "1.0"))
 # does not count). The ring therefore defaults to 1.5 m and is gated per
 # footprint provider in _fit_facets, not per deployment.
 OVERHANG_RING_M = float(os.getenv("OVERHANG_RING_M", "1.5"))
+# Phase 5h outline policy (prototype): the drawing outline starts
+# from _drawing_outline's result, then each of its edges is shifted
+# outward by the extent the fit pool itself measures along that
+# edge — points lying on the owning facet's plane (within
+# OUTLINE_SUPPORT_TOL_M, the explained-share tolerance) in a
+# corridor along the edge. The 2026-11-28 eave placement audit
+# found the real roof edge typically 0.3–0.7 m OUTSIDE the
+# footprint-drawn line on the Miami-Dade houses (whose providers
+# clip both the fitted facets and the drawing to the polygon),
+# while the professional reports' perimeter totals run longer
+# than the service's on every validation house. A per-sample
+# extent is the 90th percentile of supporting points' outward
+# distances, so a stray point cannot pull an edge; it counts only
+# when at least OUTLINE_SUPPORT_MIN_POINTS support it and some
+# supporter reaches back to within OUTLINE_SUPPORT_INNER_M of the
+# line itself. An edge
+# shifts only when at least OUTLINE_SUPPORT_SHARE of its samples
+# are supported; its shift is the median sample extent, capped at
+# OVERHANG_RING_M (the fitter's own evidence bound for roof past
+# a traced line). No support, no shift — the policy never invents
+# an overhang the cloud does not show. ROOF_OUTLINE_POLICY=off
+# restores the pre-5h outline exactly; ROOF_OUTLINE_AREA_CREDIT
+# gates the strip area credits separately (see _drawing_partition).
+# The credits default OFF: the Phase 5h gate measured them failing
+# the area gate on every growing Miami-Dade house — the pro
+# reports' areas are footprint-plan areas at their own pitch
+# reads, so crediting the true overhang strip overshoots them
+# (results-phase5h/summary.md). The machinery stays behind the
+# flag for the day a pro reference measures true surface extent.
+OUTLINE_POLICY_CLOUD = os.getenv("ROOF_OUTLINE_POLICY", "cloud") == "cloud"
+OUTLINE_AREA_CREDIT = os.getenv("ROOF_OUTLINE_AREA_CREDIT", "off") == "on"
+OUTLINE_SUPPORT_TOL_M = float(os.getenv("OUTLINE_SUPPORT_TOL_M", "0.15"))
+OUTLINE_SUPPORT_MIN_POINTS = int(os.getenv("OUTLINE_SUPPORT_MIN_POINTS", "3"))
+OUTLINE_SUPPORT_INNER_M = float(os.getenv("OUTLINE_SUPPORT_INNER_M", "0.35"))
+OUTLINE_SUPPORT_SHARE = float(os.getenv("OUTLINE_SUPPORT_SHARE", "0.25"))
+OUTLINE_MIN_OFFSET_M = float(os.getenv("OUTLINE_MIN_OFFSET_M", "0.05"))
+OUTLINE_SAMPLE_STEP_M = 0.25
 RING_EVIDENCE_ADJACENCY_M = float(os.getenv("RING_EVIDENCE_ADJACENCY_M", "1.0"))
 RING_EVIDENCE_Z_CAP_M = float(os.getenv("RING_EVIDENCE_Z_CAP_M", "0.25"))
 # Competing planes: largest-first resolution drops a candidate that keeps
@@ -3415,6 +3452,265 @@ def _drawing_outline(
             else:
                 high = mid
     return best
+
+def _point_cloud_outline(
+    base_outline: Polygon,
+    base_partition: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    points: np.ndarray,
+) -> tuple[Polygon, Polygon]:
+    """Phase 5h: grow the drawing outline to the roof edge the
+    point cloud measures. Returns (outline, strip) — the base
+    outline and an empty strip whenever the evidence or the
+    geometry gives any doubt, so the caller degrades to the
+    pre-5h outline rather than to no drawing.
+
+    Method (see the OUTLINE_SUPPORT_* constants): sample the base
+    outline every OUTLINE_SAMPLE_STEP_M; each sample's owner is
+    the hull partition's facet inside the line (the same probe
+    the perimeter totals use); the sample's extent is the 90th
+    percentile of the outward distances of pool points lying on
+    the owner's plane within tolerance in a corridor ±0.75 m
+    along the edge and up to 2 m out, counted only with at least
+    OUTLINE_SUPPORT_MIN_POINTS supporters and some supporter
+    within OUTLINE_SUPPORT_INNER_M of the line. Known
+    limitation, measured in Phase 5h: the supporter test cannot
+    distinguish a detached surface that happens to lie on the
+    owner's exact plane inside the corridor from this roof's own
+    overhang — no validation house exhibits one (the fit pool is
+    scoped to the building, and an exactly-coplanar neighbour
+    within 2 m is the contrived case), and a stricter no-gap
+    continuity chain was tried and rejected: real scans stripe
+    along flight lines, and it cost Maria and sw139 their
+    eave/rake verdicts without buying anything the gate could
+    measure (results-phase5h/summary.md §3).
+    Each ring segment's shift is the median of its samples'
+    extents (unsupported samples count 0), gated on the
+    supported share, capped at OVERHANG_RING_M; under-sampled
+    segments inherit their neighbours' length-weighted mean.
+    The grown ring is rebuilt from the shifted edge lines
+    (mitre intersections, bounded), and must be valid, must
+    cover the base outline, and must not grow the area by more
+    than the perimeter times the cap — any failure returns the
+    base outline unchanged."""
+    empty = Polygon()
+    try:
+        if (
+            points is None
+            or len(points) == 0
+            or base_outline.is_empty
+            or base_outline.geom_type != "Polygon"
+        ):
+            return base_outline, empty
+        ring = list(base_outline.exterior.coords)
+        if len(ring) < 4:
+            return base_outline, empty
+        n_seg = len(ring) - 1
+        seg_lens = [
+            math.hypot(x1 - x0, y1 - y0)
+            for (x0, y0), (x1, y1) in zip(ring, ring[1:])
+        ]
+        if any(length <= 1e-9 for length in seg_lens):
+            return base_outline, empty
+        seg_start = np.concatenate([[0.0], np.cumsum(seg_lens)])
+        line = base_outline.boundary
+        total = float(line.length)
+        pts_xy = points[:, :2]
+        pts_z = points[:, 2]
+        extents: dict[int, list[float]] = {}
+        supported: dict[int, int] = {}
+        step = OUTLINE_SAMPLE_STEP_M
+        d = step / 2.0
+        while d < total:
+            seg = int(np.searchsorted(seg_start, d, side="right") - 1)
+            seg = min(max(seg, 0), n_seg - 1)
+            extents.setdefault(seg, []).append(0.0)
+            mid = line.interpolate(d)
+            ahead = line.interpolate(min(d + 0.05, total))
+            behind = line.interpolate(max(d - 0.05, 0.0))
+            ux, uy = ahead.x - behind.x, ahead.y - behind.y
+            norm = math.hypot(ux, uy)
+            if norm <= 1e-9:
+                d += step
+                continue
+            ux, uy = ux / norm, uy / norm
+            probe = _outline_interior_probe(base_outline, line, d)
+            owner = _tiling_side_label(probe, base_partition)
+            if owner < 0 or owner >= len(plane_models):
+                d += step
+                continue
+            a, b, c = plane_models[owner]
+            nx, ny = _outward_normal(base_outline, mid.x, mid.y, ux, uy)
+            rel = pts_xy - np.array([mid.x, mid.y])
+            along = rel @ np.array([ux, uy])
+            perp = rel @ np.array([nx, ny])
+            plane_z = a * pts_xy[:, 0] + b * pts_xy[:, 1] + c
+            mask = (
+                (np.abs(along) <= 0.75)
+                & (perp >= -0.5)
+                & (perp <= 2.0)
+                & (np.abs(pts_z - plane_z) <= OUTLINE_SUPPORT_TOL_M)
+            )
+            sup = perp[mask]
+            if (
+                len(sup) >= OUTLINE_SUPPORT_MIN_POINTS
+                and float(sup.min()) <= OUTLINE_SUPPORT_INNER_M
+            ):
+                extent = min(
+                    float(np.percentile(sup, 90)), OVERHANG_RING_M
+                )
+                extents[seg][-1] = extent
+                supported[seg] = supported.get(seg, 0) + 1
+            d += step
+        offsets: dict[int, float] = {}
+        for seg, values in extents.items():
+            share = supported.get(seg, 0) / max(len(values), 1)
+            median = float(np.median(values))
+            if share >= OUTLINE_SUPPORT_SHARE and median >= OUTLINE_MIN_OFFSET_M:
+                offsets[seg] = median
+        # Under-sampled segments (too short to carry their own
+        # evidence) inherit the length-weighted mean of their
+        # neighbours' shifts — a corner detail follows the edges
+        # it joins rather than a handful of samples.
+        for seg in range(n_seg):
+            if seg in offsets or len(extents.get(seg, [])) >= 3:
+                continue
+            neigh = []
+            for other in ((seg - 1) % n_seg, (seg + 1) % n_seg):
+                if other in offsets:
+                    neigh.append((offsets[other], seg_lens[other]))
+            if neigh:
+                offsets[seg] = sum(v * w for v, w in neigh) / sum(
+                    w for _v, w in neigh
+                )
+        if not offsets:
+            return base_outline, empty
+        # Rebuild the ring from the shifted edge lines.
+        edge_u: list[tuple[float, float]] = []
+        edge_q: list[tuple[float, float]] = []
+        for seg in range(n_seg):
+            (x0, y0), (x1, y1) = ring[seg], ring[seg + 1]
+            span = seg_lens[seg]
+            ux, uy = (x1 - x0) / span, (y1 - y0) / span
+            mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            nx, ny = _outward_normal(base_outline, mx, my, ux, uy)
+            off = offsets.get(seg, 0.0)
+            edge_u.append((ux, uy))
+            edge_q.append((x0 + nx * off, y0 + ny * off))
+        vertices: list[tuple[float, float]] = []
+        for seg in range(n_seg):
+            prev = (seg - 1) % n_seg
+            vx, vy = ring[seg]
+            ux1, uy1 = edge_u[prev]
+            qx1, qy1 = edge_q[prev]
+            ux2, uy2 = edge_u[seg]
+            qx2, qy2 = edge_q[seg]
+            cross = ux1 * uy2 - uy1 * ux2
+            point = None
+            if abs(cross) > 1e-9:
+                t = (
+                    (qx2 - qx1) * uy2 - (qy2 - qy1) * ux2
+                ) / cross
+                cand = (qx1 + t * ux1, qy1 + t * uy1)
+                bound = (
+                    2.5 * max(offsets.get(prev, 0.0), offsets.get(seg, 0.0))
+                    + 0.25
+                )
+                if math.hypot(cand[0] - vx, cand[1] - vy) <= bound:
+                    point = cand
+            if point is None:
+                point = (qx2, qy2)
+            vertices.append(point)
+        grown = Polygon(vertices + [vertices[0]])
+        if not grown.is_valid or grown.is_empty:
+            return base_outline, empty
+        if base_outline.difference(grown).area > 0.001 * base_outline.area:
+            return base_outline, empty
+        strip = grown.difference(base_outline)
+        if strip.is_empty or strip.area < 0.05:
+            return base_outline, empty
+        if strip.area > total * OVERHANG_RING_M * 1.15:
+            return base_outline, empty
+        return grown, strip
+    except Exception:  # noqa: BLE001 — the outline must never break a drawing
+        return base_outline, empty
+
+
+def _grown_partition(
+    base_partition: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    points: np.ndarray,
+    outline: Polygon,
+    strip: Polygon,
+) -> list[Polygon] | None:
+    """Tile the GROWN outline for the Phase 5h outline policy:
+    the base partition's regions (which tile the base outline)
+    extended into the growth strip by point-cloud evidence. The
+    strip is one connected band around the house, so the hull
+    partition's gap rule (a whole gap piece to the facet it
+    borders longest) would hand the entire band to the largest
+    facet and redraw every other facet's frontage — measured on
+    Annel, whose main slope took 84% of the outline and lengthened
+    a hull-trace seam by 27.6 ft. Instead the strip's cells are
+    labelled by the same DSM-residual evidence the Phase 4
+    labelling uses (each cell to the fitted plane that explains
+    its height; unexplained cells completed from their nearest
+    labelled neighbour), and each facet's region is unioned with
+    its own strip claim. Returns None on any doubt — the caller
+    falls back to the plain hull partition of the grown outline."""
+    try:
+        grid = _DsmGrid(points, outline)
+        labels, _best = _lab_label_grid(plane_models, grid)
+        xs, ys = grid.centres()
+        # Cells whose centres fall in the strip, widened by most
+        # of a cell: a cell whose square cuts the strip's outer
+        # edge but whose centre sits just outside it still carries
+        # the strip's evidence, and the claim is intersected with
+        # the true strip below, so the widening cannot annex
+        # territory — it only closes sub-cell coverage gaps.
+        in_strip = contains_xy(strip.buffer(grid.cell * 0.75), xs, ys)
+        strip_labels = np.where(in_strip, labels, -1)
+        completed = _lab_complete_labels(strip_labels, grid)
+        claims = _lab_polygonize(
+            completed, grid, outline, len(plane_models)
+        )
+        grown: list[Polygon] = []
+        from shapely.ops import unary_union
+
+        for region, claim in zip(base_partition, claims):
+            claim = claim.intersection(strip)
+            if claim.is_empty:
+                grown.append(region)
+                continue
+            merged = _largest_polygon_part(unary_union([region, claim]))
+            grown.append(merged if merged is not None else region)
+        # Any residual the raster claims leave (sub-cell fringes
+        # along the grown edge) goes to the region it borders
+        # longest — the hull partition's own gap rule, safe here
+        # because a fringe piece borders exactly one facet's
+        # frontage. The caller's tiling check verifies the result.
+        covered = unary_union([p for p in grown if not p.is_empty])
+        gap = outline.difference(covered)
+        pieces = sorted(_polygon_parts(gap), key=lambda part: -part.area)
+        for piece in pieces:
+            best_index, best_contact = -1, 0.0
+            for index, region in enumerate(grown):
+                if region.is_empty:
+                    continue
+                contact = piece.intersection(region.buffer(0.02)).area / 0.02
+                if contact > best_contact:
+                    best_contact, best_index = contact, index
+            if best_index < 0:
+                continue
+            merged = _largest_polygon_part(
+                unary_union([grown[best_index], piece])
+            )
+            if merged is not None:
+                grown[best_index] = merged
+        return grown
+    except Exception:  # noqa: BLE001 — fall back to the hull partition
+        return None
+
 
 def _partition_facets_to_outline(
     fitted_polygons: list[Polygon], outline: Polygon
@@ -7583,6 +7879,7 @@ def _dsm_labelling_tiling(
     outline: Polygon,
     prior_partition: list[Polygon],
     max_discovered: int | None = None,
+    strip: Polygon | None = None,
 ) -> dict[str, Any] | None:
     """The Phase 4 tiling: DSM-residual labelling + bounded
     discovery over the fitted planes, as validated in Phase 3.
@@ -7855,6 +8152,11 @@ def _dsm_labelling_tiling(
                 for i, debit in debits:
                     areas_ext[i] -= debit * scale
             desc["area_sqft"] = true_area
+            # The true-area credit covers the facet's whole region
+            # (Phase 5h: including any outline-strip territory) —
+            # flagged so the strip-credit pass below does not
+            # count that territory a second time.
+            desc["_region_fully_credited"] = True
             areas_ext.append(true_area)
             continue
         debited = 0.0
@@ -7873,8 +8175,60 @@ def _dsm_labelling_tiling(
             pitch_d = desc["pitch_degrees"]
             cos_d = max(math.cos(math.radians(pitch_d)), 1e-6)
             desc_area = region.area / cos_d * _SQFT_PER_SQM
+            # The whole region was credited at the facet's own
+            # pitch (Phase 5h: including any outline-strip
+            # territory) — flagged against double counting below.
+            desc["_region_fully_credited"] = True
         desc["area_sqft"] = desc_area
         areas_ext.append(desc_area)
+
+    # Phase 5h strip credits: when the outline was grown to the
+    # point cloud's measured roof edge (see _point_cloud_outline),
+    # the strip between the base outline and the grown one is roof
+    # surface the fitted polygons never claimed (they were clipped
+    # at the base outline). Each facet is credited the sloped area
+    # of the strip territory its final region owns beyond the
+    # fitted union, at its own pitch — the discovery fallback's
+    # accounting for unclaimed territory, applied to the outline
+    # growth. The credit measures only region territory inside
+    # the strip and outside every fitted polygon, so no surface
+    # is counted twice; a discovered facet whose transfer-loop
+    # credit already covers its whole region (a curved facet's
+    # true area, or a discovery credited at its own pitch because
+    # no fitted polygon overlapped it) is skipped — flagged
+    # _region_fully_credited in the loop above.
+    strip_credit_total = 0.0
+    if (
+        strip is not None
+        and not strip.is_empty
+        and OUTLINE_AREA_CREDIT
+    ):
+        fitted_union = unary_union(
+            [p for p in fitted_polygons if not p.is_empty]
+        )
+        for k, region in enumerate(regions_ext):
+            if region.is_empty:
+                continue
+            if k >= len(fitted_polygons) and discovered[
+                k - len(fitted_polygons)
+            ].get("_region_fully_credited"):
+                continue
+            claim = region.intersection(strip).difference(fitted_union)
+            if claim.is_empty or claim.area <= 1e-9:
+                continue
+            cos_k = max(
+                math.cos(math.radians(pitches_ext[k])), 1e-6
+            )
+            credit = claim.area / cos_k * _SQFT_PER_SQM
+            areas_ext[k] += credit
+            strip_credit_total += credit
+            if k >= len(fitted_polygons):
+                discovered[k - len(fitted_polygons)]["area_sqft"] = (
+                    discovered[k - len(fitted_polygons)]["area_sqft"]
+                    + credit
+                )
+    for desc in discovered:
+        desc.pop("_region_fully_credited", None)
 
     return {
         "regions": regions_ext,
@@ -7892,6 +8246,7 @@ def _dsm_labelling_tiling(
             "interpolated_cells": int(
                 (grid.inside & grid.interpolated).sum()
             ),
+            "outline_strip_credit_sqft": round(strip_credit_total, 1),
         },
     }
 
@@ -7952,10 +8307,32 @@ def _drawing_partition(
     engage the labelling — the readiness gate is exactly the hull
     path's, untouched — and any labelling failure keeps the hull
     drawing, so the response can degrade to Phase 2 behaviour but
-    never below it."""
+    never below it.
+
+    Phase 5h: when the caller supplies the fit pool, the outline
+    itself is grown from the base outline to the roof edge the
+    point cloud measures (see _point_cloud_outline), and both
+    drawing paths tile the grown outline exactly. The strip the
+    growth adds is real roof surface no fitted polygon ever
+    claimed (the fitted facets were clipped at the base outline
+    for roof-outline providers), so each facet is credited the
+    sloped area of the strip territory its shipped region owns
+    beyond the fitted union, at its own pitch — the same
+    accounting the Phase 4 discovery fallback applies to
+    unclaimed territory. On the labelled path the credits land
+    in the tiling's areas (see _dsm_labelling_tiling); on the
+    hull path they are written into `extension_out` as an
+    areas-only extension (no discovered facets), the caller's
+    signal to serialize the credited areas. The credits are
+    gated by ROOF_OUTLINE_AREA_CREDIT (default off — the Phase 5h
+    gate found the credits overshoot the pro reports' areas,
+    which are footprint-plan based) so the outline policy and
+    the area policy can be evaluated independently."""
     try:
-        outline = _drawing_outline(footprint, fitted_polygons, footprint_provider)
-        partition = _partition_facets_to_outline(fitted_polygons, outline)
+        base_outline = _drawing_outline(
+            footprint, fitted_polygons, footprint_provider
+        )
+        partition = _partition_facets_to_outline(fitted_polygons, base_outline)
         from shapely.ops import unary_union
 
         fitted_union = unary_union(
@@ -7968,6 +8345,39 @@ def _drawing_partition(
             > 0.10 * fitted_union.area
         ):
             return fitted_polygons, False
+        # Phase 5h: grow the outline to the point cloud's measured
+        # roof edge (see _point_cloud_outline). The legacy sanity
+        # check above runs on the BASE partition exactly as before;
+        # the grown partition must instead tile the grown outline
+        # (its union is the outline by construction, checked to
+        # 1%). Any doubt keeps the base outline and its partition.
+        outline = base_outline
+        strip = Polygon()
+        if points is not None and OUTLINE_POLICY_CLOUD:
+            grown, grown_strip = _point_cloud_outline(
+                base_outline, partition, plane_models, points
+            )
+            if not grown_strip.is_empty:
+                # The strip is tiled by evidence, not by the hull
+                # partition's whole-gap rule (see _grown_partition);
+                # the plain hull partition of the grown outline is
+                # the fallback when the evidence tiling doubts.
+                grown_partition = _grown_partition(
+                    partition, plane_models, points, grown, grown_strip
+                )
+                if grown_partition is None:
+                    grown_partition = _partition_facets_to_outline(
+                        fitted_polygons, grown
+                    )
+                grown_union = unary_union(
+                    [p for p in grown_partition if not p.is_empty]
+                )
+                if abs(grown_union.area - grown.area) <= 0.01 * grown.area:
+                    outline, partition, strip = (
+                        grown,
+                        grown_partition,
+                        grown_strip,
+                    )
         if pitches is None:
             pitches = [
                 math.degrees(math.atan(math.hypot(a, b)))
@@ -8030,6 +8440,7 @@ def _drawing_partition(
                 outline,
                 partition,
                 hull_divergent=hull_divergent,
+                strip=strip,
             )
             if labelled is not None:
                 lab_result, lab_totals, extension, lab_divergent = labelled
@@ -8040,6 +8451,40 @@ def _drawing_partition(
                     if extension_out is not None:
                         extension_out.update(extension)
                     return lab_result, True
+        if (
+            fully_partitioned
+            and not strip.is_empty
+            and OUTLINE_AREA_CREDIT
+            and facet_areas_sqft is not None
+            and extension_out is not None
+        ):
+            # Phase 5h hull-path strip credits (see the docstring):
+            # the hull drawing ships over the grown outline, so the
+            # strip territory its regions own beyond the fitted
+            # union is credited at each facet's own pitch, written
+            # as an areas-only extension for the caller to
+            # serialize.
+            credited = list(facet_areas_sqft)
+            total_credit = 0.0
+            for index, region in enumerate(result):
+                if region.is_empty:
+                    continue
+                claim = region.intersection(strip).difference(fitted_union)
+                if claim.is_empty or claim.area <= 1e-9:
+                    continue
+                cos_i = max(math.cos(math.radians(pitches[index])), 1e-6)
+                credit = claim.area / cos_i * _SQFT_PER_SQM
+                credited[index] += credit
+                total_credit += credit
+            if total_credit > 0:
+                extension_out.update({
+                    "areas_sqft": credited,
+                    "discovered": [],
+                    "stats": {
+                        "outline_strip_credit_sqft": round(total_credit, 1),
+                    },
+                    "outline_policy": "point_cloud",
+                })
         return result, fully_partitioned
     except Exception:  # noqa: BLE001 — drawing geometry must never break a response
         return fitted_polygons, False
@@ -8103,6 +8548,7 @@ def _labelled_attempt_once(
     outline: Polygon,
     partition: list[Polygon],
     max_discovered: int | None = None,
+    strip: Polygon | None = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float] | None:
     """One labelled-drawing attempt at a given discovered-facet
     budget: label the outline from the point cloud, run the
@@ -8122,6 +8568,7 @@ def _labelled_attempt_once(
         outline,
         partition,
         max_discovered=max_discovered,
+        strip=strip,
     )
     if labelled is None:
         return None
@@ -8242,6 +8689,7 @@ def _labelled_drawing_attempt(
     outline: Polygon,
     partition: list[Polygon],
     hull_divergent: float | None = None,
+    strip: Polygon | None = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float] | None:
     """The Phase 4 attempt, with Phase 5c facet-admission
     arbitration. Returns (polygons, graph totals, extension,
@@ -8272,7 +8720,7 @@ def _labelled_drawing_attempt(
     try:
         full = _labelled_attempt_once(
             fitted_polygons, plane_models, pitches, facet_areas_sqft,
-            points, outline, partition,
+            points, outline, partition, strip=strip,
         )
         if full is None:
             return None
@@ -8322,6 +8770,7 @@ def _labelled_drawing_attempt(
             candidate = _labelled_attempt_once(
                 fitted_polygons, plane_models, pitches, facet_areas_sqft,
                 points, outline, partition, max_discovered=keep,
+                strip=strip,
             )
             if candidate is None or not eligible(candidate):
                 continue

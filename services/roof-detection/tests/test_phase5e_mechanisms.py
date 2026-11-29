@@ -173,8 +173,9 @@ def test_step_facet_is_discovered_but_not_admitted_into_the_shipped_drawing():
     # drawing must NOT admit it: admitting it reshuffles multipart
     # resolution of the fragmented crossing facet and moves the
     # drawing's eave/rake totals away from the pro report. The
-    # shipped drawing is the Phase 4 facet set with the production
-    # totals, exactly as Phase 5b shipped.
+    # shipped drawing is the Phase 4 facet set, exactly as
+    # Phase 5b shipped (Phase 5h later grew its outline; the
+    # totals pinned below are the 5h ones, the hold is not).
     fixture = json.loads(
         (
             Path(__file__).resolve().parent
@@ -213,7 +214,10 @@ def test_step_facet_is_discovered_but_not_admitted_into_the_shipped_drawing():
     )
 
     # Admission does not: the shipped drawing carries no
-    # discovered facet and the production totals.
+    # discovered facet. The totals are the Phase 5h ones — the
+    # drawing now tiles the point-cloud-grown outline — while
+    # the facet set (and the hold) is exactly as Phase 5b
+    # shipped.
     totals: dict = {}
     extension: dict = {}
     _result, fully = _drawing_partition(
@@ -232,10 +236,10 @@ def test_step_facet_is_discovered_but_not_admitted_into_the_shipped_drawing():
     assert len(extension["discovered"]) == 0
     assert extension["stats"].get("admits_step_facet") is False
     assert totals == {
-        "ridge": 80.1,
+        "ridge": 80.3,
         "hip": 0.0,
-        "valley": 54.4,
-        "eave": 79.3,
-        "rake": 99.3,
+        "valley": 45.6,
+        "eave": 73.9,
+        "rake": 108.4,
         "pitch_change": 0.0,
     }

@@ -1766,11 +1766,11 @@
   "drawing_ready": true,
   "expected_extension": { "areas_sqft": [1177.8, 308.5, 107.6, 111.3, 131.2], "n_discovered": 0 },
   "expected_totals": {
-    "ridge": 80.1,
+    "ridge": 80.3,
     "hip": 0.0,
-    "valley": 54.4,
-    "eave": 79.3,
-    "rake": 99.3,
+    "valley": 45.6,
+    "eave": 73.9,
+    "rake": 108.4,
     "pitch_change": 0.0
   }
 }

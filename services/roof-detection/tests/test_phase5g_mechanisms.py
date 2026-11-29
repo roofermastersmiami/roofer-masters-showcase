@@ -138,9 +138,13 @@ def _replay(slug: str):
         # The phantom 1~4 valley the sliver drew along Maria's
         # north eave is gone (47.2 pre-fix); what remains is the
         # true border. The eave/rake share movement is the cost
-        # the owner approved with the fix.
-        ("maria", 23.1, 157.1, 28.0),
-        ("ave148", 54.4, 79.3, 99.3),
+        # the owner approved with the fix. Phase 5h then grew
+        # both outlines to the point cloud's measured roof edge:
+        # Maria's totals moved again (all toward her pro split),
+        # Ave148's valley fell and its rake rose with the grown
+        # perimeter — the pins below are the Phase 5h values.
+        ("maria", 17.5, 190.5, 1.1),
+        ("ave148", 45.6, 73.9, 108.4),
     ],
 )
 def test_phantom_seam_removed_on_validation_houses(

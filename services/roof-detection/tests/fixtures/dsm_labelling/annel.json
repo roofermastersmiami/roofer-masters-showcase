@@ -5295,11 +5295,11 @@
   "drawing_ready": true,
   "expected_extension": null,
   "expected_totals": {
-    "ridge": 86.0,
+    "ridge": 81.2,
     "hip": 14.4,
-    "valley": 47.3,
-    "eave": 114.9,
-    "rake": 103.0,
+    "valley": 48.2,
+    "eave": 123.1,
+    "rake": 102.6,
     "pitch_change": 0.0
   }
 }
