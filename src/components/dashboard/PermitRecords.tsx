@@ -149,6 +149,7 @@ export function PermitRecords() {
   const [nocClerkUrl, setNocClerkUrl] = useState("");
   const [nocNotes, setNocNotes] = useState("");
   const [qualifierSettings, setQualifierSettings] = useState({ qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" });
+  const [qualifierSettingsTouched, setQualifierSettingsTouched] = useState<Record<string, boolean>>({});
 
   const refresh = async () => queryClient.invalidateQueries({ queryKey: ["permit-workspace"] });
   const saveQualifierSettings = useMutation({
@@ -158,7 +159,7 @@ export function PermitRecords() {
       qualifier_phone: qualifierSettings.qualifier_phone || workspace.data?.permitSettings?.qualifier_phone || "",
       qualifier_email: qualifierSettings.qualifier_email || workspace.data?.permitSettings?.qualifier_email || "",
     }),
-    onSuccess: async () => { toast.success("Company permit qualifier settings saved."); await refresh(); },
+    onSuccess: async () => { setQualifierSettingsTouched({}); setQualifierSettings({ qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" }); toast.success("Company permit qualifier settings saved."); await refresh(); },
     onError: (error) => toast.error(error.message || "Could not save company permit settings."),
   });
   const markNotificationRead = useMutation({
@@ -707,7 +708,7 @@ export function PermitRecords() {
               ] as const).map(([field, label]) => (
                 <label key={field} className="text-xs font-medium text-muted-foreground">
                   {label}
-                  <Input className="mt-1" value={qualifierSettings[field] || workspace.data?.permitSettings?.[field] || ""} onChange={(event) => setQualifierSettings((current) => ({ ...current, [field]: event.target.value }))} maxLength={field === "qualifier_name" ? 160 : field === "ccc_license_number" ? 64 : field === "qualifier_phone" ? 40 : 254} />
+                  <Input className="mt-1" value={qualifierSettingsTouched[field] ? qualifierSettings[field] : workspace.data?.permitSettings?.[field] || ""} onChange={(event) => { setQualifierSettings((current) => ({ ...current, [field]: event.target.value })); setQualifierSettingsTouched((current) => ({ ...current, [field]: true })); }} maxLength={field === "qualifier_name" ? 160 : field === "ccc_license_number" ? 64 : field === "qualifier_phone" ? 40 : 254} />
                 </label>
               ))}
               <div className="sm:col-span-2">
