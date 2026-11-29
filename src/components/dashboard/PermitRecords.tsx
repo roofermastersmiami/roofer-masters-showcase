@@ -141,7 +141,7 @@ export function PermitRecords() {
     "not_started",
   );
   const [nocContractValue, setNocContractValue] = useState("");
-  const [nocThreshold, setNocThreshold] = useState("");
+  const [nocThreshold, setNocThreshold] = useState("5000");
   const [nocBasis, setNocBasis] = useState("");
   const [nocSourceUrl, setNocSourceUrl] = useState("");
   const [nocCounty, setNocCounty] = useState("");
