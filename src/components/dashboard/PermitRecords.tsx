@@ -34,7 +34,7 @@ import {
   CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE,
   CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE,
 } from "@/lib/permit-jurisdiction-checklists";
-import type { PermitProjectKind, RoofingSystem } from "@/lib/permit-jurisdiction-checklists";
+import type { PermitChecklistResult, PermitProjectKind, RoofingSystem } from "@/lib/permit-jurisdiction-checklists";
 import { buildPermitDocumentPath, validatePermitDocument } from "@/lib/permit-document-validation";
 import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
@@ -490,7 +490,7 @@ export function PermitRecords() {
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
       const savedDetails = parseSavedPermitDetails(application.notes);
       const roofDrawing = workspace.data?.roofDrawings?.find((drawing) => drawing.property_id === job?.property_id)?.geometry as unknown as RoofDrawing | null;
-      let jurisdictionChecklist = null;
+      let jurisdictionChecklist: PermitChecklistResult | null = null;
       if (application.jurisdiction_code) {
         try {
           jurisdictionChecklist = getPermitChecklist({
@@ -582,7 +582,7 @@ export function PermitRecords() {
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
       const savedDetails = parseSavedPermitDetails(application.notes);
       const roofDrawing = workspace.data?.roofDrawings?.find((drawing) => drawing.property_id === job?.property_id)?.geometry ?? null;
-      let jurisdictionChecklist = null;
+      let jurisdictionChecklist: PermitChecklistResult | null = null;
       if (application.jurisdiction_code) {
         try {
           jurisdictionChecklist = getPermitChecklist({
