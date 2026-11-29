@@ -227,12 +227,15 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["project.proposedUse", null],
     ["project.description", null],
     ["contractor.companyName", input.companyName || null],
-    ["contractor.businessAddress", null],\n    ["contractor.businessCity", null],\n    ["contractor.businessState", null],\n    ["contractor.businessZip", null],
+    ["contractor.businessAddress", null],
+    ["contractor.businessCity", null],
+    ["contractor.businessState", null],
+    ["contractor.businessZip", null],
     ["contractor.businessTaxReceiptNumber", null],
     ["contractor.phone", qualifier.qualifier_phone || null],
     ["contractor.email", qualifier.qualifier_email || null],
     ["qualifier.name", qualifier.qualifier_name || null],
-    ["qualifier.cccLicenseNumber", qualifier.ccc_license_number || null],\n    ["contractor.businessTaxReceiptNumber", null],
+    ["qualifier.cccLicenseNumber", qualifier.ccc_license_number || null],
     ["roof.measuredGeometry", roofMeasurement],
   ];
   const missingFields = missingFieldValues.filter(([, value]) => value == null).map(([field]) => field);
