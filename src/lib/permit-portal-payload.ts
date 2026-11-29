@@ -67,6 +67,67 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
   }
 
   const qualifier = input.qualifier ?? {};
+  const commonBrowardFields = {
+    "Job Address": input.propertyAddress || null,
+    "Tax Folio No.": input.propertyFolio,
+    "Job Value": null,
+    "Property Owner": null,
+    "Contracting Co.": null,
+    "Qualifier's Name": qualifier.qualifier_name || null,
+    "License Number": qualifier.ccc_license_number || null,
+    "Description of Work": null,
+  };
+  const officialFormMap = input.profileId === "miami-dade-unincorporated"
+    ? {
+        formNames: ["HVHZ Uniform Roofing Permit Application — applicable Sections A/B/C/D/E"],
+        officialSources: ["https://www.miamidade.gov/global/economy/building/roofing-permits.page", "https://www.miamidade.gov/resources/economy/permits/documents/roofing-permit.pdf"],
+        fields: {
+          "Roof category / roof type": input.roofingSystem,
+          "Roof system": input.roofingSystem,
+          "Roof plan diagram": roofMeasurement ? "Measured CRM roof plan included; verify dimensions and add any required signed/sealed plan" : null,
+          "Required sections": input.checklist?.requiredRoofingSections ?? [],
+          "Property folio": input.propertyFolio,
+        },
+      }
+    : input.profileId === "city-of-miami-residential-roofing"
+      ? {
+          formNames: ["City of Miami Building Roofing Permit", "Uniform Roofing Application (PAP) and HVHZ form (RPF)", "Reroof disclosure statement"],
+          officialSources: ["https://www.miami.gov/Permits-Construction/Permit-Catalog/Get-a-Roofing-Permit"],
+          fields: {
+            "Property folio": input.propertyFolio,
+            "Roof plan with dimensions and slope": roofMeasurement ? "Measured roof plan included; confirm city drawing requirements" : null,
+            "Roofing system": input.roofingSystem,
+            "NOA / Florida Product Approval": input.productApprovals.map((item) => item.number),
+            "Owner's Notification Form 1524": input.checklist?.items.some((item) => item.id === "miami-city-owner-notification") ?? false,
+          },
+        }
+      : input.profileId === "broward-coral-springs-residential-reroof"
+        ? {
+            formNames: ["Broward County Uniform Building Permit Application", "Building Permit Application Zoning Addendum", "Roofers Application Packet"],
+            officialSources: ["https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf", "https://www.coralsprings.gov/files/assets/public/v/11/documents/building/checklists/013.0-roof-reroof-permit-application-checklist-ada.pdf"],
+            fields: commonBrowardFields,
+          }
+        : input.profileId?.startsWith("broward-")
+          ? {
+              formNames: ["Broward County Uniform Building Permit Application", "Jurisdiction-specific roofing checklist / attachments"],
+              officialSources: ["https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf", ...(input.checklist?.profile.sourceUrls ?? [])],
+              fields: commonBrowardFields,
+            }
+          : input.profileId === "monroe-county-unincorporated-roofing"
+            ? {
+                formNames: ["Monroe County online permit application — no paper application required for online filing"],
+                officialSources: ["https://www.monroecounty-fl.gov/onlinepermitting", "https://www.monroecounty-fl.gov/buildingpermits"],
+                fields: {
+                  "Property address": input.propertyAddress || null,
+                  "Roofing system / project scope": input.roofingSystem,
+                  "Roof plan / supporting documents": roofMeasurement ? "Measured roof plan included; upload other documents requested by plan review" : null,
+                },
+              }
+            : {
+                formNames: [],
+                officialSources: input.checklist?.profile.sourceUrls ?? [],
+                fields: {},
+              };
   const missingFieldValues: Array<[string, unknown]> = [
     ["property.ownerName", null],
     ["property.ownerPhone", null],
@@ -106,6 +167,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
         officialSourceUrl: item.sourceUrl,
       })),
       warnings: input.checklist?.warnings ?? ["No jurisdiction-specific official checklist was available for this permit record."],
+      officialFormMap,
     },
     property: {
       address: input.propertyAddress || null,
