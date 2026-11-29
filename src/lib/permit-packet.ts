@@ -1,6 +1,7 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 
 export interface PermitPacketData {
+  company?: { qualifierName?: string | null; cccLicenseNumber?: string | null; phone?: string | null; email?: string | null };
   jobTitle: string;
   propertyAddress: string;
   jurisdiction: string;
@@ -154,6 +155,11 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
     },
   );
   gap(10);
+  write("ROOFING CONTRACTOR / QUALIFIER", { strong: true, size: 12 });
+  write(`Qualifier: ${data.company?.qualifierName || "Not recorded"}`);
+  write(`Florida CCC license: ${data.company?.cccLicenseNumber || "Not recorded"}`);
+  write(`Phone: ${data.company?.phone || "Not recorded"} | Email: ${data.company?.email || "Not recorded"}`);
+  gap();
   write("PROPERTY & JOB", { strong: true, size: 12 });
   write(`Job: ${data.jobTitle || "Not recorded"}`);
   write(`Property address: ${data.propertyAddress || "Not recorded"}`);
@@ -224,4 +230,48 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
     { size: 8 },
   );
   return pdf.save();
+}
+
+
+export interface PermitPacketAttachment {
+  name: string;
+  contentType: string;
+  bytes: Uint8Array;
+}
+
+/**
+ * Creates a single filing bundle: CRM preparation cover sheet followed by
+ * the actual uploaded PDF/JPEG/PNG source documents in upload order.
+ * This does not fabricate an official municipality form or roof diagram.
+ */
+export async function assemblePermitPacketPdf(
+  data: PermitPacketData,
+  attachments: PermitPacketAttachment[],
+): Promise<Uint8Array> {
+  const coverBytes = await createPermitPacketPdf(data);
+  const output = await PDFDocument.load(coverBytes);
+  for (const attachment of attachments) {
+    const type = attachment.contentType.toLowerCase();
+    if (type === "application/pdf" || attachment.name.toLowerCase().endsWith(".pdf")) {
+      const source = await PDFDocument.load(attachment.bytes);
+      const pages = await output.copyPages(source, source.getPageIndices());
+      pages.forEach((page) => output.addPage(page));
+      continue;
+    }
+    const page = output.addPage([612, 792]);
+    const image = type === "image/png" || /\\.png$/i.test(attachment.name)
+      ? await output.embedPng(attachment.bytes)
+      : type === "image/jpeg" || type === "image/jpg" || /\\.jpe?g$/i.test(attachment.name)
+        ? await output.embedJpg(attachment.bytes)
+        : null;
+    if (!image) throw new Error(`Unsupported permit attachment: ${attachment.name}`);
+    const maxWidth = 516;
+    const maxHeight = 696;
+    const scale = Math.min(maxWidth / image.width, maxHeight / image.height, 1);
+    const width = image.width * scale;
+    const height = image.height * scale;
+    page.drawText(attachment.name.slice(0, 100), { x: 48, y: 744, size: 10 });
+    page.drawImage(image, { x: (612 - width) / 2, y: (792 - height) / 2 - 12, width, height });
+  }
+  return output.save();
 }
