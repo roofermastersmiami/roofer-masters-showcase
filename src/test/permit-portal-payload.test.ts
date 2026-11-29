@@ -164,6 +164,32 @@ describe("permit portal handoff payload", () => {
     expect(payload.missingFields).toContain("project.jobValueCents");
   });
 
+
+  it("maps Monroe County online filing, $5,000 NOC, and owner-builder inspections", () => {
+    const payload = buildPermitPortalPayload({
+      jurisdiction: "Monroe County — unincorporated area",
+      profileId: "monroe-county-unincorporated-roofing",
+      portalUrl: "https://www.monroecounty-fl.gov/onlinepermitting",
+      permitType: "Roof replacement",
+      propertyAddress: "100 Example Street, Monroe County, FL",
+      propertyFolio: "00000000",
+      projectKind: "reroof",
+      roofingSystem: "metal",
+      applicationNotes: "",
+      permitFeeCents: null,
+      companyName: "Roofer Masters",
+      qualifier: null,
+      productApprovals: [],
+      noticeOfCommencement: null,
+      roofDrawing: null,
+      checklist: null,
+    });
+    expect(payload.jurisdiction.officialFormMap.formNames[0]).toContain("online permit application");
+    expect(payload.jurisdiction.officialFormMap.fields["Notice of Commencement threshold"]).toContain("greater than $5,000");
+    expect(payload.jurisdiction.officialFormMap.fields["Owner-builder reroof form"]).toContain("inspection (175)");
+    expect(payload.jurisdiction.officialFormMap.officialSources).toContain("https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=");
+  });
+
   it("marks roof geometry as missing instead of inventing measurements", () => {
     const payload = buildPermitPortalPayload({
       jurisdiction: "Unresolved authority",
