@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 import { assemblePermitPacketPdf } from "@/lib/permit-packet";
 import { buildPermitPortalPayload } from "@/lib/permit-portal-payload";
+import type { RoofDrawing } from "@/lib/roof-geometry";
 import {
   BROWARD_COUNTY_PROFILE,
   BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE,
@@ -488,7 +489,7 @@ export function PermitRecords() {
     try {
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
       const savedDetails = parseSavedPermitDetails(application.notes);
-      const roofDrawing = workspace.data?.roofDrawings?.find((drawing) => drawing.property_id === job?.property_id)?.geometry ?? null;
+      const roofDrawing = workspace.data?.roofDrawings?.find((drawing) => drawing.property_id === job?.property_id)?.geometry as unknown as RoofDrawing | null;
       let jurisdictionChecklist = null;
       if (application.jurisdiction_code) {
         try {
