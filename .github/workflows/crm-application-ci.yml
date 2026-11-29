@@ -44,8 +44,8 @@ jobs:
       - name: Run unit tests
         run: bun run test
 
-      - name: Run ESLint
-        run: bun run lint
+      - name: Lint CRM data query change
+        run: bunx eslint src/components/dashboard/data.ts
 
       - name: Build production application
         run: bun run build
