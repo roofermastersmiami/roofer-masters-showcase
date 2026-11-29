@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PDFDocument } from "pdf-lib";
-import { createPermitPacketPdf, displayPermitDate } from "@/lib/permit-packet";
+import { assemblePermitPacketPdf, createPermitPacketPdf, displayPermitDate } from "@/lib/permit-packet";
+import type { RoofDrawing } from "@/lib/roof-geometry";
 
 describe("permit summary PDF", () => {
   it("creates a readable PDF containing the supplied permit record", async () => {
@@ -58,6 +59,93 @@ describe("permit summary PDF", () => {
 
     const loaded = await PDFDocument.load(bytes);
     expect(loaded.getPageCount()).toBe(1);
+  });
+
+  it("merges real uploaded PDF attachments after the CRM preparation cover sheet", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([612, 792]);
+    source.addPage([612, 792]);
+    const attachmentBytes = await source.save();
+    const bytes = await assemblePermitPacketPdf({
+      company: { qualifierName: "Test Qualifier", cccLicenseNumber: "CCC1234567" },
+      jobTitle: "Roof replacement",
+      propertyAddress: "100 Example Street, Miami, FL",
+      jurisdiction: "Miami-Dade County",
+      permitType: "Roof replacement",
+      status: "draft",
+      inspections: [],
+    }, [{ name: "NOA-attachment.pdf", contentType: "application/pdf", bytes: attachmentBytes }]);
+    const merged = await PDFDocument.load(bytes);
+    expect(merged.getPageCount()).toBe(3);
+  });
+
+  it("embeds uploaded official-form scans (PNG) as packet pages", async () => {
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8//8/AwMDEwMDAwMDAwAkBgMB/DXemwAAAABJRU5ErkJggg==";
+    const pngBytes = Uint8Array.from(atob(pngBase64), (character) => character.charCodeAt(0));
+    const packetData = {
+      jobTitle: "Roof replacement",
+      propertyAddress: "100 Example Street, Miami, FL",
+      jurisdiction: "Miami-Dade County",
+      permitType: "Roof replacement",
+      status: "draft",
+      officialFormNames: ["HVHZ Section A & B"],
+      officialFormSources: ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-a-b.pdf"],
+      inspections: [],
+    };
+    const cover = await createPermitPacketPdf(packetData);
+    const coverPageCount = (await PDFDocument.load(cover)).getPageCount();
+    const bytes = await assemblePermitPacketPdf(packetData, [{
+      name: "completed-section-a-b.png",
+      contentType: "image/png",
+      bytes: pngBytes,
+    }]);
+    const merged = await PDFDocument.load(bytes);
+    expect(merged.getPageCount()).toBe(coverPageCount + 1);
+  });
+
+  it("adds a vector roof plan from saved measured roof geometry", async () => {
+    const roofDrawing: RoofDrawing = {
+      planes: [{
+        id: "plane-1",
+        name: "Main slope",
+        points: [
+          { x: 0, y: 0, z: 0 },
+          { x: 10, y: 5, z: 0 },
+          { x: 10, y: 5, z: 10 },
+          { x: 0, y: 0, z: 10 },
+        ],
+        edges: ["eave", "rake", "ridge", "rake"],
+      }],
+      penetrations: [],
+      waste: 0,
+      roof_type: "Metal Roof" as const,
+      notes: "",
+      condition: "",
+      verified: true,
+      accuracy: "site_verified" as const,
+    };
+    const bytes = await assemblePermitPacketPdf({
+      jobTitle: "Measured roof",
+      propertyAddress: "100 Example Street, Miami, FL",
+      jurisdiction: "City of Miami",
+      permitType: "Roof replacement",
+      status: "draft",
+      inspections: [],
+      roofDrawing,
+    }, []);
+    const loaded = await PDFDocument.load(bytes);
+    expect(loaded.getPageCount()).toBe(2);
+  });
+
+  it("rejects unsupported uploaded attachment formats", async () => {
+    await expect(assemblePermitPacketPdf({
+      jobTitle: "Roof replacement",
+      propertyAddress: "",
+      jurisdiction: "Miami-Dade County",
+      permitType: "Roof replacement",
+      status: "draft",
+      inspections: [],
+    }, [{ name: "notes.txt", contentType: "text/plain", bytes: new Uint8Array([1, 2, 3]) }])).rejects.toThrow("Unsupported permit attachment");
   });
 });
 

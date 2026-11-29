@@ -29,6 +29,7 @@ import {
   type PermitEmailTransport,
 } from "@/lib/permit-notifications";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { getHvhzInspectionMilestones, isHvhzJurisdiction } from "@/lib/permit-inspection-schedule";
 
 const applicationStatuses = [
   "draft",
@@ -91,6 +92,7 @@ type PermitApplicationRow = {
   permit_type: string | null;
   permit_number: string | null;
   jurisdiction_name: string | null;
+  jurisdiction_code: string | null;
   application_status: string;
   expires_at: string | null;
 };
@@ -103,7 +105,7 @@ async function loadApplicationSummary(
   const { data } = await db
     .from("roof_permit_applications")
     .select(
-      "id,roof_job_id,permit_type,permit_number,jurisdiction_name,application_status,expires_at",
+      "id,roof_job_id,permit_type,permit_number,jurisdiction_name,jurisdiction_code,application_status,expires_at",
     )
     .eq("id", applicationId)
     .eq("company_id", companyId)
@@ -147,6 +149,34 @@ async function permitEmailTransport(): Promise<PermitEmailTransport> {
   };
 }
 
+/** Create CRM planning tasks once when the permit is issued/approved. */
+async function scheduleHvhzInspectionMilestones(
+  db: SupabaseClient,
+  companyId: string,
+  applicationId: string,
+): Promise<void> {
+  const { data: existing, error: readError } = await db
+    .from("roof_permit_inspections")
+    .select("inspection_type")
+    .eq("company_id", companyId)
+    .eq("application_id", applicationId);
+  if (readError) throw readError;
+  const existingTypes = new Set((existing ?? []).map((item) => item.inspection_type));
+  const rows = getHvhzInspectionMilestones(new Date())
+    .filter((item) => !existingTypes.has(item.inspectionType))
+    .map((item) => ({
+      company_id: companyId,
+      application_id: applicationId,
+      inspection_type: item.inspectionType,
+      scheduled_at: item.scheduledAt,
+      scheduling_status: "scheduled",
+      notes: "CRM planning target created after permit approval. This is not a municipality booking or confirmation; verify availability and enter the official confirmation number.",
+    }));
+  if (!rows.length) return;
+  const { error } = await db.from("roof_permit_inspections").insert(rows);
+  if (error) throw error;
+}
+
 /**
  * Automation for an application status change: audit row, in-app
  * notification, and a best-effort customer email whose real outcome is
@@ -159,6 +189,20 @@ async function onPermitStatusChanged(
   fromStatus: string,
   toStatus: string,
 ): Promise<void> {
+  if (toStatus === "issued" && isHvhzJurisdiction(application.jurisdiction_name, application.jurisdiction_code)) {
+    try {
+      await scheduleHvhzInspectionMilestones(db, companyId, application.id);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Unknown database error";
+      await createPermitNotification(db, {
+        companyId,
+        kind: "permit_status_changed",
+        title: "Inspection milestone setup needs attention",
+        body: `The permit was marked issued, but automatic CRM inspection planning failed: ${detail.slice(0, 500)}. Add Roof deck/nailing, Dry-In/Tin-Cap, and Final inspection planning targets manually. No municipal appointment was booked.`,
+        applicationId: application.id,
+      });
+    }
+  }
   const contact = await customerContactForJob(db, companyId, application.roof_job_id);
   await recordPermitActivity(db, {
     companyId,
@@ -234,7 +278,7 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
           .order("updated_at", { ascending: false }),
         db
           .from("roof_jobs")
-          .select("id,title,status,property_id,company_id")
+          .select("id,title,status,property_id,company_id,drawing_id")
           .eq("company_id", companyId)
           .order("created_at", { ascending: false }),
       ]);
@@ -253,6 +297,17 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     } catch {
       // Notifications are additive; ignore sweep failures on load.
     }
+    const { data: companyProfile, error: companyProfileError } = await db
+      .from("crm_companies")
+      .select("name")
+      .eq("id", companyId)
+      .single();
+    if (companyProfileError || !companyProfile) throw new Error("Could not load the company permit profile.");
+    const { data: permitSettings } = await db
+      .from("crm_company_permit_settings")
+      .select("qualifier_name,ccc_license_number,qualifier_phone,qualifier_email")
+      .eq("company_id", companyId)
+      .maybeSingle();
     const applicationIds = (applications ?? []).map((item) => item.id);
     const { data: inspections, error: inspectionsError } = applicationIds.length
       ? await db
@@ -280,6 +335,16 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       ? await db.from("crm_properties").select("id,address").in("id", propertyIds)
       : { data: [], error: null };
     if (propertiesError) throw new Error("Could not load roof-job properties.");
+    // Permit packets reuse the latest saved roof drawing for the selected
+    // company's job property; no diagram is fabricated when measurements are absent.
+    const { data: roofDrawings, error: roofDrawingsError } = propertyIds.length
+      ? await db
+          .from("roof_drawings")
+          .select("id,property_id,title,geometry,measurements,revision,created_at")
+          .in("property_id", propertyIds)
+          .order("created_at", { ascending: false })
+      : { data: [], error: null };
+    if (roofDrawingsError) throw new Error("Could not load saved roof measurements.");
     type PermitNotificationRow = {
       id: string;
       company_id: string;
@@ -305,6 +370,8 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     }
     return {
       notifications,
+      permitSettings: { company_name: companyProfile.name, qualifier_name: permitSettings?.qualifier_name ?? "", ccc_license_number: permitSettings?.ccc_license_number ?? "", qualifier_phone: permitSettings?.qualifier_phone ?? "", qualifier_email: permitSettings?.qualifier_email ?? "" },
+      roofDrawings: roofDrawings ?? [],
       applications: applications ?? [],
       inspections: inspections ?? [],
       approvals: approvals ?? [],
@@ -865,4 +932,41 @@ export const markPermitNotificationRead = createServerFn({ method: "POST" })
       .eq("company_id", companyId);
     if (error) throw new Error("Could not mark this notification as read.");
     return { ok: true };
+  });
+
+
+const permitSettingsInput = z.object({
+  company_name: z.string().trim().min(1).max(160).optional(),
+  qualifier_name: z.string().trim().max(160).nullable().optional(),
+  ccc_license_number: z.string().trim().max(64).nullable().optional(),
+  qualifier_phone: z.string().trim().max(40).nullable().optional(),
+  qualifier_email: z.string().trim().email().max(254).or(z.literal("")).nullable().optional(),
+});
+
+export const saveCompanyPermitSettings = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) => permitSettingsInput.parse(raw))
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    if (data.company_name !== undefined) {
+      const { error: companyError } = await db
+        .from("crm_companies")
+        .update({ name: data.company_name.trim() })
+        .eq("id", companyId);
+      if (companyError) throw new Error("Could not save company name.");
+    }
+    const values = {
+      company_id: companyId,
+      qualifier_name: data.qualifier_name?.trim() || null,
+      ccc_license_number: data.ccc_license_number?.trim() || null,
+      qualifier_phone: data.qualifier_phone?.trim() || null,
+      qualifier_email: data.qualifier_email?.trim() || null,
+    };
+    const { data: saved, error } = await db
+      .from("crm_company_permit_settings")
+      .upsert(values, { onConflict: "company_id" })
+      .select("qualifier_name,ccc_license_number,qualifier_phone,qualifier_email")
+      .single();
+    if (error || !saved) throw new Error("Could not save company permit qualifier settings.");
+    return saved;
   });

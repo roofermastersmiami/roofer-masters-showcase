@@ -1,6 +1,13 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
+import type { PermitChecklistResult } from "@/lib/permit-jurisdiction-checklists";
 
 export interface PermitPacketData {
+  company?: { companyName?: string | null; qualifierName?: string | null; cccLicenseNumber?: string | null; phone?: string | null; email?: string | null };
+  roofDrawing?: RoofDrawing | null;
+  jurisdictionChecklist?: Pick<PermitChecklistResult, "items" | "requiredRoofingSections" | "authorityConfirmed" | "codeReferenceCurrent" | "warnings"> | null;
+  officialFormNames?: string[];
+  officialFormSources?: string[];
   jobTitle: string;
   propertyAddress: string;
   jurisdiction: string;
@@ -154,6 +161,12 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
     },
   );
   gap(10);
+  write("ROOFING CONTRACTOR / QUALIFIER", { strong: true, size: 12 });
+  write(`Company: ${data.company?.companyName || "Roofer Masters"}`);
+  write(`Qualifier: ${data.company?.qualifierName || "Not recorded"}`);
+  write(`Florida CCC license: ${data.company?.cccLicenseNumber || "Not recorded"}`);
+  write(`Phone: ${data.company?.phone || "Not recorded"} | Email: ${data.company?.email || "Not recorded"}`);
+  gap();
   write("PROPERTY & JOB", { strong: true, size: 12 });
   write(`Job: ${data.jobTitle || "Not recorded"}`);
   write(`Property address: ${data.propertyAddress || "Not recorded"}`);
@@ -217,6 +230,31 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
   gap();
   write("APPLICATION NOTES", { strong: true, size: 12 });
   write(data.applicationNotes || "No application notes recorded.");
+  if (data.jurisdictionChecklist) {
+    gap(10);
+    write("JURISDICTION SUBMITTAL CHECKLIST", { strong: true, size: 12 });
+    write(`Authority confirmed in CRM: ${data.jurisdictionChecklist.authorityConfirmed ? "Yes" : "No — verify parcel / municipality"}`);
+    write(`Code reference current: ${data.jurisdictionChecklist.codeReferenceCurrent ? "Yes" : "No — verify current code and forms"}`);
+    if (data.jurisdictionChecklist.requiredRoofingSections.length)
+      write(`Required roofing sections: ${data.jurisdictionChecklist.requiredRoofingSections.join(", ")}`);
+    for (const warning of data.jurisdictionChecklist.warnings) write(`WARNING: ${warning}`);
+    for (const item of data.jurisdictionChecklist.items) {
+      write(`• ${item.label}`, { strong: true });
+      write(item.detail);
+      write(`Applies when: ${item.appliesWhen}`);
+      write(`Official source: ${item.sourceUrl}`, { size: 8 });
+    }
+  }
+  if (data.officialFormNames?.length || data.officialFormSources?.length) {
+    gap(10);
+    write("OFFICIAL MUNICIPAL FORMS TO COMPLETE / UPLOAD", { strong: true, size: 12 });
+    write("These are authority-published source forms for this jurisdiction and roof scope. Download and complete the applicable forms, then upload the completed copies. This CRM summary does not replace them.");
+    for (const formName of data.officialFormNames ?? []) write(`• ${formName}`);
+    for (const sourceUrl of data.officialFormSources ?? []) write(`Official form source: ${sourceUrl}`, { size: 8 });
+  }
+  gap(12);
+  write("ROOF PLAN STATUS", { strong: true, size: 12 });
+  write(data.roofDrawing ? "Measured roof diagram included from the saved roof drawing." : "No roof diagram included: link a saved measured roof drawing to this job before submitting.");
   gap(12);
   write(`Generated from the Roofer Masters CRM on ${new Date().toLocaleString()}.`, { size: 8 });
   write(
@@ -224,4 +262,154 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
     { size: 8 },
   );
   return pdf.save();
+}
+
+
+
+/**
+ * Adds a true plan-view drawing from the saved measured roof planes.
+ * Coordinates are projected from each plane's measured local-foot geometry;
+ * no synthetic roof outline or inferred dimensions are generated.
+ */
+async function appendMeasuredRoofDiagram(pdf: PDFDocument, drawing: RoofDrawing) {
+  const measured = measureDrawing(drawing);
+  const page = pdf.addPage([612, 792]);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const margin = 48;
+  page.drawText("MEASURED ROOF PLAN", {
+    x: margin, y: 744, size: 16, font: bold, color: rgb(0.08, 0.16, 0.28),
+  });
+  page.drawText("CRM drawing from saved roof geometry — verify against field conditions and AHJ requirements.", {
+    x: margin, y: 725, size: 8, font, color: rgb(0.35, 0.38, 0.42),
+  });
+
+  const points = drawing.planes.flatMap((plane) => plane.points);
+  if (!points.length) throw new Error("A measured roof diagram requires at least one roof plane.");
+  const minX = Math.min(...points.map((point) => point.x));
+  const maxX = Math.max(...points.map((point) => point.x));
+  const minZ = Math.min(...points.map((point) => point.z));
+  const maxZ = Math.max(...points.map((point) => point.z));
+  const spanX = Math.max(maxX - minX, 0.01);
+  const spanZ = Math.max(maxZ - minZ, 0.01);
+  const plot = { x: 76, y: 300, width: 460, height: 390 };
+  const scale = Math.min(plot.width / spanX, plot.height / spanZ);
+  const offsetX = plot.x + (plot.width - spanX * scale) / 2;
+  const offsetY = plot.y + (plot.height - spanZ * scale) / 2;
+  const project = (point: { x: number; z: number }) => ({
+    x: offsetX + (point.x - minX) * scale,
+    y: offsetY + (point.z - minZ) * scale,
+  });
+
+  const palette: Record<string, ReturnType<typeof rgb>> = {
+    eave: rgb(0.08, 0.35, 0.62),
+    rake: rgb(0.16, 0.48, 0.72),
+    ridge: rgb(0.72, 0.22, 0.16),
+    hip: rgb(0.12, 0.48, 0.30),
+    valley: rgb(0.62, 0.35, 0.12),
+    other: rgb(0.35, 0.35, 0.38),
+  };
+
+  drawing.planes.forEach((plane) => {
+    const vertices = plane.points.map(project);
+    for (let i = 0; i < vertices.length; i++) {
+      const start = vertices[i]!;
+      const end = vertices[(i + 1) % vertices.length]!;
+      const edgeType = plane.edges[i] ?? "other";
+      page.drawLine({
+        start, end, thickness: 2.2, color: palette[edgeType] ?? palette.other!,
+      });
+      const sourceStart = plane.points[i]!;
+      const sourceEnd = plane.points[(i + 1) % plane.points.length]!;
+      const planLength = Math.hypot(sourceEnd.x - sourceStart.x, sourceEnd.z - sourceStart.z);
+      const dimensionLabel = planLength.toFixed(1) + " ft";
+      const midpoint = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 + 4 };
+      page.drawText(dimensionLabel, {
+        x: midpoint.x - font.widthOfTextAtSize(dimensionLabel, 6) / 2,
+        y: midpoint.y,
+        size: 6,
+        font,
+        color: rgb(0.22, 0.25, 0.29),
+      });
+    }
+    const center = vertices.reduce((acc, point) => ({ x: acc.x + point.x / vertices.length, y: acc.y + point.y / vertices.length }), { x: 0, y: 0 });
+    const detail = measured.planes.find((item) => item.id === plane.id);
+    page.drawText(plane.name.slice(0, 28), {
+      x: center.x - 30, y: center.y + 5, size: 8, font: bold, color: rgb(0.12, 0.16, 0.22),
+    });
+    if (detail) {
+      page.drawText(`${detail.area.toFixed(1)} sq ft | ${detail.pitch.toFixed(1)}:12`, {
+        x: center.x - 34, y: center.y - 7, size: 7, font, color: rgb(0.20, 0.24, 0.30),
+      });
+    }
+  });
+
+  page.drawText(`Measured area: ${measured.area.toFixed(1)} sq ft   |   ${measured.squares.toFixed(2)} squares   |   Waste: ${drawing.waste}%`, {
+    x: margin, y: 270, size: 10, font: bold, color: rgb(0.08, 0.16, 0.28),
+  });
+  page.drawText(`With waste: ${(measured.withWaste / 100).toFixed(2)} squares   |   Plan perimeter: ${measured.perimeter.toFixed(1)} LF`, {
+    x: margin, y: 252, size: 9, font, color: rgb(0.20, 0.24, 0.30),
+  });
+  page.drawText("EDGE LEGEND", { x: margin, y: 224, size: 9, font: bold });
+  const edgeTypes = ["eave", "rake", "ridge", "hip", "valley", "other"] as const;
+  edgeTypes.forEach((type, index) => {
+    const x = margin + (index % 3) * 170;
+    const y = 204 - Math.floor(index / 3) * 18;
+    page.drawLine({ start: { x, y: y + 3 }, end: { x: x + 20, y: y + 3 }, thickness: 3, color: palette[type]! });
+    page.drawText(`${type}: ${measured.edges[type].toFixed(1)} LF`, { x: x + 26, y, size: 8, font });
+  });
+  page.drawText(`Roof type: ${drawing.roof_type} | Measurement basis: ${drawing.accuracy ?? "not specified"} | Site verified: ${drawing.verified ? "Yes" : "No"}`, {
+    x: margin, y: 158, size: 8, font, color: rgb(0.25, 0.28, 0.32),
+  });
+  page.drawText("Diagram is a plan-view representation of stored CRM geometry, not a signed/sealed engineering drawing.", {
+    x: margin, y: 140, size: 8, font, color: rgb(0.65, 0.16, 0.12),
+  });
+  page.drawText("Section B may also require drains, scuppers, parapets, elevated pressure zones, and signed/sealed plans; these are not inferred here.", {
+    x: margin, y: 122, size: 7, font, color: rgb(0.35, 0.38, 0.42),
+  });
+}
+
+export interface PermitPacketAttachment {
+  name: string;
+  contentType: string;
+  bytes: Uint8Array;
+}
+
+/**
+ * Creates a single filing bundle: CRM preparation cover sheet followed by
+ * the measured roof plan (when saved geometry is available), then the actual
+ * uploaded PDF/JPEG/PNG source documents in upload order. It never fabricates
+ * official municipality forms or missing roof measurements.
+ */
+export async function assemblePermitPacketPdf(
+  data: PermitPacketData,
+  attachments: PermitPacketAttachment[],
+): Promise<Uint8Array> {
+  const coverBytes = await createPermitPacketPdf(data);
+  const output = await PDFDocument.load(coverBytes);
+  if (data.roofDrawing) await appendMeasuredRoofDiagram(output, data.roofDrawing);
+  for (const attachment of attachments) {
+    const type = attachment.contentType.toLowerCase();
+    if (type === "application/pdf" || attachment.name.toLowerCase().endsWith(".pdf")) {
+      const source = await PDFDocument.load(attachment.bytes);
+      const pages = await output.copyPages(source, source.getPageIndices());
+      pages.forEach((page) => output.addPage(page));
+      continue;
+    }
+    const page = output.addPage([612, 792]);
+    const image = type === "image/png" || /\.png$/i.test(attachment.name)
+      ? await output.embedPng(attachment.bytes)
+      : type === "image/jpeg" || type === "image/jpg" || /\.jpe?g$/i.test(attachment.name)
+        ? await output.embedJpg(attachment.bytes)
+        : null;
+    if (!image) throw new Error(`Unsupported permit attachment: ${attachment.name}`);
+    const maxWidth = 516;
+    const maxHeight = 696;
+    const scale = Math.min(maxWidth / image.width, maxHeight / image.height, 1);
+    const width = image.width * scale;
+    const height = image.height * scale;
+    page.drawText(attachment.name.slice(0, 100), { x: 48, y: 744, size: 10 });
+    page.drawImage(image, { x: (612 - width) / 2, y: (792 - height) / 2 - 12, width, height });
+  }
+  return output.save();
 }

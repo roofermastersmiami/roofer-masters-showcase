@@ -2,11 +2,13 @@ name: CRM application CI
 
 on:
   push:
-    branches: [fix/crm-legacy-schema-leads]
+    branches: [main, fix/crm-legacy-schema-leads, fix/permitting-ci-migration-journal]
   pull_request:
     branches: [main]
     paths:
       - "src/**"
+      - "drizzle/migrations/**"
+      - "scripts/**"
       - "package.json"
       - "bun.lock"
       - "vite.config.ts"
@@ -43,6 +45,9 @@ jobs:
 
       - name: Run unit tests
         run: bun run test
+
+      - name: Validate migration journal
+        run: bun run check:migrations
 
       - name: Lint CRM data query change
         run: bunx eslint src/components/dashboard/data.ts

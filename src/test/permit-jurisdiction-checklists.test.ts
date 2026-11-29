@@ -13,7 +13,9 @@ import {
   BROWARD_POMPANO_BEACH_ROOFING_PROFILE,
   BROWARD_SUNRISE_RESIDENTIAL_PROFILE,
   getPermitChecklist,
+  getPermitOfficialDocumentSources,
   MIAMI_DADE_UNINCORPORATED_PROFILE,
+  MONROE_COUNTY_ROOFING_PROFILE,
   CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE,
   CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE,
   CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE,
@@ -842,5 +844,63 @@ describe("City of Miami Gardens roofing permit profiles", () => {
       expect(result.authorityConfirmed).toBe(false);
       expect(result.items).toHaveLength(0);
     }
+  });
+});
+
+describe("Monroe County roofing permit routing", () => {
+  it("uses the County online portal and does not invent a universal roofing form", () => {
+    const unverified = getPermitChecklist({
+      profileId: MONROE_COUNTY_ROOFING_PROFILE.id,
+      projectKind: "reroof",
+      roofingSystem: "metal",
+    });
+    expect(unverified.authorityConfirmed).toBe(false);
+    expect(unverified.items.map((item) => item.id)).toContain("monroe-online-permit-application");
+    expect(unverified.items.map((item) => item.id)).toContain("monroe-roofing-supporting-documents");
+    expect(unverified.items.map((item) => item.id)).toContain("monroe-owner-builder-reroof");
+    expect(unverified.warnings.join(" ")).toContain("inside Monroe County");
+
+    const verified = getPermitChecklist({
+      profileId: MONROE_COUNTY_ROOFING_PROFILE.id,
+      projectKind: "reroof",
+      roofingSystem: "metal",
+      parcelAuthorityVerified: true,
+    });
+    expect(verified.authorityConfirmed).toBe(true);
+    expect(verified.profile.sourceUrls).toContain("https://www.monroecounty-fl.gov/onlinepermitting");
+    expect(verified.profile.checklist.find((item) => item.id === "monroe-notice-of-commencement")?.detail).toContain("greater than $5,000");
+    expect(verified.profile.checklist.find((item) => item.id === "monroe-owner-builder-reroof")?.detail).toContain("inspection code 175");
+    expect(verified.profile.sourceUrls).toContain("https://www.monroecounty-fl.gov/DocumentCenter/View/11495");
+  });
+});
+
+
+describe("official permit document source links", () => {
+  it("exposes the current Miami-Dade combined 8th Edition roofing form", () => {
+    const sources = getPermitOfficialDocumentSources({
+      profileId: MIAMI_DADE_UNINCORPORATED_PROFILE.id,
+      roofingSystem: "metal",
+      projectKind: "reroof",
+      folio: "30-1234567",
+      parcelAuthorityVerified: true,
+    });
+    expect(sources.some((source) =>
+      source.url === "https://www.miamidade.gov/permits/library/roofing-permit.pdf" ||
+      source.url === "https://www.miamidade.gov/resources/economy/permits/documents/roofing-permit.pdf"
+    )).toBe(true);
+    expect(sources.some((source) => source.url.includes("roof-section-d-metal-roof.pdf"))).toBe(true);
+    expect(sources.some((source) => source.url.includes("roof-owners-notification.pdf"))).toBe(true);
+  });
+
+  it("exposes Coral Springs' current October 2026 checklist and linked official application sources", () => {
+    const sources = getPermitOfficialDocumentSources({
+      profileId: BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE.id,
+      roofingSystem: "metal",
+      projectKind: "reroof",
+      parcelAuthorityVerified: true,
+    });
+    expect(sources.some((source) => source.url.includes("013.0-roof-reroof-permit-application-checklist-ada.pdf"))).toBe(true);
+    expect(sources.some((source) => source.label === "Roofers Application Packet")).toBe(true);
+    expect(sources.every((source) => source.url.startsWith("https://"))).toBe(true);
   });
 });
