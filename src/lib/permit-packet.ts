@@ -279,9 +279,9 @@ export async function assemblePermitPacketPdf(
       continue;
     }
     const page = output.addPage([612, 792]);
-    const image = type === "image/png" || /\\.png$/i.test(attachment.name)
+    const image = type === "image/png" || /\.png$/i.test(attachment.name)
       ? await output.embedPng(attachment.bytes)
-      : type === "image/jpeg" || type === "image/jpg" || /\\.jpe?g$/i.test(attachment.name)
+      : type === "image/jpeg" || type === "image/jpg" || /\.jpe?g$/i.test(attachment.name)
         ? await output.embedJpg(attachment.bytes)
         : null;
     if (!image) throw new Error(`Unsupported permit attachment: ${attachment.name}`);
