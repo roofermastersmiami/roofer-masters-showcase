@@ -740,7 +740,7 @@ export function PermitRecords() {
         <>
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Company permit qualifier profile</CardTitle>
+              <CardTitle className="text-base">Company permit profile</CardTitle>
               <CardDescription>Company name, contractor contact, qualifier, and CCC license details are included in generated permit documents. Verify all details before filing.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2">
