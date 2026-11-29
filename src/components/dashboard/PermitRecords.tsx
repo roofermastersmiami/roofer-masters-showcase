@@ -36,7 +36,11 @@ import {
   CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE,
   CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE,
 } from "@/lib/permit-jurisdiction-checklists";
-import type { PermitChecklistResult, PermitProjectKind, RoofingSystem } from "@/lib/permit-jurisdiction-checklists";
+import type {
+  PermitChecklistResult,
+  PermitProjectKind,
+  RoofingSystem,
+} from "@/lib/permit-jurisdiction-checklists";
 import { buildPermitDocumentPath, validatePermitDocument } from "@/lib/permit-document-validation";
 import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
@@ -69,19 +73,44 @@ function localDateTime(value?: string | null) {
     : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
-
 function parseSavedPermitDetails(notes?: string | null) {
   const lines = (notes ?? "").split(/\r?\n/);
-  const read = (prefix: string) => lines.find((line) => line.startsWith(prefix))?.slice(prefix.length).trim() ?? "";
+  const read = (prefix: string) =>
+    lines
+      .find((line) => line.startsWith(prefix))
+      ?.slice(prefix.length)
+      .trim() ?? "";
   const rawSystem = read("Roofing system: ");
   const rawProject = read("Project type: ");
-  const systems: RoofingSystem[] = ["low_slope", "asphalt_shingle", "tile", "metal", "wood_shake", "other"];
-  const projects: PermitProjectKind[] = ["reroof", "multifamily_reroof", "new_roof", "repair", "commercial_reroof", "unknown"];
+  const systems: RoofingSystem[] = [
+    "low_slope",
+    "asphalt_shingle",
+    "tile",
+    "metal",
+    "wood_shake",
+    "other",
+  ];
+  const projects: PermitProjectKind[] = [
+    "reroof",
+    "multifamily_reroof",
+    "new_roof",
+    "repair",
+    "commercial_reroof",
+    "unknown",
+  ];
   return {
-    roofingSystem: systems.includes(rawSystem as RoofingSystem) ? rawSystem as RoofingSystem : null,
-    projectKind: projects.includes(rawProject as PermitProjectKind) ? rawProject as PermitProjectKind : null,
+    roofingSystem: systems.includes(rawSystem as RoofingSystem)
+      ? (rawSystem as RoofingSystem)
+      : null,
+    projectKind: projects.includes(rawProject as PermitProjectKind)
+      ? (rawProject as PermitProjectKind)
+      : null,
     propertyFolio: read("Property folio: ") || null,
-    parcelAuthorityVerified: lines.some((line) => line.includes("User confirmed the folio") || line.includes("User attested that the property")),
+    parcelAuthorityVerified: lines.some(
+      (line) =>
+        line.includes("User confirmed the folio") ||
+        line.includes("User attested that the property"),
+    ),
   };
 }
 
@@ -150,19 +179,49 @@ export function PermitRecords() {
   const [nocRecordedOn, setNocRecordedOn] = useState("");
   const [nocClerkUrl, setNocClerkUrl] = useState("");
   const [nocNotes, setNocNotes] = useState("");
-  const [qualifierSettings, setQualifierSettings] = useState({ company_name: "", qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" });
-  const [qualifierSettingsTouched, setQualifierSettingsTouched] = useState<Record<string, boolean>>({});
+  const [qualifierSettings, setQualifierSettings] = useState({
+    company_name: "",
+    qualifier_name: "",
+    ccc_license_number: "",
+    qualifier_phone: "",
+    qualifier_email: "",
+  });
+  const [qualifierSettingsTouched, setQualifierSettingsTouched] = useState<Record<string, boolean>>(
+    {},
+  );
 
   const refresh = async () => queryClient.invalidateQueries({ queryKey: ["permit-workspace"] });
   const saveQualifierSettings = useMutation({
-    mutationFn: () => saveCompanyPermitSettings({
-      company_name: qualifierSettingsTouched.company_name ? qualifierSettings.company_name : workspace.data?.permitSettings?.company_name || "Roofer Masters",
-      qualifier_name: qualifierSettingsTouched.qualifier_name ? qualifierSettings.qualifier_name : workspace.data?.permitSettings?.qualifier_name || "",
-      ccc_license_number: qualifierSettingsTouched.ccc_license_number ? qualifierSettings.ccc_license_number : workspace.data?.permitSettings?.ccc_license_number || "",
-      qualifier_phone: qualifierSettingsTouched.qualifier_phone ? qualifierSettings.qualifier_phone : workspace.data?.permitSettings?.qualifier_phone || "",
-      qualifier_email: qualifierSettingsTouched.qualifier_email ? qualifierSettings.qualifier_email : workspace.data?.permitSettings?.qualifier_email || "",
-    }),
-    onSuccess: async () => { setQualifierSettingsTouched({}); setQualifierSettings({ company_name: "", qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" }); toast.success("Company permit qualifier settings saved."); await refresh(); },
+    mutationFn: () =>
+      saveCompanyPermitSettings({
+        company_name: qualifierSettingsTouched.company_name
+          ? qualifierSettings.company_name
+          : workspace.data?.permitSettings?.company_name || "Roofer Masters",
+        qualifier_name: qualifierSettingsTouched.qualifier_name
+          ? qualifierSettings.qualifier_name
+          : workspace.data?.permitSettings?.qualifier_name || "",
+        ccc_license_number: qualifierSettingsTouched.ccc_license_number
+          ? qualifierSettings.ccc_license_number
+          : workspace.data?.permitSettings?.ccc_license_number || "",
+        qualifier_phone: qualifierSettingsTouched.qualifier_phone
+          ? qualifierSettings.qualifier_phone
+          : workspace.data?.permitSettings?.qualifier_phone || "",
+        qualifier_email: qualifierSettingsTouched.qualifier_email
+          ? qualifierSettings.qualifier_email
+          : workspace.data?.permitSettings?.qualifier_email || "",
+      }),
+    onSuccess: async () => {
+      setQualifierSettingsTouched({});
+      setQualifierSettings({
+        company_name: "",
+        qualifier_name: "",
+        ccc_license_number: "",
+        qualifier_phone: "",
+        qualifier_email: "",
+      });
+      toast.success("Company permit qualifier settings saved.");
+      await refresh();
+    },
     onError: (error) => toast.error(error.message || "Could not save company permit settings."),
   });
   const markNotificationRead = useMutation({
@@ -493,8 +552,13 @@ export function PermitRecords() {
     try {
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
       const savedDetails = parseSavedPermitDetails(application.notes);
-      const drawingsForJobProperty = workspace.data?.roofDrawings?.filter((drawing) => drawing.property_id === job?.property_id) ?? [];
-      const linkedRoofDrawing = job?.drawing_id ? drawingsForJobProperty.find((drawing) => drawing.id === job.drawing_id) : undefined;
+      const drawingsForJobProperty =
+        workspace.data?.roofDrawings?.filter(
+          (drawing) => drawing.property_id === job?.property_id,
+        ) ?? [];
+      const linkedRoofDrawing = job?.drawing_id
+        ? drawingsForJobProperty.find((drawing) => drawing.id === job.drawing_id)
+        : undefined;
       const selectedRoofDrawing = linkedRoofDrawing ?? drawingsForJobProperty[0];
       const roofDrawing = selectedRoofDrawing?.geometry as unknown as RoofDrawing | null;
       let jurisdictionChecklist: PermitChecklistResult | null = null;
@@ -519,15 +583,30 @@ export function PermitRecords() {
         .from("permit-documents")
         .list(documentFolder, { limit: 100, sortBy: { column: "created_at", order: "desc" } });
       if (documentsError) throw documentsError;
-      const attachments = await Promise.all((storedDocuments ?? []).filter((file) => file.id && file.name).map(async (file) => {
-        const path = `${documentFolder}/${file.name}`;
-        const { data: blob, error } = await supabase.storage.from("permit-documents").download(path);
-        if (error || !blob) throw error ?? new Error(`Could not download ${file.name}.`);
-        return { name: file.name, contentType: blob.type || "application/octet-stream", bytes: new Uint8Array(await blob.arrayBuffer()) };
-      }));
+      const attachments = await Promise.all(
+        (storedDocuments ?? [])
+          .filter((file) => file.id && file.name)
+          .map(async (file) => {
+            const path = `${documentFolder}/${file.name}`;
+            const { data: blob, error } = await supabase.storage
+              .from("permit-documents")
+              .download(path);
+            if (error || !blob) throw error ?? new Error(`Could not download ${file.name}.`);
+            return {
+              name: file.name,
+              contentType: blob.type || "application/octet-stream",
+              bytes: new Uint8Array(await blob.arrayBuffer()),
+            };
+          }),
+      );
       const productApprovalsForApplication = approvals
         .filter((item) => item.permit_application_id === application.id)
-        .map((item) => ({ kind: item.approval_kind, number: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name }));
+        .map((item) => ({
+          kind: item.approval_kind,
+          number: item.approval_number,
+          manufacturer: item.manufacturer,
+          productName: item.product_name,
+        }));
       const noc = nocTracking.find((item) => item.permit_application_id === application.id);
       const portalPreparation = buildPermitPortalPayload({
         jurisdiction: application.jurisdiction_name,
@@ -543,47 +622,86 @@ export function PermitRecords() {
         companyName: workspace.data?.permitSettings?.company_name ?? null,
         qualifier: workspace.data?.permitSettings ?? null,
         productApprovals: productApprovalsForApplication,
-        noticeOfCommencement: noc ? {
-          assessmentStatus: noc.assessment_status,
-          recordingStatus: noc.recording_status,
-          contractValueCents: noc.contract_value_cents,
-          thresholdAmountCents: noc.threshold_amount_cents,
-          recordingCounty: noc.recording_county,
-          instrumentNumber: noc.instrument_number,
-          recordedOn: noc.recorded_on,
-        } : null,
+        noticeOfCommencement: noc
+          ? {
+              assessmentStatus: noc.assessment_status,
+              recordingStatus: noc.recording_status,
+              contractValueCents: noc.contract_value_cents,
+              thresholdAmountCents: noc.threshold_amount_cents,
+              recordingCounty: noc.recording_county,
+              instrumentNumber: noc.instrument_number,
+              recordedOn: noc.recorded_on,
+            }
+          : null,
         roofDrawing,
         checklist: jurisdictionChecklist,
       });
-      const mergedBytes = await assemblePermitPacketPdf({
-        company: {
-          companyName: workspace.data?.permitSettings?.company_name,
-          qualifierName: workspace.data?.permitSettings?.qualifier_name,
-          cccLicenseNumber: workspace.data?.permitSettings?.ccc_license_number,
-          phone: workspace.data?.permitSettings?.qualifier_phone,
-          email: workspace.data?.permitSettings?.qualifier_email,
+      const mergedBytes = await assemblePermitPacketPdf(
+        {
+          company: {
+            companyName: workspace.data?.permitSettings?.company_name,
+            qualifierName: workspace.data?.permitSettings?.qualifier_name,
+            cccLicenseNumber: workspace.data?.permitSettings?.ccc_license_number,
+            phone: workspace.data?.permitSettings?.qualifier_phone,
+            email: workspace.data?.permitSettings?.qualifier_email,
+          },
+          jobTitle: job?.title ?? "Roofing job",
+          propertyAddress: job?.address ?? "",
+          jurisdiction: application.jurisdiction_name,
+          permitType: application.permit_type,
+          permitNumber: application.permit_number,
+          status: application.application_status,
+          portalUrl: application.portal_url,
+          submittedAt: application.submitted_at,
+          issuedAt: application.issued_at,
+          expiresAt: application.expires_at,
+          feeCents: application.fee_cents,
+          applicationNotes: application.notes,
+          roofDrawing,
+          jurisdictionChecklist,
+          officialFormNames: portalPreparation.jurisdiction.officialFormMap.formNames,
+          officialFormSources: portalPreparation.jurisdiction.officialFormMap.officialSources,
+          documents: (storedDocuments ?? [])
+            .filter((file) => file.id && file.name)
+            .map((file) => file.name),
+          productApprovals: approvals
+            .filter((item) => item.permit_application_id === application.id)
+            .map((item) => ({
+              kind: item.approval_kind,
+              number: item.approval_number,
+              manufacturer: item.manufacturer,
+              productName: item.product_name,
+              status: item.approval_status,
+              expiresOn: item.expires_on,
+              hvhzStatus: item.hvhz_status,
+              codeEdition: item.code_edition,
+            })),
+          noticeOfCommencement: (() => {
+            const noc = nocTracking.find((item) => item.permit_application_id === application.id);
+            return noc
+              ? {
+                  assessmentStatus: noc.assessment_status,
+                  recordingStatus: noc.recording_status,
+                  contractValueCents: noc.contract_value_cents,
+                  thresholdAmountCents: noc.threshold_amount_cents,
+                  recordingCounty: noc.recording_county,
+                  instrumentNumber: noc.instrument_number,
+                  recordedOn: noc.recorded_on,
+                  assessmentBasis: noc.assessment_basis,
+                }
+              : null;
+          })(),
+          inspections: relatedInspections.map((item) => ({
+            type: item.inspection_type,
+            status: item.scheduling_status,
+            scheduledAt: item.scheduled_at,
+            completedAt: item.completed_at,
+            confirmationNumber: item.confirmation_number,
+            notes: item.notes,
+          })),
         },
-        jobTitle: job?.title ?? "Roofing job",
-        propertyAddress: job?.address ?? "",
-        jurisdiction: application.jurisdiction_name,
-        permitType: application.permit_type,
-        permitNumber: application.permit_number,
-        status: application.application_status,
-        portalUrl: application.portal_url,
-        submittedAt: application.submitted_at,
-        issuedAt: application.issued_at,
-        expiresAt: application.expires_at,
-        feeCents: application.fee_cents,
-        applicationNotes: application.notes,
-        roofDrawing,
-        jurisdictionChecklist,
-        officialFormNames: portalPreparation.jurisdiction.officialFormMap.formNames,
-        officialFormSources: portalPreparation.jurisdiction.officialFormMap.officialSources,
-        documents: (storedDocuments ?? []).filter((file) => file.id && file.name).map((file) => file.name),
-        productApprovals: approvals.filter((item) => item.permit_application_id === application.id).map((item) => ({ kind: item.approval_kind, number: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name, status: item.approval_status, expiresOn: item.expires_on, hvhzStatus: item.hvhz_status, codeEdition: item.code_edition })),
-        noticeOfCommencement: (() => { const noc = nocTracking.find((item) => item.permit_application_id === application.id); return noc ? { assessmentStatus: noc.assessment_status, recordingStatus: noc.recording_status, contractValueCents: noc.contract_value_cents, thresholdAmountCents: noc.threshold_amount_cents, recordingCounty: noc.recording_county, instrumentNumber: noc.instrument_number, recordedOn: noc.recorded_on, assessmentBasis: noc.assessment_basis } : null; })(),
-        inspections: relatedInspections.map((item) => ({ type: item.inspection_type, status: item.scheduling_status, scheduledAt: item.scheduled_at, completedAt: item.completed_at, confirmationNumber: item.confirmation_number, notes: item.notes })),
-      }, attachments);
+        attachments,
+      );
       const bytesForDownload = mergedBytes;
       const pdfBuffer = new ArrayBuffer(bytesForDownload.byteLength);
       new Uint8Array(pdfBuffer).set(bytesForDownload);
@@ -611,21 +729,43 @@ export function PermitRecords() {
 
   const submitAndOpenPortal = async (application: (typeof applications)[number]) => {
     const portalUrl = application.portal_url?.trim();
-    if (!portalUrl) { toast.error("Add the official jurisdiction portal URL before continuing."); return; }
+    if (!portalUrl) {
+      toast.error("Add the official jurisdiction portal URL before continuing.");
+      return;
+    }
     let parsed: URL;
-    try { parsed = new URL(portalUrl); } catch { toast.error("The portal URL is invalid."); return; }
-    if (parsed.protocol !== "https:") { toast.error("Only verified HTTPS portal URLs can be opened."); return; }
+    try {
+      parsed = new URL(portalUrl);
+    } catch {
+      toast.error("The portal URL is invalid.");
+      return;
+    }
+    if (parsed.protocol !== "https:") {
+      toast.error("Only verified HTTPS portal URLs can be opened.");
+      return;
+    }
     const portalTab = window.open("about:blank", "_blank");
-    if (!portalTab) { toast.error("Allow pop-ups for this CRM to open the permit portal."); return; }
+    if (!portalTab) {
+      toast.error("Allow pop-ups for this CRM to open the permit portal.");
+      return;
+    }
     portalTab.opener = null;
     try {
       const packetReady = await downloadPermitPacket(application);
-      if (!packetReady) throw new Error("Permit packet could not be generated; portal was not opened.");
+      if (!packetReady)
+        throw new Error("Permit packet could not be generated; portal was not opened.");
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
       const savedDetails = parseSavedPermitDetails(application.notes);
-      const drawingsForJobProperty = workspace.data?.roofDrawings?.filter((drawing) => drawing.property_id === job?.property_id) ?? [];
-      const linkedRoofDrawing = job?.drawing_id ? drawingsForJobProperty.find((drawing) => drawing.id === job.drawing_id) : undefined;
-      const selectedRoofDrawing = linkedRoofDrawing ?? (drawingsForJobProperty.length === 1 ? drawingsForJobProperty[0] : undefined);
+      const drawingsForJobProperty =
+        workspace.data?.roofDrawings?.filter(
+          (drawing) => drawing.property_id === job?.property_id,
+        ) ?? [];
+      const linkedRoofDrawing = job?.drawing_id
+        ? drawingsForJobProperty.find((drawing) => drawing.id === job.drawing_id)
+        : undefined;
+      const selectedRoofDrawing =
+        linkedRoofDrawing ??
+        (drawingsForJobProperty.length === 1 ? drawingsForJobProperty[0] : undefined);
       const roofDrawing = selectedRoofDrawing?.geometry as unknown as RoofDrawing | null;
       let jurisdictionChecklist: PermitChecklistResult | null = null;
       if (application.jurisdiction_code) {
@@ -655,22 +795,33 @@ export function PermitRecords() {
         permitFeeCents: application.fee_cents,
         companyName: workspace.data?.permitSettings?.company_name ?? null,
         qualifier: workspace.data?.permitSettings ?? null,
-        productApprovals: approvals.filter((item) => item.permit_application_id === application.id).map((item) => ({ kind: item.approval_kind, number: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name })),
-        noticeOfCommencement: noc ? {
-          assessmentStatus: noc.assessment_status,
-          recordingStatus: noc.recording_status,
-          contractValueCents: noc.contract_value_cents,
-          thresholdAmountCents: noc.threshold_amount_cents,
-          recordingCounty: noc.recording_county,
-          instrumentNumber: noc.instrument_number,
-          recordedOn: noc.recorded_on,
-        } : null,
+        productApprovals: approvals
+          .filter((item) => item.permit_application_id === application.id)
+          .map((item) => ({
+            kind: item.approval_kind,
+            number: item.approval_number,
+            manufacturer: item.manufacturer,
+            productName: item.product_name,
+          })),
+        noticeOfCommencement: noc
+          ? {
+              assessmentStatus: noc.assessment_status,
+              recordingStatus: noc.recording_status,
+              contractValueCents: noc.contract_value_cents,
+              thresholdAmountCents: noc.threshold_amount_cents,
+              recordingCounty: noc.recording_county,
+              instrumentNumber: noc.instrument_number,
+              recordedOn: noc.recorded_on,
+            }
+          : null,
         roofDrawing,
         checklist: jurisdictionChecklist,
       });
       await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
       portalTab.location.replace(parsed.toString());
-      toast.success("Permit packet download started; portal autofill payload copied. Review and submit it in the municipality portal.");
+      toast.success(
+        "Permit packet download started; portal autofill payload copied. Review and submit it in the municipality portal.",
+      );
     } catch (error) {
       portalTab.close();
       toast.error(error instanceof Error ? error.message : "Could not prepare portal handoff.");
@@ -742,23 +893,55 @@ export function PermitRecords() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Company permit profile</CardTitle>
-              <CardDescription>Company name, contractor contact, qualifier, and CCC license details are included in generated permit documents. Verify all details before filing.</CardDescription>
+              <CardDescription>
+                Company name, contractor contact, qualifier, and CCC license details are included in
+                generated permit documents. Verify all details before filing.
+              </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2">
-              {([
-                ["company_name", "Company name"],
-                ["qualifier_name", "Qualifier name"],
-                ["ccc_license_number", "Florida CCC license number"],
-                ["qualifier_phone", "Company phone"],
-                ["qualifier_email", "Company email"],
-              ] as const).map(([field, label]) => (
+              {(
+                [
+                  ["company_name", "Company name"],
+                  ["qualifier_name", "Qualifier name"],
+                  ["ccc_license_number", "Florida CCC license number"],
+                  ["qualifier_phone", "Company phone"],
+                  ["qualifier_email", "Company email"],
+                ] as const
+              ).map(([field, label]) => (
                 <label key={field} className="text-xs font-medium text-muted-foreground">
                   {label}
-                  <Input className="mt-1" value={qualifierSettingsTouched[field] ? qualifierSettings[field] : workspace.data?.permitSettings?.[field] || ""} onChange={(event) => { setQualifierSettings((current) => ({ ...current, [field]: event.target.value })); setQualifierSettingsTouched((current) => ({ ...current, [field]: true })); }} maxLength={field === "company_name" || field === "qualifier_name" ? 160 : field === "ccc_license_number" ? 64 : field === "qualifier_phone" ? 40 : 254} />
+                  <Input
+                    className="mt-1"
+                    value={
+                      qualifierSettingsTouched[field]
+                        ? qualifierSettings[field]
+                        : workspace.data?.permitSettings?.[field] || ""
+                    }
+                    onChange={(event) => {
+                      setQualifierSettings((current) => ({
+                        ...current,
+                        [field]: event.target.value,
+                      }));
+                      setQualifierSettingsTouched((current) => ({ ...current, [field]: true }));
+                    }}
+                    maxLength={
+                      field === "company_name" || field === "qualifier_name"
+                        ? 160
+                        : field === "ccc_license_number"
+                          ? 64
+                          : field === "qualifier_phone"
+                            ? 40
+                            : 254
+                    }
+                  />
                 </label>
               ))}
               <div className="sm:col-span-2">
-                <Button size="sm" onClick={() => saveQualifierSettings.mutate()} disabled={saveQualifierSettings.isPending}>
+                <Button
+                  size="sm"
+                  onClick={() => saveQualifierSettings.mutate()}
+                  disabled={saveQualifierSettings.isPending}
+                >
                   {saveQualifierSettings.isPending ? "Saving…" : "Save company permit profile"}
                 </Button>
               </div>
@@ -1377,10 +1560,19 @@ export function PermitRecords() {
                                 >
                                   {String(item.application_status).replaceAll("_", " ")}
                                 </Badge>
-                                <Button size="sm" variant="ghost" onClick={() => void downloadPermitPacket(item)}>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => void downloadPermitPacket(item)}
+                                >
                                   Download merged packet
                                 </Button>
-                                <Button size="sm" variant="outline" onClick={() => void submitAndOpenPortal(item)} disabled={!item.portal_url}>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => void submitAndOpenPortal(item)}
+                                  disabled={!item.portal_url}
+                                >
                                   Submit &amp; Open Portal
                                 </Button>
                                 <div className="mt-2 flex flex-col gap-2">
@@ -1418,9 +1610,13 @@ export function PermitRecords() {
                                   ))}
                                   {officialDocumentSources.length > 0 && (
                                     <div className="mt-2 space-y-1 border-t pt-2">
-                                      <p className="text-xs font-semibold">Official forms &amp; checklist sources</p>
+                                      <p className="text-xs font-semibold">
+                                        Official forms &amp; checklist sources
+                                      </p>
                                       <p className="text-xs text-muted-foreground">
-                                        Open the authority documents, complete the applicable forms, then upload the signed PDFs or scans here. The CRM does not submit or auto-sign official forms.
+                                        Open the authority documents, complete the applicable forms,
+                                        then upload the signed PDFs or scans here. The CRM does not
+                                        submit or auto-sign official forms.
                                       </p>
                                       {officialDocumentSources.map((source) => (
                                         <a

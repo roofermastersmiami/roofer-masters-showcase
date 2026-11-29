@@ -170,7 +170,8 @@ async function scheduleHvhzInspectionMilestones(
       inspection_type: item.inspectionType,
       scheduled_at: item.scheduledAt,
       scheduling_status: "scheduled",
-      notes: "CRM planning target created after permit approval. This is not a municipality booking or confirmation; verify availability and enter the official confirmation number.",
+      notes:
+        "CRM planning target created after permit approval. This is not a municipality booking or confirmation; verify availability and enter the official confirmation number.",
     }));
   if (!rows.length) return;
   const { error } = await db.from("roof_permit_inspections").insert(rows);
@@ -189,7 +190,10 @@ async function onPermitStatusChanged(
   fromStatus: string,
   toStatus: string,
 ): Promise<void> {
-  if (toStatus === "issued" && isHvhzJurisdiction(application.jurisdiction_name, application.jurisdiction_code)) {
+  if (
+    toStatus === "issued" &&
+    isHvhzJurisdiction(application.jurisdiction_name, application.jurisdiction_code)
+  ) {
     try {
       await scheduleHvhzInspectionMilestones(db, companyId, application.id);
     } catch (error) {
@@ -302,7 +306,8 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       .select("name")
       .eq("id", companyId)
       .single();
-    if (companyProfileError || !companyProfile) throw new Error("Could not load the company permit profile.");
+    if (companyProfileError || !companyProfile)
+      throw new Error("Could not load the company permit profile.");
     const { data: permitSettings } = await db
       .from("crm_company_permit_settings")
       .select("qualifier_name,ccc_license_number,qualifier_phone,qualifier_email")
@@ -370,7 +375,13 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     }
     return {
       notifications,
-      permitSettings: { company_name: companyProfile.name, qualifier_name: permitSettings?.qualifier_name ?? "", ccc_license_number: permitSettings?.ccc_license_number ?? "", qualifier_phone: permitSettings?.qualifier_phone ?? "", qualifier_email: permitSettings?.qualifier_email ?? "" },
+      permitSettings: {
+        company_name: companyProfile.name,
+        qualifier_name: permitSettings?.qualifier_name ?? "",
+        ccc_license_number: permitSettings?.ccc_license_number ?? "",
+        qualifier_phone: permitSettings?.qualifier_phone ?? "",
+        qualifier_email: permitSettings?.qualifier_email ?? "",
+      },
       roofDrawings: roofDrawings ?? [],
       applications: applications ?? [],
       inspections: inspections ?? [],
@@ -933,7 +944,6 @@ export const markPermitNotificationRead = createServerFn({ method: "POST" })
     if (error) throw new Error("Could not mark this notification as read.");
     return { ok: true };
   });
-
 
 const permitSettingsInput = z.object({
   company_name: z.string().trim().min(1).max(160).optional(),

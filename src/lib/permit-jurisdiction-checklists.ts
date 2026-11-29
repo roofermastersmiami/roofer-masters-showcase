@@ -44,8 +44,7 @@ const MIAMI_DADE_ROOFING_URL =
   "https://www.miamidade.gov/global/economy/building/roofing-permits.page";
 const MIAMI_DADE_APPLY_URL =
   "https://www.miamidade.gov/global/economy/building/how-to-apply-for-permit.page";
-const MIAMI_DADE_FORM_URL =
-  "https://www.miamidade.gov/permits/library/roofing-permit.pdf";
+const MIAMI_DADE_FORM_URL = "https://www.miamidade.gov/permits/library/roofing-permit.pdf";
 const BROWARD_BUILDING_URL = "https://www.broward.org/Building";
 const BROWARD_EPERMITS_URL = "https://www.broward.org/epermits/ParticipatingCities";
 const SUNRISE_CHECKLIST_URL =
@@ -1801,7 +1800,6 @@ export const CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE: JurisdictionPermi
   checklist: miamiGardensCommercialRoofingChecklist,
 };
 
-
 export const MONROE_COUNTY_ROOFING_PROFILE: JurisdictionPermitProfile = {
   id: "monroe-county-unincorporated-roofing",
   label: "Monroe County — unincorporated area roofing",
@@ -1823,37 +1821,44 @@ export const MONROE_COUNTY_ROOFING_PROFILE: JurisdictionPermitProfile = {
     {
       id: "monroe-online-permit-application",
       label: "Monroe County online permit application",
-      detail: "Submit the permit through the County's online permitting services. The County states paper applications are not required for online applications and should not be uploaded as a substitute.",
+      detail:
+        "Submit the permit through the County's online permitting services. The County states paper applications are not required for online applications and should not be uploaded as a substitute.",
       appliesWhen: "New permit applications handled by unincorporated Monroe County.",
       sourceUrl: "https://www.monroecounty-fl.gov/onlinepermitting",
     },
     {
       id: "monroe-roofing-supporting-documents",
       label: "Roofing plans and supporting documents",
-      detail: "Upload the roof plan, product approvals, and other supporting documents requested for the selected permit type or plan-review conditions. The published forms page does not provide a universal roofing-only checklist.",
+      detail:
+        "Upload the roof plan, product approvals, and other supporting documents requested for the selected permit type or plan-review conditions. The published forms page does not provide a universal roofing-only checklist.",
       appliesWhen: "As requested by the County's online application and plan review.",
       sourceUrl: "https://www.monroecounty-fl.gov/onlinepermitting",
     },
     {
       id: "monroe-owner-builder-reroof",
       label: "Owner-Builder Residential Re-Roof requirements",
-      detail: "The County owner-builder reroof packet requires a sheathing inspection before dry-in (inspection code 175), roof dry-in (200), roof in-progress (210), flashing (220), and roof final (294). The owner-builder must sign the acknowledgment at submission; an affidavit does not replace the required sheathing inspection.",
+      detail:
+        "The County owner-builder reroof packet requires a sheathing inspection before dry-in (inspection code 175), roof dry-in (200), roof in-progress (210), flashing (220), and roof final (294). The owner-builder must sign the acknowledgment at submission; an affidavit does not replace the required sheathing inspection.",
       appliesWhen: "Owner-builder residential reroof applications only.",
       sourceUrl: "https://www.monroecounty-fl.gov/DocumentCenter/View/11495",
     },
     {
       id: "monroe-notice-of-commencement",
       label: "Notice of Commencement",
-      detail: "The County form states a Notice of Commencement is required when job valuation is greater than $5,000; record it with the Clerk and submit the recorded copy to the Building Department before the first inspection. Confirm any statutory exemption and current threshold before filing.",
+      detail:
+        "The County form states a Notice of Commencement is required when job valuation is greater than $5,000; record it with the Clerk and submit the recorded copy to the Building Department before the first inspection. Confirm any statutory exemption and current threshold before filing.",
       appliesWhen: "When required by Florida law for the project.",
-      sourceUrl: "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=",
+      sourceUrl:
+        "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=",
     },
     {
       id: "monroe-roof-inspection-affidavit",
       label: "Roof Inspection Affidavit",
-      detail: "The County affidavit documents roof deck nailing and sheathing thickness against the NOA requirements and requires a qualified inspector signature and notarization. It is not a substitute for the County-required owner-builder sheathing inspection.",
+      detail:
+        "The County affidavit documents roof deck nailing and sheathing thickness against the NOA requirements and requires a qualified inspector signature and notarization. It is not a substitute for the County-required owner-builder sheathing inspection.",
       appliesWhen: "When required by the permit conditions or Building Department.",
-      sourceUrl: "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId=",
+      sourceUrl:
+        "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId=",
     },
   ],
 };
@@ -2115,8 +2120,10 @@ export const PERMIT_JURISDICTION_REFERENCE_SOURCES = {
   monroeCountyOnlinePermitting: "https://www.monroecounty-fl.gov/onlinepermitting",
   monroeCountyForms: "https://www.monroecounty-fl.gov/buildingpermits",
   monroeCountyOwnerBuilderReroof: "https://www.monroecounty-fl.gov/DocumentCenter/View/11495",
-  monroeCountyNoticeOfCommencement: "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=",
-  monroeCountyRoofInspectionAffidavit: "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId=",
+  monroeCountyNoticeOfCommencement:
+    "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=",
+  monroeCountyRoofInspectionAffidavit:
+    "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId=",
   miamiDadeRoofingPermits: MIAMI_DADE_ROOFING_URL,
   miamiDadeHowToApply: MIAMI_DADE_APPLY_URL,
   miamiDadeUniformRoofingForm: MIAMI_DADE_FORM_URL,
@@ -2166,19 +2173,50 @@ export function getPermitOfficialDocumentSources(
     const system = request.roofingSystem ?? "other";
     const systemSources: Partial<Record<RoofingSystem, Array<[string, string]>>> = {
       low_slope: [
-        ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-built-up-roof-systems.pdf", "HVHZ Section C — Built-Up Roof Systems"],
-        ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-single-ply-membrane-roof-systems.pdf", "HVHZ Section C — Single-Ply Membrane Systems"],
+        [
+          "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-built-up-roof-systems.pdf",
+          "HVHZ Section C — Built-Up Roof Systems",
+        ],
+        [
+          "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-single-ply-membrane-roof-systems.pdf",
+          "HVHZ Section C — Single-Ply Membrane Systems",
+        ],
       ],
-      asphalt_shingle: [["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-shingle-roof.pdf", "HVHZ Section D — Shingle Roof System"]],
+      asphalt_shingle: [
+        [
+          "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-shingle-roof.pdf",
+          "HVHZ Section D — Shingle Roof System",
+        ],
+      ],
       tile: [
-        ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-tile-roof.pdf", "HVHZ Section D — Tile Roof System"],
-        ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-e.pdf", "HVHZ Section E — Tile Calculations"],
+        [
+          "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-tile-roof.pdf",
+          "HVHZ Section D — Tile Roof System",
+        ],
+        [
+          "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-e.pdf",
+          "HVHZ Section E — Tile Calculations",
+        ],
       ],
-      metal: [["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-metal-roof.pdf", "HVHZ Section D — Metal Roof System"]],
-      wood_shake: [["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-wood-shake.pdf", "HVHZ Section D — Wood Shingle / Shake Roof System"]],
+      metal: [
+        [
+          "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-metal-roof.pdf",
+          "HVHZ Section D — Metal Roof System",
+        ],
+      ],
+      wood_shake: [
+        [
+          "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-wood-shake.pdf",
+          "HVHZ Section D — Wood Shingle / Shake Roof System",
+        ],
+      ],
     };
     for (const [url, label] of systemSources[system] ?? []) sources.set(url, label);
-    if (["reroof", "multifamily_reroof", "commercial_reroof"].includes(request.projectKind ?? "unknown")) {
+    if (
+      ["reroof", "multifamily_reroof", "commercial_reroof"].includes(
+        request.projectKind ?? "unknown",
+      )
+    ) {
       sources.set(
         "https://www.miamidade.gov/resources/economy/permits/documents/roof-owners-notification.pdf",
         "Owner's Notification for Roofing Considerations — Form 1524",

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { addBusinessDays, getHvhzInspectionMilestones, isHvhzJurisdiction } from "@/lib/permit-inspection-schedule";
+import {
+  addBusinessDays,
+  getHvhzInspectionMilestones,
+  isHvhzJurisdiction,
+} from "@/lib/permit-inspection-schedule";
 
 describe("HVHZ inspection milestone scheduling", () => {
   it("skips weekends when adding business days", () => {
@@ -28,10 +32,22 @@ describe("HVHZ inspection milestone scheduling", () => {
 
 describe("HVHZ jurisdiction routing", () => {
   it("enables automatic HVHZ milestones for Miami-Dade and Broward only", () => {
-    expect(isHvhzJurisdiction("Miami-Dade County — unincorporated area", "miami-dade-unincorporated")).toBe(true);
-    expect(isHvhzJurisdiction("City of Coral Springs, Broward County", "broward-coral-springs-residential-reroof")).toBe(true);
+    expect(
+      isHvhzJurisdiction("Miami-Dade County — unincorporated area", "miami-dade-unincorporated"),
+    ).toBe(true);
+    expect(
+      isHvhzJurisdiction(
+        "City of Coral Springs, Broward County",
+        "broward-coral-springs-residential-reroof",
+      ),
+    ).toBe(true);
     expect(isHvhzJurisdiction("City of Miami", "city-of-miami-residential-roofing")).toBe(true);
-    expect(isHvhzJurisdiction("Monroe County — unincorporated area", "monroe-county-unincorporated-roofing")).toBe(false);
+    expect(
+      isHvhzJurisdiction(
+        "Monroe County — unincorporated area",
+        "monroe-county-unincorporated-roofing",
+      ),
+    ).toBe(false);
     expect(isHvhzJurisdiction("City of Key West", null)).toBe(false);
   });
 });

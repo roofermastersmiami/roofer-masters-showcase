@@ -1,20 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { buildPermitPortalPayload } from "@/lib/permit-portal-payload";
 import type { RoofDrawing } from "@/lib/roof-geometry";
-import { getPermitChecklist, MIAMI_DADE_UNINCORPORATED_PROFILE } from "@/lib/permit-jurisdiction-checklists";
+import {
+  getPermitChecklist,
+  MIAMI_DADE_UNINCORPORATED_PROFILE,
+} from "@/lib/permit-jurisdiction-checklists";
 
 const roofDrawing: RoofDrawing = {
-  planes: [{
-    id: "plane-1",
-    name: "Main slope",
-    points: [
-      { x: 0, y: 0, z: 0 },
-      { x: 10, y: 5, z: 0 },
-      { x: 10, y: 5, z: 10 },
-      { x: 0, y: 0, z: 10 },
-    ],
-    edges: ["eave", "rake", "ridge", "rake"],
-  }],
+  planes: [
+    {
+      id: "plane-1",
+      name: "Main slope",
+      points: [
+        { x: 0, y: 0, z: 0 },
+        { x: 10, y: 5, z: 0 },
+        { x: 10, y: 5, z: 10 },
+        { x: 0, y: 0, z: 10 },
+      ],
+      edges: ["eave", "rake", "ridge", "rake"],
+    },
+  ],
   penetrations: [],
   waste: 0,
   roof_type: "Metal Roof" as const,
@@ -38,7 +43,12 @@ describe("permit portal handoff payload", () => {
       applicationNotes: "Project type: reroof",
       permitFeeCents: 12500,
       companyName: "Roofer Masters",
-      qualifier: { qualifier_name: "Test Qualifier", ccc_license_number: "CCC1234567", qualifier_phone: "305-555-0100", qualifier_email: "permits@example.com" },
+      qualifier: {
+        qualifier_name: "Test Qualifier",
+        ccc_license_number: "CCC1234567",
+        qualifier_phone: "305-555-0100",
+        qualifier_email: "permits@example.com",
+      },
       productApprovals: [],
       noticeOfCommencement: null,
       roofDrawing,
@@ -54,8 +64,12 @@ describe("permit portal handoff payload", () => {
     expect(payload.roofMeasurement?.areaSqFt).toBeGreaterThan(0);
     expect(payload.missingFields).toContain("property.ownerName");
     expect(payload.missingFields).not.toContain("roof.measuredGeometry");
-    expect(payload.jurisdiction.officialFormMap.formNames).toContain("Uniform Roofing Application (upload as application document)");
-    expect((payload.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Property folio"]).toBe("01-1234-567-8900");
+    expect(payload.jurisdiction.officialFormMap.formNames).toContain(
+      "Uniform Roofing Application (upload as application document)",
+    );
+    expect(
+      (payload.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Property folio"],
+    ).toBe("01-1234-567-8900");
   });
 
   it("selects the published Miami-Dade HVHZ sections for each roof system", () => {
@@ -73,22 +87,41 @@ describe("permit portal handoff payload", () => {
         permitFeeCents: null,
         companyName: "Roofer Masters",
         qualifier: null,
-        productApprovals: [{ kind: "NOA", number: "NOA-123", manufacturer: "Example", productName: "Roof system" }],
+        productApprovals: [
+          { kind: "NOA", number: "NOA-123", manufacturer: "Example", productName: "Roof system" },
+        ],
         noticeOfCommencement: null,
         roofDrawing,
         checklist: null,
       });
     const metal = build("metal");
-    expect((metal.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Required HVHZ sections"]).toEqual(["A", "B", "D"]);
-    expect(metal.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section D — Metal Roof System");
+    expect(
+      (metal.jurisdiction.officialFormMap.fields as Record<string, unknown>)[
+        "Required HVHZ sections"
+      ],
+    ).toEqual(["A", "B", "D"]);
+    expect(metal.jurisdiction.officialFormMap.formNames).toContain(
+      "HVHZ Section D — Metal Roof System",
+    );
     const tile = build("tile");
-    expect((tile.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Required HVHZ sections"]).toEqual(["A", "B", "D", "E"]);
-    expect(tile.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section E — Tile Calculations");
+    expect(
+      (tile.jurisdiction.officialFormMap.fields as Record<string, unknown>)[
+        "Required HVHZ sections"
+      ],
+    ).toEqual(["A", "B", "D", "E"]);
+    expect(tile.jurisdiction.officialFormMap.formNames).toContain(
+      "HVHZ Section E — Tile Calculations",
+    );
     const lowSlope = build("low_slope");
-    expect((lowSlope.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Required HVHZ sections"]).toEqual(["A", "B", "C"]);
-    expect(lowSlope.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section C — applicable low-slope assembly form(s)");
+    expect(
+      (lowSlope.jurisdiction.officialFormMap.fields as Record<string, unknown>)[
+        "Required HVHZ sections"
+      ],
+    ).toEqual(["A", "B", "C"]);
+    expect(lowSlope.jurisdiction.officialFormMap.formNames).toContain(
+      "HVHZ Section C — applicable low-slope assembly form(s)",
+    );
   });
-
 
   it("maps Miami-Dade metal reroof to the current official Sections A/B/D and Form 1524", () => {
     const checklist = getPermitChecklist({
@@ -117,7 +150,9 @@ describe("permit portal handoff payload", () => {
       checklist,
     });
     expect(payload.jurisdiction.requiredRoofingSections).toEqual(["A", "B", "D"]);
-    expect(payload.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section D — Metal Roof System");
+    expect(payload.jurisdiction.officialFormMap.formNames).toContain(
+      "HVHZ Section D — Metal Roof System",
+    );
     expect(payload.jurisdiction.officialFormMap.officialSources).toContain(
       "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-a-b.pdf",
     );
@@ -128,7 +163,6 @@ describe("permit portal handoff payload", () => {
       "https://www.miamidade.gov/resources/economy/permits/documents/roof-owners-notification.pdf",
     );
   });
-
 
   it("maps Coral Springs to current Broward application fields without treating permit fees as job value", () => {
     const payload = buildPermitPortalPayload({
@@ -143,7 +177,12 @@ describe("permit portal handoff payload", () => {
       applicationNotes: "",
       permitFeeCents: 25000,
       companyName: "Roofer Masters",
-      qualifier: { qualifier_name: "Test Qualifier", ccc_license_number: "CCC1234567", qualifier_phone: "305-555-0100", qualifier_email: "permits@example.com" },
+      qualifier: {
+        qualifier_name: "Test Qualifier",
+        ccc_license_number: "CCC1234567",
+        qualifier_phone: "305-555-0100",
+        qualifier_email: "permits@example.com",
+      },
       productApprovals: [],
       noticeOfCommencement: {
         assessmentStatus: "assessed",
@@ -173,7 +212,6 @@ describe("permit portal handoff payload", () => {
     expect(payload.missingFields).not.toContain("project.jobValueCents");
   });
 
-
   it("maps Monroe County online filing, $5,000 NOC, and owner-builder inspections", () => {
     const payload = buildPermitPortalPayload({
       jurisdiction: "Monroe County — unincorporated area",
@@ -193,11 +231,15 @@ describe("permit portal handoff payload", () => {
       roofDrawing: null,
       checklist: null,
     });
-    expect(payload.jurisdiction.officialFormMap.formNames[0]).toContain("online permit application");
+    expect(payload.jurisdiction.officialFormMap.formNames[0]).toContain(
+      "online permit application",
+    );
     const fields = payload.jurisdiction.officialFormMap.fields as Record<string, unknown>;
     expect(String(fields["Notice of Commencement threshold"])).toContain("greater than $5,000");
     expect(String(fields["Owner-builder reroof form"])).toContain("inspection (175)");
-    expect(payload.jurisdiction.officialFormMap.officialSources).toContain("https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=");
+    expect(payload.jurisdiction.officialFormMap.officialSources).toContain(
+      "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=",
+    );
   });
 
   it("marks roof geometry as missing instead of inventing measurements", () => {

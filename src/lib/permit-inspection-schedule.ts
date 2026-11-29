@@ -5,7 +5,8 @@ export interface HvhzInspectionMilestone {
 }
 
 export function addBusinessDays(from: Date, count: number): Date {
-  if (!Number.isInteger(count) || count < 0) throw new RangeError("Business-day count must be a non-negative integer.");
+  if (!Number.isInteger(count) || count < 0)
+    throw new RangeError("Business-day count must be a non-negative integer.");
   const result = new Date(from);
   if (Number.isNaN(result.getTime())) throw new RangeError("Approval date must be valid.");
   let added = 0;
@@ -28,9 +29,11 @@ export function getHvhzInspectionMilestones(approvedAt: Date): HvhzInspectionMil
   }));
 }
 
-
 /** HVHZ milestone automation applies to Miami-Dade and Broward AHJs, not Monroe County. */
-export function isHvhzJurisdiction(jurisdictionName?: string | null, profileId?: string | null): boolean {
+export function isHvhzJurisdiction(
+  jurisdictionName?: string | null,
+  profileId?: string | null,
+): boolean {
   const authority = `${jurisdictionName ?? ""} ${profileId ?? ""}`.toLowerCase();
   return /miami-dade|broward|hvhz|miami-city|city-of-miami|miami-gardens/.test(authority);
 }

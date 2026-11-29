@@ -1,5 +1,9 @@
 import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
-import type { PermitChecklistResult, PermitProjectKind, RoofingSystem } from "@/lib/permit-jurisdiction-checklists";
+import type {
+  PermitChecklistResult,
+  PermitProjectKind,
+  RoofingSystem,
+} from "@/lib/permit-jurisdiction-checklists";
 
 export interface PermitPortalPayloadInput {
   jurisdiction: string;
@@ -69,16 +73,24 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
 
   const qualifier = input.qualifier ?? {};
   const jobValueCents = input.noticeOfCommencement?.contractValueCents ?? null;
-  const miamiDadeSections = input.checklist?.requiredRoofingSections ?? (input.roofingSystem === "low_slope" ? ["A", "B", "C"] : input.roofingSystem === "tile" ? ["A", "B", "D", "E"] : input.roofingSystem ? ["A", "B", "D"] : ["A", "B"]);
+  const miamiDadeSections =
+    input.checklist?.requiredRoofingSections ??
+    (input.roofingSystem === "low_slope"
+      ? ["A", "B", "C"]
+      : input.roofingSystem === "tile"
+        ? ["A", "B", "D", "E"]
+        : input.roofingSystem
+          ? ["A", "B", "D"]
+          : ["A", "B"]);
   const checklistFormNames = input.checklist?.items.map((item) => item.label) ?? [];
   const checklistSourceUrls = input.checklist?.profile.sourceUrls ?? [];
   const commonBrowardFields = {
     "Job Address": input.propertyAddress || null,
-    "Unit": null,
-    "City": null,
+    Unit: null,
+    City: null,
     "Tax Folio No.": input.propertyFolio,
     "Flood Zn": null,
-    "BFE": null,
+    BFE: null,
     "Floor Area": null,
     "Job Value": jobValueCents == null ? null : jobValueCents / 100,
     "Building Use": null,
@@ -136,94 +148,180 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     );
   } else if (input.roofingSystem === "asphalt_shingle") {
     miamiDadeFormNames.push("HVHZ Section D — Shingle Roof System");
-    miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-shingle-roof.pdf");
+    miamiDadeOfficialSources.push(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-shingle-roof.pdf",
+    );
   } else if (input.roofingSystem === "metal") {
     miamiDadeFormNames.push("HVHZ Section D — Metal Roof System");
-    miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-metal-roof.pdf");
+    miamiDadeOfficialSources.push(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-metal-roof.pdf",
+    );
   } else if (input.roofingSystem === "tile") {
-    miamiDadeFormNames.push("HVHZ Section D — Tile Roof System", "HVHZ Section E — Tile Calculations");
+    miamiDadeFormNames.push(
+      "HVHZ Section D — Tile Roof System",
+      "HVHZ Section E — Tile Calculations",
+    );
     miamiDadeOfficialSources.push(
       "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-tile-roof.pdf",
       "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-e.pdf",
     );
   } else if (input.roofingSystem === "wood_shake") {
     miamiDadeFormNames.push("HVHZ Section D — Wood Shingle / Shake Roof System");
-    miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-wood-shake.pdf");
+    miamiDadeOfficialSources.push(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-wood-shake.pdf",
+    );
   }
-  if (["reroof", "multifamily_reroof", "commercial_reroof"].includes(input.projectKind ?? "unknown")) {
+  if (
+    ["reroof", "multifamily_reroof", "commercial_reroof"].includes(input.projectKind ?? "unknown")
+  ) {
     miamiDadeFormNames.push("Owner's Notification for Roofing Considerations — Form 1524");
-    miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-owners-notification.pdf");
+    miamiDadeOfficialSources.push(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-owners-notification.pdf",
+    );
   }
-  const officialFormMap = input.profileId === "miami-dade-unincorporated"
-    ? {
-        formNames: [...miamiDadeFormNames, ...checklistFormNames],
-        officialSources: miamiDadeOfficialSources,
-        fields: {
-          "Contractor's Name": input.companyName,
-          "Job Address": input.propertyAddress || null,
-          "Roof category / roof type": input.roofingSystem,
-          "Roof type": input.projectKind,
-          "Low-slope roof area (sq ft)": input.roofingSystem === "low_slope" ? roofMeasurement?.areaSqFt ?? null : 0,
-          "Steep-slope roof area (sq ft)": input.roofingSystem !== "low_slope" ? roofMeasurement?.areaSqFt ?? null : 0,
-          "Total measured roof area (sq ft)": roofMeasurement?.areaSqFt ?? null,
-          "Measured roof slope by plane": roofMeasurement?.planes.map((plane) => `${plane.name}: ${plane.pitchRisePer12}/12`) ?? null,
-          "Required HVHZ sections": miamiDadeSections,
-          "Roof plan diagram": roofMeasurement ? "Measured CRM roof plan included as a supporting drawing; complete official Section A & B and any required signed/sealed drawings" : null,
-          "Property folio": input.propertyFolio,
-          "NOA / Florida Product Approval numbers": input.productApprovals.map((item) => item.number),
-          "Owner notification": input.projectKind === "reroof" || input.projectKind === "multifamily_reroof" || input.projectKind === "commercial_reroof" ? "Required for reroof; attach completed official form" : "Confirm for project type",
-        },
-      }
-    : input.profileId === "miami-city-residential-roofing"
+  const officialFormMap =
+    input.profileId === "miami-dade-unincorporated"
       ? {
-          formNames: ["City of Miami Building Roofing Permit application through iBuild", "Uniform Roofing Application (upload as application document)", "NOA or Florida Product Approval for roofing materials", "City standard file-named drawing/document uploads", ...(input.projectKind === "reroof" || input.projectKind === "multifamily_reroof" || input.projectKind === "commercial_reroof" ? ["Owner Notification for Roofing Considerations / reroof disclosure — confirm the current form for this application"] : []), ...checklistFormNames],
-          officialSources: ["https://www.miami.gov/Permits-Construction/Permit-Catalog/Get-a-Roofing-Permit", "https://www.miami.gov/files/sharedassets/public/v/1/building/8thed_fbc-b1525.pdf", "https://www.miami.gov/files/assets/public/v/2/document-resources/pdf-docs/building/checklists/residential-permit-re-roofing-shingle-roof-applicant-checklist_remediated.pdf"],
+          formNames: [...miamiDadeFormNames, ...checklistFormNames],
+          officialSources: miamiDadeOfficialSources,
           fields: {
+            "Contractor's Name": input.companyName,
+            "Job Address": input.propertyAddress || null,
+            "Roof category / roof type": input.roofingSystem,
+            "Roof type": input.projectKind,
+            "Low-slope roof area (sq ft)":
+              input.roofingSystem === "low_slope" ? (roofMeasurement?.areaSqFt ?? null) : 0,
+            "Steep-slope roof area (sq ft)":
+              input.roofingSystem !== "low_slope" ? (roofMeasurement?.areaSqFt ?? null) : 0,
+            "Total measured roof area (sq ft)": roofMeasurement?.areaSqFt ?? null,
+            "Measured roof slope by plane":
+              roofMeasurement?.planes.map((plane) => `${plane.name}: ${plane.pitchRisePer12}/12`) ??
+              null,
+            "Required HVHZ sections": miamiDadeSections,
+            "Roof plan diagram": roofMeasurement
+              ? "Measured CRM roof plan included as a supporting drawing; complete official Section A & B and any required signed/sealed drawings"
+              : null,
             "Property folio": input.propertyFolio,
-            "Contractor name": input.companyName,
-            "Contractor phone": qualifier.qualifier_phone || null,
-            "Contractor email": qualifier.qualifier_email || null,
-            "Qualifier name": qualifier.qualifier_name || null,
-            "CCC license number": qualifier.ccc_license_number || null,
-            "Roof plans / drawings": roofMeasurement ? "Measured CRM plan included as supporting drawing; upload to the correct ePlan drawing folder and verify city requirements" : null,
-            "Roofing system": input.roofingSystem,
-            "NOA / Florida Product Approval": input.productApprovals.map((item) => item.number),
-            "Owner-builder eligibility": input.roofingSystem === "asphalt_shingle" ? "Residential shingle owner-builder option is limited; confirm exam and interview" : null,
-            "iBuild / ePlan workflow": "Apply in iBuild; upload drawings and documents in ProjectDox/ePlan after application and payment steps",
-            "Owner's Notification Form 1524": input.checklist?.items.some((item) => item.id === "miami-city-owner-notification") ?? false,
+            "NOA / Florida Product Approval numbers": input.productApprovals.map(
+              (item) => item.number,
+            ),
+            "Owner notification":
+              input.projectKind === "reroof" ||
+              input.projectKind === "multifamily_reroof" ||
+              input.projectKind === "commercial_reroof"
+                ? "Required for reroof; attach completed official form"
+                : "Confirm for project type",
           },
         }
-      : input.profileId === "broward-coral-springs-residential-reroof"
+      : input.profileId === "miami-city-residential-roofing"
         ? {
-            formNames: ["Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)", "Building Permit Application Zoning Addendum", "Roofers Application Packet", ...checklistFormNames],
-            officialSources: ["https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf", "https://www.coralsprings.gov/files/assets/public/v/11/documents/building/checklists/013.0-roof-reroof-permit-application-checklist-ada.pdf"],
-            fields: commonBrowardFields,
+            formNames: [
+              "City of Miami Building Roofing Permit application through iBuild",
+              "Uniform Roofing Application (upload as application document)",
+              "NOA or Florida Product Approval for roofing materials",
+              "City standard file-named drawing/document uploads",
+              ...(input.projectKind === "reroof" ||
+              input.projectKind === "multifamily_reroof" ||
+              input.projectKind === "commercial_reroof"
+                ? [
+                    "Owner Notification for Roofing Considerations / reroof disclosure — confirm the current form for this application",
+                  ]
+                : []),
+              ...checklistFormNames,
+            ],
+            officialSources: [
+              "https://www.miami.gov/Permits-Construction/Permit-Catalog/Get-a-Roofing-Permit",
+              "https://www.miami.gov/files/sharedassets/public/v/1/building/8thed_fbc-b1525.pdf",
+              "https://www.miami.gov/files/assets/public/v/2/document-resources/pdf-docs/building/checklists/residential-permit-re-roofing-shingle-roof-applicant-checklist_remediated.pdf",
+            ],
+            fields: {
+              "Property folio": input.propertyFolio,
+              "Contractor name": input.companyName,
+              "Contractor phone": qualifier.qualifier_phone || null,
+              "Contractor email": qualifier.qualifier_email || null,
+              "Qualifier name": qualifier.qualifier_name || null,
+              "CCC license number": qualifier.ccc_license_number || null,
+              "Roof plans / drawings": roofMeasurement
+                ? "Measured CRM plan included as supporting drawing; upload to the correct ePlan drawing folder and verify city requirements"
+                : null,
+              "Roofing system": input.roofingSystem,
+              "NOA / Florida Product Approval": input.productApprovals.map((item) => item.number),
+              "Owner-builder eligibility":
+                input.roofingSystem === "asphalt_shingle"
+                  ? "Residential shingle owner-builder option is limited; confirm exam and interview"
+                  : null,
+              "iBuild / ePlan workflow":
+                "Apply in iBuild; upload drawings and documents in ProjectDox/ePlan after application and payment steps",
+              "Owner's Notification Form 1524":
+                input.checklist?.items.some(
+                  (item) => item.id === "miami-city-owner-notification",
+                ) ?? false,
+            },
           }
-        : input.profileId?.startsWith("broward-")
+        : input.profileId === "broward-coral-springs-residential-reroof"
           ? {
-              formNames: ["Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)", "Jurisdiction-specific roofing checklist / attachments", ...checklistFormNames],
-              officialSources: ["https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf", ...(input.checklist?.profile.sourceUrls ?? [])],
+              formNames: [
+                "Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)",
+                "Building Permit Application Zoning Addendum",
+                "Roofers Application Packet",
+                ...checklistFormNames,
+              ],
+              officialSources: [
+                "https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf",
+                "https://www.coralsprings.gov/files/assets/public/v/11/documents/building/checklists/013.0-roof-reroof-permit-application-checklist-ada.pdf",
+              ],
               fields: commonBrowardFields,
             }
-          : input.profileId === "monroe-county-unincorporated-roofing"
+          : input.profileId?.startsWith("broward-")
             ? {
-                formNames: ["Monroe County online permit application — no paper application required for online filing", ...checklistFormNames],
-                officialSources: ["https://www.monroecounty-fl.gov/onlinepermitting", "https://www.monroecounty-fl.gov/buildingpermits", "https://www.monroecounty-fl.gov/DocumentCenter/View/11495", "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=", "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId="],
-                fields: {
-                  "Property address": input.propertyAddress || null,
-                  "Roofing system / project scope": input.roofingSystem,
-                  "Owner-builder reroof form": input.projectKind === "reroof" ? "Check owner-builder applicability; the County form requires sheathing inspection (175), dry-in (200), in-progress (210), flashing (220), and final (294)" : null,
-                  "Notice of Commencement threshold": "County form states job valuation greater than $5,000; record and submit before first inspection",
-                  "Roof Inspection Affidavit": "Use only when required by permit conditions; it does not replace the owner-builder sheathing inspection",
-                  "Notice of Commencement": input.noticeOfCommencement ? "NOC record available; verify recording and upload requirements" : null,
-                  "Roof plan / supporting documents": roofMeasurement ? "Measured roof plan included; upload other documents requested by plan review" : null,
-                },
+                formNames: [
+                  "Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)",
+                  "Jurisdiction-specific roofing checklist / attachments",
+                  ...checklistFormNames,
+                ],
+                officialSources: [
+                  "https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf",
+                  ...(input.checklist?.profile.sourceUrls ?? []),
+                ],
+                fields: commonBrowardFields,
               }
-            : {
-                formNames: checklistFormNames,
-                officialSources: checklistSourceUrls,
-                fields: {},
-              };
+            : input.profileId === "monroe-county-unincorporated-roofing"
+              ? {
+                  formNames: [
+                    "Monroe County online permit application — no paper application required for online filing",
+                    ...checklistFormNames,
+                  ],
+                  officialSources: [
+                    "https://www.monroecounty-fl.gov/onlinepermitting",
+                    "https://www.monroecounty-fl.gov/buildingpermits",
+                    "https://www.monroecounty-fl.gov/DocumentCenter/View/11495",
+                    "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=",
+                    "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId=",
+                  ],
+                  fields: {
+                    "Property address": input.propertyAddress || null,
+                    "Roofing system / project scope": input.roofingSystem,
+                    "Owner-builder reroof form":
+                      input.projectKind === "reroof"
+                        ? "Check owner-builder applicability; the County form requires sheathing inspection (175), dry-in (200), in-progress (210), flashing (220), and final (294)"
+                        : null,
+                    "Notice of Commencement threshold":
+                      "County form states job valuation greater than $5,000; record and submit before first inspection",
+                    "Roof Inspection Affidavit":
+                      "Use only when required by permit conditions; it does not replace the owner-builder sheathing inspection",
+                    "Notice of Commencement": input.noticeOfCommencement
+                      ? "NOC record available; verify recording and upload requirements"
+                      : null,
+                    "Roof plan / supporting documents": roofMeasurement
+                      ? "Measured roof plan included; upload other documents requested by plan review"
+                      : null,
+                  },
+                }
+              : {
+                  formNames: checklistFormNames,
+                  officialSources: checklistSourceUrls,
+                  fields: {},
+                };
   const missingFieldValues: Array<[string, unknown]> = [
     ["property.ownerName", null],
     ["property.ownerPhone", null],
@@ -258,27 +356,36 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["roof.drainsAndScuppers", null],
     ["roof.pressureZonesAndParapets", null],
   ];
-  const missingFields = missingFieldValues.filter(([, value]) => value == null).map(([field]) => field);
+  const missingFields = missingFieldValues
+    .filter(([, value]) => value == null)
+    .map(([field]) => field);
 
   return {
     schemaVersion: 1,
     handoffMode: "manual_review_clipboard",
-    submissionNotice: "This payload is a preparation aid only. It does not fill or submit the municipality portal. Confirm every field against the current official application before filing.",
-    missingFieldsNotice: "These are data fields not currently available in the CRM record; they are not a declaration that every field is required by every jurisdiction.",
+    submissionNotice:
+      "This payload is a preparation aid only. It does not fill or submit the municipality portal. Confirm every field against the current official application before filing.",
+    missingFieldsNotice:
+      "These are data fields not currently available in the CRM record; they are not a declaration that every field is required by every jurisdiction.",
     jurisdiction: {
       name: input.jurisdiction,
       profileId: input.profileId,
       portalUrl: input.portalUrl,
       authorityConfirmed: input.checklist?.authorityConfirmed ?? false,
       codeReferenceCurrent: input.checklist?.codeReferenceCurrent ?? false,
-      requiredRoofingSections: input.profileId === "miami-dade-unincorporated" ? miamiDadeSections : input.checklist?.requiredRoofingSections ?? [],
+      requiredRoofingSections:
+        input.profileId === "miami-dade-unincorporated"
+          ? miamiDadeSections
+          : (input.checklist?.requiredRoofingSections ?? []),
       requiredDocuments: (input.checklist?.items ?? []).map((item) => ({
         label: item.label,
         detail: item.detail,
         appliesWhen: item.appliesWhen,
         officialSourceUrl: item.sourceUrl,
       })),
-      warnings: input.checklist?.warnings ?? ["No jurisdiction-specific official checklist was available for this permit record."],
+      warnings: input.checklist?.warnings ?? [
+        "No jurisdiction-specific official checklist was available for this permit record.",
+      ],
       officialFormMap,
     },
     property: {
