@@ -524,6 +524,36 @@ export function PermitRecords() {
         if (error || !blob) throw error ?? new Error(`Could not download ${file.name}.`);
         return { name: file.name, contentType: blob.type || "application/octet-stream", bytes: new Uint8Array(await blob.arrayBuffer()) };
       }));
+      const productApprovalsForApplication = approvals
+        .filter((item) => item.permit_application_id === application.id)
+        .map((item) => ({ kind: item.approval_kind, number: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name }));
+      const noc = nocTracking.find((item) => item.permit_application_id === application.id);
+      const portalPreparation = buildPermitPortalPayload({
+        jurisdiction: application.jurisdiction_name,
+        profileId: application.jurisdiction_code ?? null,
+        portalUrl: application.portal_url ?? "",
+        permitType: application.permit_type,
+        propertyAddress: job?.address ?? "",
+        propertyFolio: savedDetails.propertyFolio,
+        projectKind: savedDetails.projectKind,
+        roofingSystem: savedDetails.roofingSystem,
+        applicationNotes: application.notes ?? "",
+        permitFeeCents: application.fee_cents,
+        companyName: workspace.data?.permitSettings?.company_name ?? null,
+        qualifier: workspace.data?.permitSettings ?? null,
+        productApprovals: productApprovalsForApplication,
+        noticeOfCommencement: noc ? {
+          assessmentStatus: noc.assessment_status,
+          recordingStatus: noc.recording_status,
+          contractValueCents: noc.contract_value_cents,
+          thresholdAmountCents: noc.threshold_amount_cents,
+          recordingCounty: noc.recording_county,
+          instrumentNumber: noc.instrument_number,
+          recordedOn: noc.recorded_on,
+        } : null,
+        roofDrawing,
+        checklist: jurisdictionChecklist,
+      });
       const mergedBytes = await assemblePermitPacketPdf({
         company: {
           companyName: workspace.data?.permitSettings?.company_name,
@@ -544,6 +574,10 @@ export function PermitRecords() {
         expiresAt: application.expires_at,
         feeCents: application.fee_cents,
         applicationNotes: application.notes,
+        roofDrawing,
+        jurisdictionChecklist,
+        officialFormNames: portalPreparation.jurisdiction.officialFormMap.formNames,
+        officialFormSources: portalPreparation.jurisdiction.officialFormMap.officialSources,
         documents: (storedDocuments ?? []).filter((file) => file.id && file.name).map((file) => file.name),
         productApprovals: approvals.filter((item) => item.permit_application_id === application.id).map((item) => ({ kind: item.approval_kind, number: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name, status: item.approval_status, expiresOn: item.expires_on, hvhzStatus: item.hvhz_status, codeEdition: item.code_edition })),
         noticeOfCommencement: (() => { const noc = nocTracking.find((item) => item.permit_application_id === application.id); return noc ? { assessmentStatus: noc.assessment_status, recordingStatus: noc.recording_status, contractValueCents: noc.contract_value_cents, thresholdAmountCents: noc.threshold_amount_cents, recordingCounty: noc.recording_county, instrumentNumber: noc.instrument_number, recordedOn: noc.recorded_on, assessmentBasis: noc.assessment_basis } : null; })(),
