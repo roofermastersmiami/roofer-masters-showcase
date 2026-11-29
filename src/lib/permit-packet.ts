@@ -319,6 +319,18 @@ async function appendMeasuredRoofDiagram(pdf: PDFDocument, drawing: RoofDrawing)
       page.drawLine({
         start, end, thickness: 2.2, color: palette[edgeType] ?? palette.other!,
       });
+      const sourceStart = plane.points[i]!;
+      const sourceEnd = plane.points[(i + 1) % plane.points.length]!;
+      const planLength = Math.hypot(sourceEnd.x - sourceStart.x, sourceEnd.z - sourceStart.z);
+      const dimensionLabel = planLength.toFixed(1) + " ft";
+      const midpoint = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 + 4 };
+      page.drawText(dimensionLabel, {
+        x: midpoint.x - font.widthOfTextAtSize(dimensionLabel, 6) / 2,
+        y: midpoint.y,
+        size: 6,
+        font,
+        color: rgb(0.22, 0.25, 0.29),
+      });
     }
     const center = vertices.reduce((acc, point) => ({ x: acc.x + point.x / vertices.length, y: acc.y + point.y / vertices.length }), { x: 0, y: 0 });
     const detail = measured.planes.find((item) => item.id === plane.id);
@@ -351,6 +363,9 @@ async function appendMeasuredRoofDiagram(pdf: PDFDocument, drawing: RoofDrawing)
   });
   page.drawText("Diagram is a plan-view representation of stored CRM geometry, not a signed/sealed engineering drawing.", {
     x: margin, y: 140, size: 8, font, color: rgb(0.65, 0.16, 0.12),
+  });
+  page.drawText("Section B may also require drains, scuppers, parapets, elevated pressure zones, and signed/sealed plans; these are not inferred here.", {
+    x: margin, y: 122, size: 7, font, color: rgb(0.35, 0.38, 0.42),
   });
 }
 
