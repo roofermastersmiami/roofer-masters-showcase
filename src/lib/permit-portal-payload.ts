@@ -114,7 +114,8 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
             "Property folio": input.propertyFolio,
             "Roof plan with dimensions and slope": roofMeasurement ? "Measured CRM plan included as supporting drawing; upload to the correct ePlan drawing folder and verify city requirements" : null,
             "Roofing system": input.roofingSystem,
-            "NOA / Florida Product Approval": input.productApprovals.map((item) => item.number),\n            "iBuild / ePlan workflow": "Apply in iBuild; upload drawings and documents in ProjectDox/ePlan after application and payment steps",
+            "NOA / Florida Product Approval": input.productApprovals.map((item) => item.number),
+            "iBuild / ePlan workflow": "Apply in iBuild; upload drawings and documents in ProjectDox/ePlan after application and payment steps",
             "Owner's Notification Form 1524": input.checklist?.items.some((item) => item.id === "miami-city-owner-notification") ?? false,
           },
         }
@@ -136,7 +137,9 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
                 officialSources: ["https://www.monroecounty-fl.gov/onlinepermitting", "https://www.monroecounty-fl.gov/buildingpermits"],
                 fields: {
                   "Property address": input.propertyAddress || null,
-                  "Roofing system / project scope": input.roofingSystem,\n                  "Owner-builder reroof form": input.projectKind === "reroof" ? "Check owner-builder applicability and attach County requirement form if applicable" : null,\n                  "Notice of Commencement": input.noticeOfCommencement ? "NOC record available; verify recording and upload requirements" : null,
+                  "Roofing system / project scope": input.roofingSystem,
+                  "Owner-builder reroof form": input.projectKind === "reroof" ? "Check owner-builder applicability and attach County requirement form if applicable" : null,
+                  "Notice of Commencement": input.noticeOfCommencement ? "NOC record available; verify recording and upload requirements" : null,
                   "Roof plan / supporting documents": roofMeasurement ? "Measured roof plan included; upload other documents requested by plan review" : null,
                 },
               }
