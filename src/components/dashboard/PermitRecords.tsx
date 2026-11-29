@@ -526,8 +526,10 @@ export function PermitRecords() {
       // Give the browser time to begin consuming the object URL before revoking it.
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success("Merged permit packet generated with uploaded source documents.");
+      return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not generate permit summary.");
+      return false;
     }
   };
 
@@ -541,7 +543,8 @@ export function PermitRecords() {
     if (!portalTab) { toast.error("Allow pop-ups for this CRM to open the permit portal."); return; }
     portalTab.opener = null;
     try {
-      await downloadPermitPacket(application);
+      const packetReady = await downloadPermitPacket(application);
+      if (!packetReady) throw new Error("Permit packet could not be generated; portal was not opened.");
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
       const payload = {
         jurisdiction: application.jurisdiction_name,
