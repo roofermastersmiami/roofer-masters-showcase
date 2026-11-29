@@ -69,7 +69,7 @@ function localDateTime(value?: string | null) {
 
 
 function parseSavedPermitDetails(notes?: string | null) {
-  const lines = (notes ?? "").split(/\\r?\\n/);
+  const lines = (notes ?? "").split(/\r?\n/);
   const read = (prefix: string) => lines.find((line) => line.startsWith(prefix))?.slice(prefix.length).trim() ?? "";
   const rawSystem = read("Roofing system: ");
   const rawProject = read("Project type: ");
