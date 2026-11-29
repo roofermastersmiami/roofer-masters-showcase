@@ -153,6 +153,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     schemaVersion: 1,
     handoffMode: "manual_review_clipboard",
     submissionNotice: "This payload is a preparation aid only. It does not fill or submit the municipality portal. Confirm every field against the current official application before filing.",
+    missingFieldsNotice: "These are data fields not currently available in the CRM record; they are not a declaration that every field is required by every jurisdiction.",
     jurisdiction: {
       name: input.jurisdiction,
       profileId: input.profileId,
