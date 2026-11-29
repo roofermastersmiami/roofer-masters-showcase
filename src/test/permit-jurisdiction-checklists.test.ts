@@ -13,7 +13,7 @@ import {
   BROWARD_POMPANO_BEACH_ROOFING_PROFILE,
   BROWARD_SUNRISE_RESIDENTIAL_PROFILE,
   getPermitChecklist,
-  MIAMI_DADE_UNINCORPORATED_PROFILE,
+  MIAMI_DADE_UNINCORPORATED_PROFILE,\n  MONROE_COUNTY_ROOFING_PROFILE,
   CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE,
   CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE,
   CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE,
@@ -842,5 +842,29 @@ describe("City of Miami Gardens roofing permit profiles", () => {
       expect(result.authorityConfirmed).toBe(false);
       expect(result.items).toHaveLength(0);
     }
+  });
+});
+
+describe("Monroe County roofing permit routing", () => {
+  it("uses the County online portal and does not invent a universal roofing form", () => {
+    const unverified = getPermitChecklist({
+      profileId: MONROE_COUNTY_ROOFING_PROFILE.id,
+      projectKind: "reroof",
+      roofingSystem: "metal",
+    });
+    expect(unverified.authorityConfirmed).toBe(false);
+    expect(unverified.items.map((item) => item.id)).toContain("monroe-online-permit-application");
+    expect(unverified.items.map((item) => item.id)).toContain("monroe-roofing-supporting-documents");
+    expect(unverified.items.map((item) => item.id)).toContain("monroe-owner-builder-reroof");
+    expect(unverified.warnings.join(" ")).toContain("inside Monroe County");
+
+    const verified = getPermitChecklist({
+      profileId: MONROE_COUNTY_ROOFING_PROFILE.id,
+      projectKind: "reroof",
+      roofingSystem: "metal",
+      parcelAuthorityVerified: true,
+    });
+    expect(verified.authorityConfirmed).toBe(true);
+    expect(verified.profile.sourceUrls).toContain("https://www.monroecounty-fl.gov/onlinepermitting");
   });
 });
