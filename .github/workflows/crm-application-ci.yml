@@ -1,6 +1,8 @@
 name: CRM application CI
 
 on:
+  push:
+    branches: [fix/crm-legacy-schema-leads]
   pull_request:
     branches: [main]
     paths:
