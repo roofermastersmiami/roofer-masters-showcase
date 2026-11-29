@@ -79,6 +79,27 @@ describe("permit summary PDF", () => {
     expect(merged.getPageCount()).toBe(3);
   });
 
+  it("embeds uploaded official-form scans (PNG) as packet pages", async () => {
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8//8/AwMDEwMDAwMDAwAkBgMB/DXemwAAAABJRU5ErkJggg==";
+    const pngBytes = Uint8Array.from(atob(pngBase64), (character) => character.charCodeAt(0));
+    const bytes = await assemblePermitPacketPdf({
+      jobTitle: "Roof replacement",
+      propertyAddress: "100 Example Street, Miami, FL",
+      jurisdiction: "Miami-Dade County",
+      permitType: "Roof replacement",
+      status: "draft",
+      officialFormNames: ["HVHZ Section A & B"],
+      officialFormSources: ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-a-b.pdf"],
+      inspections: [],
+    }, [{
+      name: "completed-section-a-b.png",
+      contentType: "image/png",
+      bytes: pngBytes,
+    }]);
+    const merged = await PDFDocument.load(bytes);
+    expect(merged.getPageCount()).toBe(2);
+  });
+
   it("adds a vector roof plan from saved measured roof geometry", async () => {
     const roofDrawing: RoofDrawing = {
       planes: [{
