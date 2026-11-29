@@ -29,6 +29,7 @@ import {
   type PermitEmailTransport,
 } from "@/lib/permit-notifications";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { getHvhzInspectionMilestones } from "@/lib/permit-inspection-schedule";
 
 const applicationStatuses = [
   "draft",
@@ -147,17 +148,6 @@ async function permitEmailTransport(): Promise<PermitEmailTransport> {
   };
 }
 
-function addBusinessDays(from: Date, count: number): Date {
-  const result = new Date(from);
-  let added = 0;
-  while (added < count) {
-    result.setDate(result.getDate() + 1);
-    const day = result.getDay();
-    if (day !== 0 && day !== 6) added += 1;
-  }
-  return result;
-}
-
 /** Create CRM planning tasks once when the permit is issued/approved. */
 async function scheduleHvhzInspectionMilestones(
   db: SupabaseClient,
@@ -171,19 +161,13 @@ async function scheduleHvhzInspectionMilestones(
     .eq("application_id", applicationId);
   if (readError) throw readError;
   const existingTypes = new Set((existing ?? []).map((item) => item.inspection_type));
-  const approvalDate = new Date();
-  const milestones = [
-    { type: "Roof deck / nailing", businessDays: 2 },
-    { type: "Dry-In / Tin-Cap", businessDays: 3 },
-    { type: "Final roof inspection", businessDays: 5 },
-  ];
-  const rows = milestones
-    .filter((item) => !existingTypes.has(item.type))
+  const rows = getHvhzInspectionMilestones(new Date())
+    .filter((item) => !existingTypes.has(item.inspectionType))
     .map((item) => ({
       company_id: companyId,
       application_id: applicationId,
-      inspection_type: item.type,
-      scheduled_at: addBusinessDays(approvalDate, item.businessDays).toISOString(),
+      inspection_type: item.inspectionType,
+      scheduled_at: item.scheduledAt,
       scheduling_status: "scheduled",
       notes: "CRM planning target created after permit approval. This is not a municipality booking or confirmation; verify availability and enter the official confirmation number.",
     }));
