@@ -85,6 +85,40 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
       : input.roofingSystem === "asphalt_shingle" || input.roofingSystem === "metal" || input.roofingSystem === "wood_shake"
         ? ["A", "B", "D"]
         : input.checklist?.requiredRoofingSections ?? [];
+  const miamiDadeOfficialSources = [
+    "https://www.miamidade.gov/permits/library/roofing-permit.pdf",
+    "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-a-b.pdf",
+  ];
+  const miamiDadeFormNames = [
+    "HVHZ Uniform Roofing Permit instruction page",
+    "HVHZ Sections A & B — General Information and Roof Plan",
+  ];
+  if (input.roofingSystem === "low_slope") {
+    miamiDadeFormNames.push("Section C — select the applicable single-ply membrane or built-up roof system form");
+    miamiDadeOfficialSources.push(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-single-ply-membrane-roof-systems.pdf",
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-built-up-roof-systems.pdf",
+    );
+  } else if (input.roofingSystem === "asphalt_shingle") {
+    miamiDadeFormNames.push("Section D — Shingle Roof System");
+    miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-shingle-roof.pdf");
+  } else if (input.roofingSystem === "metal") {
+    miamiDadeFormNames.push("Section D — Metal Roof System");
+    miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-metal-roof.pdf");
+  } else if (input.roofingSystem === "tile") {
+    miamiDadeFormNames.push("Section D — Tile Roof System", "Section E — Tile Calculations");
+    miamiDadeOfficialSources.push(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-tile-roof.pdf",
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-e.pdf",
+    );
+  } else if (input.roofingSystem === "wood_shake") {
+    miamiDadeFormNames.push("Section D — Wood Shingle / Shake Roof System");
+    miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-wood-shake.pdf");
+  }
+  if (["reroof", "multifamily_reroof", "commercial_reroof"].includes(input.projectKind ?? "unknown")) {
+    miamiDadeFormNames.push("Owner's Notification for Roofing Considerations — Form 1524");
+    miamiDadeOfficialSources.push("https://www.miamidade.gov/resources/economy/permits/documents/roof-owners-notification.pdf");
+  }
   const officialFormMap = input.profileId === "miami-dade-unincorporated"
     ? {
         formNames: [
@@ -96,7 +130,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
           ...(input.roofingSystem === "low_slope" ? ["Applicable HVHZ coping, edge, gutter and parapet detail forms"] : []),
           "Owner's Notification for Roofing Considerations (re-roofing only)",
         ],
-        officialSources: ["https://www.miamidade.gov/global/economy/building/roofing-permits.page", "https://www.miamidade.gov/resources/economy/permits/documents/roofing-permit.pdf"],
+        officialSources: miamiDadeOfficialSources,
         fields: {
           "Roof category / roof type": input.roofingSystem,
           "Required HVHZ sections": miamiDadeSections,
