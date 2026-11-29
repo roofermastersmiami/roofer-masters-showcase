@@ -140,7 +140,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
           "Owner notification": input.projectKind === "reroof" || input.projectKind === "multifamily_reroof" || input.projectKind === "commercial_reroof" ? "Required for reroof; attach completed official form" : "Confirm for project type",
         },
       }
-    : input.profileId === "city-of-miami-residential-roofing"
+    : input.profileId === "miami-city-residential-roofing"
       ? {
           formNames: ["City of Miami Building Roofing Permit application through iBuild", "Uniform Roofing Application (upload as application document)", "NOA or Florida Product Approval for roofing materials", "City standard file-named drawing/document uploads", ...(input.projectKind === "reroof" || input.projectKind === "multifamily_reroof" || input.projectKind === "commercial_reroof" ? ["Owner Notification for Roofing Considerations / reroof disclosure — confirm the current form for this application"] : [])],
           officialSources: ["https://www.miami.gov/Permits-Construction/Permit-Catalog/Get-a-Roofing-Permit", "https://www.miami.gov/files/assets/public/v/2/document-resources/pdf-docs/building/checklists/residential-permit-re-roofing-shingle-roof-applicant-checklist_remediated.pdf"],
