@@ -147,6 +147,51 @@ async function permitEmailTransport(): Promise<PermitEmailTransport> {
   };
 }
 
+function addBusinessDays(from: Date, count: number): Date {
+  const result = new Date(from);
+  let added = 0;
+  while (added < count) {
+    result.setDate(result.getDate() + 1);
+    const day = result.getDay();
+    if (day !== 0 && day !== 6) added += 1;
+  }
+  return result;
+}
+
+/** Create CRM planning tasks once when the permit is issued/approved. */
+async function scheduleHvhzInspectionMilestones(
+  db: SupabaseClient,
+  companyId: string,
+  applicationId: string,
+): Promise<void> {
+  const { data: existing, error: readError } = await db
+    .from("roof_permit_inspections")
+    .select("inspection_type")
+    .eq("company_id", companyId)
+    .eq("application_id", applicationId);
+  if (readError) throw readError;
+  const existingTypes = new Set((existing ?? []).map((item) => item.inspection_type));
+  const approvalDate = new Date();
+  const milestones = [
+    { type: "Roof deck / nailing", businessDays: 2 },
+    { type: "Dry-In / Tin-Cap", businessDays: 3 },
+    { type: "Final roof inspection", businessDays: 5 },
+  ];
+  const rows = milestones
+    .filter((item) => !existingTypes.has(item.type))
+    .map((item) => ({
+      company_id: companyId,
+      application_id: applicationId,
+      inspection_type: item.type,
+      scheduled_at: addBusinessDays(approvalDate, item.businessDays).toISOString(),
+      scheduling_status: "scheduled",
+      notes: "CRM planning target created after permit approval. This is not a municipality booking or confirmation; verify availability and enter the official confirmation number.",
+    }));
+  if (!rows.length) return;
+  const { error } = await db.from("roof_permit_inspections").insert(rows);
+  if (error) throw error;
+}
+
 /**
  * Automation for an application status change: audit row, in-app
  * notification, and a best-effort customer email whose real outcome is
@@ -159,6 +204,9 @@ async function onPermitStatusChanged(
   fromStatus: string,
   toStatus: string,
 ): Promise<void> {
+  if (toStatus === "issued") {
+    try { await scheduleHvhzInspectionMilestones(db, companyId, application.id); } catch { /* status/audit notifications must still complete */ }
+  }
   const contact = await customerContactForJob(db, companyId, application.roof_job_id);
   await recordPermitActivity(db, {
     companyId,
