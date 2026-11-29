@@ -189,7 +189,18 @@ async function onPermitStatusChanged(
   toStatus: string,
 ): Promise<void> {
   if (toStatus === "issued") {
-    try { await scheduleHvhzInspectionMilestones(db, companyId, application.id); } catch { /* status/audit notifications must still complete */ }
+    try {
+      await scheduleHvhzInspectionMilestones(db, companyId, application.id);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Unknown database error";
+      await createPermitNotification(db, {
+        companyId,
+        kind: "permit_status_changed",
+        title: "Inspection milestone setup needs attention",
+        body: `The permit was marked issued, but automatic CRM inspection planning failed: ${detail.slice(0, 500)}. Add Roof deck/nailing, Dry-In/Tin-Cap, and Final inspection planning targets manually. No municipal appointment was booked.`,
+        applicationId: application.id,
+      });
+    }
   }
   const contact = await customerContactForJob(db, companyId, application.roof_job_id);
   await recordPermitActivity(db, {
