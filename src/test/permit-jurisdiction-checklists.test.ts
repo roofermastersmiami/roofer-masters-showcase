@@ -867,5 +867,8 @@ describe("Monroe County roofing permit routing", () => {
     });
     expect(verified.authorityConfirmed).toBe(true);
     expect(verified.profile.sourceUrls).toContain("https://www.monroecounty-fl.gov/onlinepermitting");
+    expect(verified.profile.checklist.find((item) => item.id === "monroe-notice-of-commencement")?.detail).toContain("greater than $5,000");
+    expect(verified.profile.checklist.find((item) => item.id === "monroe-owner-builder-reroof")?.detail).toContain("inspection code 175");
+    expect(verified.profile.sourceUrls).toContain("https://www.monroecounty-fl.gov/DocumentCenter/View/11495");
   });
 });
