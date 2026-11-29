@@ -296,6 +296,12 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     } catch {
       // Notifications are additive; ignore sweep failures on load.
     }
+    const { data: companyProfile, error: companyProfileError } = await db
+      .from("crm_companies")
+      .select("name")
+      .eq("id", companyId)
+      .single();
+    if (companyProfileError || !companyProfile) throw new Error("Could not load the company permit profile.");
     const { data: permitSettings } = await db
       .from("crm_company_permit_settings")
       .select("qualifier_name,ccc_license_number,qualifier_phone,qualifier_email")
@@ -363,7 +369,7 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     }
     return {
       notifications,
-      permitSettings: permitSettings ?? { qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" },
+      permitSettings: { company_name: companyProfile.name, qualifier_name: permitSettings?.qualifier_name ?? "", ccc_license_number: permitSettings?.ccc_license_number ?? "", qualifier_phone: permitSettings?.qualifier_phone ?? "", qualifier_email: permitSettings?.qualifier_email ?? "" },
       roofDrawings: roofDrawings ?? [],
       applications: applications ?? [],
       inspections: inspections ?? [],
@@ -929,6 +935,7 @@ export const markPermitNotificationRead = createServerFn({ method: "POST" })
 
 
 const permitSettingsInput = z.object({
+  company_name: z.string().trim().min(1).max(160).optional(),
   qualifier_name: z.string().trim().max(160).nullable().optional(),
   ccc_license_number: z.string().trim().max(64).nullable().optional(),
   qualifier_phone: z.string().trim().max(40).nullable().optional(),
@@ -940,6 +947,13 @@ export const saveCompanyPermitSettings = createServerFn({ method: "POST" })
   .inputValidator((raw: unknown) => permitSettingsInput.parse(raw))
   .handler(async ({ data, context }) => {
     const { db, companyId } = await permitContext(context.userId);
+    if (data.company_name !== undefined) {
+      const { error: companyError } = await db
+        .from("crm_companies")
+        .update({ name: data.company_name.trim() })
+        .eq("id", companyId);
+      if (companyError) throw new Error("Could not save company name.");
+    }
     const values = {
       company_id: companyId,
       qualifier_name: data.qualifier_name?.trim() || null,
