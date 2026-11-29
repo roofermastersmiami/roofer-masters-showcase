@@ -205,11 +205,11 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
           : input.profileId === "monroe-county-unincorporated-roofing"
             ? {
                 formNames: ["Monroe County online permit application — no paper application required for online filing"],
-                officialSources: ["https://www.monroecounty-fl.gov/onlinepermitting", "https://www.monroecounty-fl.gov/buildingpermits"],
+                officialSources: ["https://www.monroecounty-fl.gov/onlinepermitting", "https://www.monroecounty-fl.gov/buildingpermits", "https://www.monroecounty-fl.gov/DocumentCenter/View/11495", "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=", "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId="],
                 fields: {
                   "Property address": input.propertyAddress || null,
                   "Roofing system / project scope": input.roofingSystem,
-                  "Owner-builder reroof form": input.projectKind === "reroof" ? "Check owner-builder applicability and attach County requirement form if applicable" : null,
+                  "Owner-builder reroof form": input.projectKind === "reroof" ? "Check owner-builder applicability; the County form requires sheathing inspection (175), dry-in (200), in-progress (210), flashing (220), and final (294)" : null,\n                  "Notice of Commencement threshold": "County form states job valuation greater than $5,000; record and submit before first inspection",\n                  "Roof Inspection Affidavit": "Use only when required by permit conditions; it does not replace the owner-builder sheathing inspection",
                   "Notice of Commencement": input.noticeOfCommencement ? "NOC record available; verify recording and upload requirements" : null,
                   "Roof plan / supporting documents": roofMeasurement ? "Measured roof plan included; upload other documents requested by plan review" : null,
                 },
