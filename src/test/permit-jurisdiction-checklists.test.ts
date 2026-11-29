@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getPermitOfficialDocumentSources, MIAMI_DADE_UNINCORPORATED_PROFILE, BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE } from "@/lib/permit-jurisdiction-checklists";
 import {
   BROWARD_COUNTY_PROFILE,
   BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE,
@@ -870,5 +871,36 @@ describe("Monroe County roofing permit routing", () => {
     expect(verified.profile.checklist.find((item) => item.id === "monroe-notice-of-commencement")?.detail).toContain("greater than $5,000");
     expect(verified.profile.checklist.find((item) => item.id === "monroe-owner-builder-reroof")?.detail).toContain("inspection code 175");
     expect(verified.profile.sourceUrls).toContain("https://www.monroecounty-fl.gov/DocumentCenter/View/11495");
+  });
+});
+
+
+describe("official permit document source links", () => {
+  it("exposes the current Miami-Dade combined 8th Edition roofing form", () => {
+    const sources = getPermitOfficialDocumentSources({
+      profileId: MIAMI_DADE_UNINCORPORATED_PROFILE.id,
+      roofingSystem: "metal",
+      projectKind: "reroof",
+      folio: "30-1234567",
+      parcelAuthorityVerified: true,
+    });
+    expect(sources.some((source) =>
+      source.url === "https://www.miamidade.gov/permits/library/roofing-permit.pdf" ||
+      source.url === "https://www.miamidade.gov/resources/economy/permits/documents/roofing-permit.pdf"
+    )).toBe(true);
+    expect(sources.some((source) => source.url.includes("roof-section-d-metal-roof.pdf"))).toBe(true);
+    expect(sources.some((source) => source.url.includes("roof-owners-notification.pdf"))).toBe(true);
+  });
+
+  it("exposes Coral Springs' current October 2026 checklist and linked official application sources", () => {
+    const sources = getPermitOfficialDocumentSources({
+      profileId: BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE.id,
+      roofingSystem: "metal",
+      projectKind: "reroof",
+      parcelAuthorityVerified: true,
+    });
+    expect(sources.some((source) => source.url.includes("013.0-roof-reroof-permit-application-checklist-ada.pdf"))).toBe(true);
+    expect(sources.some((source) => source.label === "Roofers Application Packet")).toBe(true);
+    expect(sources.every((source) => source.url.startsWith("https://"))).toBe(true);
   });
 });

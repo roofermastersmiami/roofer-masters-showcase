@@ -29,6 +29,7 @@ import {
   BROWARD_POMPANO_BEACH_ROOFING_PROFILE,
   BROWARD_SUNRISE_RESIDENTIAL_PROFILE,
   getPermitChecklist,
+  getPermitOfficialDocumentSources,
   MIAMI_DADE_UNINCORPORATED_PROFILE,
   MONROE_COUNTY_ROOFING_PROFILE,
   CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE,
@@ -1287,6 +1288,22 @@ export function PermitRecords() {
                     <tbody>
                       {applications.map((item) => {
                         const job = jobs.find((candidate) => candidate.id === item.roof_job_id);
+                        const savedDetails = parseSavedPermitDetails(item.notes);
+                        const officialDocumentSources = item.jurisdiction_code
+                          ? (() => {
+                              try {
+                                return getPermitOfficialDocumentSources({
+                                  profileId: item.jurisdiction_code,
+                                  roofingSystem: savedDetails.roofingSystem ?? undefined,
+                                  projectKind: savedDetails.projectKind ?? undefined,
+                                  folio: savedDetails.propertyFolio,
+                                  parcelAuthorityVerified: savedDetails.parcelAuthorityVerified,
+                                });
+                              } catch {
+                                return [];
+                              }
+                            })()
+                          : [];
                         return (
                           <tr key={item.id} className="border-b last:border-0">
                             <td className="py-3 pr-3">
@@ -1399,6 +1416,25 @@ export function PermitRecords() {
                                       <Download className="size-3" /> {file.name}
                                     </button>
                                   ))}
+                                  {officialDocumentSources.length > 0 && (
+                                    <div className="mt-2 space-y-1 border-t pt-2">
+                                      <p className="text-xs font-semibold">Official forms &amp; checklist sources</p>
+                                      <p className="text-xs text-muted-foreground">
+                                        Open the authority documents, complete the applicable forms, then upload the signed PDFs or scans here. The CRM does not submit or auto-sign official forms.
+                                      </p>
+                                      {officialDocumentSources.map((source) => (
+                                        <a
+                                          key={source.url}
+                                          href={source.url}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="block text-left text-xs text-primary underline underline-offset-2"
+                                        >
+                                          {source.label}
+                                        </a>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             </td>

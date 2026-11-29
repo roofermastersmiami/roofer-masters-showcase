@@ -2139,3 +2139,22 @@ export const PERMIT_JURISDICTION_REFERENCE_SOURCES = {
   miamiGardensCommercialRoofing:
     "https://www.miamigardens-fl.gov/DocumentCenter/View/7775/Commercial-Roofing-Permit-Checklist",
 } as const;
+
+/**
+ * Returns deduplicated official authority and checklist document links for
+ * the selected permit scope. These links are intentionally not auto-filled:
+ * users must download, complete, and upload the official source documents.
+ */
+export function getPermitOfficialDocumentSources(
+  request: Parameters<typeof getPermitChecklist>[0],
+): Array<{ label: string; url: string }> {
+  const result = getPermitChecklist(request);
+  const sources = new Map<string, string>();
+  for (const url of result.profile.sourceUrls) {
+    sources.set(url, "Official jurisdiction reference");
+  }
+  for (const item of result.items) {
+    sources.set(item.sourceUrl, item.label);
+  }
+  return Array.from(sources, ([url, label]) => ({ label, url }));
+}
