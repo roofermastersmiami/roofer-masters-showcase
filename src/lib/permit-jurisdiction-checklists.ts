@@ -379,7 +379,7 @@ const coralSpringsChecklist: ChecklistItem[] = [
     detail: "Complete the current city roofing application packet.",
     appliesWhen: "Required for residential re-roof permit intake.",
     sourceUrl:
-      "https://www.coralsprings.gov/files/assets/public/v/11/documents/building/checklists/013.0-roof-reroof-permit-application-checklist-ada.pdf",
+      "https://www.coralsprings.gov/files/assets/public/documents/building/building-forms/013.1-roofers-application-packet-ada.pdf",
   },
   {
     id: "job-value",
@@ -597,6 +597,8 @@ export const BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE: JurisdictionPermitProfil
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
     "https://www.coralsprings.gov/files/assets/public/v/11/documents/building/checklists/013.0-roof-reroof-permit-application-checklist-ada.pdf",
+    "https://www.coralsprings.gov/files/assets/public/documents/building/building-forms/013.1-roofers-application-packet-ada.pdf",
+    "https://www.coralsprings.gov/Government/Departments/Building/Building-Forms",
     "https://www.coralsprings.gov/Government/Departments/Community-Development/Property-Guidelines/Property-Guidelines-old/Roofs",
     FBC_CODE_URL,
   ],
@@ -2155,6 +2157,33 @@ export function getPermitOfficialDocumentSources(
   }
   for (const item of result.items) {
     sources.set(item.sourceUrl, item.label);
+  }
+  if (request.profileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id) {
+    sources.set(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-a-b.pdf",
+      "HVHZ Sections A & B — General Information and Roof Plan",
+    );
+    const system = request.roofingSystem ?? "other";
+    const systemSources: Partial<Record<RoofingSystem, Array<[string, string]>>> = {
+      low_slope: [
+        ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-built-up-roof-systems.pdf", "HVHZ Section C — Built-Up Roof Systems"],
+        ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-c-single-ply-membrane-roof-systems.pdf", "HVHZ Section C — Single-Ply Membrane Systems"],
+      ],
+      asphalt_shingle: [["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-shingle-roof.pdf", "HVHZ Section D — Shingle Roof System"]],
+      tile: [
+        ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-tile-roof.pdf", "HVHZ Section D — Tile Roof System"],
+        ["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-e.pdf", "HVHZ Section E — Tile Calculations"],
+      ],
+      metal: [["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-metal-roof.pdf", "HVHZ Section D — Metal Roof System"]],
+      wood_shake: [["https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-wood-shake.pdf", "HVHZ Section D — Wood Shingle / Shake Roof System"]],
+    };
+    for (const [url, label] of systemSources[system] ?? []) sources.set(url, label);
+    if (["reroof", "multifamily_reroof", "commercial_reroof"].includes(request.projectKind ?? "unknown")) {
+      sources.set(
+        "https://www.miamidade.gov/resources/economy/permits/documents/roof-owners-notification.pdf",
+        "Owner's Notification for Roofing Considerations — Form 1524",
+      );
+    }
   }
   return Array.from(sources, ([url, label]) => ({ label, url }));
 }

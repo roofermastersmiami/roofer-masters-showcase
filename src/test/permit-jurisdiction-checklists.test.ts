@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { getPermitOfficialDocumentSources, MIAMI_DADE_UNINCORPORATED_PROFILE, BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE } from "@/lib/permit-jurisdiction-checklists";
 import {
   BROWARD_COUNTY_PROFILE,
   BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE,
@@ -14,6 +13,7 @@ import {
   BROWARD_POMPANO_BEACH_ROOFING_PROFILE,
   BROWARD_SUNRISE_RESIDENTIAL_PROFILE,
   getPermitChecklist,
+  getPermitOfficialDocumentSources,
   MIAMI_DADE_UNINCORPORATED_PROFILE,
   MONROE_COUNTY_ROOFING_PROFILE,
   CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE,
