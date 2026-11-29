@@ -317,6 +317,16 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       ? await db.from("crm_properties").select("id,address").in("id", propertyIds)
       : { data: [], error: null };
     if (propertiesError) throw new Error("Could not load roof-job properties.");
+    // Permit packets reuse the latest saved roof drawing for the selected
+    // company's job property; no diagram is fabricated when measurements are absent.
+    const { data: roofDrawings, error: roofDrawingsError } = propertyIds.length
+      ? await db
+          .from("roof_drawings")
+          .select("id,property_id,title,geometry,measurements,revision,created_at")
+          .in("property_id", propertyIds)
+          .order("revision", { ascending: false })
+      : { data: [], error: null };
+    if (roofDrawingsError) throw new Error("Could not load saved roof measurements.");
     type PermitNotificationRow = {
       id: string;
       company_id: string;
@@ -343,6 +353,7 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     return {
       notifications,
       permitSettings: permitSettings ?? { qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" },
+      roofDrawings: roofDrawings ?? [],
       applications: applications ?? [],
       inspections: inspections ?? [],
       approvals: approvals ?? [],
