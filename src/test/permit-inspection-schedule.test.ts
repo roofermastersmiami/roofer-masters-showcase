@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+import { addBusinessDays, getHvhzInspectionMilestones } from "@/lib/permit-inspection-schedule";
+
+describe("HVHZ inspection milestone scheduling", () => {
+  it("skips weekends when adding business days", () => {
+    const friday = new Date("2026-11-27T15:00:00.000Z");
+    expect(addBusinessDays(friday, 1).toISOString()).toBe("2026-11-30T15:00:00.000Z");
+    expect(addBusinessDays(friday, 3).toISOString()).toBe("2026-12-02T15:00:00.000Z");
+  });
+
+  it("creates the three expected roof inspection planning milestones", () => {
+    const result = getHvhzInspectionMilestones(new Date("2026-11-27T15:00:00.000Z"));
+    expect(result.map((item) => item.inspectionType)).toEqual([
+      "Roof deck / nailing",
+      "Dry-In / Tin-Cap",
+      "Final roof inspection",
+    ]);
+    expect(result.map((item) => item.businessDaysAfterApproval)).toEqual([2, 3, 5]);
+    expect(result[1].scheduledAt).toBe("2026-12-02T15:00:00.000Z");
+  });
+
+  it("rejects invalid business-day inputs", () => {
+    expect(() => addBusinessDays(new Date("invalid"), 1)).toThrow(RangeError);
+    expect(() => addBusinessDays(new Date(), -1)).toThrow(RangeError);
+    expect(() => addBusinessDays(new Date(), 1.5)).toThrow(RangeError);
+  });
+});
