@@ -478,64 +478,6 @@ export function PermitRecords() {
         .from("permit-documents")
         .list(documentFolder, { limit: 100, sortBy: { column: "created_at", order: "desc" } });
       if (documentsError) throw documentsError;
-      const bytes = await assemblePermitPacketPdf({
-        company: {
-          qualifierName: workspace.data?.permitSettings?.qualifier_name,
-          cccLicenseNumber: workspace.data?.permitSettings?.ccc_license_number,
-          phone: workspace.data?.permitSettings?.qualifier_phone,
-          email: workspace.data?.permitSettings?.qualifier_email,
-        },
-        jobTitle: job?.title ?? "Roofing job",
-        propertyAddress: job?.address ?? "",
-        jurisdiction: application.jurisdiction_name,
-        permitType: application.permit_type,
-        permitNumber: application.permit_number,
-        status: application.application_status,
-        portalUrl: application.portal_url,
-        submittedAt: application.submitted_at,
-        issuedAt: application.issued_at,
-        expiresAt: application.expires_at,
-        feeCents: application.fee_cents,
-        applicationNotes: application.notes,
-        documents: (storedDocuments ?? [])
-          .filter((file) => file.id && file.name)
-          .map((file) => file.name),
-        productApprovals: approvals
-          .filter((item) => item.permit_application_id === application.id)
-          .map((item) => ({
-            kind: item.approval_kind,
-            number: item.approval_number,
-            manufacturer: item.manufacturer,
-            productName: item.product_name,
-            status: item.approval_status,
-            expiresOn: item.expires_on,
-            hvhzStatus: item.hvhz_status,
-            codeEdition: item.code_edition,
-          })),
-        noticeOfCommencement: (() => {
-          const noc = nocTracking.find((item) => item.permit_application_id === application.id);
-          return noc
-            ? {
-                assessmentStatus: noc.assessment_status,
-                recordingStatus: noc.recording_status,
-                contractValueCents: noc.contract_value_cents,
-                thresholdAmountCents: noc.threshold_amount_cents,
-                recordingCounty: noc.recording_county,
-                instrumentNumber: noc.instrument_number,
-                recordedOn: noc.recorded_on,
-                assessmentBasis: noc.assessment_basis,
-              }
-            : null;
-        })(),
-        inspections: relatedInspections.map((item) => ({
-          type: item.inspection_type,
-          status: item.scheduling_status,
-          scheduledAt: item.scheduled_at,
-          completedAt: item.completed_at,
-          confirmationNumber: item.confirmation_number,
-          notes: item.notes,
-        })),
-      });
       const attachments = await Promise.all((storedDocuments ?? []).filter((file) => file.id && file.name).map(async (file) => {
         const path = `${documentFolder}/${file.name}`;
         const { data: blob, error } = await supabase.storage.from("permit-documents").download(path);
@@ -586,6 +528,38 @@ export function PermitRecords() {
       toast.success("Merged permit packet generated with uploaded source documents.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not generate permit summary.");
+    }
+  };
+
+  const submitAndOpenPortal = async (application: (typeof applications)[number]) => {
+    const portalUrl = application.portal_url?.trim();
+    if (!portalUrl) { toast.error("Add the official jurisdiction portal URL before continuing."); return; }
+    let parsed: URL;
+    try { parsed = new URL(portalUrl); } catch { toast.error("The portal URL is invalid."); return; }
+    if (parsed.protocol !== "https:") { toast.error("Only verified HTTPS portal URLs can be opened."); return; }
+    const portalTab = window.open("about:blank", "_blank");
+    if (!portalTab) { toast.error("Allow pop-ups for this CRM to open the permit portal."); return; }
+    portalTab.opener = null;
+    try {
+      await downloadPermitPacket(application);
+      const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
+      const payload = {
+        jurisdiction: application.jurisdiction_name,
+        portalUrl: parsed.toString(),
+        permitType: application.permit_type,
+        propertyAddress: job?.address ?? "",
+        jobTitle: job?.title ?? "",
+        folioAndProjectDetails: application.notes ?? "",
+        qualifier: workspace.data?.permitSettings ?? null,
+        productApprovals: approvals.filter((item) => item.permit_application_id === application.id).map((item) => ({ approvalKind: item.approval_kind, approvalNumber: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name })),
+        noticeOfCommencement: nocTracking.find((item) => item.permit_application_id === application.id) ?? null,
+      };
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      portalTab.location.replace(parsed.toString());
+      toast.success("Permit packet download started; portal autofill payload copied. Review and submit it in the municipality portal.");
+    } catch (error) {
+      portalTab.close();
+      toast.error(error instanceof Error ? error.message : "Could not prepare portal handoff.");
     }
   };
 
@@ -1268,12 +1242,11 @@ export function PermitRecords() {
                                 >
                                   {String(item.application_status).replaceAll("_", " ")}
                                 </Badge>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => void downloadPermitPacket(item)}
-                                >
-                                  Print summary
+                                <Button size="sm" variant="ghost" onClick={() => void downloadPermitPacket(item)}>
+                                  Download merged packet
+                                </Button>
+                                <Button size="sm" variant="outline" onClick={() => void submitAndOpenPortal(item)} disabled={!item.portal_url}>
+                                  Submit &amp; Open Portal
                                 </Button>
                                 <div className="mt-2 flex flex-col gap-2">
                                   <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-primary">
