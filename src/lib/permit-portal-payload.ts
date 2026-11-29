@@ -12,6 +12,7 @@ export interface PermitPortalPayloadInput {
   roofingSystem: RoofingSystem | null;
   applicationNotes: string;
   permitFeeCents: number | null;
+  companyName: string | null;
   qualifier: {
     qualifier_name?: string | null;
     ccc_license_number?: string | null;
@@ -138,7 +139,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["property.legalDescription", null],
     ["project.jobValueCents", null],
     ["property.unit", null],
-    ["contractor.companyName", null],
+    ["contractor.companyName", input.companyName || null],
     ["contractor.businessAddress", null],
     ["contractor.businessTaxReceiptNumber", null],
     ["qualifier.name", qualifier.qualifier_name || null],
@@ -192,7 +193,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
       permitFeeCents: input.permitFeeCents,
     },
     contractor: {
-      companyName: null,
+      companyName: input.companyName || null,
       businessAddress: null,
       businessTaxReceiptNumber: null,
       qualifierName: qualifier.qualifier_name || null,
