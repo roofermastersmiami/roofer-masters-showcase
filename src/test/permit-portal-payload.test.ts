@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildPermitPortalPayload } from "@/lib/permit-portal-payload";
+import type { RoofDrawing } from "@/lib/roof-geometry";
 
-const roofDrawing = {
+const roofDrawing: RoofDrawing = {
   planes: [{
     id: "plane-1",
     name: "Main slope",
@@ -11,7 +12,7 @@ const roofDrawing = {
       { x: 10, y: 5, z: 10 },
       { x: 0, y: 0, z: 10 },
     ],
-    edges: ["eave", "rake", "ridge", "rake"] as const,
+    edges: ["eave", "rake", "ridge", "rake"],
   }],
   penetrations: [],
   waste: 0,
