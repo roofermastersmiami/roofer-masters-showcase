@@ -310,9 +310,8 @@ async function appendMeasuredRoofDiagram(pdf: PDFDocument, drawing: RoofDrawing)
     other: rgb(0.35, 0.35, 0.38),
   };
 
-  drawing.planes.forEach((plane, index) => {
+  drawing.planes.forEach((plane) => {
     const vertices = plane.points.map(project);
-    const fill = index % 2 === 0 ? rgb(0.91, 0.94, 0.97) : rgb(0.96, 0.94, 0.89);
     for (let i = 0; i < vertices.length; i++) {
       const start = vertices[i]!;
       const end = vertices[(i + 1) % vertices.length]!;
