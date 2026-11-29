@@ -1,6 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
-import type { ChecklistItem, PermitChecklistResult } from "@/lib/permit-jurisdiction-checklists";
+import type { PermitChecklistResult } from "@/lib/permit-jurisdiction-checklists";
 
 export interface PermitPacketData {
   company?: { qualifierName?: string | null; cccLicenseNumber?: string | null; phone?: string | null; email?: string | null };
