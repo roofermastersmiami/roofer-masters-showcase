@@ -131,3 +131,16 @@ beyond the R-2 policy drop.
   error), so this is cosmetic hardening, not an exposure.
 - `get_available_slots` is intentionally callable by anon — it backs
   the public booking page and returns availability only.
+
+
+## Migration 0068 reconciliation — 2026-11-29
+
+This section supersedes the earlier 0056–0067 endpoint above. The production forward package now applies the journaled `0068_permit_notifications` migration immediately after 0067, inside the same all-or-nothing transaction:
+
+- Creates `public.crm_notifications` with company ownership and a composite foreign key to `roof_permit_applications(id, company_id)`.
+- Enables and forces RLS; grants authenticated table operations subject to company-admin policies; revokes PUBLIC/anon privileges; grants service-role access.
+- Adds the partial unique dedupe index for non-null expiration-notification keys and a company/created-time index.
+- The forward script's S6 assertion checks that the table exists with FORCE RLS, that company-admin read/update/delete and insert policies are present, and that anon has no SELECT/INSERT/UPDATE/DELETE table privileges. The subsequent S7 checks require the table and both permit-documents and signed-contracts buckets.
+- Migration 0068 does not create or alter the notification automation functions; those remain application/server-function behavior and must be verified separately in release smoke tests.
+
+The 0068 migration is **not** an instruction to replay the entire Drizzle journal on production. It is appended only after the controlled 0056–0067 forward chain. The preflight and backup prerequisites remain unchanged. This update is repository-only; it has not been run against production.
