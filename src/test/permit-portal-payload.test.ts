@@ -185,8 +185,9 @@ describe("permit portal handoff payload", () => {
       checklist: null,
     });
     expect(payload.jurisdiction.officialFormMap.formNames[0]).toContain("online permit application");
-    expect(payload.jurisdiction.officialFormMap.fields["Notice of Commencement threshold"]).toContain("greater than $5,000");
-    expect(payload.jurisdiction.officialFormMap.fields["Owner-builder reroof form"]).toContain("inspection (175)");
+    const fields = payload.jurisdiction.officialFormMap.fields as Record<string, unknown>;
+    expect(String(fields["Notice of Commencement threshold"])).toContain("greater than $5,000");
+    expect(String(fields["Owner-builder reroof form"])).toContain("inspection (175)");
     expect(payload.jurisdiction.officialFormMap.officialSources).toContain("https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=");
   });
 
