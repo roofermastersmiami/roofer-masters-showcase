@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { assemblePermitPacketPdf } from "@/lib/permit-packet";
+import { buildPermitPortalPayload } from "@/lib/permit-portal-payload";
 import {
   BROWARD_COUNTY_PROFILE,
   BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE,
@@ -63,6 +64,22 @@ function localDateTime(value?: string | null) {
   return Number.isNaN(date.getTime())
     ? "Invalid date"
     : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+
+
+function parseSavedPermitDetails(notes?: string | null) {
+  const lines = (notes ?? "").split(/\\r?\\n/);
+  const read = (prefix: string) => lines.find((line) => line.startsWith(prefix))?.slice(prefix.length).trim() ?? "";
+  const rawSystem = read("Roofing system: ");
+  const rawProject = read("Project type: ");
+  const systems: RoofingSystem[] = ["low_slope", "asphalt_shingle", "tile", "metal", "wood_shake", "other"];
+  const projects: PermitProjectKind[] = ["reroof", "multifamily_reroof", "new_roof", "repair", "commercial_reroof", "unknown"];
+  return {
+    roofingSystem: systems.includes(rawSystem as RoofingSystem) ? rawSystem as RoofingSystem : null,
+    projectKind: projects.includes(rawProject as PermitProjectKind) ? rawProject as PermitProjectKind : null,
+    propertyFolio: read("Property folio: ") || null,
+    parcelAuthorityVerified: lines.some((line) => line.includes("User confirmed the folio") || line.includes("User attested that the property")),
+  };
 }
 
 export function PermitRecords() {
@@ -470,6 +487,22 @@ export function PermitRecords() {
   const downloadPermitPacket = async (application: (typeof applications)[number]) => {
     try {
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
+      const savedDetails = parseSavedPermitDetails(application.notes);
+      const roofDrawing = workspace.data?.roofDrawings?.find((drawing) => drawing.property_id === job?.property_id)?.geometry ?? null;
+      let jurisdictionChecklist = null;
+      if (application.jurisdiction_code) {
+        try {
+          jurisdictionChecklist = getPermitChecklist({
+            profileId: application.jurisdiction_code,
+            roofingSystem: savedDetails.roofingSystem ?? undefined,
+            projectKind: savedDetails.projectKind ?? undefined,
+            folio: savedDetails.propertyFolio,
+            parcelAuthorityVerified: savedDetails.parcelAuthorityVerified,
+          });
+        } catch {
+          jurisdictionChecklist = null;
+        }
+      }
       const relatedInspections = inspections.filter(
         (item) => item.application_id === application.id,
       );
@@ -546,17 +579,48 @@ export function PermitRecords() {
       const packetReady = await downloadPermitPacket(application);
       if (!packetReady) throw new Error("Permit packet could not be generated; portal was not opened.");
       const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
-      const payload = {
+      const savedDetails = parseSavedPermitDetails(application.notes);
+      const roofDrawing = workspace.data?.roofDrawings?.find((drawing) => drawing.property_id === job?.property_id)?.geometry ?? null;
+      let jurisdictionChecklist = null;
+      if (application.jurisdiction_code) {
+        try {
+          jurisdictionChecklist = getPermitChecklist({
+            profileId: application.jurisdiction_code,
+            roofingSystem: savedDetails.roofingSystem ?? undefined,
+            projectKind: savedDetails.projectKind ?? undefined,
+            folio: savedDetails.propertyFolio,
+            parcelAuthorityVerified: savedDetails.parcelAuthorityVerified,
+          });
+        } catch {
+          jurisdictionChecklist = null;
+        }
+      }
+      const noc = nocTracking.find((item) => item.permit_application_id === application.id);
+      const payload = buildPermitPortalPayload({
         jurisdiction: application.jurisdiction_name,
+        profileId: application.jurisdiction_code ?? null,
         portalUrl: parsed.toString(),
         permitType: application.permit_type,
         propertyAddress: job?.address ?? "",
-        jobTitle: job?.title ?? "",
-        folioAndProjectDetails: application.notes ?? "",
+        propertyFolio: savedDetails.propertyFolio,
+        projectKind: savedDetails.projectKind,
+        roofingSystem: savedDetails.roofingSystem,
+        applicationNotes: application.notes ?? "",
+        permitFeeCents: application.fee_cents,
         qualifier: workspace.data?.permitSettings ?? null,
-        productApprovals: approvals.filter((item) => item.permit_application_id === application.id).map((item) => ({ approvalKind: item.approval_kind, approvalNumber: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name })),
-        noticeOfCommencement: nocTracking.find((item) => item.permit_application_id === application.id) ?? null,
-      };
+        productApprovals: approvals.filter((item) => item.permit_application_id === application.id).map((item) => ({ kind: item.approval_kind, number: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name })),
+        noticeOfCommencement: noc ? {
+          assessmentStatus: noc.assessment_status,
+          recordingStatus: noc.recording_status,
+          contractValueCents: noc.contract_value_cents,
+          thresholdAmountCents: noc.threshold_amount_cents,
+          recordingCounty: noc.recording_county,
+          instrumentNumber: noc.instrument_number,
+          recordedOn: noc.recorded_on,
+        } : null,
+        roofDrawing,
+        checklist: jurisdictionChecklist,
+      });
       await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
       portalTab.location.replace(parsed.toString());
       toast.success("Permit packet download started; portal autofill payload copied. Review and submit it in the municipality portal.");
