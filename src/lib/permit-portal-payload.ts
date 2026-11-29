@@ -68,7 +68,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
   }
 
   const qualifier = input.qualifier ?? {};
-  const miamiDadeSections = input.checklist?.requiredRoofingSections ?? [];
+  const miamiDadeSections = input.checklist?.requiredRoofingSections ?? (input.roofingSystem === "low_slope" ? ["A", "B", "C"] : input.roofingSystem === "tile" ? ["A", "B", "D", "E"] : input.roofingSystem ? ["A", "B", "D"] : ["A", "B"]);
   const checklistFormNames = input.checklist?.items.map((item) => item.label) ?? [];
   const checklistSourceUrls = input.checklist?.profile.sourceUrls ?? [];
   const commonBrowardFields = {
