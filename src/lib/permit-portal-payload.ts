@@ -169,13 +169,13 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
         }
       : input.profileId === "broward-coral-springs-residential-reroof"
         ? {
-            formNames: ["Broward County Uniform Building Permit Application", "Building Permit Application Zoning Addendum", "Roofers Application Packet"],
+            formNames: ["Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)", "Building Permit Application Zoning Addendum", "Roofers Application Packet"],
             officialSources: ["https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf", "https://www.coralsprings.gov/files/assets/public/v/11/documents/building/checklists/013.0-roof-reroof-permit-application-checklist-ada.pdf"],
             fields: commonBrowardFields,
           }
         : input.profileId?.startsWith("broward-")
           ? {
-              formNames: ["Broward County Uniform Building Permit Application", "Jurisdiction-specific roofing checklist / attachments"],
+              formNames: ["Broward County Uniform Building Permit Application (revised 01-08-2026; effective 03-09-2026)", "Jurisdiction-specific roofing checklist / attachments"],
               officialSources: ["https://www.broward.org/CodeAppeals/Documents/Broward%20County%20Uniform%20Building%20Permit%20Application.pdf", ...(input.checklist?.profile.sourceUrls ?? [])],
               fields: commonBrowardFields,
             }
