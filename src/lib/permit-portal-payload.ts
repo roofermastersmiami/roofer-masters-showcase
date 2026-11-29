@@ -71,34 +71,50 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
   const commonBrowardFields = {
     "Job Address": input.propertyAddress || null,
     "Tax Folio No.": input.propertyFolio,
-    "Job Value": null,
+    "Job Value": input.noticeOfCommencement?.contractValueCents == null ? null : input.noticeOfCommencement.contractValueCents / 100,
     "Property Owner": null,
-    "Contracting Co.": null,
+    "Contracting Co.": input.companyName,
     "Qualifier's Name": qualifier.qualifier_name || null,
     "License Number": qualifier.ccc_license_number || null,
     "Description of Work": null,
   };
+  const miamiDadeSections = input.roofingSystem === "low_slope"
+    ? ["A", "B", "C"]
+    : input.roofingSystem === "tile"
+      ? ["A", "B", "D", "E"]
+      : input.roofingSystem === "asphalt_shingle" || input.roofingSystem === "metal" || input.roofingSystem === "wood_shake"
+        ? ["A", "B", "D"]
+        : input.checklist?.requiredRoofingSections ?? [];
   const officialFormMap = input.profileId === "miami-dade-unincorporated"
     ? {
-        formNames: ["HVHZ Uniform Roofing Permit Application — applicable Sections A/B/C/D/E"],
+        formNames: [
+          "Uniform Roofing Permit Application",
+          "HVHZ Roof Permit Section A & B (includes roof plan)",
+          ...miamiDadeSections.includes("C") ? ["HVHZ Section C — applicable low-slope assembly form(s)"] : [],
+          ...miamiDadeSections.includes("D") ? [input.roofingSystem === "metal" ? "HVHZ Section D — Metal Roof System" : input.roofingSystem === "tile" ? "HVHZ Section D — Tile Roof System" : "HVHZ Section D — Shingle / applicable roof system"] : [],
+          ...miamiDadeSections.includes("E") ? ["HVHZ Section E — Tile Calculations"] : [],
+          ...(input.roofingSystem === "low_slope" ? ["Applicable HVHZ coping, edge, gutter and parapet detail forms"] : []),
+          "Owner's Notification for Roofing Considerations (re-roofing only)",
+        ],
         officialSources: ["https://www.miamidade.gov/global/economy/building/roofing-permits.page", "https://www.miamidade.gov/resources/economy/permits/documents/roofing-permit.pdf"],
         fields: {
           "Roof category / roof type": input.roofingSystem,
-          "Roof system": input.roofingSystem,
-          "Roof plan diagram": roofMeasurement ? "Measured CRM roof plan included; verify dimensions and add any required signed/sealed plan" : null,
-          "Required sections": input.checklist?.requiredRoofingSections ?? [],
+          "Required HVHZ sections": miamiDadeSections,
+          "Roof plan diagram": roofMeasurement ? "Measured CRM roof plan included as a supporting drawing; complete official Section A & B and any required signed/sealed drawings" : null,
           "Property folio": input.propertyFolio,
+          "NOA / Florida Product Approval numbers": input.productApprovals.map((item) => item.number),
+          "Owner notification": input.projectKind === "reroof" || input.projectKind === "multifamily_reroof" || input.projectKind === "commercial_reroof" ? "Required for reroof; attach completed official form" : "Confirm for project type",
         },
       }
     : input.profileId === "city-of-miami-residential-roofing"
       ? {
-          formNames: ["City of Miami Building Roofing Permit", "Uniform Roofing Application (PAP) and HVHZ form (RPF)", "Reroof disclosure statement"],
-          officialSources: ["https://www.miami.gov/Permits-Construction/Permit-Catalog/Get-a-Roofing-Permit"],
+          formNames: ["City of Miami Building Roofing Permit application through iBuild", "Uniform Roofing Application (upload as application document)", "NOA or Florida Product Approval for roofing materials", "City standard file-named drawing/document uploads", ...(input.projectKind === "reroof" || input.projectKind === "multifamily_reroof" || input.projectKind === "commercial_reroof" ? ["Owner Notification for Roofing Considerations / reroof disclosure — confirm the current form for this application"] : [])],
+          officialSources: ["https://www.miami.gov/Permits-Construction/Permit-Catalog/Get-a-Roofing-Permit", "https://www.miami.gov/files/assets/public/v/2/document-resources/pdf-docs/building/checklists/residential-permit-re-roofing-shingle-roof-applicant-checklist_remediated.pdf"],
           fields: {
             "Property folio": input.propertyFolio,
-            "Roof plan with dimensions and slope": roofMeasurement ? "Measured roof plan included; confirm city drawing requirements" : null,
+            "Roof plan with dimensions and slope": roofMeasurement ? "Measured CRM plan included as supporting drawing; upload to the correct ePlan drawing folder and verify city requirements" : null,
             "Roofing system": input.roofingSystem,
-            "NOA / Florida Product Approval": input.productApprovals.map((item) => item.number),
+            "NOA / Florida Product Approval": input.productApprovals.map((item) => item.number),\n            "iBuild / ePlan workflow": "Apply in iBuild; upload drawings and documents in ProjectDox/ePlan after application and payment steps",
             "Owner's Notification Form 1524": input.checklist?.items.some((item) => item.id === "miami-city-owner-notification") ?? false,
           },
         }
@@ -120,7 +136,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
                 officialSources: ["https://www.monroecounty-fl.gov/onlinepermitting", "https://www.monroecounty-fl.gov/buildingpermits"],
                 fields: {
                   "Property address": input.propertyAddress || null,
-                  "Roofing system / project scope": input.roofingSystem,
+                  "Roofing system / project scope": input.roofingSystem,\n                  "Owner-builder reroof form": input.projectKind === "reroof" ? "Check owner-builder applicability and attach County requirement form if applicable" : null,\n                  "Notice of Commencement": input.noticeOfCommencement ? "NOC record available; verify recording and upload requirements" : null,
                   "Roof plan / supporting documents": roofMeasurement ? "Measured roof plan included; upload other documents requested by plan review" : null,
                 },
               }
