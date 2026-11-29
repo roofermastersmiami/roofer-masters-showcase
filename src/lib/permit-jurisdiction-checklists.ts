@@ -1995,7 +1995,7 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
       profile.id === BROWARD_HALLANDALE_ROOFING_PROFILE.id ||
       profile.id === CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE.id ||
       profile.id === CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE.id ||
-      profile.id === CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE.id) &&
+      profile.id === CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE.id ||\n      profile.id === MONROE_COUNTY_ROOFING_PROFILE.id) &&
     !request.parcelAuthorityVerified
   ) {
     authorityConfirmed = false;
