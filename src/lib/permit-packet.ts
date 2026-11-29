@@ -1,7 +1,11 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
+import type { ChecklistItem, PermitChecklistResult } from "@/lib/permit-jurisdiction-checklists";
 
 export interface PermitPacketData {
   company?: { qualifierName?: string | null; cccLicenseNumber?: string | null; phone?: string | null; email?: string | null };
+  roofDrawing?: RoofDrawing | null;
+  jurisdictionChecklist?: Pick<PermitChecklistResult, "items" | "requiredRoofingSections" | "authorityConfirmed" | "codeReferenceCurrent" | "warnings"> | null;
   jobTitle: string;
   propertyAddress: string;
   jurisdiction: string;
@@ -223,6 +227,21 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
   gap();
   write("APPLICATION NOTES", { strong: true, size: 12 });
   write(data.applicationNotes || "No application notes recorded.");
+  if (data.jurisdictionChecklist) {
+    gap(10);
+    write("JURISDICTION SUBMITTAL CHECKLIST", { strong: true, size: 12 });
+    write(`Authority confirmed in CRM: ${data.jurisdictionChecklist.authorityConfirmed ? "Yes" : "No — verify parcel / municipality"}`);
+    write(`Code reference current: ${data.jurisdictionChecklist.codeReferenceCurrent ? "Yes" : "No — verify current code and forms"}`);
+    if (data.jurisdictionChecklist.requiredRoofingSections.length)
+      write(`Required roofing sections: ${data.jurisdictionChecklist.requiredRoofingSections.join(", ")}`);
+    for (const warning of data.jurisdictionChecklist.warnings) write(`WARNING: ${warning}`);
+    for (const item of data.jurisdictionChecklist.items) {
+      write(`• ${item.label}`, { strong: true });
+      write(item.detail);
+      write(`Applies when: ${item.appliesWhen}`);
+      write(`Official source: ${item.sourceUrl}`, { size: 8 });
+    }
+  }
   gap(12);
   write(`Generated from the Roofer Masters CRM on ${new Date().toLocaleString()}.`, { size: 8 });
   write(
@@ -250,6 +269,7 @@ export async function assemblePermitPacketPdf(
 ): Promise<Uint8Array> {
   const coverBytes = await createPermitPacketPdf(data);
   const output = await PDFDocument.load(coverBytes);
+  if (data.roofDrawing) await appendMeasuredRoofDiagram(output, data.roofDrawing);
   for (const attachment of attachments) {
     const type = attachment.contentType.toLowerCase();
     if (type === "application/pdf" || attachment.name.toLowerCase().endsWith(".pdf")) {
