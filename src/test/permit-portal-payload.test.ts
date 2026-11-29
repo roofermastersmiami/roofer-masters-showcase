@@ -48,6 +48,8 @@ describe("permit portal handoff payload", () => {
     expect(payload.roofMeasurement?.areaSqFt).toBeGreaterThan(0);
     expect(payload.missingFields).toContain("property.ownerName");
     expect(payload.missingFields).not.toContain("roof.measuredGeometry");
+    expect(payload.jurisdiction.officialFormMap.formNames).toContain("Uniform Roofing Application (PAP) and HVHZ form (RPF)");
+    expect(payload.jurisdiction.officialFormMap.fields["Property folio"]).toBe("01-1234-567-8900");
   });
 
   it("marks roof geometry as missing instead of inventing measurements", () => {
