@@ -149,18 +149,18 @@ export function PermitRecords() {
   const [nocRecordedOn, setNocRecordedOn] = useState("");
   const [nocClerkUrl, setNocClerkUrl] = useState("");
   const [nocNotes, setNocNotes] = useState("");
-  const [qualifierSettings, setQualifierSettings] = useState({ qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" });
+  const [qualifierSettings, setQualifierSettings] = useState({ company_name: "", qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" });
   const [qualifierSettingsTouched, setQualifierSettingsTouched] = useState<Record<string, boolean>>({});
 
   const refresh = async () => queryClient.invalidateQueries({ queryKey: ["permit-workspace"] });
   const saveQualifierSettings = useMutation({
     mutationFn: () => saveCompanyPermitSettings({
-      qualifier_name: qualifierSettings.qualifier_name || workspace.data?.permitSettings?.qualifier_name || "",
-      ccc_license_number: qualifierSettings.ccc_license_number || workspace.data?.permitSettings?.ccc_license_number || "",
-      qualifier_phone: qualifierSettings.qualifier_phone || workspace.data?.permitSettings?.qualifier_phone || "",
-      qualifier_email: qualifierSettings.qualifier_email || workspace.data?.permitSettings?.qualifier_email || "",
+      qualifier_name: qualifierSettingsTouched.qualifier_name ? qualifierSettings.qualifier_name : workspace.data?.permitSettings?.qualifier_name || "",
+      ccc_license_number: qualifierSettingsTouched.ccc_license_number ? qualifierSettings.ccc_license_number : workspace.data?.permitSettings?.ccc_license_number || "",
+      qualifier_phone: qualifierSettingsTouched.qualifier_phone ? qualifierSettings.qualifier_phone : workspace.data?.permitSettings?.qualifier_phone || "",
+      qualifier_email: qualifierSettingsTouched.qualifier_email ? qualifierSettings.qualifier_email : workspace.data?.permitSettings?.qualifier_email || "",
     }),
-    onSuccess: async () => { setQualifierSettingsTouched({}); setQualifierSettings({ qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" }); toast.success("Company permit qualifier settings saved."); await refresh(); },
+    onSuccess: async () => { setQualifierSettingsTouched({}); setQualifierSettings({ company_name: "", qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" }); toast.success("Company permit qualifier settings saved."); await refresh(); },
     onError: (error) => toast.error(error.message || "Could not save company permit settings."),
   });
   const markNotificationRead = useMutation({
@@ -525,7 +525,7 @@ export function PermitRecords() {
       }));
       const mergedBytes = await assemblePermitPacketPdf({
         company: {
-          qualifierName: workspace.data?.permitSettings?.qualifier_name,
+          companyName: workspace.data?.permitSettings?.company_name,\n          qualifierName: workspace.data?.permitSettings?.qualifier_name,
           cccLicenseNumber: workspace.data?.permitSettings?.ccc_license_number,
           phone: workspace.data?.permitSettings?.qualifier_phone,
           email: workspace.data?.permitSettings?.qualifier_email,
@@ -615,7 +615,7 @@ export function PermitRecords() {
         projectKind: savedDetails.projectKind,
         roofingSystem: savedDetails.roofingSystem,
         applicationNotes: application.notes ?? "",
-        permitFeeCents: application.fee_cents,
+        permitFeeCents: application.fee_cents,\n        companyName: workspace.data?.permitSettings?.company_name ?? null,
         qualifier: workspace.data?.permitSettings ?? null,
         productApprovals: approvals.filter((item) => item.permit_application_id === application.id).map((item) => ({ kind: item.approval_kind, number: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name })),
         noticeOfCommencement: noc ? {
@@ -715,7 +715,7 @@ export function PermitRecords() {
               ] as const).map(([field, label]) => (
                 <label key={field} className="text-xs font-medium text-muted-foreground">
                   {label}
-                  <Input className="mt-1" value={qualifierSettingsTouched[field] ? qualifierSettings[field] : workspace.data?.permitSettings?.[field] || ""} onChange={(event) => { setQualifierSettings((current) => ({ ...current, [field]: event.target.value })); setQualifierSettingsTouched((current) => ({ ...current, [field]: true })); }} maxLength={field === "qualifier_name" ? 160 : field === "ccc_license_number" ? 64 : field === "qualifier_phone" ? 40 : 254} />
+                  <Input className="mt-1" value={qualifierSettingsTouched[field] ? qualifierSettings[field] : workspace.data?.permitSettings?.[field] || ""} onChange={(event) => { setQualifierSettings((current) => ({ ...current, [field]: event.target.value })); setQualifierSettingsTouched((current) => ({ ...current, [field]: true })); }} maxLength={field === "company_name" || field === "qualifier_name" ? 160 : field === "ccc_license_number" ? 64 : field === "qualifier_phone" ? 40 : 254} />
                 </label>
               ))}
               <div className="sm:col-span-2">
