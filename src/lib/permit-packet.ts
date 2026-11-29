@@ -3,7 +3,7 @@ import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
 import type { PermitChecklistResult } from "@/lib/permit-jurisdiction-checklists";
 
 export interface PermitPacketData {
-  company?: { qualifierName?: string | null; cccLicenseNumber?: string | null; phone?: string | null; email?: string | null };
+  company?: { companyName?: string | null; qualifierName?: string | null; cccLicenseNumber?: string | null; phone?: string | null; email?: string | null };
   roofDrawing?: RoofDrawing | null;
   jurisdictionChecklist?: Pick<PermitChecklistResult, "items" | "requiredRoofingSections" | "authorityConfirmed" | "codeReferenceCurrent" | "warnings"> | null;
   jobTitle: string;
@@ -160,6 +160,7 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
   );
   gap(10);
   write("ROOFING CONTRACTOR / QUALIFIER", { strong: true, size: 12 });
+  write(`Company: ${data.company?.companyName || "Roofer Masters"}`);
   write(`Qualifier: ${data.company?.qualifierName || "Not recorded"}`);
   write(`Florida CCC license: ${data.company?.cccLicenseNumber || "Not recorded"}`);
   write(`Phone: ${data.company?.phone || "Not recorded"} | Email: ${data.company?.email || "Not recorded"}`);
