@@ -324,7 +324,7 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
           .from("roof_drawings")
           .select("id,property_id,title,geometry,measurements,revision,created_at")
           .in("property_id", propertyIds)
-          .order("revision", { ascending: false })
+          .order("created_at", { ascending: false })
       : { data: [], error: null };
     if (roofDrawingsError) throw new Error("Could not load saved roof measurements.");
     type PermitNotificationRow = {
