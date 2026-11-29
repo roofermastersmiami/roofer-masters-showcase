@@ -50,8 +50,39 @@ describe("permit portal handoff payload", () => {
     expect(payload.roofMeasurement?.areaSqFt).toBeGreaterThan(0);
     expect(payload.missingFields).toContain("property.ownerName");
     expect(payload.missingFields).not.toContain("roof.measuredGeometry");
-    expect(payload.jurisdiction.officialFormMap.formNames).toContain("Uniform Roofing Application (PAP) and HVHZ form (RPF)");
+    expect(payload.jurisdiction.officialFormMap.formNames).toContain("Uniform Roofing Application (upload as application document)");
     expect((payload.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Property folio"]).toBe("01-1234-567-8900");
+  });
+
+  it("selects the published Miami-Dade HVHZ sections for each roof system", () => {
+    const build = (roofingSystem: "low_slope" | "asphalt_shingle" | "tile" | "metal") =>
+      buildPermitPortalPayload({
+        jurisdiction: "Unincorporated Miami-Dade",
+        profileId: "miami-dade-unincorporated",
+        portalUrl: "https://www.miamidade.gov/permits",
+        permitType: "Roof replacement",
+        propertyAddress: "100 Example Street, Miami, FL",
+        propertyFolio: "30-1234-567-8900",
+        projectKind: "reroof",
+        roofingSystem,
+        applicationNotes: "",
+        permitFeeCents: null,
+        companyName: "Roofer Masters",
+        qualifier: null,
+        productApprovals: [{ kind: "NOA", number: "NOA-123", manufacturer: "Example", productName: "Roof system" }],
+        noticeOfCommencement: null,
+        roofDrawing,
+        checklist: null,
+      });
+    const metal = build("metal");
+    expect(metal.jurisdiction.officialFormMap.fields["Required HVHZ sections"]).toEqual(["A", "B", "D"]);
+    expect(metal.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section D — Metal Roof System");
+    const tile = build("tile");
+    expect(tile.jurisdiction.officialFormMap.fields["Required HVHZ sections"]).toEqual(["A", "B", "D", "E"]);
+    expect(tile.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section E — Tile Calculations");
+    const lowSlope = build("low_slope");
+    expect(lowSlope.jurisdiction.officialFormMap.fields["Required HVHZ sections"]).toEqual(["A", "B", "C"]);
+    expect(lowSlope.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section C — applicable low-slope assembly form(s)");
   });
 
   it("marks roof geometry as missing instead of inventing measurements", () => {
