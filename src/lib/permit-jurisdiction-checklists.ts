@@ -1813,6 +1813,9 @@ export const MONROE_COUNTY_ROOFING_PROFILE: JurisdictionPermitProfile = {
   sourceUrls: [
     "https://www.monroecounty-fl.gov/onlinepermitting",
     "https://www.monroecounty-fl.gov/buildingpermits",
+    "https://www.monroecounty-fl.gov/DocumentCenter/View/11495",
+    "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=",
+    "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId=",
   ],
   checklist: [
     {
@@ -1832,23 +1835,23 @@ export const MONROE_COUNTY_ROOFING_PROFILE: JurisdictionPermitProfile = {
     {
       id: "monroe-owner-builder-reroof",
       label: "Owner-Builder Residential Re-Roof requirements",
-      detail: "Review and submit the County's owner-builder residential re-roof requirements when the owner is applying as owner-builder.",
+      detail: "The County owner-builder reroof packet requires a sheathing inspection before dry-in (inspection code 175), roof dry-in (200), roof in-progress (210), flashing (220), and roof final (294). The owner-builder must sign the acknowledgment at submission; an affidavit does not replace the required sheathing inspection.",
       appliesWhen: "Owner-builder residential reroof applications only.",
-      sourceUrl: "https://www.monroecounty-fl.gov/buildingpermits",
+      sourceUrl: "https://www.monroecounty-fl.gov/DocumentCenter/View/11495",
     },
     {
       id: "monroe-notice-of-commencement",
       label: "Notice of Commencement",
-      detail: "Use the County's Notice of Commencement form when a Notice of Commencement is required for the project. Confirm the applicable statutory threshold and local filing instructions.",
+      detail: "The County form states a Notice of Commencement is required when job valuation is greater than $5,000; record it with the Clerk and submit the recorded copy to the Building Department before the first inspection. Confirm any statutory exemption and current threshold before filing.",
       appliesWhen: "When required by Florida law for the project.",
-      sourceUrl: "https://www.monroecounty-fl.gov/buildingpermits",
+      sourceUrl: "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=",
     },
     {
       id: "monroe-roof-inspection-affidavit",
       label: "Roof Inspection Affidavit",
-      detail: "Use the County's roof inspection affidavit only when the permit conditions or Building Department instructions call for it.",
+      detail: "The County affidavit documents roof deck nailing and sheathing thickness against the NOA requirements and requires a qualified inspector signature and notarization. It is not a substitute for the County-required owner-builder sheathing inspection.",
       appliesWhen: "When required by the permit conditions or Building Department.",
-      sourceUrl: "https://www.monroecounty-fl.gov/buildingpermits",
+      sourceUrl: "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId=",
     },
   ],
 };
@@ -2109,6 +2112,9 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
 export const PERMIT_JURISDICTION_REFERENCE_SOURCES = {
   monroeCountyOnlinePermitting: "https://www.monroecounty-fl.gov/onlinepermitting",
   monroeCountyForms: "https://www.monroecounty-fl.gov/buildingpermits",
+  monroeCountyOwnerBuilderReroof: "https://www.monroecounty-fl.gov/DocumentCenter/View/11495",
+  monroeCountyNoticeOfCommencement: "https://www.monroecounty-fl.gov/DocumentCenter/View/33157/NOTICE-OF-COMMENCEMENT-NOC-OCT-2024_fillable?bidId=",
+  monroeCountyRoofInspectionAffidavit: "https://www.monroecounty-fl.gov/DocumentCenter/View/519/Roof-Inspection-Affidavit?bidId=",
   miamiDadeRoofingPermits: MIAMI_DADE_ROOFING_URL,
   miamiDadeHowToApply: MIAMI_DADE_APPLY_URL,
   miamiDadeUniformRoofingForm: MIAMI_DADE_FORM_URL,
