@@ -256,6 +256,96 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
 }
 
 
+
+/**
+ * Adds a true plan-view drawing from the saved measured roof planes.
+ * Coordinates are projected from each plane's measured local-foot geometry;
+ * no synthetic roof outline or inferred dimensions are generated.
+ */
+async function appendMeasuredRoofDiagram(pdf: PDFDocument, drawing: RoofDrawing) {
+  const measured = measureDrawing(drawing);
+  const page = pdf.addPage([612, 792]);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const margin = 48;
+  page.drawText("MEASURED ROOF PLAN", {
+    x: margin, y: 744, size: 16, font: bold, color: rgb(0.08, 0.16, 0.28),
+  });
+  page.drawText("CRM drawing from saved roof geometry — verify against field conditions and AHJ requirements.", {
+    x: margin, y: 725, size: 8, font, color: rgb(0.35, 0.38, 0.42),
+  });
+
+  const points = drawing.planes.flatMap((plane) => plane.points);
+  if (!points.length) throw new Error("A measured roof diagram requires at least one roof plane.");
+  const minX = Math.min(...points.map((point) => point.x));
+  const maxX = Math.max(...points.map((point) => point.x));
+  const minZ = Math.min(...points.map((point) => point.z));
+  const maxZ = Math.max(...points.map((point) => point.z));
+  const spanX = Math.max(maxX - minX, 0.01);
+  const spanZ = Math.max(maxZ - minZ, 0.01);
+  const plot = { x: 76, y: 300, width: 460, height: 390 };
+  const scale = Math.min(plot.width / spanX, plot.height / spanZ);
+  const offsetX = plot.x + (plot.width - spanX * scale) / 2;
+  const offsetY = plot.y + (plot.height - spanZ * scale) / 2;
+  const project = (point: { x: number; z: number }) => ({
+    x: offsetX + (point.x - minX) * scale,
+    y: offsetY + (point.z - minZ) * scale,
+  });
+
+  const palette: Record<string, ReturnType<typeof rgb>> = {
+    eave: rgb(0.08, 0.35, 0.62),
+    rake: rgb(0.16, 0.48, 0.72),
+    ridge: rgb(0.72, 0.22, 0.16),
+    hip: rgb(0.12, 0.48, 0.30),
+    valley: rgb(0.62, 0.35, 0.12),
+    other: rgb(0.35, 0.35, 0.38),
+  };
+
+  drawing.planes.forEach((plane, index) => {
+    const vertices = plane.points.map(project);
+    const fill = index % 2 === 0 ? rgb(0.91, 0.94, 0.97) : rgb(0.96, 0.94, 0.89);
+    for (let i = 0; i < vertices.length; i++) {
+      const start = vertices[i]!;
+      const end = vertices[(i + 1) % vertices.length]!;
+      const edgeType = plane.edges[i] ?? "other";
+      page.drawLine({
+        start, end, thickness: 2.2, color: palette[edgeType] ?? palette.other!,
+      });
+    }
+    const center = vertices.reduce((acc, point) => ({ x: acc.x + point.x / vertices.length, y: acc.y + point.y / vertices.length }), { x: 0, y: 0 });
+    const detail = measured.planes.find((item) => item.id === plane.id);
+    page.drawText(plane.name.slice(0, 28), {
+      x: center.x - 30, y: center.y + 5, size: 8, font: bold, color: rgb(0.12, 0.16, 0.22),
+    });
+    if (detail) {
+      page.drawText(`${detail.area.toFixed(1)} sq ft | ${detail.pitch.toFixed(1)}:12`, {
+        x: center.x - 34, y: center.y - 7, size: 7, font, color: rgb(0.20, 0.24, 0.30),
+      });
+    }
+  });
+
+  page.drawText(`Measured area: ${measured.area.toFixed(1)} sq ft   |   ${measured.squares.toFixed(2)} squares   |   Waste: ${drawing.waste}%`, {
+    x: margin, y: 270, size: 10, font: bold, color: rgb(0.08, 0.16, 0.28),
+  });
+  page.drawText(`With waste: ${(measured.withWaste / 100).toFixed(2)} squares   |   Plan perimeter: ${measured.perimeter.toFixed(1)} LF`, {
+    x: margin, y: 252, size: 9, font, color: rgb(0.20, 0.24, 0.30),
+  });
+  page.drawText("EDGE LEGEND", { x: margin, y: 224, size: 9, font: bold });
+  const edgeTypes = ["eave", "rake", "ridge", "hip", "valley", "other"] as const;
+  edgeTypes.forEach((type, index) => {
+    const x = margin + (index % 3) * 170;
+    const y = 204 - Math.floor(index / 3) * 18;
+    page.drawLine({ start: { x, y: y + 3 }, end: { x: x + 20, y: y + 3 }, thickness: 3, color: palette[type]! });
+    page.drawText(`${type}: ${measured.edges[type].toFixed(1)} LF`, { x: x + 26, y, size: 8, font });
+  });
+  page.drawText(`Roof type: ${drawing.roof_type} | Measurement basis: ${drawing.accuracy ?? "not specified"} | Site verified: ${drawing.verified ? "Yes" : "No"}`, {
+    x: margin, y: 158, size: 8, font, color: rgb(0.25, 0.28, 0.32),
+  });
+  page.drawText("Diagram is a plan-view representation of stored CRM geometry, not a signed/sealed engineering drawing.", {
+    x: margin, y: 140, size: 8, font, color: rgb(0.65, 0.16, 0.12),
+  });
+}
+
 export interface PermitPacketAttachment {
   name: string;
   contentType: string;
