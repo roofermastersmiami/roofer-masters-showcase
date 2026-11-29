@@ -25,3 +25,13 @@ describe("HVHZ inspection milestone scheduling", () => {
     expect(() => addBusinessDays(new Date(), 1.5)).toThrow(RangeError);
   });
 });
+
+describe("HVHZ jurisdiction routing", () => {
+  it("enables automatic HVHZ milestones for Miami-Dade and Broward only", () => {
+    expect(isHvhzJurisdiction("Miami-Dade County — unincorporated area", "miami-dade-unincorporated")).toBe(true);
+    expect(isHvhzJurisdiction("City of Coral Springs, Broward County", "broward-coral-springs-residential-reroof")).toBe(true);
+    expect(isHvhzJurisdiction("City of Miami", "miami-city-residential-roofing")).toBe(true);
+    expect(isHvhzJurisdiction("Monroe County — unincorporated area", "monroe-county-unincorporated-roofing")).toBe(false);
+    expect(isHvhzJurisdiction("City of Key West", null)).toBe(false);
+  });
+});
