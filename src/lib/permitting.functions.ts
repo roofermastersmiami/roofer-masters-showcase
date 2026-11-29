@@ -266,7 +266,7 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
           .order("updated_at", { ascending: false }),
         db
           .from("roof_jobs")
-          .select("id,title,status,property_id,company_id")
+          .select("id,title,status,property_id,company_id,drawing_id")
           .eq("company_id", companyId)
           .order("created_at", { ascending: false }),
       ]);
