@@ -12,7 +12,7 @@ import {
   Upload,
 } from "lucide-react";
 import { toast } from "sonner";
-import { createPermitPacketPdf } from "@/lib/permit-packet";
+import { assemblePermitPacketPdf } from "@/lib/permit-packet";
 import {
   BROWARD_COUNTY_PROFILE,
   BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE,
@@ -478,7 +478,13 @@ export function PermitRecords() {
         .from("permit-documents")
         .list(documentFolder, { limit: 100, sortBy: { column: "created_at", order: "desc" } });
       if (documentsError) throw documentsError;
-      const bytes = await createPermitPacketPdf({
+      const bytes = await assemblePermitPacketPdf({
+        company: {
+          qualifierName: workspace.data?.permitSettings?.qualifier_name,
+          cccLicenseNumber: workspace.data?.permitSettings?.ccc_license_number,
+          phone: workspace.data?.permitSettings?.qualifier_phone,
+          email: workspace.data?.permitSettings?.qualifier_email,
+        },
         jobTitle: job?.title ?? "Roofing job",
         propertyAddress: job?.address ?? "",
         jurisdiction: application.jurisdiction_name,
@@ -530,8 +536,39 @@ export function PermitRecords() {
           notes: item.notes,
         })),
       });
-      const pdfBuffer = new ArrayBuffer(bytes.byteLength);
-      new Uint8Array(pdfBuffer).set(bytes);
+      const attachments = await Promise.all((storedDocuments ?? []).filter((file) => file.id && file.name).map(async (file) => {
+        const path = `${documentFolder}/${file.name}`;
+        const { data: blob, error } = await supabase.storage.from("permit-documents").download(path);
+        if (error || !blob) throw error ?? new Error(`Could not download ${file.name}.`);
+        return { name: file.name, contentType: blob.type || "application/octet-stream", bytes: new Uint8Array(await blob.arrayBuffer()) };
+      }));
+      const mergedBytes = await assemblePermitPacketPdf({
+        company: {
+          qualifierName: workspace.data?.permitSettings?.qualifier_name,
+          cccLicenseNumber: workspace.data?.permitSettings?.ccc_license_number,
+          phone: workspace.data?.permitSettings?.qualifier_phone,
+          email: workspace.data?.permitSettings?.qualifier_email,
+        },
+        jobTitle: job?.title ?? "Roofing job",
+        propertyAddress: job?.address ?? "",
+        jurisdiction: application.jurisdiction_name,
+        permitType: application.permit_type,
+        permitNumber: application.permit_number,
+        status: application.application_status,
+        portalUrl: application.portal_url,
+        submittedAt: application.submitted_at,
+        issuedAt: application.issued_at,
+        expiresAt: application.expires_at,
+        feeCents: application.fee_cents,
+        applicationNotes: application.notes,
+        documents: (storedDocuments ?? []).filter((file) => file.id && file.name).map((file) => file.name),
+        productApprovals: approvals.filter((item) => item.permit_application_id === application.id).map((item) => ({ kind: item.approval_kind, number: item.approval_number, manufacturer: item.manufacturer, productName: item.product_name, status: item.approval_status, expiresOn: item.expires_on, hvhzStatus: item.hvhz_status, codeEdition: item.code_edition })),
+        noticeOfCommencement: (() => { const noc = nocTracking.find((item) => item.permit_application_id === application.id); return noc ? { assessmentStatus: noc.assessment_status, recordingStatus: noc.recording_status, contractValueCents: noc.contract_value_cents, thresholdAmountCents: noc.threshold_amount_cents, recordingCounty: noc.recording_county, instrumentNumber: noc.instrument_number, recordedOn: noc.recorded_on, assessmentBasis: noc.assessment_basis } : null; })(),
+        inspections: relatedInspections.map((item) => ({ type: item.inspection_type, status: item.scheduling_status, scheduledAt: item.scheduled_at, completedAt: item.completed_at, confirmationNumber: item.confirmation_number, notes: item.notes })),
+      }, attachments);
+      const bytesForDownload = mergedBytes;
+      const pdfBuffer = new ArrayBuffer(bytesForDownload.byteLength);
+      new Uint8Array(pdfBuffer).set(bytesForDownload);
       const blob = new Blob([pdfBuffer], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -546,7 +583,7 @@ export function PermitRecords() {
       link.remove();
       // Give the browser time to begin consuming the object URL before revoking it.
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast.success("CRM permit summary PDF generated.");
+      toast.success("Merged permit packet generated with uploaded source documents.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not generate permit summary.");
     }
