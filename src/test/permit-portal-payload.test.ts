@@ -75,13 +75,13 @@ describe("permit portal handoff payload", () => {
         checklist: null,
       });
     const metal = build("metal");
-    expect(metal.jurisdiction.officialFormMap.fields["Required HVHZ sections"]).toEqual(["A", "B", "D"]);
+    expect((metal.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Required HVHZ sections"]).toEqual(["A", "B", "D"]);
     expect(metal.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section D — Metal Roof System");
     const tile = build("tile");
-    expect(tile.jurisdiction.officialFormMap.fields["Required HVHZ sections"]).toEqual(["A", "B", "D", "E"]);
+    expect((tile.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Required HVHZ sections"]).toEqual(["A", "B", "D", "E"]);
     expect(tile.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section E — Tile Calculations");
     const lowSlope = build("low_slope");
-    expect(lowSlope.jurisdiction.officialFormMap.fields["Required HVHZ sections"]).toEqual(["A", "B", "C"]);
+    expect((lowSlope.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Required HVHZ sections"]).toEqual(["A", "B", "C"]);
     expect(lowSlope.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section C — applicable low-slope assembly form(s)");
   });
 
