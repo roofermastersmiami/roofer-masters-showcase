@@ -78,6 +78,40 @@ describe("permit summary PDF", () => {
     expect(merged.getPageCount()).toBe(3);
   });
 
+  it("adds a vector roof plan from saved measured roof geometry", async () => {
+    const roofDrawing = {
+      planes: [{
+        id: "plane-1",
+        name: "Main slope",
+        points: [
+          { x: 0, y: 0, z: 0 },
+          { x: 10, y: 5, z: 0 },
+          { x: 10, y: 5, z: 10 },
+          { x: 0, y: 0, z: 10 },
+        ],
+        edges: ["eave", "rake", "ridge", "rake"] as const,
+      }],
+      penetrations: [],
+      waste: 0,
+      roof_type: "Metal Roof" as const,
+      notes: "",
+      condition: "",
+      verified: true,
+      accuracy: "site_verified" as const,
+    };
+    const bytes = await assemblePermitPacketPdf({
+      jobTitle: "Measured roof",
+      propertyAddress: "100 Example Street, Miami, FL",
+      jurisdiction: "City of Miami",
+      permitType: "Roof replacement",
+      status: "draft",
+      inspections: [],
+      roofDrawing,
+    }, []);
+    const loaded = await PDFDocument.load(bytes);
+    expect(loaded.getPageCount()).toBe(2);
+  });
+
   it("rejects unsupported uploaded attachment formats", async () => {
     await expect(assemblePermitPacketPdf({
       jobTitle: "Roof replacement",
