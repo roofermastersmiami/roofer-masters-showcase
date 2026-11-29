@@ -270,7 +270,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
       portalUrl: input.portalUrl,
       authorityConfirmed: input.checklist?.authorityConfirmed ?? false,
       codeReferenceCurrent: input.checklist?.codeReferenceCurrent ?? false,
-      requiredRoofingSections: input.checklist?.requiredRoofingSections ?? [],
+      requiredRoofingSections: input.profileId === "miami-dade-unincorporated" ? miamiDadeSections : input.checklist?.requiredRoofingSections ?? [],
       requiredDocuments: (input.checklist?.items ?? []).map((item) => ({
         label: item.label,
         detail: item.detail,
