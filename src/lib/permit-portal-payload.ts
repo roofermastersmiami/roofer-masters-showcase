@@ -67,7 +67,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
   }
 
   const qualifier = input.qualifier ?? {};
-  const missingFields = [
+  const missingFieldValues: Array<[string, unknown]> = [
     ["property.ownerName", null],
     ["property.ownerPhone", null],
     ["property.ownerEmail", null],
@@ -85,7 +85,8 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["qualifier.phone", qualifier.qualifier_phone || null],
     ["qualifier.email", qualifier.qualifier_email || null],
     ["roof.measuredGeometry", roofMeasurement],
-  ].filter(([, value]) => value == null).map(([field]) => field);
+  ];
+  const missingFields = missingFieldValues.filter(([, value]) => value == null).map(([field]) => field);
 
   return {
     schemaVersion: 1,
