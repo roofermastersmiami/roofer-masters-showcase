@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addBusinessDays, getHvhzInspectionMilestones } from "@/lib/permit-inspection-schedule";
+import { addBusinessDays, getHvhzInspectionMilestones, isHvhzJurisdiction } from "@/lib/permit-inspection-schedule";
 
 describe("HVHZ inspection milestone scheduling", () => {
   it("skips weekends when adding business days", () => {
