@@ -53,7 +53,17 @@ jobs:
             echo "Unexpected pre-existing Supabase migrations; refusing to mix migration histories."
             exit 1
           fi
-          cp drizzle/migrations/[0-9][0-9][0-9][0-9]_*.sql supabase/migrations/
+          node --input-type=module <<'NODE'
+          import { copyFileSync, readFileSync } from "node:fs";
+          const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
+          for (const entry of journal.entries) {
+            const source = `drizzle/migrations/${entry.tag}.sql`;
+            const target = `supabase/migrations/${entry.when}_${entry.tag}.sql`;
+            copyFileSync(source, target);
+          }
+          console.log(`Staged ${journal.entries.length} ordered migrations using their journal timestamps.`);
+          if (journal.entries.length !== 69) process.exit(1);
+          NODE
           count="$(find supabase/migrations -maxdepth 1 -type f -name '*.sql' | wc -l)"
           echo "Staged $count migrations for clean replay."
           test "$count" -eq 69
