@@ -26,10 +26,7 @@ export const leadsQuery = queryOptions({
 
     // The live pre-cutover schema has no leads.company_id. Retry only for
     // that specific schema-drift error; never mask permission/network failures.
-    if (
-      primary.error.code !== "42703" ||
-      !/company_id/i.test(primary.error.message)
-    ) {
+    if (primary.error.code !== "42703" || !/company_id/i.test(primary.error.message)) {
       throw primary.error;
     }
 
