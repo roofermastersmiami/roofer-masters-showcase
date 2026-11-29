@@ -253,6 +253,11 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     } catch {
       // Notifications are additive; ignore sweep failures on load.
     }
+    const { data: permitSettings } = await db
+      .from("crm_company_permit_settings")
+      .select("qualifier_name,ccc_license_number,qualifier_phone,qualifier_email")
+      .eq("company_id", companyId)
+      .maybeSingle();
     const applicationIds = (applications ?? []).map((item) => item.id);
     const { data: inspections, error: inspectionsError } = applicationIds.length
       ? await db
@@ -305,6 +310,7 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     }
     return {
       notifications,
+      permitSettings: permitSettings ?? { qualifier_name: "", ccc_license_number: "", qualifier_phone: "", qualifier_email: "" },
       applications: applications ?? [],
       inspections: inspections ?? [],
       approvals: approvals ?? [],
@@ -865,4 +871,33 @@ export const markPermitNotificationRead = createServerFn({ method: "POST" })
       .eq("company_id", companyId);
     if (error) throw new Error("Could not mark this notification as read.");
     return { ok: true };
+  });
+
+
+const permitSettingsInput = z.object({
+  qualifier_name: z.string().trim().max(160).nullable().optional(),
+  ccc_license_number: z.string().trim().max(64).nullable().optional(),
+  qualifier_phone: z.string().trim().max(40).nullable().optional(),
+  qualifier_email: z.string().trim().email().max(254).or(z.literal("")).nullable().optional(),
+});
+
+export const saveCompanyPermitSettings = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) => permitSettingsInput.parse(raw))
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    const values = {
+      company_id: companyId,
+      qualifier_name: data.qualifier_name?.trim() || null,
+      ccc_license_number: data.ccc_license_number?.trim() || null,
+      qualifier_phone: data.qualifier_phone?.trim() || null,
+      qualifier_email: data.qualifier_email?.trim() || null,
+    };
+    const { data: saved, error } = await db
+      .from("crm_company_permit_settings")
+      .upsert(values, { onConflict: "company_id" })
+      .select("qualifier_name,ccc_license_number,qualifier_phone,qualifier_email")
+      .single();
+    if (error || !saved) throw new Error("Could not save company permit qualifier settings.");
+    return saved;
   });
