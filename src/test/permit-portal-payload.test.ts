@@ -27,7 +27,7 @@ describe("permit portal handoff payload", () => {
   it("keeps folio separate and never mislabels permit fee as job value", () => {
     const payload = buildPermitPortalPayload({
       jurisdiction: "City of Miami",
-      profileId: "city-of-miami-residential-roofing",
+      profileId: "miami-city-residential-roofing",
       portalUrl: "https://www.miami.gov/permits",
       permitType: "Roof replacement",
       propertyAddress: "100 Example Street, Miami, FL",
