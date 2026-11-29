@@ -29,7 +29,7 @@ import {
   BROWARD_POMPANO_BEACH_ROOFING_PROFILE,
   BROWARD_SUNRISE_RESIDENTIAL_PROFILE,
   getPermitChecklist,
-  MIAMI_DADE_UNINCORPORATED_PROFILE,
+  MIAMI_DADE_UNINCORPORATED_PROFILE,\n  MONROE_COUNTY_ROOFING_PROFILE,
   CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE,
   CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE,
   CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE,
@@ -867,7 +867,7 @@ export function PermitRecords() {
                         <option value={MIAMI_DADE_UNINCORPORATED_PROFILE.id}>
                           Miami-Dade — unincorporated
                         </option>
-                        <option value={BROWARD_COUNTY_PROFILE.id}>
+                        <option value={MONROE_COUNTY_ROOFING_PROFILE.id}>\n                          Monroe County — unincorporated roofing\n                        </option>\n                        <option value={BROWARD_COUNTY_PROFILE.id}>
                           Broward — county routing only
                         </option>
                         <option value={BROWARD_SUNRISE_RESIDENTIAL_PROFILE.id}>
@@ -982,7 +982,7 @@ export function PermitRecords() {
                     jurisdictionProfileId === BROWARD_WESTON_ROOFING_PROFILE.id ||
                     jurisdictionProfileId === BROWARD_DAVIE_ROOFING_PROFILE.id ||
                     jurisdictionProfileId === BROWARD_MARGATE_ROOFING_PROFILE.id ||
-                    jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id) && (
+                    jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id ||\n                    jurisdictionProfileId === MONROE_COUNTY_ROOFING_PROFILE.id) && (
                     <label className="flex items-start gap-2 rounded-md border border-input p-3 text-xs">
                       <input
                         type="checkbox"
