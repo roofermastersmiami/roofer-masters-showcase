@@ -27,3 +27,10 @@ export function getHvhzInspectionMilestones(approvedAt: Date): HvhzInspectionMil
     scheduledAt: addBusinessDays(approvedAt, milestone.businessDaysAfterApproval).toISOString(),
   }));
 }
+
+
+/** HVHZ milestone automation applies to Miami-Dade and Broward AHJs, not Monroe County. */
+export function isHvhzJurisdiction(jurisdictionName?: string | null, profileId?: string | null): boolean {
+  const authority = `${jurisdictionName ?? ""} ${profileId ?? ""}`.toLowerCase();
+  return /miami-dade|broward|hvhz|miami-city|miami-gardens/.test(authority);
+}
