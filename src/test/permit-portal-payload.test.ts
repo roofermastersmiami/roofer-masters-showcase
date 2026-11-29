@@ -38,7 +38,7 @@ describe("permit portal handoff payload", () => {
       applicationNotes: "Project type: reroof",
       permitFeeCents: 12500,
       companyName: "Roofer Masters",
-      qualifier: { qualifier_name: "Test Qualifier", ccc_license_number: "CCC1234567" },
+      qualifier: { qualifier_name: "Test Qualifier", ccc_license_number: "CCC1234567", qualifier_phone: "305-555-0100", qualifier_email: "permits@example.com" },
       productApprovals: [],
       noticeOfCommencement: null,
       roofDrawing,
@@ -46,6 +46,8 @@ describe("permit portal handoff payload", () => {
     });
     expect(payload.property.folio).toBe("01-1234-567-8900");
     expect(payload.contractor.companyName).toBe("Roofer Masters");
+    expect(payload.contractor.phone).toBe("305-555-0100");
+    expect(payload.contractor.email).toBe("permits@example.com");
     expect(payload.project.jobValueCents).toBeNull();
     expect(payload.project.permitFeeCents).toBe(12500);
     expect(payload.roofMeasurement?.areaSqFt).toBeGreaterThan(0);
