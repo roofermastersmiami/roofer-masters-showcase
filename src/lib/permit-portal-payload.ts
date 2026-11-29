@@ -249,6 +249,9 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["qualifier.name", qualifier.qualifier_name || null],
     ["qualifier.cccLicenseNumber", qualifier.ccc_license_number || null],
     ["roof.measuredGeometry", roofMeasurement],
+    ["roof.planAnnotations", null],
+    ["roof.drainsAndScuppers", null],
+    ["roof.pressureZonesAndParapets", null],
   ];
   const missingFields = missingFieldValues.filter(([, value]) => value == null).map(([field]) => field);
 
