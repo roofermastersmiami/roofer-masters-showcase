@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildPermitPortalPayload } from "@/lib/permit-portal-payload";
 import type { RoofDrawing } from "@/lib/roof-geometry";
+import { getPermitChecklist, MIAMI_DADE_UNINCORPORATED_PROFILE } from "@/lib/permit-jurisdiction-checklists";
 
 const roofDrawing: RoofDrawing = {
   planes: [{
@@ -83,6 +84,46 @@ describe("permit portal handoff payload", () => {
     const lowSlope = build("low_slope");
     expect((lowSlope.jurisdiction.officialFormMap.fields as Record<string, unknown>)["Required HVHZ sections"]).toEqual(["A", "B", "C"]);
     expect(lowSlope.jurisdiction.officialFormMap.formNames).toContain("HVHZ Section C — applicable low-slope assembly form(s)");
+  });
+
+
+  it("maps Miami-Dade metal reroof to the current official Sections A/B/D and Form 1524", () => {
+    const checklist = getPermitChecklist({
+      profileId: MIAMI_DADE_UNINCORPORATED_PROFILE.id,
+      roofingSystem: "metal",
+      projectKind: "reroof",
+      folio: "30-1234567",
+      parcelAuthorityVerified: true,
+    });
+    const payload = buildPermitPortalPayload({
+      jurisdiction: "Miami-Dade County — unincorporated area",
+      profileId: MIAMI_DADE_UNINCORPORATED_PROFILE.id,
+      portalUrl: "https://www.miamidade.gov/permits",
+      permitType: "Roof replacement",
+      propertyAddress: "100 Example Street, Miami, FL",
+      propertyFolio: "30-1234567",
+      projectKind: "reroof",
+      roofingSystem: "metal",
+      applicationNotes: "",
+      permitFeeCents: null,
+      companyName: "Roofer Masters",
+      qualifier: null,
+      productApprovals: [],
+      noticeOfCommencement: null,
+      roofDrawing: null,
+      checklist,
+    });
+    expect(payload.jurisdiction.requiredRoofingSections).toEqual(["A", "B", "D"]);
+    expect(payload.jurisdiction.officialFormMap.formNames).toContain("Section D — Metal Roof System");
+    expect(payload.jurisdiction.officialFormMap.officialSources).toContain(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-a-b.pdf",
+    );
+    expect(payload.jurisdiction.officialFormMap.officialSources).toContain(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-section-d-metal-roof.pdf",
+    );
+    expect(payload.jurisdiction.officialFormMap.officialSources).toContain(
+      "https://www.miamidade.gov/resources/economy/permits/documents/roof-owners-notification.pdf",
+    );
   });
 
   it("marks roof geometry as missing instead of inventing measurements", () => {
