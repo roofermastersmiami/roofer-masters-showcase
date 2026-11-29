@@ -68,6 +68,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
   }
 
   const qualifier = input.qualifier ?? {};
+  const miamiDadeSections = input.checklist?.requiredRoofingSections ?? [];
   const commonBrowardFields = {
     "Job Address": input.propertyAddress || null,
     "Unit": null,
@@ -141,15 +142,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
   }
   const officialFormMap = input.profileId === "miami-dade-unincorporated"
     ? {
-        formNames: [
-          "Uniform Roofing Permit Application",
-          "HVHZ Roof Permit Section A & B (includes roof plan)",
-          ...miamiDadeSections.includes("C") ? ["HVHZ Section C — applicable low-slope assembly form(s)"] : [],
-          ...miamiDadeSections.includes("D") ? [input.roofingSystem === "metal" ? "HVHZ Section D — Metal Roof System" : input.roofingSystem === "tile" ? "HVHZ Section D — Tile Roof System" : "HVHZ Section D — Shingle / applicable roof system"] : [],
-          ...miamiDadeSections.includes("E") ? ["HVHZ Section E — Tile Calculations"] : [],
-          ...(input.roofingSystem === "low_slope" ? ["Applicable HVHZ coping, edge, gutter and parapet detail forms"] : []),
-          "Owner's Notification for Roofing Considerations (re-roofing only)",
-        ],
+        formNames: miamiDadeFormNames,
         officialSources: miamiDadeOfficialSources,
         fields: {
           "Roof category / roof type": input.roofingSystem,
@@ -163,10 +156,10 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     : input.profileId === "miami-city-residential-roofing"
       ? {
           formNames: ["City of Miami Building Roofing Permit application through iBuild", "Uniform Roofing Application (upload as application document)", "NOA or Florida Product Approval for roofing materials", "City standard file-named drawing/document uploads", ...(input.projectKind === "reroof" || input.projectKind === "multifamily_reroof" || input.projectKind === "commercial_reroof" ? ["Owner Notification for Roofing Considerations / reroof disclosure — confirm the current form for this application"] : [])],
-          officialSources: ["https://www.miami.gov/Permits-Construction/Permit-Catalog/Get-a-Roofing-Permit", "https://www.miami.gov/files/assets/public/v/2/document-resources/pdf-docs/building/checklists/residential-permit-re-roofing-shingle-roof-applicant-checklist_remediated.pdf"],
+          officialSources: ["https://www.miami.gov/Permits-Construction/Permit-Catalog/Get-a-Roofing-Permit", "https://www.miami.gov/files/sharedassets/public/v/1/building/8thed_fbc-b1525.pdf", "https://www.miami.gov/files/assets/public/v/2/document-resources/pdf-docs/building/checklists/residential-permit-re-roofing-shingle-roof-applicant-checklist_remediated.pdf"],
           fields: {
             "Property folio": input.propertyFolio,
-            "Roof plan with dimensions and slope": roofMeasurement ? "Measured CRM plan included as supporting drawing; upload to the correct ePlan drawing folder and verify city requirements" : null,
+            "Roof plans / drawings": roofMeasurement ? "Measured CRM plan included as supporting drawing; upload to the correct ePlan drawing folder and verify city requirements" : null,
             "Roofing system": input.roofingSystem,
             "NOA / Florida Product Approval": input.productApprovals.map((item) => item.number),
             "Owner-builder eligibility": input.roofingSystem === "asphalt_shingle" ? "Residential shingle owner-builder option is limited; confirm exam and interview" : null,
@@ -208,18 +201,12 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["property.ownerPhone", null],
     ["property.ownerEmail", null],
     ["property.city", null],
-    ["property.state", "FL"],
     ["property.zip", null],
     ["property.legalDescription", null],
-    ["project.jobValueCents", null],
     ["property.unit", null],
     ["property.floodZone", null],
     ["property.baseFloodElevation", null],
     ["property.floorArea", null],
-    ["property.legalDescription", null],
-    ["property.ownerName", null],
-    ["property.ownerPhone", null],
-    ["property.ownerEmail", null],
     ["project.jobValueCents", null],
     ["project.buildingUse", null],
     ["project.constructionType", null],
@@ -235,7 +222,7 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["qualifier.name", qualifier.qualifier_name || null],
     ["qualifier.cccLicenseNumber", qualifier.ccc_license_number || null],
     ["roof.measuredGeometry", roofMeasurement],
-  ];
+
   const missingFields = missingFieldValues.filter(([, value]) => value == null).map(([field]) => field);
 
   return {
