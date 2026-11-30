@@ -98,18 +98,155 @@ export type LocatedBuilding = {
   lat: number;
   lon: number;
   candidateId: string | null;
+  /** True when the point /locate was asked about lies inside the
+   * selected footprint. This is the verification that decides
+   * whether a snap is safe to trust on its own: a point that is
+   * merely NEAR a footprint can belong to the neighbour — 2875 NW
+   * 4th St geocoded by the US Census lands 73 m east of its own
+   * house, 8.7 m from 2831 NW 4th St's outline, and /locate happily
+   * selected 2831 (score -3.67) because the service auto-selects
+   * the best-scoring candidate even with a negative score. Note
+   * that false here does NOT prove the pick is wrong: the service's
+   * own Nominatim point sits 8.0 m outside the (correct, long
+   * validated) Miramar footprint and 8.4 m outside West Park's, so
+   * callers must treat inside=false as "unverified — say so and
+   * let a person confirm", never as "wrong building". */
+  inside: boolean;
+  /** Distance from the asked-about point to the selected footprint
+   * in metres (0 when inside), or null when the service did not
+   * report one. */
+  distanceM: number | null;
+  sourceId: string | number | null;
+  areaSqft: number | null;
 };
+
+export type LocatedAddress = {
+  matchedAddress: string;
+  lat: number;
+  lon: number;
+  /** The footprint the service selected for its own geocoded point,
+   * or null when no outline was found near it. */
+  footprint: LocatedBuilding | null;
+};
+
+/** Resolve a street address through the detection service itself
+ * (POST /v1/roof/locate with only `street_address`): the service
+ * geocodes — Broward county address points, then OpenStreetMap
+ * Nominatim, then the US Census geocoder — and selects the building
+ * footprint for ITS OWN point, so the pin and the measurement share
+ * one geocoder and one selection. The CRM's old path geocoded with
+ * the Census API directly, whose TIGER range interpolation can land
+ * tens of metres off (2875 NW 4th St → 73 m east, in front of
+ * 2831), and then snapped that wrong point onto the neighbour.
+ * Returns null when the service cannot be reached or answers
+ * without a usable location; the caller then falls back to the
+ * Census lookup and must apply the stricter unverified-pin rules. */
+export async function locateAddressByService(
+  base: string,
+  streetAddress: string,
+): Promise<LocatedAddress | null> {
+  let response: Response;
+  try {
+    response = await fetch(`${base}/v1/roof/locate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ street_address: streetAddress }),
+    });
+  } catch {
+    return null;
+  }
+  if (!response.ok) return null;
+  const body: unknown = await response.json().catch(() => null);
+  if (!body || typeof body !== "object") return null;
+  const location = (body as { location?: unknown }).location;
+  if (!location || typeof location !== "object") return null;
+  const { lat, lon } = location as { lat?: unknown; lon?: unknown };
+  if (typeof lat !== "number" || typeof lon !== "number") return null;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  const matchedAddress = (body as { matched_address?: unknown }).matched_address;
+  return {
+    matchedAddress:
+      typeof matchedAddress === "string" && matchedAddress.trim()
+        ? matchedAddress.trim()
+        : streetAddress,
+    lat,
+    lon,
+    footprint:
+      (body as { status?: unknown }).status === "found"
+        ? parseLocatedFootprint((body as { footprint?: unknown }).footprint)
+        : null,
+  };
+}
+
+function parseLocatedFootprint(footprint: unknown): LocatedBuilding | null {
+  if (!footprint || typeof footprint !== "object") return null;
+  const centroid = (footprint as { centroid?: unknown }).centroid;
+  if (!centroid || typeof centroid !== "object") return null;
+  const { lat, lon } = centroid as { lat?: unknown; lon?: unknown };
+  if (typeof lat !== "number" || typeof lon !== "number") return null;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  const candidateId = (footprint as { candidate_id?: unknown }).candidate_id;
+  const inside = (footprint as { address_point_inside_footprint?: unknown })
+    .address_point_inside_footprint;
+  const distance = (footprint as { address_to_footprint_distance_m?: unknown })
+    .address_to_footprint_distance_m;
+  const sourceId = (footprint as { source_id?: unknown }).source_id;
+  const area = (footprint as { area_sqft?: unknown }).area_sqft;
+  return {
+    lat,
+    lon,
+    candidateId: typeof candidateId === "string" ? candidateId : null,
+    inside: inside === true,
+    distanceM: typeof distance === "number" && Number.isFinite(distance) ? distance : null,
+    sourceId: typeof sourceId === "string" || typeof sourceId === "number" ? sourceId : null,
+    areaSqft: typeof area === "number" && Number.isFinite(area) ? area : null,
+  };
+}
+
+/** Verify a stored measurement pin against the detection service
+ * before a measurement is submitted: ask /locate which footprint
+ * the pin point itself selects and require the pin to lie INSIDE
+ * that footprint. Returns an error message when the pin is
+ * provably NOT on any building outline — the job must not be
+ * submitted, because pin steering would measure whichever building
+ * the service picks nearest the pin (for 2875 that was 2831 NW
+ * 4th St). Returns null when the pin is verified OR when nothing
+ * could be proven (no footprint nearby, service unreachable):
+ * those cases proceed, and the job itself still fails loudly when
+ * no building can be measured. */
+export async function verifyPinOnBuilding(
+  base: string,
+  pin: { lat: number; lon: number },
+  streetAddress?: string,
+): Promise<string | null> {
+  const located = await locateBuildingPin(base, pin, streetAddress);
+  if (!located) return null;
+  if (located.inside) return null;
+  const distance = located.distanceM == null ? "some metres" : `${located.distanceM.toFixed(1)} m`;
+  return (
+    `The saved pin for this address is not on a building outline — the nearest outline is ` +
+    `${distance} away, so measuring now would measure the wrong building. ` +
+    `Delete this report and create it again with the pin dragged onto the correct roof, then retry.`
+  );
+}
 
 /** Ask the detection service which building footprint it would
  * select for a geocoded point (POST /v1/roof/locate — the same
  * candidate lookup + auto-selection the measurement runs, without
- * the LiDAR) and return that footprint's centroid. The
- * measurement-order form drops pin 1 there so the pin sits on the
- * house instead of the geocoded street point in front of the lot,
- * and the stored pin — the one that steers the measurement — is the
- * point the user actually sees. Returns null when the service finds
- * no footprint near the point or cannot be reached; the caller then
- * keeps the geocoded point exactly as before. */
+ * the LiDAR) and return that footprint's centroid plus the match
+ * evidence. The measurement-order form drops pin 1 there so the
+ * pin sits on the house instead of the geocoded street point in
+ * front of the lot, and the stored pin — the one that steers the
+ * measurement — is the point the user actually sees. Callers must
+ * check `inside` before trusting the snap: the service
+ * auto-selects the best-scoring candidate even when the point is
+ * outside every footprint, so a centroid with inside=false can be
+ * the NEIGHBOUR's roof (2875 NW 4th St's Census point snaps to
+ * 2831). Returns null when the service finds no footprint near
+ * the point or cannot be reached; the caller then keeps the
+ * geocoded point exactly as before. */
 export async function locateBuildingPin(
   base: string,
   point: { lat: number; lon: number },
@@ -134,16 +271,7 @@ export async function locateBuildingPin(
   if (!body || typeof body !== "object" || !("status" in body) || body.status !== "found") {
     return null;
   }
-  const footprint = (body as { footprint?: unknown }).footprint;
-  if (!footprint || typeof footprint !== "object") return null;
-  const centroid = (footprint as { centroid?: unknown }).centroid;
-  if (!centroid || typeof centroid !== "object") return null;
-  const { lat, lon } = centroid as { lat?: unknown; lon?: unknown };
-  if (typeof lat !== "number" || typeof lon !== "number") return null;
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
-  const candidateId = (footprint as { candidate_id?: unknown }).candidate_id;
-  return { lat, lon, candidateId: typeof candidateId === "string" ? candidateId : null };
+  return parseLocatedFootprint((body as { footprint?: unknown }).footprint);
 }
 
 /** Run one address analysis hands-off through the jobs API. A failed

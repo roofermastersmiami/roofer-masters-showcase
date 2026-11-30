@@ -18,6 +18,7 @@ import {
 import {
   requestAnalysis,
   roofDetectionApiBase,
+  verifyPinOnBuilding,
   type AnalysisProgress,
   type BuildingCandidate,
 } from "@/lib/roof-analysis";
@@ -222,6 +223,27 @@ export function AutomatedRoofReport({
       setCandidates([]);
       setResult(null);
       setResultAddress("");
+      // The pin steers footprint selection: a pin that is not on any
+      // building outline would silently measure the neighbour (2875
+      // NW 4th St's pin sat on 2831). Refuse before submitting when
+      // the service proves the pin is off-outline; an unverifiable
+      // pin (no outline nearby, service unreachable) still proceeds
+      // and the job itself fails loudly if nothing can be measured.
+      if (pointHint) {
+        const pinError = await verifyPinOnBuilding(
+          roofDetectionApiBase(),
+          pointHint,
+          requestedAddress,
+        );
+        if (activeRequest !== requestId.current) return;
+        if (pinError) {
+          setError(pinError);
+          setErrorAddress(requestedAddress);
+          setLoading(false);
+          setProgress(null);
+          return;
+        }
+      }
       try {
         const outcome = await requestAnalysis(
           roofDetectionApiBase(),

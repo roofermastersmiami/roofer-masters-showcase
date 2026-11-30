@@ -34,7 +34,11 @@ import {
 } from "@/lib/satellite-map";
 import { BUILDING_TYPES, composeRoofOrderNotes, type BuildingType } from "@/lib/roof-order-notes";
 import { titleCarriesAddress } from "@/lib/roof-address-compare";
-import { locateBuildingPin, roofDetectionApiBase } from "@/lib/roof-analysis";
+import {
+  locateBuildingPin,
+  locateAddressByService,
+  roofDetectionApiBase,
+} from "@/lib/roof-analysis";
 import { SatelliteMap, type SatelliteMapPin } from "./SatelliteMap";
 import { Empty, Field, SectionHeading } from "./CrmControls";
 
@@ -72,10 +76,18 @@ export function RoofMeasurementsTab({
   const [locatedAddress, setLocatedAddress] = useState<LocatedAddress | null>(null);
   const [mapCenter, setMapCenter] = useState<LatLon | null>(null);
   const [pins, setPins] = useState<LatLon[]>([]);
-  // Pin 1's position when it came from the detection service's
-  // footprint snap (the selected building's centroid) rather than
-  // the raw geocoded point — used only to label the pin honestly.
-  const [footprintPin, setFootprintPin] = useState<LatLon | null>(null);
+  // Whether pin 1 sits on a building outline the detection
+  // service verified for this address (the address point inside
+  // the selected footprint), and whether Fredy moved a pin by hand
+  // since the last Locate. A report may only be created once one
+  // of the two holds: a verified pin, or a pin Fredy placed
+  // himself after the form told him it could not verify one.
+  // 2875 NW 4th St is why: the old Census-only lookup put the
+  // pin on 2831 NW 4th St and the form let the report be created
+  // without anyone noticing.
+  const [pinVerified, setPinVerified] = useState(false);
+  const [pinMovedByUser, setPinMovedByUser] = useState(false);
+  const [pinWarning, setPinWarning] = useState("");
   const [buildingType, setBuildingType] = useState<BuildingType>("single_family");
   const [includeOutbuilding, setIncludeOutbuilding] = useState(false);
   const [originalCrmAddress, setOriginalCrmAddress] = useState(initialAddress);
@@ -117,7 +129,9 @@ export function RoofMeasurementsTab({
     setLocatedAddress(null);
     setMapCenter(null);
     setPins([]);
-    setFootprintPin(null);
+    setPinVerified(false);
+    setPinMovedByUser(false);
+    setPinWarning("");
     setAdding(true);
     onRequestHandled();
   }, [
@@ -142,7 +156,9 @@ export function RoofMeasurementsTab({
     setLocatedAddress(null);
     setMapCenter(null);
     setPins([]);
-    setFootprintPin(null);
+    setPinVerified(false);
+    setPinMovedByUser(false);
+    setPinWarning("");
     setBuildingType("single_family");
     setIncludeOutbuilding(false);
     setMapZoom(SATELLITE_DEFAULT_ZOOM);
@@ -164,6 +180,41 @@ export function RoofMeasurementsTab({
   // keep finishing in the background while Fredy works in one.
   const autoFinish = useAutoFinishReports(orders.data, drawings.data, customers.data);
 
+  // Place the pin from a footprint the detection service itself
+  // selected for the address it geocoded (see locateAddressByService),
+  // and say plainly when that pin could not be verified — a
+  // service-selected outline that does not contain the address point
+  // can be the neighbour's roof, so the form never silently snaps
+  // onto one and never lets a report be created from an unverified
+  // pin Fredy has not moved himself.
+  function applyLocatedPin(
+    point: { lat: number; lon: number },
+    snapped: Awaited<ReturnType<typeof locateBuildingPin>>,
+  ) {
+    if (snapped && snapped.inside) {
+      setPins([{ lat: snapped.lat, lon: snapped.lon }]);
+      setPinVerified(true);
+      setPinWarning("");
+      return;
+    }
+    setPins([{ lat: point.lat, lon: point.lon }]);
+    setPinVerified(false);
+    if (snapped) {
+      const distance =
+        snapped.distanceM == null ? "some metres" : `${snapped.distanceM.toFixed(1)} m`;
+      setPinWarning(
+        `The pin could not be verified on the building for this address — the nearest building ` +
+          `outline is ${distance} away and may belong to a neighbour. Drag the pin onto the ` +
+          `correct roof before creating the report.`,
+      );
+    } else {
+      setPinWarning(
+        `No building outline was found for this address — drag the pin onto the correct roof ` +
+          `before creating the report.`,
+      );
+    }
+  }
+
   async function locateAddress() {
     // One locate at a time: the Locate button disables itself while
     // busy, and this guard covers the address field's Enter key too.
@@ -178,9 +229,35 @@ export function RoofMeasurementsTab({
     setAddressError("");
     setLocatedAddress(null);
     setPins([]);
-    setFootprintPin(null);
+    setPinVerified(false);
+    setPinMovedByUser(false);
+    setPinWarning("");
     setMapCenter(null);
     try {
+      // Primary path: the detection service geocodes the address
+      // (Broward points, then Nominatim) and selects the footprint
+      // for its own point, so the pin, the map and the measurement
+      // all share one geocoder. The CRM's old Census lookup stays
+      // only as the fallback when the service cannot be reached —
+      // and on that path the pin snaps onto a footprint ONLY when
+      // the address point lies inside it, because a Census point
+      // tens of metres off snaps onto the neighbour instead.
+      const located = await locateAddressByService(roofDetectionApiBase(), address);
+      if (located) {
+        setLocatedAddress({
+          matchedAddress: located.matchedAddress,
+          lat: located.lat,
+          lon: located.lon,
+        });
+        setMapCenter({ lat: located.lat, lon: located.lon });
+        locateProgress.advance("building");
+        applyLocatedPin({ lat: located.lat, lon: located.lon }, located.footprint);
+        setMapZoom(SATELLITE_DEFAULT_ZOOM);
+        setForm((current) => ({ ...current, address: located.matchedAddress }));
+        locateProgress.complete();
+        toast.success("Property address located");
+        return;
+      }
       const result = await lookup({ data: { address } });
       if ("error" in result) {
         locateProgress.cancel();
@@ -190,24 +267,16 @@ export function RoofMeasurementsTab({
       setLocatedAddress(result);
       setMapCenter({ lat: result.lat, lon: result.lon });
       locateProgress.advance("building");
-      // Pin 1 belongs on the house, not on the geocoded street
-      // point: ask the detection service which footprint it would
-      // select for this point and drop the pin on that building's
-      // centroid — the same point that then steers the measurement.
-      // When the service finds no footprint nearby (or cannot be
-      // reached), the pin keeps the geocoded point exactly as
-      // before and Fredy can drag it onto the right building.
+      // Fallback path only: snap onto the footprint the service
+      // selects for the Census point when — and only when — that
+      // point lies inside it. Anything else keeps the geocoded
+      // point and waits for Fredy to drag the pin himself.
       const snapped = await locateBuildingPin(
         roofDetectionApiBase(),
         { lat: result.lat, lon: result.lon },
         result.matchedAddress,
       );
-      if (snapped) {
-        setFootprintPin({ lat: snapped.lat, lon: snapped.lon });
-        setPins([{ lat: snapped.lat, lon: snapped.lon }]);
-      } else {
-        setPins([{ lat: result.lat, lon: result.lon }]);
-      }
+      applyLocatedPin({ lat: result.lat, lon: result.lon }, snapped);
       setMapZoom(SATELLITE_DEFAULT_ZOOM);
       setForm((current) => ({ ...current, address: result.matchedAddress }));
       locateProgress.complete();
@@ -230,6 +299,7 @@ export function RoofMeasurementsTab({
   }));
 
   function movePin(id: number, point: LatLon) {
+    setPinMovedByUser(true);
     setPins((current) => current.map((pin, index) => (index === id ? point : pin)));
   }
 
@@ -238,6 +308,7 @@ export function RoofMeasurementsTab({
       toast.error(`Up to ${MAX_PINS} buildings per order — double-click a pin to remove one first`);
       return;
     }
+    setPinMovedByUser(true);
     setPins((current) => [...current, point]);
   }
 
@@ -252,6 +323,16 @@ export function RoofMeasurementsTab({
     }
     if (pins.length === 0) {
       toast.error("Click the map to drop a pin on at least one building first");
+      return;
+    }
+    // Never create a report from a pin the service could not verify
+    // on a building outline unless Fredy placed it himself: that
+    // unverified pin is how 2875 NW 4th St was measured as 2831.
+    if (!pinVerified && !pinMovedByUser) {
+      toast.error(
+        "The pin could not be verified on the building for this address. " +
+          "Drag it onto the correct roof before creating the report.",
+      );
       return;
     }
     // Client name is optional in the form: the report is titled by
@@ -488,7 +569,9 @@ export function RoofMeasurementsTab({
             setLocatedAddress(null);
             setMapCenter(null);
             setPins([]);
-            setFootprintPin(null);
+            setPinVerified(false);
+            setPinMovedByUser(false);
+            setPinWarning("");
             setAddressError("");
           }
         }}
@@ -557,7 +640,9 @@ export function RoofMeasurementsTab({
                       setLocatedAddress(null);
                       setMapCenter(null);
                       setPins([]);
-                      setFootprintPin(null);
+                      setPinVerified(false);
+                      setPinMovedByUser(false);
+                      setPinWarning("");
                       setAddressError("");
                     }}
                     onKeyDown={(event) => {
@@ -640,18 +725,18 @@ export function RoofMeasurementsTab({
                   {pins.map((pin, index) => (
                     <p key={index} className="mt-1 text-xs text-muted-foreground">
                       Pin {index + 1}: {pin.lat.toFixed(6)}, {pin.lon.toFixed(6)}
-                      {index === 0 &&
-                      footprintPin &&
-                      pin.lat === footprintPin.lat &&
-                      pin.lon === footprintPin.lon
-                        ? " · building footprint"
-                        : index === 0 &&
-                            pin.lat === locatedAddress.lat &&
-                            pin.lon === locatedAddress.lon
-                          ? " · geocoded address point"
+                      {index === 0 && pinVerified
+                        ? " · on the building outline (verified)"
+                        : index === 0
+                          ? " · address point — pin not verified on a building outline"
                           : ""}
                     </p>
                   ))}
+                  {pinWarning && (
+                    <p role="alert" className="mt-2 text-xs font-medium text-destructive">
+                      {pinWarning}
+                    </p>
+                  )}
                   <p className="mt-2 text-xs text-muted-foreground">
                     Drag a pin onto the correct building — each measurement uses its pin’s final
                     position. Drag the map to look around, scroll to zoom, click to add a pin for
@@ -739,6 +824,7 @@ export function RoofMeasurementsTab({
                 lookupBusy ||
                 !locatedAddress ||
                 pins.length === 0 ||
+                (!pinVerified && !pinMovedByUser) ||
                 form.address.trim() !== locatedAddress.matchedAddress
               }
               type="submit"

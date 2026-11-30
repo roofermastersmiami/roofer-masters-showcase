@@ -5,6 +5,7 @@ import { roofCoverFraming, type AerialPhoto } from "@/lib/aerial-photo";
 import {
   requestAnalysis,
   roofDetectionApiBase,
+  verifyPinOnBuilding,
   type AnalysisProgress,
   type BuildingCandidate,
 } from "@/lib/roof-analysis";
@@ -597,6 +598,16 @@ async function runFinish(
   let outcome;
   try {
     const pin = parseMeasurementPin(order.notes);
+    // The pin steers footprint selection: a pin that is not on any
+    // building outline would silently measure the neighbour (2875
+    // NW 4th St's pin sat on 2831). Refuse before submitting when
+    // the service proves the pin is off-outline; an unverifiable
+    // pin still proceeds and the job itself fails loudly if nothing
+    // can be measured.
+    if (pin) {
+      const pinError = await verifyPinOnBuilding(roofDetectionApiBase(), pin, order.address.trim());
+      if (pinError) return { kind: "error", message: pinError };
+    }
     outcome = await requestAnalysis(
       roofDetectionApiBase(),
       {
