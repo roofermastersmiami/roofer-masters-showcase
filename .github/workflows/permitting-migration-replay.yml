@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "drizzle/migrations/**"
+      - "drizzle.config.ts"
       - "drizzle.production.config.ts"
       - "scripts/establish-production-migration-baseline.mjs"
       - "scripts/migrate-production.mjs"
@@ -14,6 +15,7 @@ on:
     branches: [main]
     paths:
       - "drizzle/migrations/**"
+      - "drizzle.config.ts"
       - "drizzle.production.config.ts"
       - "scripts/establish-production-migration-baseline.mjs"
       - "scripts/migrate-production.mjs"
