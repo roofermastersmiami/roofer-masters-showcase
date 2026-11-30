@@ -588,6 +588,19 @@ async def _geocode_census(address: str) -> tuple[float, float, str]:
     return float(coordinates["y"]), float(coordinates["x"]), str(match.get("matchedAddress", address))
 
 
+_ORDINAL_SUFFIX_RE = re.compile(r"^(\d+)(?:ST|ND|RD|TH)$")
+
+
+def _strip_ordinal_suffix(token: str) -> str:
+    """Strip an English ordinal suffix from a numeric street token:
+    "32ND" -> "32", "101ST" -> "101". County records spell numbered
+    streets bare while requests carry the ordinal, so both the
+    server-side LIKE filter and the normalized comparison must see
+    the bare number. Only digits + suffix is touched, so "ST" on its
+    own is never mistaken for an ordinal."""
+    return _ORDINAL_SUFFIX_RE.sub(r"\1", token)
+
+
 async def resolve_broward_address_point(address: str) -> tuple[float, float, str, dict[str, Any]] | None:
     """Resolve a street address against Broward County's official site-address points.
 
@@ -598,6 +611,10 @@ async def resolve_broward_address_point(address: str) -> tuple[float, float, str
     tokens = re.findall(r"[A-Za-z0-9]+", street_line.upper())
     if len(tokens) < 3 or not tokens[0].isdigit():
         return None
+    # Strip ordinal suffixes before deriving the server-side filter:
+    # LIKE '%32ND%' returns no rows for a street the county spells
+    # bare ("4311 SW 32 DR"), so the filter must use the bare number.
+    tokens = [_strip_ordinal_suffix(token) for token in tokens]
 
     house_number = tokens[0]
     # Use a distinctive street-name token as a coarse server-side filter;
@@ -716,6 +733,14 @@ def _normalize_street_address(value: str | None) -> str:
     street = value.split(",", 1)[0].upper()
     street = re.sub(r"[^A-Z0-9 ]+", " ", street)
     tokens = street.split()
+    # Numbered streets are written with an ordinal in the request
+    # ("32nd Dr") but bare in the county record ("32 DR"): strip the
+    # ST/ND/RD/TH suffix from a numeric token so the two spellings
+    # compare equal. Without this the Broward address-point lookup
+    # never matches an ordinal-numbered street — 4311 SW 32nd Dr fell
+    # through to Nominatim, whose point sits inside the 4421 lot, and
+    # the service measured 4421's roof instead of 4311's.
+    tokens = [_strip_ordinal_suffix(token) for token in tokens]
     expansions = {
         "N": "NORTH", "S": "SOUTH", "E": "EAST", "W": "WEST",
         "NE": "NORTHEAST", "NW": "NORTHWEST", "SE": "SOUTHEAST", "SW": "SOUTHWEST",
