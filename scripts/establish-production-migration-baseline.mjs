@@ -205,13 +205,14 @@ try {
               AND policyname='Company admins delete permit documents'
               AND coalesce(qual,'') ILIKE '%can_manage_permit_document%') = 1 AS permit_policies_ok,
         (SELECT relrowsecurity FROM pg_class WHERE oid='storage.objects'::regclass) AS storage_rls,
+        NOT EXISTS (SELECT 1 FROM storage.buckets WHERE public=true) AS all_buckets_private,
         (SELECT p.prosecdef AND p.proconfig IS NOT NULL
           AND array_to_string(p.proconfig, ',') ILIKE '%search_path%'
           AND has_function_privilege('authenticated',p.oid,'EXECUTE')
           AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
           FROM pg_proc p WHERE p.oid='public.can_manage_permit_document(text)'::regprocedure) AS secure_document_helper
     `;
-    if (!storage || storage.permit_bucket_ok !== true || storage.permit_policies_ok !== true || storage.storage_rls !== true || storage.secure_document_helper !== true) {
+    if (!storage || storage.permit_bucket_ok !== true || storage.permit_policies_ok !== true || storage.storage_rls !== true || storage.all_buckets_private !== true || storage.secure_document_helper !== true) {
       throw new Error("Private permit-documents bucket or Storage RLS policies do not match the reviewed baseline.");
     }
 
