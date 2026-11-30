@@ -2,7 +2,6 @@ import logoMark from "@/assets/logo-mark.webp";
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFPage } from "pdf-lib";
 import polygonClipping from "polygon-clipping";
 import {
-  auditRoofReport,
   measureDrawing,
   roofPlaneTakeoff,
   type EdgeType,
@@ -139,7 +138,6 @@ export async function roofDrawingPdf(
   const NAVY = theme.header;
   const FACET_FILL = theme.facetFill;
   const m = measureDrawing(d);
-  const reportAudit = auditRoofReport(d);
   const pdf = await PDFDocument.create();
   pdf.setTitle(`${title} - Roofer Masters`);
   pdf.setAuthor("Roofer Masters");
@@ -156,6 +154,27 @@ export async function roofDrawingPdf(
     String(value ?? "")
       .replace(/[^\x20-\x7e]/g, " ")
       .trim();
+
+  // The property address must appear exactly once per page (Fredy,
+  // 2026-11-30). The report title is sometimes the address itself,
+  // so drop any address-block line that repeats another line
+  // (case-insensitive, either direction) instead of printing it twice.
+  const dedupeLines = (lines: string[]) => {
+    const kept: string[] = [];
+    for (const line of lines) {
+      const norm = line.trim().toLowerCase();
+      if (!norm) continue;
+      if (
+        kept.some((other) => {
+          const otherNorm = other.trim().toLowerCase();
+          return otherNorm === norm || otherNorm.includes(norm) || norm.includes(otherNorm);
+        })
+      )
+        continue;
+      kept.push(line);
+    }
+    return kept;
+  };
 
   // Shared plan-view mapping for every diagram so all pages draw the same
   // house the same way.
@@ -370,12 +389,14 @@ export async function roofDrawingPdf(
     };
     block(
       "Property address",
-      [
-        customer || "Not provided",
-        address || "Not provided",
-        clientContact.phone ?? "",
-        clientContact.email ?? "",
-      ].filter(Boolean),
+      dedupeLines(
+        [
+          customer || "Not provided",
+          address || "Not provided",
+          clientContact.phone ?? "",
+          clientContact.email ?? "",
+        ].filter(Boolean),
+      ),
       218,
     );
     block("Prepared by", ["Roofer Masters", "(305) 942-3093", "roofermasters@gmail.com"], 428);
@@ -482,12 +503,14 @@ export async function roofDrawingPdf(
   }
   if (drewPhoto && coverPhoto?.source) {
     // Imagery attribution (required by the aerial source's terms),
-    // small and unobtrusive at the photo's bottom-left corner.
+    // small and unobtrusive at the photo's top-left corner. It used
+    // to sit at the bottom-left, which the caption band below now
+    // covers (Fredy, 2026-11-30).
     const attribution = `Aerial imagery: ${coverPhoto.source}`;
     const attributionWidth = font.widthOfTextAtSize(attribution, 6.5);
     firstPage.drawRectangle({
       x: 0,
-      y: visualBox.y,
+      y: PAGE_H - 14,
       width: attributionWidth + 12,
       height: 14,
       color: rgb(0, 0, 0),
@@ -495,20 +518,66 @@ export async function roofDrawingPdf(
     });
     firstPage.drawText(attribution, {
       x: 6,
-      y: visualBox.y + 4.5,
+      y: PAGE_H - 9.5,
       size: 6.5,
       font,
       color: rgb(1, 1, 1),
     });
   }
-  firstPage.drawText("SKETCH REPORT", { x: 30, y: 296, size: 27, font: bold, color: BLACK });
+  // Caption band across the bottom of the aerial picture (Fredy,
+  // 2026-11-30): the sketch-report title, the project date, and the
+  // property address live ON the picture, not below it. The address
+  // appears here and nowhere else on page 1.
+  const bandTop = visualBox.y + 92;
+  firstPage.drawRectangle({
+    x: 0,
+    y: visualBox.y,
+    width: PAGE_W,
+    height: bandTop - visualBox.y,
+    color: NAVY,
+    opacity: 0.82,
+  });
+  firstPage.drawText("SKETCH REPORT", {
+    x: 30,
+    y: bandTop - 26,
+    size: 21,
+    font: bold,
+    color: WHITE,
+  });
   firstPage.drawText(`Project from ${projectShort}`, {
     x: 30,
-    y: 268,
-    size: 13,
+    y: bandTop - 47,
+    size: 11,
     font: bold,
-    color: BLUE,
+    color: WHITE,
   });
+  {
+    // Customer + address, word-wrapped to the band width.
+    const coverLines = dedupeLines(
+      [customer || "Not provided", address || "Not provided"].filter(Boolean),
+    );
+    const wrapped: string[] = [];
+    for (const rawLine of coverLines) {
+      let current = "";
+      for (const word of safe(rawLine).split(/\s+/)) {
+        const candidate = current ? `${current} ${word}` : word;
+        if (font.widthOfTextAtSize(candidate, 9) > PAGE_W - 60 && current) {
+          wrapped.push(current);
+          current = word;
+        } else current = candidate;
+      }
+      if (current) wrapped.push(current);
+    }
+    wrapped.slice(0, 3).forEach((segment, index) => {
+      firstPage.drawText(segment, {
+        x: 30,
+        y: bandTop - 65 - index * 12,
+        size: 9,
+        font,
+        color: SILVER,
+      });
+    });
+  }
   if (options.structureLabel) {
     firstPage.drawText(`Structure: ${safe(options.structureLabel)}`, {
       x: 30,
@@ -541,21 +610,13 @@ export async function roofDrawingPdf(
       }
     }
   };
-  infoBlock(
-    "Property address",
-    [
-      customer || "Not provided",
-      address || "Not provided",
-      clientContact.phone ?? "",
-      clientContact.email ?? "",
-    ].filter(Boolean),
-    30,
-    176,
-  );
+  // The property address lives in the caption band on the picture
+  // now (Fredy, 2026-11-30), so the cover keeps only "Prepared by"
+  // below the photo — the address appears exactly once on page 1.
   infoBlock(
     "Prepared by",
     ["Roofer Masters", "(305) 942-3093", "roofermasters@gmail.com"],
-    218,
+    30,
     150,
   );
   const logoDrawn = await embedLogo(firstPage, 185 * logoScale, 118 * logoScale, 120);
@@ -1023,8 +1084,19 @@ export async function roofDrawingPdf(
   drawBlueFooter(page, "SKETCH REPORT  |  REPORT DETAILS", pageNumber);
   y = PAGE_H - 84;
   section("PROPERTY & MEASUREMENT SUMMARY");
-  row("Property address", address || "Not provided");
-  row("Prepared for", customer || "Not provided", true);
+  // No "Property address" row here: the blue footer on every page
+  // already carries it, and the address must appear exactly once
+  // per page (Fredy, 2026-11-30). The "Prepared for" row is skipped
+  // too when the customer name IS the address (report titles are
+  // sometimes the address), for the same reason.
+  const customerName = safe(customer).toLowerCase();
+  const propertyAddress = safe(address).toLowerCase();
+  const customerAddsInfo =
+    customerName !== "" &&
+    customerName !== propertyAddress &&
+    !propertyAddress.includes(customerName) &&
+    !customerName.includes(propertyAddress);
+  if (customerAddsInfo) row("Prepared for", customer || "Not provided", true);
   row("Roofing system", d.roof_type);
   row(
     "Measurement status",
@@ -1049,25 +1121,9 @@ export async function roofDrawingPdf(
       `${d.geo_reference.addressLatitude.toFixed(6)}, ${d.geo_reference.addressLongitude.toFixed(6)}`,
     );
   if (d.image_credit) paragraph(`Image credit: ${d.image_credit}`, 7, false, MUTED);
-  section("AUTOMATED REPORT QUALITY CHECK");
-  paragraph(
-    reportAudit.status === "ready"
-      ? "READY FOR REPORT REVIEW - geometry and required review metadata passed the automated checks."
-      : reportAudit.status === "review"
-        ? "REVIEW REQUIRED - measurements can be reported, but the following items need attention."
-        : "REPORT BLOCKED - geometry validation did not pass. Correct the listed issues before relying on quantities.",
-    8,
-    true,
-    BLUE,
-  );
-  reportAudit.blockers.forEach((item) => paragraph(`BLOCKER: ${item}`, 7.5, true, INK));
-  reportAudit.warnings.forEach((item) => paragraph(`REVIEW: ${item}`, 7.5, false, MUTED));
-  paragraph(
-    `Automated check summary: ${reportAudit.planeCount} roof plane(s), ${reportAudit.unclassifiedEdges} unclassified edge(s). This check validates drawing consistency and metadata only; it does not independently verify roof dimensions or pitch from imagery.`,
-    7,
-    false,
-    MUTED,
-  );
+  // The "AUTOMATED REPORT QUALITY CHECK" block was removed at
+  // Fredy's request (2026-11-30): no review-required /
+  // unclassified-edges / not-site-verified section on page 6.
   section("ROOF PLANE TAKEOFF");
   const planeTakeoff = roofPlaneTakeoff(d);
   tableHeader([
@@ -1168,39 +1224,9 @@ export async function roofDrawingPdf(
     BLUE,
   );
 
-  // Photos
-  for (const photo of photos) {
-    addPage();
-    drawBlackHeader(page, "PROJECT PHOTO");
-    drawBlueFooter(page, "PROJECT PHOTO", pageNumber);
-    y = PAGE_H - 84;
-    paragraph(photo.category.toUpperCase(), 13, true, NAVY);
-    paragraph(photo.name, 9, false, MUTED);
-    if (photo.source) paragraph(`Source: ${photo.source}`, 8, false, MUTED);
-    if (photo.matchedAddress) paragraph(`Address match: ${photo.matchedAddress}`, 8, false, MUTED);
-    if (typeof photo.latitude === "number" && typeof photo.longitude === "number")
-      paragraph(
-        `Map coordinates: ${photo.latitude.toFixed(6)}, ${photo.longitude.toFixed(6)}`,
-        8,
-        false,
-        MUTED,
-      );
-    try {
-      const image =
-        photo.mime === "image/png"
-          ? await pdf.embedPng(photo.bytes)
-          : await pdf.embedJpg(photo.bytes);
-      const fit = image.scaleToFit(PAGE_W - MARGIN * 2, 480);
-      page.drawImage(image, {
-        x: (PAGE_W - fit.width) / 2,
-        y: 150 + (480 - fit.height) / 2,
-        width: fit.width,
-        height: fit.height,
-      });
-    } catch {
-      paragraph("This photo could not be embedded in the PDF.", 9, false, MUTED);
-    }
-  }
+  // No per-photo pages: the aerial already covers page 1, and the
+  // trailing PROJECT PHOTO pages were removed at Fredy's request
+  // (2026-11-30). `photos` still feeds the page-1 cover image above.
 
   return pdf.save();
 }
