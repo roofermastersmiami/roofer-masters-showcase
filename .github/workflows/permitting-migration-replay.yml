@@ -293,7 +293,7 @@ jobs:
         run: |
           set -euo pipefail
           npm install --global npm@11.11.1
-          npm install --no-save --package-lock=false --ignore-scripts drizzle-kit@0.x postgres@4.1.1
+          npm install --no-save --package-lock=false --ignore-scripts drizzle-kit@0.x drizzle-orm@0.x postgres@4.1.1
           node --check scripts/establish-production-migration-baseline.mjs
           node --check scripts/migrate-production.mjs
           node --input-type=module <<'NODE'
