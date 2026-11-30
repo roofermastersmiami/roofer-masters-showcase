@@ -286,6 +286,36 @@ TILE_DOWNLOAD_RANGED_MIN_BYTES = max(
 # backoff before a project attempt may call the tile failed.
 ENSURE_TILE_ATTEMPTS = max(1, int(os.getenv("ENSURE_TILE_ATTEMPTS", "3")))
 ENSURE_TILE_RETRY_DELAY_S = float(os.getenv("ENSURE_TILE_RETRY_DELAY_S", "15"))
+# TNM product-search retries: The National Map answers transient 429/5xx
+# under load — and on 2026-11-30 it flapped between HTTP 500 (21:58 UTC)
+# and HTTP 200 (22:06 UTC) within minutes. A search that fails once must
+# not zero the measurement: retryable statuses (429/5xx) and transport
+# errors are retried with exponential backoff, then fail terminally with
+# a plain-language error the CRM can show as-is (no raw URL in the
+# message — the raw error stays in the exception chain / server logs).
+# A non-retryable client error (400/404/...) fails fast: retrying cannot
+# change that answer. Total worst-case search budget is bounded:
+# attempts x 30 s request timeout + the backoff below.
+TNM_SEARCH_ATTEMPTS = max(1, int(os.getenv("TNM_SEARCH_ATTEMPTS", "4")))
+TNM_SEARCH_RETRY_BASE_DELAY_S = float(os.getenv("TNM_SEARCH_RETRY_BASE_DELAY_S", "5"))
+TNM_SEARCH_RETRY_MAX_DELAY_S = float(os.getenv("TNM_SEARCH_RETRY_MAX_DELAY_S", "60"))
+TNM_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+# Cached-tile fallback when the TNM search stays down: a tile downloaded
+# for a nearby footprint is reused from the local cache instead of failing
+# the measurement. The sidecar records the footprint search box that
+# discovered the tile; a new footprint counts as covered when it sits
+# inside that box expanded by this margin (tiles are kilometre-scale, a
+# footprint is metres). The margin is a heuristic, never a correctness
+# claim: the points are still clipped to the footprint and facets must be
+# found, so a tile that does not actually cover the footprint yields no
+# facets and the measurement fails cleanly instead of measuring wrong.
+TNM_CACHE_FALLBACK_MARGIN_M = float(os.getenv("TNM_CACHE_FALLBACK_MARGIN_M", "500"))
+# Render's free tier has no persistent disk: the tile cache below lives in
+# /tmp and is wiped on every spin-down, restart, or redeploy, so the
+# fallback only helps within one service lifetime. A paid Render instance
+# with a persistent disk (LIDAR_CACHE_DIR pointed at the mount) is the
+# durable fix — it needs Fredy's approval, so it is documented in the
+# service README rather than switched on here.
 ProgressReporter = Callable[[str, "str | None", "float | None"], None]
 
 app = FastAPI(title=APP_NAME, version="1.0.0")
@@ -10975,6 +11005,128 @@ def _tnm_project_groups(
     return groups
 
 
+def _tnm_search_retry_delay(retry_index: int) -> float:
+    """Exponential backoff between TNM product-search attempts.
+
+    `retry_index` is 0-based (0 = the pause before the second attempt):
+    base, 2x base, 4x base, ... capped at the configured maximum.
+    """
+    return min(
+        TNM_SEARCH_RETRY_BASE_DELAY_S * (2**max(0, retry_index)),
+        TNM_SEARCH_RETRY_MAX_DELAY_S,
+    )
+
+
+def _tnm_search_failure_message(
+    last_status: int | None, attempts_made: int, *, retryable: bool
+) -> str:
+    """Plain-language terminal error for a TNM product search that did
+    not return tiles. No URL, no exception repr: this string becomes the
+    job error the CRM shows, so it must read as a sentence a homeowner's
+    roofer can act on. The technical detail stays in the exception chain
+    for the server logs."""
+    if not retryable and last_status is not None:
+        return (
+            "The USGS National Map elevation service rejected the tile search "
+            f"(HTTP {last_status}). No measurement was made — this address may "
+            "be outside the published elevation coverage."
+        )
+    if last_status is not None:
+        cause = f"it kept returning HTTP {last_status} after {attempts_made} attempts"
+    else:
+        cause = f"it could not be reached after {attempts_made} attempts"
+    return (
+        "The USGS National Map elevation service is temporarily down "
+        f"({cause}). No measurement was made — please retry in a few minutes."
+    )
+
+
+def _tile_sidecar_path(tile_path: Path) -> Path:
+    """Sidecar file holding a cached tile's TNM identity and the
+    footprint search box that discovered it: `<tile>.laz.tnm.json`."""
+    return Path(str(tile_path) + ".tnm.json")
+
+
+def _write_tile_sidecar(
+    tile_path: Path,
+    item: dict[str, Any],
+    discovery_bbox: tuple[float, float, float, float],
+) -> None:
+    """Record a cached tile's TNM identity so it can be found again
+    while the TNM search is down (see _cached_tnm_tile_groups).
+    Best-effort by design: a sidecar that fails to write never fails
+    the measurement — the tile is still usable once a live search
+    names it."""
+    try:
+        sidecar = {
+            "downloadURL": str(item.get("downloadURL", "")),
+            "title": str(item.get("title", "")),
+            "project": _tnm_project_key(item),
+            "dateCreated": str(item.get("dateCreated") or ""),
+            "sizeInBytes": item.get("sizeInBytes"),
+            "discovery_bbox": [float(value) for value in discovery_bbox],
+            "written_at": epoch_seconds(),
+        }
+        _tile_sidecar_path(tile_path).write_text(json.dumps(sidecar), encoding="utf-8")
+    except Exception:  # noqa: BLE001 — sidecars are advisory, never load-bearing
+        pass
+
+
+def _cached_tnm_tile_groups(
+    polygon: Polygon,
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Cached tiles that cover this footprint, grouped by survey project
+    newest first — the same shape _tnm_project_groups returns, but
+    sourced from the local cache + sidecars instead of the TNM search.
+
+    A tile counts as covering when the footprint sits inside the
+    discovery box its sidecar recorded, expanded by
+    TNM_CACHE_FALLBACK_MARGIN_M. Tiles cached before sidecars existed
+    have no sidecar and cannot be found this way; they are still used
+    normally once a live search names them. A cached file whose LASF
+    signature is gone is skipped here (ensure_tile would drop it too).
+    """
+    if not LIDAR_CACHE_DIR.is_dir():
+        return []
+    minx, miny, maxx, maxy = polygon.bounds
+    margin_lat = TNM_CACHE_FALLBACK_MARGIN_M / 111_320.0
+    margin_lon = TNM_CACHE_FALLBACK_MARGIN_M / max(
+        111_320.0 * math.cos(math.radians((miny + maxy) / 2.0)), 1.0
+    )
+    covering: list[dict[str, Any]] = []
+    for sidecar_path in sorted(LIDAR_CACHE_DIR.glob("*.laz.tnm.json")):
+        tile_name = sidecar_path.name[: -len(".tnm.json")]
+        tile_path = LIDAR_CACHE_DIR / tile_name
+        if not tile_path.is_file():
+            continue
+        try:
+            with open(tile_path, "rb") as handle:
+                if handle.read(4) != b"LASF":
+                    continue
+            sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            discovery = [float(value) for value in sidecar["discovery_bbox"]]
+            if len(discovery) != 4:
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        dminx, dminy, dmaxx, dmaxy = discovery
+        if (
+            dminx - margin_lon <= minx
+            and dminy - margin_lat <= miny
+            and maxx <= dmaxx + margin_lon
+            and maxy <= dmaxy + margin_lat
+        ):
+            covering.append(
+                {
+                    "title": sidecar.get("title", ""),
+                    "dateCreated": sidecar.get("dateCreated", ""),
+                    "sizeInBytes": sidecar.get("sizeInBytes"),
+                    "downloadURL": sidecar.get("downloadURL", ""),
+                }
+            )
+    return _tnm_project_groups(covering)
+
+
 class _RetryableLidarFailure(RuntimeError):
     """A LiDAR source failed transiently — USGS throttling, a tile
     download that never landed, a cache race between concurrent jobs.
@@ -11004,16 +11156,23 @@ async def _read_lidar_facets_tnm(
     minx, miny, maxx, maxy = polygon.bounds
 
     async def search_tiles(bbox: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        # One retry with a pause: the product search answers transient
-        # 429/5xx under load, and an unretried HTTP error here zeroes the
-        # whole measurement (observed live: a single USGS HTTP error
-        # briefly turned a validated address footprint_only). A hands-off
-        # pipeline absorbs the transient instead of surfacing it.
+        # Bounded retries with exponential backoff: the product search
+        # answers transient 429/5xx under load (and flapped to a
+        # sustained HTTP 500 on 2026-11-30), and an unretried HTTP error
+        # here zeroes the whole measurement. A hands-off pipeline absorbs
+        # the transient instead of surfacing it. Only retryable statuses
+        # and transport errors are retried; a hard client error fails
+        # fast. After the budget is exhausted the failure is terminal
+        # and plain-language — a transient USGS failure, never evidence
+        # that no tiles are published.
         last_error: Exception | None = None
+        last_status: int | None = None
+        attempts_made = 0
         payload: dict[str, Any] = {}
-        for attempt in range(2):
+        succeeded = False
+        for attempt in range(TNM_SEARCH_ATTEMPTS):
             if attempt:
-                await asyncio.sleep(15)
+                await asyncio.sleep(_tnm_search_retry_delay(attempt - 1))
             try:
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(30.0, connect=10.0),
@@ -11030,14 +11189,23 @@ async def _read_lidar_facets_tnm(
                     )
                     response.raise_for_status()
                     payload = response.json()
+                succeeded = True
                 break
             except (httpx.HTTPStatusError, httpx.TransportError) as exc:
+                attempts_made = attempt + 1
                 last_error = exc
-        else:
-            # A search that stays down after the retry is a transient
-            # USGS failure, not evidence that no tiles are published.
+                if isinstance(exc, httpx.HTTPStatusError):
+                    last_status = exc.response.status_code
+                    if last_status not in TNM_RETRYABLE_STATUSES:
+                        break
+        if not succeeded:
             raise _RetryableLidarFailure(
-                f"USGS TNM product search failed: {last_error}"
+                _tnm_search_failure_message(
+                    last_status,
+                    attempts_made,
+                    retryable=last_status is None
+                    or last_status in TNM_RETRYABLE_STATUSES,
+                )
             ) from last_error
         items = payload.get("items", [])
         laz = [
@@ -11046,44 +11214,60 @@ async def _read_lidar_facets_tnm(
         ]
         return laz, payload
 
+    # The TNM search can stay down through its whole retry budget while
+    # tiles for this area are already in the local cache (downloaded for
+    # a nearby address earlier in this service lifetime). Fall back to
+    # those cached tiles instead of failing the measurement; when no
+    # cached tile covers the footprint, the retryable failure stands and
+    # the CRM shows its plain-language message with a retry.
+    tnm_search_failed = False
     items: list[dict[str, Any]] = []
-    laz_items, payload = await search_tiles(f"{minx},{miny},{maxx},{maxy}")
-    items = payload.get("items", [])
-    if not laz_items:
-        # TNM's product search is unreliable for building-sized
-        # bounding boxes: it intermittently answers HTTP 200 with an
-        # error envelope and no items, so a small footprint reads as
-        # "no tiles published" even where tiles exist (Annel's
-        # Miami-Dade D23 tiles, for one). Retry with the box padded to
-        # a ~450 m span, up to two more attempts — the search only
-        # discovers candidate tiles; the points are clipped to the
-        # footprint later, and a tile is far larger than the padding.
-        # Addresses whose first search already works are untouched.
-        span_x = max(maxx - minx, 0.004)
-        span_y = max(maxy - miny, 0.004)
-        center_x, center_y = (minx + maxx) / 2.0, (miny + maxy) / 2.0
-        padded = (
-            f"{center_x - span_x / 2},{center_y - span_y / 2},"
-            f"{center_x + span_x / 2},{center_y + span_y / 2}"
-        )
-        for _attempt in range(2):
-            laz_items, payload = await search_tiles(padded)
-            items = payload.get("items", [])
-            if laz_items:
-                break
-    if not laz_items:
-        reason = "No USGS Lidar Point Cloud tiles are published for this footprint."
-        if payload.get("error"):
-            reason = f"USGS TNM product search returned an error: {payload['error']}"
-        return [], {
-            "tnm_products": len(items),
-            "reason": reason,
-        }
-
-    # Prefer the newest survey project; older legacy tiles of the same
-    # ground must not be mixed into one point set. Projects are attempted
-    # newest first, one at a time (see the attempt loop below).
-    groups = _tnm_project_groups(laz_items)
+    groups: list[tuple[str, list[dict[str, Any]]]] = []
+    try:
+        laz_items, payload = await search_tiles(f"{minx},{miny},{maxx},{maxy}")
+        items = payload.get("items", [])
+        if not laz_items:
+            # TNM's product search is unreliable for building-sized
+            # bounding boxes: it intermittently answers HTTP 200 with an
+            # error envelope and no items, so a small footprint reads as
+            # "no tiles published" even where tiles exist (Annel's
+            # Miami-Dade D23 tiles, for one). Retry with the box padded to
+            # a ~450 m span, up to two more attempts — the search only
+            # discovers candidate tiles; the points are clipped to the
+            # footprint later, and a tile is far larger than the padding.
+            # Addresses whose first search already works are untouched.
+            span_x = max(maxx - minx, 0.004)
+            span_y = max(maxy - miny, 0.004)
+            center_x, center_y = (minx + maxx) / 2.0, (miny + maxy) / 2.0
+            padded = (
+                f"{center_x - span_x / 2},{center_y - span_y / 2},"
+                f"{center_x + span_x / 2},{center_y + span_y / 2}"
+            )
+            for _attempt in range(2):
+                laz_items, payload = await search_tiles(padded)
+                items = payload.get("items", [])
+                if laz_items:
+                    break
+    except _RetryableLidarFailure:
+        tnm_search_failed = True
+        groups = _cached_tnm_tile_groups(polygon)
+        if not any(tiles for _project, tiles in groups):
+            raise
+        laz_items = [item for _project, tiles in groups for item in tiles]
+        items = laz_items
+    if not tnm_search_failed:
+        if not laz_items:
+            reason = "No USGS Lidar Point Cloud tiles are published for this footprint."
+            if payload.get("error"):
+                reason = f"USGS TNM product search returned an error: {payload['error']}"
+            return [], {
+                "tnm_products": len(items),
+                "reason": reason,
+            }
+        # Prefer the newest survey project; older legacy tiles of the same
+        # ground must not be mixed into one point set. Projects are attempted
+        # newest first, one at a time (see the attempt loop below).
+        groups = _tnm_project_groups(laz_items)
     if not any(tiles for _project, tiles in groups):
         return [], {
             "tnm_products": len(items),
@@ -11116,7 +11300,10 @@ async def _read_lidar_facets_tnm(
             fraction,
         )
 
-    async def ensure_tile(item: dict[str, Any]) -> Path:
+    async def ensure_tile(
+        item: dict[str, Any],
+        discovery_bbox: tuple[float, float, float, float] | None = None,
+    ) -> Path:
         url = str(item["downloadURL"])
         dest = LIDAR_CACHE_DIR / url.rsplit("/", 1)[-1]
         last_error: Exception | None = None
@@ -11145,6 +11332,11 @@ async def _read_lidar_facets_tnm(
                         dest,
                         on_progress=lambda done, total: tile_progress(url, done, total),
                     )
+                # Record the tile's identity and the footprint search box
+                # that discovered it, so a later measurement can reuse
+                # this tile from the cache while the TNM search is down.
+                if discovery_bbox is not None:
+                    _write_tile_sidecar(dest, item, discovery_bbox)
                 return dest
             except Exception as exc:  # noqa: BLE001 — retried below, then re-raised
                 last_error = exc
@@ -11194,7 +11386,11 @@ async def _read_lidar_facets_tnm(
             continue
         projects_tried.append(project)
         gathered = await asyncio.gather(
-            *[ensure_tile(item) for item in tiles], return_exceptions=True
+            *[
+                ensure_tile(item, discovery_bbox=(minx, miny, maxx, maxy))
+                for item in tiles
+            ],
+            return_exceptions=True,
         )
         tile_paths: list[Path] = []
         download_errors: list[str] = []
@@ -11223,6 +11419,11 @@ async def _read_lidar_facets_tnm(
                 "tnm_project": project,
                 "tnm_products": len(items),
                 **(
+                    {"tnm_search_failed": True, "tnm_cache_fallback": True}
+                    if tnm_search_failed
+                    else {}
+                ),
+                **(
                     {"tnm_projects_tried": projects_tried}
                     if len(projects_tried) > 1
                     else {}
@@ -11250,6 +11451,11 @@ async def _read_lidar_facets_tnm(
     return [], {
         "tnm_products": len(items),
         "tnm_projects_attempted": attempt_metas,
+        **(
+            {"tnm_search_failed": True, "tnm_cache_fallback": True}
+            if tnm_search_failed
+            else {}
+        ),
         "reason": (
             "No USGS Lidar survey project yielded enough building-classified "
             "or elevated non-ground points for this footprint."

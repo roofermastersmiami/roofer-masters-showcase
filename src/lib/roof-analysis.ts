@@ -49,6 +49,62 @@ export const JOB_DEADLINE_MS = 45 * 60 * 1000;
 // automatic and cheap because finished tile downloads stay cached on the
 // service, so the user never has to retry by hand.
 export const MAX_JOB_RESUBMITS = 3;
+// A job whose reported stage/detail/download fraction has not changed for
+// this long is stalled, not slow: the service is not advancing it (on
+// 2026-11-30 a measurement sat at "Fitting roof planes to the LiDAR
+// points" for 30+ minutes while the USGS service was down, and the CRM
+// kept resubmitting it into the same wait). A stalled job ends
+// terminally with a plain-language error and the Retry button —
+// resubmitting the same stuck work would only restart the same wait.
+// 10 minutes is deliberately generous: a genuine plane fit on a cold
+// free-tier instance takes ~2 minutes (observed live 2026-11-30).
+export const JOB_STALL_TIMEOUT_MS = 10 * 60 * 1000;
+// Total wall-clock budget for one requestAnalysis call across all
+// resubmits. A job that keeps being lost and resubmitted (or keeps
+// advancing without finishing) must still end: 60 minutes bounds the
+// loop while leaving room for a genuine cold-cache measurement
+// (tile downloads + fitting observed at ~4 minutes live 2026-11-30).
+export const JOB_TOTAL_BUDGET_MS = 60 * 60 * 1000;
+
+/** Plain-language version of a measurement failure for the workspace.
+
+ * The detection service's raw errors used to reach the screen verbatim
+ * ("USGS TNM product search failed: Server error '500 …' for url
+ * 'https://tnmaccess.nationalmap.gov/…'"), which tells the user nothing
+ * actionable and looks like the CRM broke. The service now sends a
+ * plain-language error itself, but older/raw errors can still arrive, so
+ * the client maps them too. Only outage-shaped errors are rewritten:
+ * coverage messages ("No USGS Lidar tiles are published…") and unknown
+ * errors pass through unchanged. */
+export function friendlyMeasurementError(message: string, errorStatus?: number | null): string {
+  const text = message.trim();
+  const mentionsUsgs = /usgs|national map|\btnm\b|tnmaccess/i.test(text);
+  const looksLikeOutage =
+    /temporarily down|server error|\b500\b|\b502\b|\b503\b|\b504\b|could not be reached|unreachable|timed? ?out/i.test(
+      text,
+    );
+  if (mentionsUsgs && looksLikeOutage) {
+    return (
+      "The government elevation service (USGS National Map) is temporarily down. " +
+      "No measurement was made — please use Retry in a few minutes."
+    );
+  }
+  if (/tnmaccess\.nationalmap\.gov/i.test(text)) {
+    // A raw USGS service URL leaked into the message (pre-fix services):
+    // never show the URL; the service is the elevation source.
+    return (
+      "The government elevation service (USGS National Map) is temporarily " +
+      "unavailable. No measurement was made — please use Retry in a few minutes."
+    );
+  }
+  if (errorStatus === 503 && mentionsUsgs) {
+    return (
+      "The government elevation service (USGS National Map) is temporarily down. " +
+      "No measurement was made — please use Retry in a few minutes."
+    );
+  }
+  return text;
+}
 
 export function candidatesFromDetail(detail: unknown): BuildingCandidate[] | null {
   if (
@@ -82,12 +138,15 @@ export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
       reject(new DOMException("Aborted", "AbortError"));
       return;
     }
-    const timer = window.setTimeout(() => {
+    // Global timers, not window.setTimeout: identical in browsers, and
+    // vitest's fake timers control them, which is what the stall /
+    // total-budget tests advance against.
+    const timer = setTimeout(() => {
       signal.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
     const onAbort = () => {
-      window.clearTimeout(timer);
+      clearTimeout(timer);
       reject(new DOMException("Aborted", "AbortError"));
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -286,6 +345,7 @@ export async function requestAnalysis(
 ): Promise<AnalysisOutcome> {
   let resubmits = 0;
   let deadline = Date.now() + JOB_DEADLINE_MS;
+  const overallDeadline = Date.now() + JOB_TOTAL_BUDGET_MS;
   let lastSubmitMessage: string | null = null;
   for (;;) {
     let jobId: string | null = null;
@@ -318,9 +378,10 @@ export async function requestAnalysis(
       if (resubmits > MAX_JOB_RESUBMITS) {
         return {
           kind: "error",
-          message:
+          message: friendlyMeasurementError(
             lastSubmitMessage ??
-            "The measurement service could not accept the measurement job. Wait a minute and try again.",
+              "The measurement service could not accept the measurement job. Wait a minute and try again.",
+          ),
         };
       }
       onProgress({
@@ -333,8 +394,20 @@ export async function requestAnalysis(
     }
 
     let lost = false;
-    while (!lost) {
+    // "stalled" = the job stopped advancing (no stage/detail/fraction
+    // change for JOB_STALL_TIMEOUT_MS); "too-long" = the total budget
+    // ran out while the job was still going. Either ends terminally
+    // with a plain-language error and the Retry button — never another
+    // automatic resubmit into the same wait.
+    let terminal: "stalled" | "too-long" | null = null;
+    let lastProgressKey: string | null = null;
+    let lastProgressAt = Date.now();
+    while (!lost && !terminal) {
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      if (Date.now() > overallDeadline) {
+        terminal = "too-long";
+        break;
+      }
       let job: RoofAnalysisJob | null = null;
       let pollStatus = 0;
       try {
@@ -372,12 +445,26 @@ export async function requestAnalysis(
         }
         return {
           kind: "error",
-          message:
+          message: friendlyMeasurementError(
             job.error ??
-            messageFromDetail(job.error_detail, "Roof detection could not be completed."),
+              messageFromDetail(job.error_detail, "Roof detection could not be completed."),
+            job.error_status,
+          ),
         };
       } else {
         if (job) {
+          // Stall clock: any change in what the service reports counts
+          // as progress (a download fraction ticking up, a stage
+          // advancing); a frozen report for JOB_STALL_TIMEOUT_MS is a
+          // stuck job, not a slow one.
+          const progressKey = `${job.stage ?? ""}|${job.detail ?? ""}|${job.download_fraction ?? ""}`;
+          if (progressKey !== lastProgressKey) {
+            lastProgressKey = progressKey;
+            lastProgressAt = Date.now();
+          } else if (Date.now() - lastProgressAt > JOB_STALL_TIMEOUT_MS) {
+            terminal = "stalled";
+            break;
+          }
           onProgress({
             stage: job.stage ?? null,
             detail: job.detail ?? null,
@@ -387,6 +474,23 @@ export async function requestAnalysis(
         if (Date.now() > deadline) lost = true;
         else await abortableSleep(POLL_INTERVAL_MS, signal);
       }
+    }
+
+    if (terminal) {
+      return {
+        kind: "error",
+        message:
+          terminal === "too-long"
+            ? "The measurement took too long — the service kept working on it for over an hour without finishing. Nothing was measured. Please use Retry."
+            : "The measurement stalled — the elevation service stopped responding and the job made no progress for over 10 minutes. Nothing was measured. Please use Retry.",
+      };
+    }
+    if (Date.now() > overallDeadline) {
+      return {
+        kind: "error",
+        message:
+          "The measurement took too long — the service kept working on it for over an hour without finishing. Nothing was measured. Please use Retry.",
+      };
     }
 
     resubmits += 1;
