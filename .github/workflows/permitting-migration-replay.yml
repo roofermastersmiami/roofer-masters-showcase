@@ -1,5 +1,5 @@
 name: Permitting Migration Replay and Production Baseline Safety
-# The final step validates the production-only checkpoint and private Storage invariants without touching production.
+# The final step validates the production-only checkpoint, private Storage, and metadata grants without touching production.
 
 on:
   pull_request:
