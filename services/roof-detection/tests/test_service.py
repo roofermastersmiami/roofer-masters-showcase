@@ -599,6 +599,42 @@ def test_street_address_normalization_matches_directional_and_suffix_variants():
     )
 
 
+def test_street_address_normalization_strips_ordinal_suffixes():
+    # 4311 SW 32nd Dr: the county record spells the street bare
+    # ("4311 SW 32 DR") while the request carries the ordinal
+    # ("32nd"). The two must compare equal or the Broward
+    # address-point lookup — the only authoritative geocode — is
+    # discarded and the service falls back to Nominatim, whose point
+    # for 4311 sits inside the 4421 lot.
+    from main import _normalize_street_address
+
+    ordinal_vs_bare = [
+        ("4311 SW 32nd Dr", "4311 SW 32 DR"),
+        ("14315 SW 101st St", "14315 SW 101 ST"),
+        ("9211 SW 24th Ter", "9211 SW 24 TER"),
+        ("3062 SW 189th Ave", "3062 SW 189 AVE"),
+        ("2875 NW 4th St", "2875 NW 4 ST"),
+        ("9587 SW 148th Ave", "9587 SW 148 AVE"),
+        ("1 Main St", "1st Main St"),
+        ("2 Main Ave", "2nd Main Ave"),
+        ("3 Main St", "3rd Main St"),
+    ]
+    for requested, county in ordinal_vs_bare:
+        assert _normalize_street_address(requested) == _normalize_street_address(county), (
+            requested,
+            county,
+        )
+    # Ordinal stripping must not collapse distinct streets or numbers.
+    assert _normalize_street_address("4311 SW 32nd Dr") != _normalize_street_address(
+        "4311 SW 33rd Dr"
+    )
+    assert _normalize_street_address("4311 SW 32nd Dr") != _normalize_street_address(
+        "4312 SW 32nd Dr"
+    )
+    # A bare "ST" is still the STREET suffix, not an ordinal.
+    assert _normalize_street_address("100 Main St") == "100 MAIN STREET"
+
+
 def test_street_address_normalization_does_not_match_different_house_numbers():
     from main import _normalize_street_address
 
@@ -890,6 +926,64 @@ def test_broward_address_point_requires_one_exact_normalized_match(monkeypatch):
     assert (lat, lon) == pytest.approx((25.9804, -80.3995))
     assert address == "3062 SW 189TH AVE"
     assert provenance["folio_number"] == "5141-02-00-0010"
+
+
+def test_broward_address_point_matches_ordinal_street_against_bare_county_record(monkeypatch):
+    # Regression: 4311 SW 32nd Dr. The live Broward record spells the
+    # street bare ("4311 SW 32 DR", folio 514230080800); the request
+    # carries the ordinal ("32nd"). Before ordinal stripping the
+    # normalized forms differed, the county match was discarded, and
+    # the service fell back to Nominatim — whose point sits inside
+    # the 4421 lot, so the service measured 4421's roof as 4311's.
+    import asyncio
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"features": [{
+                "attributes": {
+                    "FULL_SITE_ADDRESS": "4311 SW 32 DR",
+                    "FOLIO_NUMBER": "514230080800",
+                    "CITY_NAME": "WEST PARK",
+                    "ZIP_CODE": "33023",
+                },
+                "geometry": {"x": -80.18557657191842, "y": 25.97887273768773},
+            }]}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, params=None):
+            assert "ZoningApp/FeatureServer/0/query" in url
+            assert "SITUS_HOUSE_NUMBER" in params["where"]
+            # The server-side filter must use the bare number: LIKE
+            # '%32ND%' returns no rows for a street the county spells
+            # bare, so the ordinal has to be stripped before the query.
+            assert "LIKE '%32%'" in params["where"]
+            assert "32ND" not in params["where"]
+            return FakeResponse()
+
+    monkeypatch.setattr(roof_service.httpx, "AsyncClient", FakeClient)
+    match = asyncio.run(
+        roof_service.resolve_broward_address_point(
+            "4311 SW 32nd Dr, West Park, FL 33023"
+        )
+    )
+    assert match is not None
+    lat, lon, address, provenance = match
+    assert (lat, lon) == pytest.approx((25.97887273768773, -80.18557657191842))
+    assert address == "4311 SW 32 DR"
+    assert provenance["folio_number"] == "514230080800"
+    assert provenance["source"] == "Broward County Address Points"
 
 
 def test_broward_address_point_rejects_multiple_exact_records(monkeypatch):
