@@ -66,6 +66,12 @@ try {
           WHERE table_schema='public' AND table_name='crm_companies' AND column_name='slug') AS company_slug,
         EXISTS (SELECT 1 FROM information_schema.columns
           WHERE table_schema='public' AND table_name='crm_company_branding' AND column_name='company_id') AS company_keyed_branding,
+        EXISTS (SELECT 1 FROM pg_constraint
+          WHERE conrelid='public.crm_company_branding'::regclass AND contype='p'
+            AND pg_get_constraintdef(oid)='PRIMARY KEY (company_id)') AS company_branding_primary_key,
+        EXISTS (SELECT 1 FROM pg_constraint
+          WHERE conrelid='public.crm_company_memberships'::regclass
+            AND conname='crm_company_memberships_role_check') AS membership_role_check,
         NOT EXISTS (SELECT 1 FROM information_schema.columns
           WHERE table_schema='public' AND table_name='crm_company_branding' AND column_name='owner_user_id') AS no_legacy_branding_owner_column,
         NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
