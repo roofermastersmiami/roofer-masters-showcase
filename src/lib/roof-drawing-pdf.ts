@@ -8,6 +8,7 @@ import {
   type RoofDrawing,
   toMaterialReport,
 } from "./roof-geometry";
+import { drawingLineRuns } from "./roof-line-runs";
 import { materialOrder } from "./material-order";
 
 const PAGE_W = 612;
@@ -267,17 +268,21 @@ export async function roofDrawingPdf(
           borderWidth: 0.5,
         });
       }
-      pts.forEach((point, index) => {
-        const next = pts[(index + 1) % pts.length];
-        if (!next) return;
-        p.drawLine({
-          start: point,
-          end: next,
-          thickness: options.edgeWidth,
-          color: EDGE_COLORS[plane.edges[index] ?? "other"],
-        });
-      });
     });
+    // One stroke per collinear run (Phase 5i, deliverable D): a
+    // straight feature the boundary surgery split into fragments
+    // draws as one clean line, in the run's class colour. Shared
+    // seams draw once instead of once per facet. The fills above
+    // still draw per facet; only the coloured edge strokes merge,
+    // and the underlying drawing keeps every piece.
+    for (const run of drawingLineRuns(d)) {
+      p.drawLine({
+        start: mapPoint(run.a),
+        end: mapPoint(run.b),
+        thickness: options.edgeWidth,
+        color: EDGE_COLORS[run.type],
+      });
+    }
     // Standalone 2-point lines (Edit Sketch): drawn over the facets
     // in their own type colour, so a labelled ridge shows on the
     // report exactly as it shows in the editor. They are annotations
@@ -691,32 +696,20 @@ export async function roofDrawingPdf(
   const diagramMap = makeMapPoint({ x: 46, y: 196, width: PAGE_W - 92, height: 500 });
   drawFacetOutlines(measurePage, diagramMap, { fill: false, edgeWidth: 1.6 });
   // Edge labels in feet/inches, rotated along each edge, RoofSnap-style.
-  const labeled = new Map<
-    string,
-    { a: { x: number; y: number }; b: { x: number; y: number }; length: number }
-  >();
-  d.planes.forEach((plane) =>
-    plane.points.forEach((point, index) => {
-      const next = plane.points[(index + 1) % plane.points.length];
-      if (!next) return;
-      const key = [point, next]
-        .map((p) => `${p.x.toFixed(1)},${p.z.toFixed(1)}`)
-        .sort()
-        .join("|");
-      if (labeled.has(key)) return;
-      labeled.set(key, {
-        a: diagramMap(point),
-        b: diagramMap(next),
-        length: Math.hypot(next.x - point.x, next.y - point.y, next.z - point.z),
-      });
-    }),
-  );
-  labeled.forEach(({ a, b, length }) => {
-    // Junction slivers (segments under 2 ft where facets meet) get
+  // One label per collinear run (Phase 5i, deliverable D): a straight
+  // feature split into fragments by the boundary surgery gets a
+  // single label carrying the summed length, instead of one label
+  // per fragment. The underlying drawing keeps every piece; only
+  // what the report prints merges.
+  const runs = drawingLineRuns(d);
+  runs.forEach((run) => {
+    // Junction slivers (runs under 2 ft where facets meet) get
     // no label: a dozen near-zero lengths pile up illegibly at every
     // junction. Their lengths still count in the report totals.
-    if (length < 2) return;
-    const label = feetInches(length);
+    if (run.lengthFt < 2) return;
+    const a = diagramMap(run.a);
+    const b = diagramMap(run.b);
+    const label = feetInches(run.lengthFt);
     let angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
     if (angle > 90) angle -= 180;
     if (angle < -90) angle += 180;
