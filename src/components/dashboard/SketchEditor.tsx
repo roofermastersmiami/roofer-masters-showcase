@@ -51,22 +51,31 @@ import type { EdgeType, Point, RoofDrawing } from "@/lib/roof-geometry";
 
 type Penetration = RoofDrawing["penetrations"][number];
 import {
+  addSketchLine,
   applyPitchToPlane,
   createPlaneFromDraft,
+  createSketchLine,
   deleteAllEdges,
   deleteEdge,
+  deleteSketchLine,
   drawingPointToLatLon,
   edgeLengthFt,
   formatEdgeLength,
   insertVertexOnEdge,
   latLonToDrawingPoint,
   latLonToWorldPx,
+  moveSketchLine,
+  moveSketchLineEndpoint,
   moveVertex,
   planeCentroid,
   planePitchArea,
   retypeEdge,
+  retypeSketchLine,
   SKETCH_EDGE_ACTION_ORDER,
   SKETCH_EDGE_STYLES,
+  SKETCH_LINE_TYPE_ORDER,
+  sketchLineLengthFt,
+  sketchLines,
   snapSegmentPoint,
   snapVertexPosition,
   validateSketchDrawing,
@@ -110,6 +119,8 @@ type SelectedEdge = { planeId: string; edgeIndex: number };
 
 type DragState =
   | { kind: "vertex"; planeId: string; vertexIndex: number }
+  | { kind: "line-endpoint"; lineId: string; which: "a" | "b" }
+  | { kind: "line-segment"; lineId: string; lastX: number; lastZ: number }
   | { kind: "pin"; pinId: string }
   | null;
 
@@ -143,6 +154,7 @@ export function SketchEditor({
   const [fitKey, setFitKey] = useState(0);
   const [selectedPlaneId, setSelectedPlaneId] = useState(initialDrawing.planes[0]?.id ?? "");
   const [selectedEdge, setSelectedEdge] = useState<SelectedEdge | null>(null);
+  const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [ninetyMode, setNinetyMode] = useState(false);
   const [showLengths, setShowLengths] = useState(true);
@@ -329,8 +341,42 @@ export function SketchEditor({
 
   /* ---------------- history ---------------- */
   const transientBase = useRef<RoofDrawing | null>(null);
+  /* Synchronous mirror of the drawing: drag handlers read it
+     instead of the render closure, so a drag that ends before the
+     next frame still lands its final position in history. */
+  const drawingRef = useRef(drawing);
+  /* Drags update through requestAnimationFrame so a fast pointer
+     move coalesces into one render per frame instead of one render
+     per mousemove event — that per-event full-editor re-render is
+     what made corner dragging feel janky. Pointer handlers that
+     need the not-yet-rendered drawing (segment drags are delta
+     based) read pendingTransientRef first. */
+  const rafRef = useRef<number | null>(null);
+  const pendingTransientRef = useRef<RoofDrawing | null>(null);
+  function transientSmooth(next: RoofDrawing) {
+    pendingTransientRef.current = next;
+    if (rafRef.current !== null) return;
+    const apply = () => {
+      rafRef.current = null;
+      const pending = pendingTransientRef.current;
+      pendingTransientRef.current = null;
+      if (pending) transient(pending);
+    };
+    if (typeof requestAnimationFrame === "function") rafRef.current = requestAnimationFrame(apply);
+    else apply();
+  }
+  function flushTransient() {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    const pending = pendingTransientRef.current;
+    pendingTransientRef.current = null;
+    if (pending) transient(pending);
+  }
   function commit(next: RoofDrawing) {
     transientBase.current = null;
+    drawingRef.current = next;
     setPast((entries) => [...entries.slice(-49), drawing]);
     setFuture([]);
     setDrawing(next);
@@ -338,10 +384,13 @@ export function SketchEditor({
   }
   function transient(next: RoofDrawing) {
     if (!transientBase.current) transientBase.current = drawing;
+    drawingRef.current = next;
     setDrawing(next);
   }
   function endTransient() {
-    if (transientBase.current && transientBase.current !== drawing) {
+    flushTransient();
+    const latest = drawingRef.current;
+    if (transientBase.current && transientBase.current !== latest) {
       const base = transientBase.current;
       setPast((entries) => [...entries.slice(-49), base]);
       setFuture([]);
@@ -353,19 +402,23 @@ export function SketchEditor({
     const previous = past[past.length - 1];
     if (!previous) return;
     transientBase.current = null;
+    drawingRef.current = previous;
     setFuture((entries) => [drawing, ...entries]);
     setPast(past.slice(0, -1));
     setDrawing(previous);
     setSelectedEdge(null);
+    setSelectedLineId(null);
   }
   function redo() {
     const next = future[0];
     if (!next) return;
     transientBase.current = null;
+    drawingRef.current = next;
     setPast((entries) => [...entries, drawing]);
     setFuture(future.slice(1));
     setDrawing(next);
     setSelectedEdge(null);
+    setSelectedLineId(null);
   }
 
   /* ---------------- pointer interaction ---------------- */
@@ -401,7 +454,39 @@ export function SketchEditor({
     const snapped = ninetyMode
       ? snapVertexPosition(plane, drag.vertexIndex, point.x, point.z)
       : { x: point.x, z: point.z };
-    transient(moveVertex(drawing, drag.planeId, drag.vertexIndex, snapped.x, snapped.z));
+    transientSmooth(moveVertex(drawing, drag.planeId, drag.vertexIndex, snapped.x, snapped.z));
+  }
+
+  function handleLineEndpointDrag(event: ReactPointerEvent) {
+    const drag = dragRef.current;
+    if (!drag || drag.kind !== "line-endpoint") return;
+    const line = sketchLines(drawing).find((entry) => entry.id === drag.lineId);
+    if (!line) return;
+    const current = line[drag.which];
+    const other = drag.which === "a" ? line.b : line.a;
+    const { px, py } = pointerPosition(event);
+    const point = unproject(px, py, current.y);
+    // 90 Mode snaps the dragged end against the fixed end, so the
+    // line lands on a 45°-family angle like a dragged facet corner.
+    const snapped = ninetyMode ? snapSegmentPoint(other, null, point) : { x: point.x, z: point.z };
+    transientSmooth(moveSketchLineEndpoint(drawing, drag.lineId, drag.which, snapped.x, snapped.z));
+  }
+
+  function handleLineSegmentDrag(event: ReactPointerEvent) {
+    const drag = dragRef.current;
+    if (!drag || drag.kind !== "line-segment") return;
+    const { px, py } = pointerPosition(event);
+    const point = unproject(px, py, 0);
+    const dx = point.x - drag.lastX;
+    const dz = point.z - drag.lastZ;
+    if (dx === 0 && dz === 0) return;
+    drag.lastX = point.x;
+    drag.lastZ = point.z;
+    // Delta-based, so build on the not-yet-rendered pending drawing
+    // when a previous move in this frame is still queued — otherwise
+    // the earlier delta in the same frame is lost.
+    const base = pendingTransientRef.current ?? drawing;
+    transientSmooth(moveSketchLine(base, drag.lineId, dx, dz));
   }
 
   function handlePinDrag(event: ReactPointerEvent) {
@@ -409,12 +494,26 @@ export function SketchEditor({
     if (!drag || drag.kind !== "pin") return;
     const { px, py } = pointerPosition(event);
     const point = unproject(px, py, 0);
-    transient({
+    transientSmooth({
       ...drawing,
       penetrations: drawing.penetrations.map((pin) =>
         pin.id === drag.pinId ? { ...pin, x: point.x, z: point.z } : pin,
       ),
     });
+  }
+
+  /** Save a 2-point draft as a labelled standalone line: draw →
+   * pick type → done. The line is committed (undoable, and Done
+   * saves it with the drawing) and selected in Edges mode, where
+   * it can be re-typed, dragged or deleted. */
+  function finishLine(type: EdgeType) {
+    if (draftPoints.length !== 2) return;
+    const line = createSketchLine(draftPoints[0]!, draftPoints[1]!, type);
+    commit(addSketchLine(drawing, line));
+    setSelectedLineId(line.id);
+    setSelectedEdge(null);
+    setDraftPoints([]);
+    setMode("edges");
   }
 
   function finishDraft() {
@@ -483,6 +582,8 @@ export function SketchEditor({
   }
   function onCanvasPointerMove(event: ReactPointerEvent<SVGSVGElement>) {
     if (dragRef.current?.kind === "vertex") return handleVertexDrag(event);
+    if (dragRef.current?.kind === "line-endpoint") return handleLineEndpointDrag(event);
+    if (dragRef.current?.kind === "line-segment") return handleLineSegmentDrag(event);
     if (dragRef.current?.kind === "pin") return handlePinDrag(event);
     const rotateDrag = rotateDragRef.current;
     if (rotateDrag) {
@@ -547,26 +648,46 @@ export function SketchEditor({
    */
   function selectNearestEdge(event: ReactPointerEvent) {
     const { px, py } = pointerPosition(event);
-    let best: { planeId: string; edgeIndex: number; distance: number } | null = null;
+    const distanceToSegment = (
+      a: { px: number; py: number },
+      b: { px: number; py: number },
+    ): number => {
+      const dx = b.px - a.px;
+      const dy = b.py - a.py;
+      const lengthSq = dx * dx + dy * dy;
+      const t =
+        lengthSq === 0
+          ? 0
+          : Math.min(1, Math.max(0, ((px - a.px) * dx + (py - a.py) * dy) / lengthSq));
+      return Math.hypot(px - (a.px + t * dx), py - (a.py + t * dy));
+    };
+    let best:
+      | { kind: "edge"; planeId: string; edgeIndex: number; distance: number }
+      | { kind: "line"; lineId: string; distance: number }
+      | null = null;
     for (const plane of drawing.planes) {
       const projected = plane.points.map((point) => project(point));
       for (let edgeIndex = 0; edgeIndex < projected.length; edgeIndex++) {
         const a = projected[edgeIndex]!;
         const b = projected[(edgeIndex + 1) % projected.length]!;
-        const dx = b.px - a.px;
-        const dy = b.py - a.py;
-        const lengthSq = dx * dx + dy * dy;
-        const t =
-          lengthSq === 0
-            ? 0
-            : Math.min(1, Math.max(0, ((px - a.px) * dx + (py - a.py) * dy) / lengthSq));
-        const distance = Math.hypot(px - (a.px + t * dx), py - (a.py + t * dy));
-        if (!best || distance < best.distance) best = { planeId: plane.id, edgeIndex, distance };
+        const distance = distanceToSegment(a, b);
+        if (!best || distance < best.distance)
+          best = { kind: "edge", planeId: plane.id, edgeIndex, distance };
       }
     }
+    for (const line of sketchLines(drawing)) {
+      const distance = distanceToSegment(project(line.a), project(line.b));
+      if (!best || distance < best.distance) best = { kind: "line", lineId: line.id, distance };
+    }
     if (best && best.distance <= 48) {
-      setSelectedPlaneId(best.planeId);
-      setSelectedEdge({ planeId: best.planeId, edgeIndex: best.edgeIndex });
+      if (best.kind === "line") {
+        setSelectedLineId(best.lineId);
+        setSelectedEdge(null);
+      } else {
+        setSelectedPlaneId(best.planeId);
+        setSelectedEdge({ planeId: best.planeId, edgeIndex: best.edgeIndex });
+        setSelectedLineId(null);
+      }
     }
   }
 
@@ -581,6 +702,7 @@ export function SketchEditor({
     return { plane, a, b, length: edgeLengthFt(a, b), type: plane.edges[selectedEdge.edgeIndex]! };
   })();
   const selectedPin = drawing.penetrations.find((pin) => pin.id === selectedPinId);
+  const selectedLine = sketchLines(drawing).find((line) => line.id === selectedLineId) ?? null;
 
   /* ---------------- selection deletes (panel buttons + keyboard) ---
      One code path per selection kind: the Edge Actions / Facets /
@@ -595,6 +717,12 @@ export function SketchEditor({
     }
     commit(next);
     setSelectedEdge(null);
+  }
+
+  function deleteSelectedLine() {
+    if (!selectedLine) return;
+    commit(deleteSketchLine(drawing, selectedLine.id));
+    setSelectedLineId(null);
   }
 
   function deleteSelectedFacet() {
@@ -618,7 +746,8 @@ export function SketchEditor({
   /** Delete whatever the current mode has selected — the same target
    *  the visible panel's delete button would act on. */
   function deleteSelection() {
-    if (mode === "edges" && selectedEdge) deleteSelectedEdge();
+    if (mode === "edges" && selectedLine) deleteSelectedLine();
+    else if (mode === "edges" && selectedEdge) deleteSelectedEdge();
     else if (mode === "facets" && selectedPlane) deleteSelectedFacet();
     else if (mode === "pins" && selectedPin) deleteSelectedPin();
   }
@@ -665,6 +794,7 @@ export function SketchEditor({
       }
       if (event.key === "Escape") {
         setSelectedEdge(null);
+        setSelectedLineId(null);
         setSelectedPinId(null);
         if (draftPoints.length) setDraftPoints([]);
       }
@@ -682,6 +812,7 @@ export function SketchEditor({
     past,
     future,
     selectedEdge,
+    selectedLineId,
     selectedPlane,
     selectedPin,
     draftPoints,
@@ -755,9 +886,9 @@ export function SketchEditor({
   }
 
   const hints: Record<SketchMode, string> = {
-    draw: "Click the roof to place corners. Click the first corner again (or Finish facet) to close the facet. Drag the map to pan; scroll to zoom.",
+    draw: "Click two points for a line — pick its type right away — or three or more corners for a facet, then click the first corner to close it. Drag the map to pan; scroll to zoom.",
     edges:
-      "Click an edge to select it, then assign its type or delete it in Edge Actions. Drag green corners to reshape.",
+      "Click an edge or a line to select it, then assign its type or delete it in Edge Actions. Drag green corners to reshape; drag a line's body to move the whole line.",
     facets:
       "Click a facet to select it. See its pitch and area, re-slope it, or delete it. Drag green corners to reshape.",
     pins: "Click the roof to drop a pin (saved with the drawing as a penetration). Drag pins to move them.",
@@ -1095,6 +1226,7 @@ export function SketchEditor({
                                 event.stopPropagation();
                                 setSelectedPlaneId(plane.id);
                                 setSelectedEdge({ planeId: plane.id, edgeIndex });
+                                setSelectedLineId(null);
                               }}
                               style={{ cursor: mode === "edges" ? "pointer" : undefined }}
                             />
@@ -1220,6 +1352,128 @@ export function SketchEditor({
                           style={{ cursor: "move" }}
                         />
                       ))}
+                    </g>
+                  );
+                })}
+                {/* Standalone 2-point lines (drawing.sketch_lines):
+                  drawn in Draw mode with two clicks and labelled
+                  there, then selected, re-typed and dragged here in
+                  Edges mode like any facet edge. Green ends drag one
+                  end; dragging the line body (the wide invisible hit
+                  line) moves the whole line without changing its
+                  length or direction. */}
+                {sketchLines(drawing).map((line) => {
+                  const a = project(line.a);
+                  const b = project(line.b);
+                  const style = SKETCH_EDGE_STYLES[line.type];
+                  const isSelected = line.id === selectedLineId;
+                  const mid = { px: (a.px + b.px) / 2, py: (a.py + b.py) / 2 };
+                  return (
+                    <g key={line.id}>
+                      <line
+                        x1={a.px}
+                        y1={a.py}
+                        x2={b.px}
+                        y2={b.py}
+                        stroke="transparent"
+                        strokeWidth="18"
+                        onPointerDown={(event) => {
+                          if (mode !== "edges") return;
+                          event.stopPropagation();
+                          setSelectedLineId(line.id);
+                          setSelectedEdge(null);
+                          const { px, py } = pointerPosition(event);
+                          const plan = unproject(px, py, 0);
+                          dragRef.current = {
+                            kind: "line-segment",
+                            lineId: line.id,
+                            lastX: plan.x,
+                            lastZ: plan.z,
+                          };
+                          svgRef.current?.setPointerCapture(event.pointerId);
+                        }}
+                        style={{ cursor: mode === "edges" ? "move" : undefined }}
+                      />
+                      {isSelected && (
+                        <line
+                          x1={a.px}
+                          y1={a.py}
+                          x2={b.px}
+                          y2={b.py}
+                          stroke="#ffffff"
+                          strokeWidth="7"
+                          strokeLinecap="round"
+                          pointerEvents="none"
+                        />
+                      )}
+                      <line
+                        x1={a.px}
+                        y1={a.py}
+                        x2={b.px}
+                        y2={b.py}
+                        stroke={style.color}
+                        strokeWidth={isSelected ? 4 : 3}
+                        strokeLinecap="round"
+                        pointerEvents="none"
+                      />
+                      {showLengths && (
+                        <text
+                          x={mid.px}
+                          y={mid.py - 4}
+                          textAnchor="middle"
+                          fontSize="11"
+                          fontWeight="700"
+                          fill="#ffffff"
+                          stroke="rgba(0,0,0,0.7)"
+                          strokeWidth="3"
+                          paintOrder="stroke"
+                          pointerEvents="none"
+                        >
+                          {formatEdgeLength(sketchLineLengthFt(line))}
+                        </text>
+                      )}
+                      {showLabels && (
+                        <text
+                          x={mid.px}
+                          y={mid.py + 12}
+                          textAnchor="middle"
+                          fontSize="8.5"
+                          fontWeight="600"
+                          fill={style.color}
+                          stroke="rgba(0,0,0,0.7)"
+                          strokeWidth="3"
+                          paintOrder="stroke"
+                          pointerEvents="none"
+                          style={{ textTransform: "uppercase" }}
+                        >
+                          {style.label}
+                        </text>
+                      )}
+                      {(["a", "b"] as const).map((which) => {
+                        const position = which === "a" ? a : b;
+                        return (
+                          <circle
+                            key={which}
+                            cx={position.px}
+                            cy={position.py}
+                            r="5.5"
+                            fill="#22C55E"
+                            stroke="#ffffff"
+                            strokeWidth="2"
+                            onPointerDown={(event) => {
+                              if (mode === "pins") return;
+                              event.stopPropagation();
+                              setSelectedLineId(line.id);
+                              setSelectedEdge(null);
+                              dragRef.current = { kind: "line-endpoint", lineId: line.id, which };
+                              svgRef.current?.setPointerCapture(event.pointerId);
+                            }}
+                            style={{ cursor: "move" }}
+                          >
+                            <title>Drag to move this end of the line</title>
+                          </circle>
+                        );
+                      })}
                     </g>
                   );
                 })}
@@ -1385,25 +1639,32 @@ export function SketchEditor({
                   Edge {selectedEdge!.edgeIndex + 1} · {selectedEdgeData.plane.name} ·{" "}
                   {formatEdgeLength(selectedEdgeData.length)}
                 </p>
+              ) : selectedLine ? (
+                <p className="mb-2 text-xs text-muted-foreground">
+                  Line · {formatEdgeLength(sketchLineLengthFt(selectedLine))} ·{" "}
+                  {SKETCH_EDGE_STYLES[selectedLine.type].label}
+                </p>
               ) : (
                 <p className="mb-2 text-xs text-muted-foreground">
-                  Click an edge in the drawing to select it.
+                  Click an edge or a line in the drawing to select it.
                 </p>
               )}
               <div className="flex flex-col gap-1">
                 {SKETCH_EDGE_ACTION_ORDER.map((type) => {
                   const style = SKETCH_EDGE_STYLES[type];
-                  const active = selectedEdgeData?.type === type;
+                  const active = selectedEdgeData?.type === type || selectedLine?.type === type;
+                  const enabled = Boolean(selectedEdgeData || selectedLine);
                   return (
                     <button
                       key={type}
                       type="button"
-                      disabled={!selectedEdgeData}
+                      disabled={!enabled}
                       onClick={() => {
-                        if (!selectedEdge) return;
-                        commit(
-                          retypeEdge(drawing, selectedEdge.planeId, selectedEdge.edgeIndex, type),
-                        );
+                        if (selectedLine) commit(retypeSketchLine(drawing, selectedLine.id, type));
+                        else if (selectedEdge)
+                          commit(
+                            retypeEdge(drawing, selectedEdge.planeId, selectedEdge.edgeIndex, type),
+                          );
                       }}
                       className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-sm disabled:opacity-45 ${
                         active
@@ -1434,6 +1695,15 @@ export function SketchEditor({
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={!selectedLine}
+                  title="Delete line (⌫)"
+                  onClick={deleteSelectedLine}
+                >
+                  <Trash2 /> Delete Line
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
                   disabled={!drawing.planes.length}
                   onClick={() => {
                     if (
@@ -1444,6 +1714,7 @@ export function SketchEditor({
                       return;
                     commit(deleteAllEdges(drawing));
                     setSelectedEdge(null);
+                    setSelectedLineId(null);
                   }}
                 >
                   <Trash2 /> Delete All Edges
@@ -1451,8 +1722,9 @@ export function SketchEditor({
               </div>
               <p className="mt-2 text-[11px] text-muted-foreground">
                 Deleting an edge removes the corner at its end and merges the two neighbouring edges
-                into one. Step, wall and pitch-change classifications are not stored in drawings, so
-                they are not offered here.
+                into one. A line is a standalone 2-point segment: it is saved with the drawing but
+                does not change facet areas or the measured edge totals. Step and wall
+                classifications are not stored in drawings, so they are not offered here.
               </p>
             </section>
           )}
@@ -1585,10 +1857,49 @@ export function SketchEditor({
             <section>
               <h3 className="mb-2 text-sm font-semibold text-primary">Draw Facet</h3>
               <p className="text-xs text-muted-foreground">
-                Click corners around one roof facet. {draftPoints.length} corner
+                Click two points for a single line, or corners around one roof facet.{" "}
+                {draftPoints.length} corner
                 {draftPoints.length === 1 ? "" : "s"} placed
                 {draftPoints.length >= 3 ? " — click the first (yellow) corner to close it." : "."}
               </p>
+              {/* Two points is a line, not a facet: the type picker
+                appears immediately — draw → pick type → done. Picking
+                a type saves the line and selects it in Edges mode.
+                Clicking a third corner instead keeps drawing a facet
+                and the picker goes away. */}
+              {draftPoints.length === 2 && (
+                <div className="mt-3 rounded-md border border-primary/40 bg-primary/5 p-2">
+                  <p className="text-sm font-semibold">Label this line</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Pick its type to save it — or click a third corner to keep drawing a facet.
+                  </p>
+                  <div className="mt-2 flex flex-col gap-1">
+                    {SKETCH_LINE_TYPE_ORDER.map((type) => {
+                      const style = SKETCH_EDGE_STYLES[type];
+                      const isRidge = type === "ridge";
+                      return (
+                        <button
+                          key={type}
+                          type="button"
+                          onClick={() => finishLine(type)}
+                          className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-sm ${
+                            isRidge
+                              ? "border-primary bg-primary/10 font-semibold"
+                              : "border-border bg-background hover:bg-muted"
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-3 w-3 rounded-sm"
+                            style={{ backgroundColor: style.color }}
+                          />
+                          {style.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div className="mt-2 flex items-end gap-2">
                 <label className="text-xs font-medium">
                   Pitch (rise / 12)
@@ -1631,7 +1942,8 @@ export function SketchEditor({
                 </Button>
               </div>
               <p className="mt-2 text-[11px] text-muted-foreground">
-                New facets start flat at the roof's lowest elevation with every edge Unlabeled — set
+                Two clicks draw one line — label it right away. Three or more corners draw a facet:
+                new facets start flat at the roof's lowest elevation with every edge Unlabeled — set
                 the pitch here before finishing, then classify edges in Edges mode. In Draw mode you
                 can also click a white midpoint handle on the selected facet to insert a corner on
                 that edge.
@@ -1774,13 +2086,16 @@ export function SketchEditor({
           </DialogHeader>
           <div className="space-y-2 text-sm">
             <p>
-              <strong>Draw</strong> — click corners to outline a new facet; click the first corner
-              again to close it. Click a white midpoint handle on the selected facet to insert a
-              corner on that edge.
+              <strong>Draw</strong> — click two points for a single line, then pick its type (Ridge,
+              Hip, Valley, Eave, Rake or Pitch Change) to save it; or click corners to outline a new
+              facet and click the first corner again to close it. Click a white midpoint handle on
+              the selected facet to insert a corner on that edge.
             </p>
             <p>
-              <strong>Edges</strong> — click an edge to select it, then colour-code it (eave, rake,
-              ridge, hip, valley) or delete it. Lengths update live as you drag corners.
+              <strong>Edges</strong> — click an edge or a line to select it, then colour-code it
+              (eave, rake, ridge, hip, valley, pitch change) or delete it. Lengths update live as
+              you drag corners. Drag a line's green ends to move one end, or drag the line itself to
+              move the whole line.
             </p>
             <p>
               <strong>Facets</strong> — select a facet to see its pitch and area, re-slope it, or
@@ -1795,15 +2110,16 @@ export function SketchEditor({
               and elevations.
             </p>
             <p>
-              Drag green corners to reshape. Drag the map to pan and scroll to zoom — including with
-              a Magic Mouse. 90 Mode snaps segments to right-angle and 45° angles. Done saves a new
-              revision and marks the drawing unreviewed.
+              Drag green corners to reshape. Drag a line by its body to move it, or by a green end
+              to move just that end. Drag the map to pan and scroll to zoom — including with a Magic
+              Mouse. 90 Mode snaps segments to right-angle and 45° angles. Done saves a new revision
+              and marks the drawing unreviewed.
             </p>
             <p>
-              <strong>Keyboard</strong> — Delete (⌫) removes the selected edge, facet or pin. Undo
-              with ⌘Z (Ctrl+Z) and redo with ⌘⇧Z (Ctrl+Shift+Z or Ctrl+Y) — the same history as the
-              toolbar buttons. Esc clears the selection. Shortcuts pause while you are typing in a
-              field.
+              <strong>Keyboard</strong> — Delete (⌫) removes the selected edge, line, facet or pin.
+              Undo with ⌘Z (Ctrl+Z) and redo with ⌘⇧Z (Ctrl+Shift+Z or Ctrl+Y) — the same history as
+              the toolbar buttons. Esc clears the selection. Shortcuts pause while you are typing in
+              a field.
             </p>
           </div>
         </DialogContent>

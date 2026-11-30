@@ -6,6 +6,7 @@ export const ROOF_EDGE_STYLES: Record<EdgeType, { label: string; color: string }
   ridge: { label: "Ridge", color: "#DC2626" },
   hip: { label: "Hip", color: "#F59E0B" },
   valley: { label: "Valley", color: "#A855F7" },
+  pitch_change: { label: "Pitch Change", color: "#0F766E" },
   other: { label: "Unclassified edge", color: "#64748B" },
 };
 

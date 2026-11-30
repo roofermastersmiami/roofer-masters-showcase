@@ -129,7 +129,7 @@ describe("SketchEditor keyboard shortcuts", () => {
     key({ key: "Backspace" });
     expect(hitLineCount(container)).toBe(7);
     // Selection cleared, exactly like the Delete Edge button leaves it.
-    expect(screen.getByText("Click an edge in the drawing to select it.")).toBeTruthy();
+    expect(screen.getByText("Click an edge or a line in the drawing to select it.")).toBeTruthy();
     expect(undoButton.disabled).toBe(false);
 
     key({ key: "z", metaKey: true });
@@ -256,7 +256,7 @@ describe("SketchEditor keyboard shortcuts", () => {
     expect(screen.getByText(/Edge 3 · Front slope ·/)).toBeTruthy();
 
     key({ key: "Escape" });
-    expect(screen.getByText("Click an edge in the drawing to select it.")).toBeTruthy();
+    expect(screen.getByText("Click an edge or a line in the drawing to select it.")).toBeTruthy();
     expect(hitLineCount(container)).toBe(8);
 
     // An in-progress Draw sequence is abandoned by Escape too.
