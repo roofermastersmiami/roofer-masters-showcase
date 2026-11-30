@@ -8906,6 +8906,40 @@ def _facets_from_local_points(
     boundary_polygons = _condition_polygons_for_emission(
         drawing_polygons, exact_tiling=drawing_ready
     )
+    all_facets = _serialize_facet_boundaries(raw_facets, boundary_polygons, from_local)
+    # Verify the serialized rings survive the consumer's own
+    # re-projection (see _repair_boundaries_for_converter).
+    _repair_boundaries_for_converter(
+        all_facets,
+        float(polygon.centroid.y),
+        float(polygon.centroid.x),
+        to_local,
+    )
+    return all_facets, edge_lengths, drawing_ready
+
+
+def _serialize_facet_boundaries(
+    raw_facets: list[dict[str, Any]],
+    boundary_polygons: list[Any],
+    from_local: Transformer,
+) -> list[dict[str, Any]]:
+    """Serialize conditioned facet polygons to closed lat/lon rings.
+
+    Each facet keeps its fitted plane model (elevations come from the
+    plane, or the curved surface when present); only the ring's
+    rendering is conditioned. The schema's ring is closed: the first
+    point repeats at the end.
+
+    A conditioned polygon can end on its own first vertex — a
+    zero-length edge left by a boolean op (Francisco facet-3, live
+    Dec 2026: the emitted ring carried its start point twice, and
+    the CRM converter rejects the duplicate outright). The loop's
+    consecutive-duplicate guard cannot see it (the repeated vertex
+    differs from its predecessor), so the trailing point is dropped
+    here before the closure is appended. It carries no geometry:
+    the ring's shape, area and edge totals are unchanged. The same
+    guard lives in _repair_boundaries_for_converter's serialize().
+    """
     all_facets: list[dict[str, Any]] = []
     for facet, boundary_polygon in zip(raw_facets, boundary_polygons):
         facet["id"] = f"facet-{len(all_facets) + 1}"
@@ -8943,19 +8977,21 @@ def _facets_from_local_points(
                     3,
                 ),
             ])
+        # The conditioned ring may already end on its first vertex
+        # (zero-length closing edge); appending the first point again
+        # would emit a consecutive duplicate. Drop the repeated
+        # vertex — the ring is already closed without it.
+        if (
+            len(facet["boundary_latlon"]) > 1
+            and facet["boundary_latlon"][-1][0] == facet["boundary_latlon"][0][0]
+            and facet["boundary_latlon"][-1][1] == facet["boundary_latlon"][0][1]
+        ):
+            facet["boundary_latlon"].pop()
         # The schema's ring is closed: repeat the first point at the end.
         if facet["boundary_latlon"]:
             facet["boundary_latlon"].append(facet["boundary_latlon"][0])
         all_facets.append(facet)
-    # Verify the serialized rings survive the consumer's own
-    # re-projection (see _repair_boundaries_for_converter).
-    _repair_boundaries_for_converter(
-        all_facets,
-        float(polygon.centroid.y),
-        float(polygon.centroid.x),
-        to_local,
-    )
-    return all_facets, edge_lengths, drawing_ready
+    return all_facets
 
 
 def _repair_boundaries_for_converter(
