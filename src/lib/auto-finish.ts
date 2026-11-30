@@ -21,6 +21,7 @@ import {
   type RoofDrawing,
 } from "@/lib/roof-geometry";
 import { parseIncludeOutbuilding, parseMeasurementPin } from "@/lib/roof-order-notes";
+import { reportPdfFileName } from "@/lib/roof-report-pdf";
 
 /**
  * Hands-off completion for roof report orders: a report that was
@@ -380,7 +381,12 @@ async function generateAndAttachReportPdf(
     { theme: "roofsnap", logoScale: 1 },
   );
   throwIfAborted(signal);
-  const path = `roof-report/${order.id}/${crypto.randomUUID()}.pdf`;
+  // The file name versions the PDF to the drawing it was built
+  // from (<drawingId>-<uuid>.pdf), so the reports list and the
+  // engine can tell a current PDF from a stale one from the row
+  // alone — see src/lib/roof-report-pdf.ts. The random suffix keeps
+  // every upload on a unique object path.
+  const path = `roof-report/${order.id}/${reportPdfFileName(drawingId)}`;
   const removeOwnUpload = () =>
     supabase.storage
       .from("roofing-proposals")

@@ -15,9 +15,11 @@ import { requestReportPdfRefresh } from "./use-auto-finish";
 type RoofDrawingRow = Database["public"]["Tables"]["roof_drawings"]["Row"];
 
 /**
- * "Edit sketch" action for one measurement report, shown on the report
- * lists (the Roof measurements cards and the Roof reports rows) —
- * Fredy asked for it on the list rather than inside the workspace.
+ * "Edit sketch" action for one measurement report, shown on the Roof
+ * measurements cards — Fredy asked for it on the list rather than
+ * inside the workspace. (It used to sit on the Roof reports rows
+ * too; those rows now offer only View PDF, Open measurements and
+ * Delete, so sketch edits happen from the measurements tab.)
  * Opens the same sketch editor over the report's current drawing
  * revision; Done persists the edit through the exact save path the
  * workspace uses (saveRoofDrawing: a new immutable revision linked to

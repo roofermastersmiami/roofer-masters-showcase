@@ -48,12 +48,10 @@ type OrderRowReadResult = {
   error: null;
 };
 const orderRowRead = vi.hoisted(() =>
-  vi.fn(
-    async (): Promise<OrderRowReadResult> => ({
-      data: { updated_at: "2026-11-27T12:00:00.000Z", file_path: null, status: "requested" },
-      error: null,
-    }),
-  ),
+  vi.fn(async (): Promise<OrderRowReadResult> => ({
+    data: { updated_at: "2026-11-27T12:00:00.000Z", file_path: null, status: "requested" },
+    error: null,
+  })),
 );
 
 /** Queue the order rows successive state re-reads will observe;
@@ -280,11 +278,14 @@ describe("finishRoofReport", () => {
     expect(saved.data.property_id).toBe("33333333-3333-4333-8333-333333333333");
     const geometry = drawingSchema.parse(saved.data.geometry);
     expect(measureDrawing(geometry).area).toBeGreaterThan(0);
-    // PDF uploaded under the report's folder and attached against the
-    // order's fresh updated_at.
+    // PDF uploaded under the report's folder, versioned to the
+    // drawing it was built from, and attached against the order's
+    // fresh updated_at.
     expect(storageUpload).toHaveBeenCalledTimes(1);
     const uploadedPath = (storageUpload.mock.calls[0] as unknown as [string])[0];
-    expect(uploadedPath).toMatch(new RegExp(`^roof-report/${ORDER_ID}/[a-f0-9-]+\\.pdf$`));
+    expect(uploadedPath).toMatch(
+      new RegExp(`^roof-report/${ORDER_ID}/drawing-new-[a-f0-9-]+\\.pdf$`),
+    );
     expect(deps.attachPdf).toHaveBeenCalledTimes(1);
     expect(deps.attachPdf.mock.calls[0]![0]).toEqual({
       data: { id: ORDER_ID, path: uploadedPath, updated_at: "2026-11-27T12:00:00.000Z" },
@@ -656,7 +657,10 @@ describe("finishRoofReport when the report moves during the attach", () => {
     expect(storageRemove).toHaveBeenCalledTimes(1);
     const removedPaths = (storageRemove.mock.calls[0] as unknown as [string[]])[0];
     expect(removedPaths).toHaveLength(1);
-    expect(removedPaths[0]).toMatch(new RegExp(`^roof-report/${ORDER_ID}/[a-f0-9-]+\\.pdf$`));
+    // The chain's own upload, versioned to the drawing it was built from.
+    expect(removedPaths[0]).toMatch(
+      new RegExp(`^roof-report/${ORDER_ID}/drawing-1-[a-f0-9-]+\\.pdf$`),
+    );
   });
 
   it("retries the attach with the freshly read version when the order is still PDF-less", async () => {
@@ -983,14 +987,78 @@ describe("the open workspace's claim on its report", () => {
     // revision over a report that already carries a PDF and
     // registered the intent instead of attaching anything itself.
     // The engine rebuilds the PDF from the new drawing, replaces
-    // the file, and removes the superseded one.
+    // the file, and removes the superseded one. The on-file PDF
+    // here is already versioned to the current drawing, so the
+    // stale-PDF safety net stays silent on mount — this test pins
+    // the intent path itself, while the safety-net test below pins
+    // the case where no intent was ever registered.
     resetMeasurementActivityForTests();
     const notices: MeasurementNotice[] = [];
     setMeasurementNotifier((notice) => notices.push(notice));
-    const oldPath = "roof-report/66666666-6666-4666-8666-666666666604/old.pdf";
+    const drawingId = "22222222-2222-4222-8222-222222222222";
+    const oldPath = `roof-report/66666666-6666-4666-8666-666666666604/${drawingId}-5d93bc68-25df-4dfd-a5ee-bfc546701982.pdf`;
     const order = makeOrder({
       id: "66666666-6666-4666-8666-666666666604",
       updated_at: "2026-11-27T18:25:00.000Z",
+      drawing_id: drawingId,
+      file_path: oldPath,
+      status: "received",
+    });
+    const drawingRow = {
+      id: drawingId,
+      geometry: roofPreset("gable"),
+      media: [],
+    } as unknown as RoofDrawingRow;
+    const client = newClient();
+    try {
+      render(
+        tree(
+          client,
+          <WorkspaceHarness orders={[order]} drawings={[drawingRow]} workspaceReportId={null} />,
+        ),
+      );
+      // A finished report is not eligible on its own — nothing runs
+      // until the workspace's refresh intent lands.
+      await tick(200);
+      expect(vi.mocked(attachRoofOrderPdf)).not.toHaveBeenCalled();
+      act(() => requestReportPdfRefresh(order.id, drawingId));
+      await waitFor(() => expect(vi.mocked(attachRoofOrderPdf)).toHaveBeenCalledTimes(1));
+      const attached = vi.mocked(attachRoofOrderPdf).mock.calls[0]![0] as {
+        data: { id: string; path: string };
+      };
+      expect(attached.data.id).toBe(order.id);
+      expect(attached.data.path).toMatch(new RegExp(`^roof-report/${order.id}/`));
+      expect(attached.data.path).not.toBe(oldPath);
+      // The superseded file is removed; the refresh notifies once.
+      expect(storageRemove).toHaveBeenCalledWith([oldPath]);
+      expect(notices.filter((notice) => notice.id === order.id)).toEqual([
+        { kind: "ready", id: order.id, address: order.address },
+      ]);
+      // No measurement was submitted and no drawing was re-saved.
+      expect(fetch).not.toHaveBeenCalled();
+      expect(vi.mocked(saveRoofDrawing)).not.toHaveBeenCalled();
+    } finally {
+      setMeasurementNotifier(null);
+    }
+  });
+
+  it("regenerates the PDF when the on-file PDF predates the current drawing, with no refresh intent", async () => {
+    // The stale-PDF safety net: a report whose on-file PDF was built
+    // from an older drawing (here a legacy unversioned file, the
+    // kind every report carried before PDFs were versioned to their
+    // drawing) regenerates from the current drawing on list load
+    // alone — no workspace save, no refresh intent. This is the
+    // case a lost intent used to strand: the normal path only
+    // enqueues reports with no PDF at all, so the old file stayed
+    // on the row indefinitely.
+    resetMeasurementActivityForTests();
+    const notices: MeasurementNotice[] = [];
+    setMeasurementNotifier((notice) => notices.push(notice));
+    const oldPath =
+      "roof-report/77777777-7777-4777-8777-777777777707/5d93bc68-25df-4dfd-a5ee-bfc546701982.pdf";
+    const order = makeOrder({
+      id: "77777777-7777-4777-8777-777777777707",
+      updated_at: "2026-11-27T18:30:00.000Z",
       drawing_id: "drawing-2",
       file_path: oldPath,
       status: "received",
@@ -1008,17 +1076,15 @@ describe("the open workspace's claim on its report", () => {
           <WorkspaceHarness orders={[order]} drawings={[drawingRow]} workspaceReportId={null} />,
         ),
       );
-      // A finished report is not eligible on its own — nothing runs
-      // until the workspace's refresh intent lands.
-      await tick(200);
-      expect(vi.mocked(attachRoofOrderPdf)).not.toHaveBeenCalled();
-      act(() => requestReportPdfRefresh(order.id, "drawing-2"));
+      // No intent was ever registered — the safety net alone must
+      // rebuild the PDF from the current drawing.
       await waitFor(() => expect(vi.mocked(attachRoofOrderPdf)).toHaveBeenCalledTimes(1));
       const attached = vi.mocked(attachRoofOrderPdf).mock.calls[0]![0] as {
         data: { id: string; path: string };
       };
       expect(attached.data.id).toBe(order.id);
-      expect(attached.data.path).toMatch(new RegExp(`^roof-report/${order.id}/`));
+      // The new file is versioned to the drawing it was built from.
+      expect(attached.data.path).toMatch(new RegExp(`^roof-report/${order.id}/drawing-2-`));
       expect(attached.data.path).not.toBe(oldPath);
       // The superseded file is removed; the refresh notifies once.
       expect(storageRemove).toHaveBeenCalledWith([oldPath]);

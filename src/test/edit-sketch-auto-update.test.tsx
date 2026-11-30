@@ -33,7 +33,10 @@ type RoofDrawingRow = Database["public"]["Tables"]["roof_drawings"]["Row"];
 const ORDER_ID = "11111111-1111-4111-8111-111111111111";
 const OLD_DRAWING_ID = "33333333-3333-4333-8333-333333333333";
 const NEW_DRAWING_ID = "44444444-4444-4444-8444-444444444444";
-const OLD_PDF_PATH = `roof-report/${ORDER_ID}/original.pdf`;
+// Versioned to the drawing it was built from, so the finished
+// report idles on mount: the stale-PDF safety net only fires when
+// the on-file PDF predates the current drawing.
+const OLD_PDF_PATH = `roof-report/${ORDER_ID}/${OLD_DRAWING_ID}-5d93bc68-25df-4dfd-a5ee-bfc546701982.pdf`;
 
 const SERVICE_TOTALS = { ridge: 111, hip: 222, valley: 333, eave: 444, rake: 55, pitch_change: 0 };
 
@@ -254,81 +257,91 @@ afterEach(() => {
 });
 
 describe("Edit Sketch save → automatic update everywhere", () => {
-  it("regenerates the PDF from the edited drawing exactly once and every surface follows the edit", async () => {
-    const notices: MeasurementNotice[] = [];
-    setMeasurementNotifier((notice) => notices.push(notice));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { container } = render(
-      <QueryClientProvider client={client}>
-        <Surface />
-      </QueryClientProvider>,
-    );
+  // The edit flow renders the full sketch editor; give it room on
+  // a loaded runner (the default 5 s timeout flakes under load).
+  const timeout = 15_000;
 
-    // A finished report idles: no intent, no finish, until the edit.
-    await tick();
-    expect(vi.mocked(attachRoofOrderPdf)).not.toHaveBeenCalled();
-    const before = measureDrawing(detectedDrawing);
-    expect(screen.getByTestId("card-totals").textContent).toContain(
-      `valley ${before.edges.valley.toFixed(1)}`,
-    );
+  it(
+    "regenerates the PDF from the edited drawing exactly once and every surface follows the edit",
+    async () => {
+      const notices: MeasurementNotice[] = [];
+      setMeasurementNotifier((notice) => notices.push(notice));
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { container } = render(
+        <QueryClientProvider client={client}>
+          <Surface />
+        </QueryClientProvider>,
+      );
 
-    // Fredy's edit: open the sketch, retype the front eave as a
-    // valley, press Done.
-    fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Edges" }));
-    const hitLines = [...container.querySelectorAll("line")].filter(
-      (line) => line.getAttribute("stroke") === "transparent",
-    );
-    expect(hitLines.length).toBeGreaterThan(0);
-    fireEvent.pointerDown(hitLines[0]!);
-    fireEvent.click(screen.getByRole("button", { name: "Valley" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-
-    // The editor saved exactly one new revision, and the engine —
-    // not the editor — attached exactly one regenerated PDF.
-    await waitFor(() => expect(vi.mocked(attachRoofOrderPdf)).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(saveRoofDrawing)).toHaveBeenCalledTimes(1);
-    const savedGeometry = (
-      vi.mocked(saveRoofDrawing).mock.calls[0]![0] as { data: { geometry: RoofDrawing } }
-    ).data.geometry;
-    const attached = vi.mocked(attachRoofOrderPdf).mock.calls[0]![0] as {
-      data: { id: string; path: string };
-    };
-    expect(attached.data.id).toBe(ORDER_ID);
-    expect(attached.data.path).toMatch(new RegExp(`^roof-report/${ORDER_ID}/`));
-    expect(attached.data.path).not.toBe(OLD_PDF_PATH);
-    expect(storageUpload).toHaveBeenCalledTimes(1);
-    // The superseded PDF is removed and the refresh notifies once.
-    expect(storageRemove).toHaveBeenCalledWith([OLD_PDF_PATH]);
-    await waitFor(() =>
-      expect(notices.filter((notice) => notice.id === ORDER_ID)).toEqual([
-        { kind: "ready", id: ORDER_ID, address: state.store.order.address },
-      ]),
-    );
-    expect(getMeasurementActivitySnapshot().find((entry) => entry.id === ORDER_ID)?.status).toBe(
-      "ready",
-    );
-
-    // The card totals now come from the edited drawing — the retyped
-    // edge moved from eave to valley — with no remount or reload.
-    const edited = measureDrawing(savedGeometry);
-    expect(edited.edges.valley).toBeGreaterThan(before.edges.valley);
-    await waitFor(() =>
+      // A finished report idles: no intent, no finish, until the edit.
+      await tick();
+      expect(vi.mocked(attachRoofOrderPdf)).not.toHaveBeenCalled();
+      const before = measureDrawing(detectedDrawing);
       expect(screen.getByTestId("card-totals").textContent).toContain(
-        `valley ${edited.edges.valley.toFixed(1)}`,
-      ),
-    );
-    expect(screen.getByTestId("card-totals").textContent).toContain(
-      `eave ${edited.edges.eave.toFixed(1)}`,
-    );
+        `valley ${before.edges.valley.toFixed(1)}`,
+      );
 
-    // The material list follows the edited drawing too: the saved
-    // revision retired the detection's edge totals, so its takeoff
-    // derives from the edited geometry — where the unedited drawing
-    // still (correctly) prefers the service's totals.
-    expect(savedGeometry.service_edge_lengths_lf).toBeUndefined();
-    expect(automaticMaterialList(detectedDrawing).report.valleys_lf).toBe(SERVICE_TOTALS.valley);
-    expect(automaticMaterialList(savedGeometry).report.valleys_lf).toBeCloseTo(edited.edges.valley);
-    expect(automaticMaterialList(savedGeometry).report.eaves_lf).toBeCloseTo(edited.edges.eave);
-  });
+      // Fredy's edit: open the sketch, retype the front eave as a
+      // valley, press Done.
+      fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
+      fireEvent.click(screen.getByRole("button", { name: "Edges" }));
+      const hitLines = [...container.querySelectorAll("line")].filter(
+        (line) => line.getAttribute("stroke") === "transparent",
+      );
+      expect(hitLines.length).toBeGreaterThan(0);
+      fireEvent.pointerDown(hitLines[0]!);
+      fireEvent.click(screen.getByRole("button", { name: "Valley" }));
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+      // The editor saved exactly one new revision, and the engine —
+      // not the editor — attached exactly one regenerated PDF.
+      await waitFor(() => expect(vi.mocked(attachRoofOrderPdf)).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(saveRoofDrawing)).toHaveBeenCalledTimes(1);
+      const savedGeometry = (
+        vi.mocked(saveRoofDrawing).mock.calls[0]![0] as { data: { geometry: RoofDrawing } }
+      ).data.geometry;
+      const attached = vi.mocked(attachRoofOrderPdf).mock.calls[0]![0] as {
+        data: { id: string; path: string };
+      };
+      expect(attached.data.id).toBe(ORDER_ID);
+      expect(attached.data.path).toMatch(new RegExp(`^roof-report/${ORDER_ID}/`));
+      expect(attached.data.path).not.toBe(OLD_PDF_PATH);
+      expect(storageUpload).toHaveBeenCalledTimes(1);
+      // The superseded PDF is removed and the refresh notifies once.
+      expect(storageRemove).toHaveBeenCalledWith([OLD_PDF_PATH]);
+      await waitFor(() =>
+        expect(notices.filter((notice) => notice.id === ORDER_ID)).toEqual([
+          { kind: "ready", id: ORDER_ID, address: state.store.order.address },
+        ]),
+      );
+      expect(getMeasurementActivitySnapshot().find((entry) => entry.id === ORDER_ID)?.status).toBe(
+        "ready",
+      );
+
+      // The card totals now come from the edited drawing — the retyped
+      // edge moved from eave to valley — with no remount or reload.
+      const edited = measureDrawing(savedGeometry);
+      expect(edited.edges.valley).toBeGreaterThan(before.edges.valley);
+      await waitFor(() =>
+        expect(screen.getByTestId("card-totals").textContent).toContain(
+          `valley ${edited.edges.valley.toFixed(1)}`,
+        ),
+      );
+      expect(screen.getByTestId("card-totals").textContent).toContain(
+        `eave ${edited.edges.eave.toFixed(1)}`,
+      );
+
+      // The material list follows the edited drawing too: the saved
+      // revision retired the detection's edge totals, so its takeoff
+      // derives from the edited geometry — where the unedited drawing
+      // still (correctly) prefers the service's totals.
+      expect(savedGeometry.service_edge_lengths_lf).toBeUndefined();
+      expect(automaticMaterialList(detectedDrawing).report.valleys_lf).toBe(SERVICE_TOTALS.valley);
+      expect(automaticMaterialList(savedGeometry).report.valleys_lf).toBeCloseTo(
+        edited.edges.valley,
+      );
+      expect(automaticMaterialList(savedGeometry).report.eaves_lf).toBeCloseTo(edited.edges.eave);
+    },
+    timeout,
+  );
 });

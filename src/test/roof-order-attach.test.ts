@@ -53,7 +53,7 @@ class FakeRoofReportStore {
     updated_at: new Date(BASE_MS).toISOString(),
     file_path: null as string | null,
     status: "requested",
-    drawing_id: "drawing-1" as string | null,
+    drawing_id: "33333333-3333-4333-8333-333333333333" as string | null,
   };
   private tick = 0;
   /** Successful attach writes (the row updates that set file_path). */
@@ -181,7 +181,7 @@ function makeOrder(store: FakeRoofReportStore): RoofReportOrderRow {
 }
 
 const drawingRow = {
-  id: "drawing-1",
+  id: "33333333-3333-4333-8333-333333333333",
   geometry: roofPreset("gable"),
   media: [],
 } as unknown as RoofDrawingRow;
@@ -191,7 +191,7 @@ function engineDeps(
   attachPdf: AutoFinishDeps["attachPdf"],
 ): AutoFinishDeps {
   return {
-    saveDrawing: vi.fn(async () => ({ id: "drawing-1" })),
+    saveDrawing: vi.fn(async () => ({ id: "33333333-3333-4333-8333-333333333333" })),
     attachPdf,
     loadAerial: vi.fn(async () => ({})),
   };
@@ -302,7 +302,7 @@ describe("attachRoofOrderPdfGuarded with the service-role write", () => {
       writeAttachedPdf: async ({ path, expectedUpdatedAt }) => {
         // A rival write (a drawing save) bumps the row's version in
         // the gap between this attach's proof read and its write.
-        store.applyDrawingSave("drawing-1");
+        store.applyDrawingSave("33333333-3333-4333-8333-333333333333");
         return store.adminUpdate(expectedUpdatedAt, path);
       },
     });
@@ -443,8 +443,8 @@ describe("the engine with the guarded attach", () => {
       // The real save_report_drawing RPC also writes the order row
       // (drawing_id), bumping updated_at past the chain's snapshot.
       deps.saveDrawing = vi.fn(async () => {
-        store.applyDrawingSave("drawing-new");
-        return { id: "drawing-new" };
+        store.applyDrawingSave("44444444-4444-4444-8444-444444444444");
+        return { id: "44444444-4444-4444-8444-444444444444" };
       });
       const outcome = await finishRoofReport(
         deps,
@@ -453,7 +453,7 @@ describe("the engine with the guarded attach", () => {
       );
       expect(outcome.kind).toBe("done");
       expect(store.attachWrites).toBe(1);
-      expect(store.row.drawing_id).toBe("drawing-new");
+      expect(store.row.drawing_id).toBe("44444444-4444-4444-8444-444444444444");
       expect(store.row.status).toBe("received");
     } finally {
       vi.unstubAllEnvs();

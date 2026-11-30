@@ -1544,7 +1544,7 @@ export function PdfStudio() {
     setPageIndex(0);
   }, []);
 
-  // Entry points elsewhere in the CRM (a roof report's Fill & Sign button, a
+  // Entry points elsewhere in the CRM (a roof report's View PDF button, a
   // proposal's Edit PDF button) hand their PDF to the studio through the CRM
   // context: open it here, ready to place signature fields.
   useEffect(() => {
