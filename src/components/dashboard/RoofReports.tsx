@@ -1,38 +1,19 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  ArrowRight,
-  Download,
-  Eye,
-  FileText,
-  MapPin,
-  PenLine,
-  Search,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { ArrowRight, Eye, FileText, MapPin, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
 import { DeleteRoofReportButton } from "./DeleteRoofReport";
-import { EditSketchButton } from "./EditSketchButton";
-import { PdfViewer } from "./PdfViewer";
 import { useAutoFinishReports } from "./use-auto-finish";
 import { AutoFinishStatus } from "./AutoFinishStatus";
 import { customersQuery } from "./foundation-data";
 import { drawingsQuery } from "./roof-data";
 import { roofOrdersQuery, type RoofOrder } from "./roof-orders-data";
-import { downloadPdf } from "./proposal-data";
 import { Empty, SectionHeading } from "./CrmControls";
 import { useCrm } from "./CrmContext";
+import { isReportPdfStale } from "@/lib/roof-report-pdf";
 
 export function RoofReports({
   onOpenMeasurement,
@@ -48,32 +29,15 @@ export function RoofReports({
   const autoFinish = useAutoFinishReports(orders.data, drawings.data, customers.data);
   const [search, setSearch] = useState("");
   const [swipedReportId, setSwipedReportId] = useState<string | null>(null);
-  const [viewingReport, setViewingReport] = useState<RoofOrder | null>(null);
-  const [zoom, setZoom] = useState(1);
   const touchStartX = useRef<number | null>(null);
 
-  async function downloadReport(row: RoofOrder) {
+  // View PDF opens the report PDF in PDF Studio — the same handoff
+  // the old row signing action used, so the studio opens with the
+  // document and its signature tools. Signing stays reachable from
+  // inside the studio; the row itself no longer offers a separate
+  // signing, download, or sketch action.
+  async function openInPdfStudio(row: RoofOrder) {
     if (!row.file_path) return;
-    try {
-      const { data, error } = await supabase.storage
-        .from("roofing-proposals")
-        .download(row.file_path);
-      if (error || !data) throw error ?? new Error("PDF file not found");
-      downloadPdf(new Uint8Array(await data.arrayBuffer()), row.title || "Roof measurement report");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not download roof report PDF");
-    }
-  }
-
-  // Fill & Sign opens the report PDF in PDF Studio's Request signatures
-  // tool — Acrobat-style click-and-drop signature/date/name fields plus a
-  // private signing link for the customer — replacing the old
-  // stamp-on-top contract dialog.
-  async function fillAndSign(row: RoofOrder) {
-    if (!row.file_path) {
-      openPdfStudio(null);
-      return;
-    }
     try {
       const { data, error } = await supabase.storage
         .from("roofing-proposals")
@@ -86,16 +50,6 @@ export function RoofReports({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not open roof report PDF");
     }
-  }
-
-  // The viewer fetches and renders the PDF itself (pdf.js page
-  // images with real load progress and an error state) — the old
-  // blob:-URL iframe depended on the browser's built-in PDF plugin,
-  // which silently showed a white page when it would not render.
-  function viewReport(row: RoofOrder) {
-    if (!row.file_path) return;
-    setViewingReport(row);
-    setZoom(1);
   }
 
   const query = search.trim().toLocaleLowerCase();
@@ -120,9 +74,9 @@ export function RoofReports({
           />
         </div>
         <p className="text-sm text-muted-foreground">
-          Roof reports, measurement PDFs, and customer contract signing · Measurements finish
-          automatically — a report still measuring completes itself here, no need to open it · Use a
-          card's Delete button to remove a report
+          Roof reports and measurement PDFs · Measurements finish automatically — a report still
+          measuring completes itself here, no need to open it · Use a card&apos;s Delete button to
+          remove a report
         </p>
       </div>
       {orders.error && (
@@ -138,10 +92,15 @@ export function RoofReports({
             const customerName =
               customers.data?.find((customer) => customer.id === row.customer_id)?.name ??
               "Customer property";
-            const savedDrawing =
-              drawings.data?.find((drawing) => drawing.id === row.drawing_id) ?? null;
             const autoState = autoFinish.get(row.id);
             const reportDate = new Date(row.created_at).toLocaleDateString();
+            // A PDF built from an older drawing revision is never
+            // presented as the current report: the row says so
+            // plainly, and the background engine regenerates it
+            // from the current drawing (see use-auto-finish's
+            // stale-PDF safety net). The old file stays on record
+            // until its replacement attaches.
+            const pdfStale = isReportPdfStale(row);
             return (
               <div
                 key={row.id}
@@ -193,32 +152,25 @@ export function RoofReports({
                     <AutoFinishStatus state={autoState} date={reportDate} />
                   ) : (
                     <p className="mt-3 text-xs text-muted-foreground">
-                      {row.file_path
-                        ? "PDF generated from the saved roof measurement drawing"
-                        : row.drawing_id
-                          ? "Drawing saved · PDF not generated yet"
-                          : "Awaiting roof measurements"}
+                      {pdfStale
+                        ? "PDF outdated — regenerating from the latest drawing"
+                        : row.file_path
+                          ? "PDF generated from the saved roof measurement drawing"
+                          : row.drawing_id
+                            ? "Drawing saved · PDF not generated yet"
+                            : "Awaiting roof measurements"}
                       {" · "}
                       {reportDate}
                     </p>
                   )}
                   <div className="mt-auto flex flex-wrap gap-2 pt-5">
                     {row.file_path && (
-                      <>
-                        <Button variant="outline" onClick={() => viewReport(row)}>
-                          <Eye /> View PDF
-                        </Button>
-                        <Button onClick={() => void downloadReport(row)}>
-                          <Download /> Download PDF
-                        </Button>
-                      </>
+                      <Button variant="outline" onClick={() => void openInPdfStudio(row)}>
+                        <Eye /> View PDF
+                      </Button>
                     )}
                     <Button variant="outline" onClick={() => onOpenMeasurement(row.id)}>
                       {row.file_path ? "Open measurements" : "Continue measurements"} <ArrowRight />
-                    </Button>
-                    <EditSketchButton report={row} drawingRow={savedDrawing} />
-                    <Button onClick={() => void fillAndSign(row)}>
-                      <PenLine /> Fill &amp; Sign
                     </Button>
                     <DeleteRoofReportButton reportId={row.id} address={row.address} />
                   </div>
@@ -235,72 +187,6 @@ export function RoofReports({
             : "No roof measurement reports yet. Create one in Roof measurements."}
         </Empty>
       )}
-      <Dialog
-        open={!!viewingReport}
-        onOpenChange={(open) => {
-          if (!open) {
-            setViewingReport(null);
-            setZoom(1);
-          }
-        }}
-      >
-        <DialogContent className="flex h-[92vh] w-[96vw] max-w-6xl flex-col gap-3">
-          <DialogHeader>
-            <DialogTitle className="break-words">
-              {viewingReport?.title || "Roof measurement report"}
-            </DialogTitle>
-            <DialogDescription>{viewingReport?.address}</DialogDescription>
-          </DialogHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                aria-label="Zoom out"
-                disabled={zoom <= 0.5}
-                onClick={() => setZoom((value) => Math.max(0.5, Number((value - 0.25).toFixed(2))))}
-              >
-                <ZoomOut />
-              </Button>
-              <span className="min-w-14 text-center text-sm tabular-nums">
-                {Math.round(zoom * 100)}%
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                aria-label="Zoom in"
-                disabled={zoom >= 2.5}
-                onClick={() => setZoom((value) => Math.min(2.5, Number((value + 0.25).toFixed(2))))}
-              >
-                <ZoomIn />
-              </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => setZoom(1)}>
-                Fit width
-              </Button>
-            </div>
-            {viewingReport && (
-              <Button type="button" onClick={() => void downloadReport(viewingReport)}>
-                <Download /> Download PDF
-              </Button>
-            )}
-          </div>
-          <div className="min-h-0 flex-1 overflow-auto rounded-md bg-muted/50">
-            {viewingReport?.file_path ? (
-              <PdfViewer
-                key={viewingReport.id}
-                bucket="roofing-proposals"
-                path={viewingReport.file_path}
-                zoom={zoom}
-                onDownload={() => void downloadReport(viewingReport)}
-              />
-            ) : (
-              <p className="p-6 text-sm text-muted-foreground">PDF preview is unavailable.</p>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

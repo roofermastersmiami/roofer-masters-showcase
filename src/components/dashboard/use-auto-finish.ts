@@ -14,6 +14,7 @@ import {
 } from "@/lib/measurement-activity";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
 import { attachRoofOrderPdf } from "@/lib/roof-orders.functions";
+import { isReportPdfStale } from "@/lib/roof-report-pdf";
 import { loadReportAerial } from "@/lib/report-aerial.functions";
 import type { RoofOrder } from "./roof-orders-data";
 import type { Database } from "@/integrations/supabase/types";
@@ -440,6 +441,30 @@ function syncQueue() {
     if (!order || order.drawing_id !== drawingId) continue;
     pdfRefreshIntents.delete(reportId);
     queuedIds.push({ id: reportId, refreshDrawingId: drawingId });
+  }
+  // Stale-PDF safety net: a report whose on-file PDF was not built
+  // from its current drawing regenerates from that drawing — with
+  // no refresh intent needed. The intent is the fast path at save
+  // time, but it is in-memory: when a supersede resolves against a
+  // snapshot that still shows the old drawing, the re-registration
+  // is silently dropped and nothing ever regenerates the PDF (the
+  // normal path above only enqueues reports with no PDF at all).
+  // Staleness here is derived from stored state on every sync —
+  // the file name carries the drawing the PDF was built from (see
+  // src/lib/roof-report-pdf.ts) — so a stranded report self-heals
+  // the next time any surface refetches, including a legacy
+  // unversioned PDF, which regenerates once from the current
+  // drawing. The refresh attempt key still dedupes against an
+  // intent-driven refresh for the same drawing, and a failed
+  // refresh never loops: the old PDF stays on file until a new one
+  // attaches.
+  for (const order of latestInputs.orders) {
+    if (!order.file_path || !order.drawing_id) continue;
+    if (!isReportPdfStale(order)) continue;
+    if (isAutoFinishClaimed(order.id)) continue;
+    if (controllers.has(order.id) || queuedIds.some((entry) => entry.id === order.id)) continue;
+    if (startedAttempts.has(refreshAttemptKey(order.id, order.drawing_id))) continue;
+    queuedIds.push({ id: order.id, refreshDrawingId: order.drawing_id });
   }
   pump();
 }

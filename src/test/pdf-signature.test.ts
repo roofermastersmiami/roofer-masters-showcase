@@ -345,12 +345,26 @@ describe("signature request lifecycle rules", () => {
 describe("CRM entry points open the new PDF Studio (Fredy's requirement)", () => {
   const read = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
 
-  it("roof reports: Fill & Sign hands the report PDF to PDF Studio, old signer dialog is gone", () => {
+  it("roof reports: View PDF hands the report PDF to PDF Studio, old signer dialog is gone", () => {
     const source = read("src/components/dashboard/RoofReports.tsx");
     expect(source).toContain("openPdfStudio");
-    expect(source).toContain("fillAndSign");
+    expect(source).toContain("View PDF");
     expect(source).not.toContain("PdfContractSigner");
     expect(existsSync(resolve(process.cwd(), "src/components/PdfContractSigner.tsx"))).toBe(false);
+  });
+
+  it("roof reports: the row offers only View PDF, Open measurements and Delete", () => {
+    const source = read("src/components/dashboard/RoofReports.tsx");
+    expect(source).toContain("View PDF");
+    expect(source).toContain("Open measurements");
+    expect(source).not.toContain("Fill & Sign");
+    expect(source).not.toContain("fillAndSign");
+    expect(source).not.toContain("Download PDF");
+    expect(source).not.toContain("EditSketchButton");
+    // Signing stays reachable from inside PDF Studio, not from the row.
+    const studio = read("src/components/dashboard/PdfStudio.tsx");
+    expect(studio).toContain("pdfStudioRequest");
+    expect(studio).toContain("PdfSignatureStudio");
   });
 
   it("proposals: Edit PDF opens the proposal in PDF Studio, old editor dialog is gone", () => {
