@@ -425,7 +425,21 @@ export function measureDrawing(raw: RoofDrawing) {
     b: Point;
     length: number;
     type: EdgeType;
+    // Distinct planes carrying this segment. A roof edge is shared
+    // by planes, not by edge instances: one plane can carry the same
+    // line twice when its ring runs out and back along a seam (a
+    // hairline spur left by a polygon union), and that self-touch is
+    // one owner, not two — only a third DISTINCT plane makes the
+    // edge unrepresentable. Counting instances threw "A roof edge
+    // cannot be shared by more than two planes" for two planes
+    // whenever one of them had a spur on the seam (2875 NW 4th St,
+    // 2026-11-30: the live LiDAR partition's sliver face).
+    // `occurrences` stays the instance count (a spur's two walls
+    // still count as two instances, so the wall stays out of the
+    // perimeter like any interior seam); `owners` decides the
+    // throw and the classification check.
     occurrences: number;
+    owners: Set<string>;
   };
   const measuredEdges: MeasuredEdge[] = [];
   const edgeToleranceFt = 0.05;
@@ -478,12 +492,29 @@ export function measureDrawing(raw: RoofDrawing) {
       const existing = matches[0];
       if (existing) {
         existing.occurrences++;
-        if (existing.occurrences > 2)
-          throw new Error("A roof edge cannot be shared by more than two planes");
-        if (existing.type !== type)
-          throw new Error("Shared edges must have matching classifications");
+        if (!existing.owners.has(p.id)) {
+          existing.owners.add(p.id);
+          if (existing.owners.size > 2)
+            throw new Error("A roof edge cannot be shared by more than two planes");
+          if (existing.type !== type)
+            throw new Error("Shared edges must have matching classifications");
+        }
+        // A second instance from a plane that already owns this
+        // segment is that plane's own self-touch (a spur doubling
+        // back along the seam): it adds no owner and no
+        // classification conflict — the first instance already fixed
+        // the segment's type and length. It still counts as an
+        // instance, so the segment stays out of the perimeter.
       } else {
-        const index = measuredEdges.push({ a, b, length, type, occurrences: 1 }) - 1;
+        const index =
+          measuredEdges.push({
+            a,
+            b,
+            length,
+            type,
+            occurrences: 1,
+            owners: new Set([p.id]),
+          }) - 1;
         const key = cellKey(center);
         const bucket = edgeBuckets.get(key) ?? [];
         bucket.push(index);
