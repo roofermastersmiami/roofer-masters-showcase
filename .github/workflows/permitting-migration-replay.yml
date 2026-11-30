@@ -14,6 +14,10 @@ on:
     branches: [main]
     paths:
       - "drizzle/migrations/**"
+      - "drizzle.production.config.ts"
+      - "scripts/establish-production-migration-baseline.mjs"
+      - "scripts/migrate-production.mjs"
+      - "package.json"
       - ".github/workflows/permitting-migration-replay.yml"
   workflow_dispatch:
 
