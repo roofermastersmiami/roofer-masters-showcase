@@ -165,6 +165,100 @@ describe("report polish (step 10)", () => {
   });
 });
 
+describe("report layout (Fredy, 2026-11-30)", () => {
+  // 1x1 PNG: valid bytes for pdf-lib's embedPng, used as the cover
+  // aerial and a job photo. Photos no longer get their own pages,
+  // so both cases below must render the same page count.
+  const onePxPng = new Uint8Array(
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  );
+  const photo = (category: string, name: string) => ({
+    bytes: onePxPng,
+    mime: "image/png",
+    category,
+    name,
+    source: "USGS National Map",
+    matchedAddress: "3062 Southwest 189th Avenue, Miramar, FL 33029",
+  });
+  const pageTexts = async (bytes: Uint8Array) => {
+    // The main pdfjs-dist entry needs a browser worker; the legacy
+    // build extracts text in this jsdom test env (standardFontDataUrl
+    // warnings are harmless here).
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({
+      data: bytes,
+      // `isEvalSupported` is a valid pdf.js runtime option; the legacy
+      // build's bundled types omit it.
+      isEvalSupported: false,
+    } as never).promise;
+    const texts: string[] = [];
+    for (let index = 1; index <= doc.numPages; index++) {
+      const page = await doc.getPage(index);
+      const content = await page.getTextContent();
+      texts.push(content.items.map((item) => (item as { str: string }).str).join(" "));
+    }
+    return texts;
+  };
+  const countOccurrences = (text: string, needle: string) => text.split(needle).length - 1;
+
+  it("shows title, date and address on the page-1 picture, the address exactly once per page, no quality-check block, the takeoff table, and no photo pages", async () => {
+    const drawing = detectedFacetsToDrawing(response, "Metal Roof");
+    const address = "3062 Southwest 189th Avenue, Miramar, FL 33029";
+    const withPhotos = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      address,
+      [photo("aerial", "Aerial view"), photo("exterior", "Front elevation")],
+      { phone: "7866410582", email: "roofermasters@gmail.com" },
+      { theme: "roofsnap" },
+    );
+    const withoutPhotos = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      address,
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    expect((await PDFDocument.load(withPhotos)).getPageCount()).toBe(
+      (await PDFDocument.load(withoutPhotos)).getPageCount(),
+    );
+    const texts = await pageTexts(withPhotos);
+    expect(texts.length).toBeGreaterThanOrEqual(6);
+    expect(texts[0]).toContain("SKETCH REPORT");
+    expect(texts[0]).toContain("Project from");
+    for (const text of texts) expect(countOccurrences(text, "3062 Southwest 189th Avenue")).toBe(1);
+    const all = texts.join(" ");
+    expect(all).not.toContain("AUTOMATED REPORT QUALITY CHECK");
+    expect(all).not.toContain("REVIEW REQUIRED");
+    expect(all).not.toContain("unclassified edge");
+    expect(all).not.toContain("PROJECT PHOTO");
+    expect(all).toContain("ROOF PLANE TAKEOFF");
+    expect(all).toContain("LiDAR facet-1");
+  });
+
+  it("still shows the address exactly once per page when the report title is the address", async () => {
+    const drawing = detectedFacetsToDrawing(response, "Metal Roof");
+    const address = "3062 Southwest 189th Avenue, Miramar, FL 33029";
+    const bytes = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      address,
+      address,
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    const texts = await pageTexts(bytes);
+    for (const text of texts) expect(countOccurrences(text, "3062 Southwest 189th Avenue")).toBe(1);
+  });
+});
+
 describe("sketch report themes", () => {
   it("renders every theme with the same structure and a resizable logo", async () => {
     const drawing = detectedFacetsToDrawing(response, "Metal Roof");
