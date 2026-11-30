@@ -9,11 +9,19 @@
  * Everything here operates on the EXISTING drawing data model
  * (src/lib/roof-geometry.ts): planes are rings of 3D points in feet
  * (x east, z south, y elevation) and each edge carries one of the
- * stored EdgeType classifications. The reference editor also offers
- * STEP, WALL and PITCH CHANGE edge types; the drawing model (and
- * every report/takeoff built on it) has no per-edge classifications
+ * stored EdgeType classifications. "Pitch Change" is a stored edge
+ * type (it already existed as a detection-service total); STEP and
+ * WALL are not — the drawing model has no per-edge classification
  * for those, so they are deliberately not offered here — see the
  * editor PR description. "Unlabeled" is the stored "other" type.
+ *
+ * A standalone line is different from a facet edge: it is a
+ * 2-point segment (a ridge Fredy draws with two clicks) stored on
+ * the drawing as `sketch_lines`, not on a plane — planes still need
+ * ≥3 corners, so a 2-point line can never be a facet. Lines are
+ * annotations: they never change facet areas or pitches, and
+ * measureDrawing does not add them to the measured edge totals (a
+ * line drawn over an existing facet edge is already counted once).
  */
 import {
   distance,
@@ -24,6 +32,7 @@ import {
   type Point,
   type RoofDrawing,
   type RoofPlane,
+  type SketchLine,
 } from "@/lib/roof-geometry";
 
 /** Edge metadata for the editor, in the reference's Edge Actions
@@ -36,6 +45,7 @@ export const SKETCH_EDGE_STYLES: Record<EdgeType, { label: string; color: string
   ridge: { label: "Ridge", color: "#9333EA" },
   hip: { label: "Hip", color: "#B45309" },
   valley: { label: "Valley", color: "#EC4899" },
+  pitch_change: { label: "Pitch Change", color: "#0F766E" },
 };
 
 export const SKETCH_EDGE_ACTION_ORDER: EdgeType[] = [
@@ -45,6 +55,20 @@ export const SKETCH_EDGE_ACTION_ORDER: EdgeType[] = [
   "ridge",
   "hip",
   "valley",
+  "pitch_change",
+];
+
+/** Type-picker order for a freshly drawn line: the line Fredy
+ * draws is almost always a ridge, so Ridge leads and is the
+ * prominent first choice; the rest follow the Edge Actions order. */
+export const SKETCH_LINE_TYPE_ORDER: EdgeType[] = [
+  "ridge",
+  "hip",
+  "valley",
+  "eave",
+  "rake",
+  "pitch_change",
+  "other",
 ];
 
 export type SketchMode = "draw" | "edges" | "facets" | "pins";
@@ -121,9 +145,103 @@ export function deleteEdge(
 /** Delete every edge in the sketch: all facets are removed. The
  * drawing can be rebuilt with Draw mode; Done stays blocked until
  * at least one valid facet exists again. Penetrations (pins) are
- * kept — they are markers, not edges. */
+ * kept — they are markers, not edges. Standalone lines are edges,
+ * so they go too. */
 export function deleteAllEdges(drawing: RoofDrawing): RoofDrawing {
-  return { ...drawing, planes: [] };
+  return { ...drawing, planes: [], sketch_lines: [] };
+}
+
+/* ------------------------------------------------------------------ */
+/* Standalone 2-point lines (drawing.sketch_lines).                    */
+/* A facet needs ≥3 corners, so the line Fredy draws with two clicks  */
+/* cannot be a plane — it is stored here, on the drawing, with its    */
+/* own type. Lines never affect areas, pitches or measured totals.    */
+/* ------------------------------------------------------------------ */
+
+/** The drawing's standalone lines; drawings saved before lines
+ * existed carry none, so this is `[]` instead of undefined. */
+export function sketchLines(drawing: RoofDrawing): SketchLine[] {
+  return drawing.sketch_lines ?? [];
+}
+
+export function sketchLineLengthFt(line: SketchLine): number {
+  return distance(line.a, line.b);
+}
+
+export function createSketchLine(
+  a: Point,
+  b: Point,
+  type: EdgeType,
+  id: string = globalThis.crypto?.randomUUID?.() ?? `line-${Date.now()}`,
+): SketchLine {
+  return { id, type, a: { ...a }, b: { ...b } };
+}
+
+export function addSketchLine(drawing: RoofDrawing, line: SketchLine): RoofDrawing {
+  return { ...drawing, sketch_lines: [...sketchLines(drawing), line] };
+}
+
+export function retypeSketchLine(
+  drawing: RoofDrawing,
+  lineId: string,
+  type: EdgeType,
+): RoofDrawing {
+  const lines = sketchLines(drawing);
+  if (!lines.some((line) => line.id === lineId)) return drawing;
+  return {
+    ...drawing,
+    sketch_lines: lines.map((line) => (line.id === lineId ? { ...line, type } : line)),
+  };
+}
+
+export function deleteSketchLine(drawing: RoofDrawing, lineId: string): RoofDrawing {
+  return {
+    ...drawing,
+    sketch_lines: sketchLines(drawing).filter((line) => line.id !== lineId),
+  };
+}
+
+/** Move one end of a line in plan (x/z). Elevation (y) is
+ * preserved — plan editing never invents heights. */
+export function moveSketchLineEndpoint(
+  drawing: RoofDrawing,
+  lineId: string,
+  which: "a" | "b",
+  x: number,
+  z: number,
+): RoofDrawing {
+  const lines = sketchLines(drawing);
+  if (!lines.some((line) => line.id === lineId)) return drawing;
+  return {
+    ...drawing,
+    sketch_lines: lines.map((line) =>
+      line.id === lineId ? { ...line, [which]: { ...line[which], x, z } } : line,
+    ),
+  };
+}
+
+/** Drag a whole line: translate both ends by the same plan delta,
+ * so the line keeps its length and direction while it moves. */
+export function moveSketchLine(
+  drawing: RoofDrawing,
+  lineId: string,
+  dx: number,
+  dz: number,
+): RoofDrawing {
+  const lines = sketchLines(drawing);
+  if (!lines.some((line) => line.id === lineId)) return drawing;
+  return {
+    ...drawing,
+    sketch_lines: lines.map((line) =>
+      line.id === lineId
+        ? {
+            ...line,
+            a: { ...line.a, x: line.a.x + dx, z: line.a.z + dz },
+            b: { ...line.b, x: line.b.x + dx, z: line.b.z + dz },
+          }
+        : line,
+    ),
+  };
 }
 
 /** Split an edge by inserting a corner at the given point. Both

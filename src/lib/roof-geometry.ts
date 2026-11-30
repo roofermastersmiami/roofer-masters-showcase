@@ -1,7 +1,15 @@
 import { z } from "zod";
 import earcut from "earcut";
 import polygonClipping from "polygon-clipping";
-export const EDGE_TYPES = ["eave", "rake", "ridge", "hip", "valley", "other"] as const;
+export const EDGE_TYPES = [
+  "eave",
+  "rake",
+  "ridge",
+  "hip",
+  "valley",
+  "pitch_change",
+  "other",
+] as const;
 export type EdgeType = (typeof EDGE_TYPES)[number];
 export type Point = { x: number; y: number; z: number };
 export const pointSchema = z.object({
@@ -121,8 +129,27 @@ export function rebaseRoofPlanes(
   });
 }
 
+export const sketchLineSchema = z.object({
+  id: z.string(),
+  type: z.enum(EDGE_TYPES),
+  a: pointSchema,
+  b: pointSchema,
+});
+export type SketchLine = z.infer<typeof sketchLineSchema>;
+
 const baseDrawingSchema = z.object({
   planes: z.array(planeSchema).min(1).max(100),
+  /** Standalone 2-point lines drawn in Edit Sketch (a ridge, hip,
+   * valley, eave, rake or pitch-change line that is not a facet
+   * edge). Facets still need ≥3 corners, so a line Fredy draws with
+   * two clicks cannot live on a plane — it lives here instead.
+   * Optional so every drawing saved before lines existed still
+   * parses. Lines are annotations: they never change facet areas or
+   * pitches, and measureDrawing deliberately does NOT add them to
+   * the measured edge totals — a line drawn over an existing facet
+   * edge (the usual ridge) is already counted there once, and
+   * counting it again would inflate the takeoff. */
+  sketch_lines: z.array(sketchLineSchema).max(200).optional(),
   penetrations: z
     .array(
       z.object({
@@ -418,6 +445,7 @@ export function measureDrawing(raw: RoofDrawing) {
     ridge: 0,
     hip: 0,
     valley: 0,
+    pitch_change: 0,
     other: 0,
   };
   type MeasuredEdge = {
@@ -651,6 +679,7 @@ export function roofPlaneTakeoff(raw: RoofDrawing) {
       ridge: 0,
       hip: 0,
       valley: 0,
+      pitch_change: 0,
       other: 0,
     };
     for (let index = 0; index < plane.points.length; index++) {

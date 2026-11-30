@@ -32,12 +32,12 @@ const EDGE_COLORS: Record<EdgeType, ReturnType<typeof rgb>> = {
   ridge: rgb(0.5, 0.2, 0.55),
   hip: rgb(0.45, 0.35, 0.15),
   valley: rgb(0.9, 0.35, 0.65),
+  pitch_change: rgb(0.06, 0.46, 0.43),
   other: rgb(0.85, 0.7, 0.1),
 };
 const LEGEND_EXTRA: Array<{ label: string; color: ReturnType<typeof rgb> }> = [
   { label: "Step", color: rgb(0.1, 0.3, 0.85) },
   { label: "Wall", color: rgb(0.2, 0.75, 0.85) },
-  { label: "Pitch Change", color: rgb(0.8, 0.6, 0.35) },
 ];
 
 export type RoofReportThemeId = "roofsnap" | "navy" | "charcoal" | "emerald";
@@ -278,6 +278,18 @@ export async function roofDrawingPdf(
         });
       });
     });
+    // Standalone 2-point lines (Edit Sketch): drawn over the facets
+    // in their own type colour, so a labelled ridge shows on the
+    // report exactly as it shows in the editor. They are annotations
+    // only — the edge totals below still come from the facet edges.
+    for (const line of d.sketch_lines ?? []) {
+      p.drawLine({
+        start: mapPoint(line.a),
+        end: mapPoint(line.b),
+        thickness: options.edgeWidth + 1,
+        color: EDGE_COLORS[line.type],
+      });
+    }
   };
   const facetCenter = (
     plane: RoofDrawing["planes"][number],
@@ -726,7 +738,7 @@ export async function roofDrawingPdf(
     { label: "Wall", color: LEGEND_EXTRA[1]!.color },
     { label: "Rake", color: EDGE_COLORS.rake },
     { label: "Valley", color: EDGE_COLORS.valley },
-    { label: "Pitch Change", color: LEGEND_EXTRA[2]!.color },
+    { label: "Pitch Change", color: EDGE_COLORS.pitch_change },
     { label: "Ridge", color: EDGE_COLORS.ridge },
     { label: "Step", color: LEGEND_EXTRA[0]!.color },
     { label: "Unlabeled", color: EDGE_COLORS.other },

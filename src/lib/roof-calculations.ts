@@ -9,7 +9,7 @@
  * Already-sloped surface area is never corrected again.
  */
 
-export type RoofEdgeType = "eave" | "rake" | "ridge" | "hip" | "valley" | "other";
+export type RoofEdgeType = "eave" | "rake" | "ridge" | "hip" | "valley" | "pitch_change" | "other";
 
 export type RoofFacetInput = {
   id: string;
@@ -233,6 +233,7 @@ export function calculateRoofSummary(input: RoofCalculationInput): RoofCalculati
     ridge: 0,
     hip: 0,
     valley: 0,
+    pitch_change: 0,
     other: 0,
   };
 

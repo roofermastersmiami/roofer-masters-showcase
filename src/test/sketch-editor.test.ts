@@ -1,23 +1,32 @@
 import { describe, expect, it } from "vitest";
 import {
+  addSketchLine,
   applyPitchToPlane,
   createPlaneFromDraft,
+  createSketchLine,
   deleteAllEdges,
   deleteEdge,
+  deleteSketchLine,
   drawingPointToLatLon,
   edgeLengthFt,
   formatEdgeLength,
   insertVertexOnEdge,
   latLonToDrawingPoint,
   latLonToWorldPx,
+  moveSketchLine,
+  moveSketchLineEndpoint,
   moveVertex,
   planePitchArea,
   retypeEdge,
+  retypeSketchLine,
+  sketchLineLengthFt,
+  sketchLines,
   snapSegmentPoint,
   snapVertexPosition,
   validateSketchDrawing,
   worldPxToLatLon,
 } from "@/lib/sketch-editor";
+import { drawingSchema, measureDrawing } from "@/lib/roof-geometry";
 import type { RoofDrawing, RoofPlane } from "@/lib/roof-geometry";
 
 const square: RoofPlane = {
@@ -183,6 +192,77 @@ describe("draft facets and validation", () => {
   it("rejects overlapping facets like the save path does", () => {
     const overlapping: RoofPlane = { ...square, id: "p2", name: "Copy" };
     expect(validateSketchDrawing(drawingWith([square, overlapping]))).toMatch(/overlaps/);
+  });
+});
+
+describe("standalone 2-point lines (Fredy's ridge line)", () => {
+  // Exactly what Fredy tried: two clicks for one ridge line, then
+  // label it Ridge. Before this fix there was nowhere to put it —
+  // facets need ≥3 corners (finishDraft refused <3) and the type
+  // picker only existed for facet edges.
+  const a = { x: 10, y: 16, z: 15 };
+  const b = { x: 30, y: 16, z: 15 };
+  it("creates a 2-point line and labels it Ridge", () => {
+    const line = createSketchLine(a, b, "ridge", "line-1");
+    expect(line.a).toEqual(a);
+    expect(line.b).toEqual(b);
+    expect(line.type).toBe("ridge");
+    expect(sketchLineLengthFt(line)).toBe(20);
+    const next = addSketchLine(drawingWith([square]), line);
+    expect(sketchLines(next)).toHaveLength(1);
+    expect(sketchLines(next)[0]?.type).toBe("ridge");
+  });
+  it("retypes a line to any edge type, including Pitch Change", () => {
+    const d = addSketchLine(drawingWith([square]), createSketchLine(a, b, "ridge", "line-1"));
+    expect(retypeSketchLine(d, "line-1", "pitch_change").sketch_lines?.[0]?.type).toBe(
+      "pitch_change",
+    );
+    expect(retypeSketchLine(d, "line-1", "valley").sketch_lines?.[0]?.type).toBe("valley");
+    expect(retypeSketchLine(d, "missing", "hip")).toBe(d);
+  });
+  it("drags one end in plan and preserves its elevation", () => {
+    const d = addSketchLine(drawingWith([square]), createSketchLine(a, b, "ridge", "line-1"));
+    const moved = moveSketchLineEndpoint(d, "line-1", "b", 34, 18);
+    expect(moved.sketch_lines?.[0]?.b).toEqual({ x: 34, y: 16, z: 18 });
+    expect(moved.sketch_lines?.[0]?.a).toEqual(a);
+  });
+  it("drags the whole line without changing its length or direction", () => {
+    const d = addSketchLine(drawingWith([square]), createSketchLine(a, b, "ridge", "line-1"));
+    const moved = moveSketchLine(d, "line-1", 5, -3);
+    expect(moved.sketch_lines?.[0]?.a).toEqual({ x: 15, y: 16, z: 12 });
+    expect(moved.sketch_lines?.[0]?.b).toEqual({ x: 35, y: 16, z: 12 });
+    expect(sketchLineLengthFt(moved.sketch_lines![0]!)).toBe(20);
+  });
+  it("deletes a line and leaves the facets alone", () => {
+    const d = addSketchLine(drawingWith([square]), createSketchLine(a, b, "ridge", "line-1"));
+    const next = deleteSketchLine(d, "line-1");
+    expect(sketchLines(next)).toHaveLength(0);
+    expect(next.planes).toEqual([square]);
+  });
+  it("round-trips through the drawing schema, and old drawings without lines still parse", () => {
+    const d = addSketchLine(drawingWith([square]), createSketchLine(a, b, "ridge", "line-1"));
+    const parsed = drawingSchema.parse(d);
+    expect(parsed.sketch_lines?.[0]?.type).toBe("ridge");
+    expect(drawingSchema.parse(drawingWith([square])).sketch_lines).toBeUndefined();
+    expect(sketchLines(drawingWith([square]))).toEqual([]);
+  });
+  it("accepts pitch_change as a facet edge type too", () => {
+    const plane: RoofPlane = { ...square, edges: ["eave", "pitch_change", "eave", "rake"] };
+    expect(drawingSchema.parse(drawingWith([plane])).planes[0]?.edges[1]).toBe("pitch_change");
+  });
+  it("a line never changes measured areas or edge totals (it is already counted as a facet edge)", () => {
+    const base = measureDrawing(drawingWith([square]));
+    const d = addSketchLine(drawingWith([square]), createSketchLine(a, b, "ridge", "line-1"));
+    const withLine = measureDrawing(d);
+    expect(withLine.edges).toEqual(base.edges);
+    expect(withLine.planes).toEqual(base.planes);
+    expect(validateSketchDrawing(d)).toBeNull();
+  });
+  it("Delete All Edges clears lines as well as facets", () => {
+    const d = addSketchLine(drawingWith([square]), createSketchLine(a, b, "ridge", "line-1"));
+    const next = deleteAllEdges(d);
+    expect(next.planes).toEqual([]);
+    expect(next.sketch_lines).toEqual([]);
   });
 });
 

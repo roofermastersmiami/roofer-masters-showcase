@@ -139,12 +139,12 @@ describe("SketchEditor edge actions via facet-body clicks", () => {
       <SketchEditor drawing={drawing} onDone={onDone} onCancel={vi.fn()} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Edges" }));
-    expect(screen.getByText("Click an edge in the drawing to select it.")).toBeTruthy();
+    expect(screen.getByText("Click an edge or a line in the drawing to select it.")).toBeTruthy();
 
     // Click inside the back slope near its eave. The back slope projects
     // to the bottom half of the canvas, and its eave is its third edge.
     clickFacetBody(container, 1, "bottom");
-    expect(screen.queryByText("Click an edge in the drawing to select it.")).toBeNull();
+    expect(screen.queryByText("Click an edge or a line in the drawing to select it.")).toBeNull();
     expect(screen.getByText(/Edge 3 · Back slope ·/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Valley" }));
@@ -166,7 +166,7 @@ describe("SketchEditor edge actions via facet-body clicks", () => {
     // Click inside the front slope near its ridge (projected bottom side
     // of the front slope, where it meets the back slope).
     clickFacetBody(container, 0, "bottom");
-    expect(screen.queryByText("Click an edge in the drawing to select it.")).toBeNull();
+    expect(screen.queryByText("Click an edge or a line in the drawing to select it.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Delete Edge" }));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     const [next, changed] = onDone.mock.calls[0] as [RoofDrawing, boolean];
@@ -183,7 +183,7 @@ describe("SketchEditor edge actions via facet-body clicks", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Edges" }));
     clickFacetBody(container, 0, "bottom");
-    expect(screen.queryByText("Click an edge in the drawing to select it.")).toBeNull();
+    expect(screen.queryByText("Click an edge or a line in the drawing to select it.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Delete All Edges" }));
     // The whole sketch is cleared: no facet polygons remain.
     const polygons = [...container.querySelectorAll("polygon")].filter(

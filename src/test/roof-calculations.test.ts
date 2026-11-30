@@ -70,6 +70,7 @@ describe("Roof calculation helpers", () => {
       ridge: 20,
       hip: 0,
       valley: 0,
+      pitch_change: 0,
       other: 0,
     });
     const result = calculateRoofSummary({
@@ -293,6 +294,7 @@ describe("RoofSnap field-report benchmark — 3062 SW 189th Avenue, Miramar FL",
         ridge: 68.9,
         hip: 269.3,
         valley: 102.1,
+        pitch_change: 0,
         other: 46.2, // Step 37.9 + wall 6.7 + pitch change 1.6
       }),
       wastePercent: 14.16,
