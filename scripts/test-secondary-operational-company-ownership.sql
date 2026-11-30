@@ -24,7 +24,8 @@ CREATE TABLE leads(id uuid PRIMARY KEY,company_id uuid NOT NULL,UNIQUE(id,compan
 CREATE TABLE crm_properties(id uuid PRIMARY KEY,company_id uuid NOT NULL,UNIQUE(id,company_id));
 CREATE TABLE roof_jobs(id uuid PRIMARY KEY,company_id uuid NOT NULL,UNIQUE(id,company_id));
 CREATE TABLE roof_drawings(id uuid PRIMARY KEY,property_id uuid);
-CREATE TABLE roof_report_orders(id uuid PRIMARY KEY,property_id uuid,company_id uuid,UNIQUE(id,company_id));
+-- Migration 0056 must create this composite key; do not pre-seed it in the fixture.
+CREATE TABLE roof_report_orders(id uuid PRIMARY KEY,property_id uuid,company_id uuid);
 CREATE TABLE proposals(id uuid PRIMARY KEY,lead_id uuid,property_id uuid,drawing_id uuid);
 CREATE TABLE crm_invoices(id uuid PRIMARY KEY,lead_id uuid,proposal_id uuid,property_id uuid);
 CREATE TABLE client_portal_links(id uuid PRIMARY KEY,lead_id uuid);

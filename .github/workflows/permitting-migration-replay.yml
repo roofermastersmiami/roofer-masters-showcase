@@ -1,0 +1,282 @@
+name: Permitting Full Migration Replay
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "drizzle/migrations/**"
+      - ".github/workflows/permitting-migration-replay.yml"
+  push:
+    branches: [main]
+    paths:
+      - "drizzle/migrations/**"
+      - ".github/workflows/permitting-migration-replay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: permitting-migration-replay-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    name: Replay every migration on clean PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: permitting_replay
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d permitting_replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/permitting_replay
+      PGPASSWORD: postgres
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22.12.0
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+
+      - name: Validate Drizzle migration journal
+        run: node scripts/check-migration-journal.mjs
+
+      - name: Stage all journal migrations in exact order
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/permitting-migrations
+          node --input-type=module <<'NODE'
+          import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+          const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
+          if (journal.entries.length !== 69) throw new Error(`Expected 69 journal entries, found ${journal.entries.length}`);
+          const manifest = [];
+          for (const [index, entry] of journal.entries.entries()) {
+            const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
+            copyFileSync(`drizzle/migrations/${entry.tag}.sql`, filename);
+            manifest.push({ index: index + 1, version: String(entry.when), tag: entry.tag, filename });
+          }
+          writeFileSync("/tmp/permitting-migrations/manifest.json", JSON.stringify(manifest, null, 2));
+          console.log(`Staged all ${manifest.length} SQL migrations in Drizzle journal order.`);
+          NODE
+
+      - name: Bootstrap disposable Supabase-compatible database objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE EXTENSION IF NOT EXISTS pgcrypto;
+          DO $roles$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+          END
+          $roles$;
+
+          CREATE SCHEMA auth;
+          CREATE TABLE auth.users (
+            id uuid PRIMARY KEY,
+            aud varchar(255),
+            role varchar(255),
+            email varchar(255) UNIQUE,
+            encrypted_password varchar(255),
+            email_confirmed_at timestamptz,
+            raw_app_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+            raw_user_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE FUNCTION auth.uid() RETURNS uuid
+          LANGUAGE sql STABLE
+          AS $$ SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+
+          CREATE SCHEMA storage;
+          CREATE TABLE storage.buckets (
+            id text PRIMARY KEY,
+            name text NOT NULL,
+            owner uuid,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            public boolean NOT NULL DEFAULT false,
+            file_size_limit bigint,
+            allowed_mime_types text[],
+            avif_autodetection boolean NOT NULL DEFAULT false
+          );
+          CREATE TABLE storage.objects (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            bucket_id text NOT NULL REFERENCES storage.buckets(id),
+            name text NOT NULL,
+            owner_id uuid,
+            owner text,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            last_accessed_at timestamptz,
+            metadata jsonb,
+            UNIQUE(bucket_id, name)
+          );
+          CREATE FUNCTION storage.foldername(object_name text)
+          RETURNS text[] LANGUAGE sql IMMUTABLE STRICT AS $$
+            SELECT CASE
+              WHEN array_length(parts, 1) > 1 THEN parts[1:array_length(parts, 1) - 1]
+              ELSE ARRAY[]::text[]
+            END
+            FROM (SELECT string_to_array(object_name, '/') AS parts) AS parsed
+          $$;
+
+          GRANT USAGE ON SCHEMA auth, storage TO anon, authenticated, service_role;
+          GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
+          GRANT EXECUTE ON FUNCTION storage.foldername(text) TO anon, authenticated, service_role;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON storage.buckets, storage.objects TO authenticated, service_role;
+          ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE storage.objects FORCE ROW LEVEL SECURITY;
+          CREATE TABLE public.migration_replay_history (
+            sequence_no integer PRIMARY KEY,
+            version text NOT NULL UNIQUE,
+            migration_name text NOT NULL,
+            applied_at timestamptz NOT NULL DEFAULT now()
+          );
+          SQL
+
+      - name: Apply first 42 migrations to the empty database
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
+          for (const item of manifest.slice(0, 42)) {
+            console.log(`Applying ${item.index}/69: ${item.tag}`);
+            const { spawnSync } = await import("node:child_process");
+            const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
+            if (result.status !== 0) process.exit(result.status ?? 1);
+            const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
+            const record = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-c", sql], { stdio: "inherit", env: process.env });
+            if (record.status !== 0) process.exit(record.status ?? 1);
+          }
+          NODE
+
+      - name: Seed deterministic legacy company required by ownership migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO auth.users (
+            id, aud, role, email, encrypted_password, email_confirmed_at,
+            raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+          ) VALUES (
+            '00000000-0000-4000-8000-000000000042',
+            'authenticated', 'authenticated', 'migration-replay-owner@example.invalid',
+            '', now(), '{"provider":"email","providers":["email"]}'::jsonb,
+            '{"migration_replay_fixture":true}'::jsonb, now(), now()
+          ) ON CONFLICT (id) DO NOTHING;
+
+          INSERT INTO public.crm_companies (id, name, created_by)
+          VALUES (
+            '00000000-0000-4000-8000-000000000043',
+            'Migration Replay Fixture', '00000000-0000-4000-8000-000000000042'
+          ) ON CONFLICT (id) DO NOTHING;
+
+          INSERT INTO public.crm_company_memberships (company_id, user_id, role)
+          VALUES (
+            '00000000-0000-4000-8000-000000000043',
+            '00000000-0000-4000-8000-000000000042',
+            'owner'
+          ) ON CONFLICT (company_id, user_id) DO NOTHING;
+          SQL
+
+      - name: Apply remaining 27 migrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          import { spawnSync } from "node:child_process";
+          const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
+          for (const item of manifest.slice(42)) {
+            console.log(`Applying ${item.index}/69: ${item.tag}`);
+            const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
+            if (result.status !== 0) process.exit(result.status ?? 1);
+            const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
+            const record = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-c", sql], { stdio: "inherit", env: process.env });
+            if (record.status !== 0) process.exit(record.status ?? 1);
+          }
+          NODE
+
+      - name: Verify all 69 migrations and Permitting schema/security
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify$
+          DECLARE
+            applied_count integer;
+            missing_object text;
+          BEGIN
+            SELECT count(*) INTO applied_count FROM public.migration_replay_history;
+            IF applied_count <> 69 THEN
+              RAISE EXCEPTION 'Expected 69 applied migrations, found %', applied_count;
+            END IF;
+            IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 69 THEN
+              RAISE EXCEPTION 'Migration replay sequence is incomplete';
+            END IF;
+
+            FOREACH missing_object IN ARRAY ARRAY[
+              'public.roof_permit_applications',
+              'public.roof_permit_inspections',
+              'public.roof_product_approvals',
+              'public.roof_permit_noc_tracking',
+              'public.crm_notifications'
+            ] LOOP
+              IF to_regclass(missing_object) IS NULL THEN
+                RAISE EXCEPTION 'Missing expected Permitting object: %', missing_object;
+              END IF;
+            END LOOP;
+
+            IF NOT EXISTS (
+              SELECT 1 FROM storage.buckets
+              WHERE id = 'permit-documents' AND public = false
+            ) THEN
+              RAISE EXCEPTION 'Private permit-documents bucket was not created';
+            END IF;
+
+            IF NOT (
+              SELECT c.relrowsecurity
+              FROM pg_class c
+              WHERE c.oid = 'public.roof_permit_applications'::regclass
+            ) THEN
+              RAISE EXCEPTION 'Permit applications RLS is not enabled';
+            END IF;
+
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'storage'
+                AND tablename = 'objects'
+                AND policyname = 'Company members read permit documents'
+            ) THEN
+              RAISE EXCEPTION 'Permit document read policy is missing';
+            END IF;
+
+            RAISE NOTICE 'Verified all 69 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+          END
+          $verify$;
+          SQL

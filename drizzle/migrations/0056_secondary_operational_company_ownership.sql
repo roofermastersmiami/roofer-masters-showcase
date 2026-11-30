@@ -234,6 +234,7 @@ ALTER TABLE public.roof_estimates ADD CONSTRAINT roof_estimates_company_fkey FOR
 -- supplies valid UUIDs from two different companies.
 ALTER TABLE public.crm_invoices ADD CONSTRAINT crm_invoices_id_company_key UNIQUE(id,company_id);
 ALTER TABLE public.proposals ADD CONSTRAINT proposals_id_company_key UNIQUE(id,company_id);
+ALTER TABLE public.roof_report_orders ADD CONSTRAINT roof_report_orders_id_company_id_key UNIQUE(id,company_id);
 
 ALTER TABLE public.client_portal_links ADD CONSTRAINT client_portal_links_lead_company_fkey FOREIGN KEY(lead_id,company_id) REFERENCES public.leads(id,company_id) ON DELETE CASCADE;
 ALTER TABLE public.crm_activity ADD CONSTRAINT crm_activity_lead_company_fkey FOREIGN KEY(lead_id,company_id) REFERENCES public.leads(id,company_id) ON DELETE SET NULL (lead_id);
