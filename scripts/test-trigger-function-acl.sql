@@ -1,7 +1,7 @@
 -- PostgreSQL integration test for migration 0069.
 -- Run only in a disposable PostgreSQL database with the permit migrations.
-\\set ON_ERROR_STOP on
-\\ir test-permit-notifications-rls.sql
+\set ON_ERROR_STOP on
+\ir test-permit-notifications-rls.sql
 
 -- A trigger must continue to execute after API roles lose direct EXECUTE.
 CREATE TABLE public.trigger_acl_probe (id integer PRIMARY KEY, touched boolean NOT NULL DEFAULT false);
@@ -18,7 +18,7 @@ CREATE TRIGGER trigger_acl_probe_before_insert
 BEFORE INSERT ON public.trigger_acl_probe
 FOR EACH ROW EXECUTE FUNCTION public.trigger_acl_probe_fn();
 
-\\ir ../drizzle/migrations/0069_revoke_trigger_function_execute.sql
+\ir ../drizzle/migrations/0069_revoke_trigger_function_execute.sql
 
 DO $$
 BEGIN
@@ -52,4 +52,4 @@ BEGIN
 END
 $$;
 
-\\echo 'PASS: migration 0069 revokes API EXECUTE while triggers continue to fire'
+\echo 'PASS: migration 0069 revokes API EXECUTE while triggers continue to fire'
