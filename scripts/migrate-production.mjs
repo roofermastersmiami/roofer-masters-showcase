@@ -9,12 +9,12 @@ if (!databaseUrl) {
   throw new Error("Set LOVABLE_DB_MIGRATION_URL to the intended production database.");
 }
 
-const journal = JSON.parse(
-  readFileSync(resolve("drizzle/migrations/meta/_journal.json"), "utf8"),
-);
+const journal = JSON.parse(readFileSync(resolve("drizzle/migrations/meta/_journal.json"), "utf8"));
 const baselineEntry = journal.entries.find((entry) => entry.tag === "0068_permit_notifications");
 if (!baselineEntry || baselineEntry.idx !== 68) {
-  throw new Error("The reviewed 0068 production baseline is missing. Review the migration strategy before migrating.");
+  throw new Error(
+    "The reviewed 0068 production baseline is missing. Review the migration strategy before migrating.",
+  );
 }
 const expectedHash = createHash("sha256")
   .update(readFileSync(resolve("drizzle/migrations", `${baselineEntry.tag}.sql`)))
@@ -30,8 +30,8 @@ try {
     FROM drizzle.__drizzle_migrations_production
   `;
   if (
-    Number(checkpoint?.baseline_rows) !== 1
-    || BigInt(checkpoint?.latest_created_at ?? "0") < BigInt(expectedTimestamp)
+    Number(checkpoint?.baseline_rows) !== 1 ||
+    BigInt(checkpoint?.latest_created_at ?? "0") < BigInt(expectedTimestamp)
   ) {
     throw new Error(
       "Production baseline checkpoint is missing or does not match migration 0068. Run the reviewed baseline procedure first.",

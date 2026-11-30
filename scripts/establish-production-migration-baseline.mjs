@@ -8,7 +8,9 @@ if (!databaseUrl) {
   throw new Error("Set LOVABLE_DB_MIGRATION_URL to the intended production database.");
 }
 if (process.env.CONFIRM_PRODUCTION_BASELINE !== "YES") {
-  throw new Error("Refusing production baseline. Set CONFIRM_PRODUCTION_BASELINE=YES after reviewing the live audit.");
+  throw new Error(
+    "Refusing production baseline. Set CONFIRM_PRODUCTION_BASELINE=YES after reviewing the live audit.",
+  );
 }
 
 const journalPath = resolve("drizzle/migrations/meta/_journal.json");
@@ -22,23 +24,61 @@ const migrationHash = createHash("sha256").update(readFileSync(migrationPath)).d
 const migrationTimestamp = Number(baselineEntry.when);
 
 const companyOwnedTables = [
-  "leads", "crm_customers", "crm_properties", "roof_jobs", "roof_report_orders",
-  "client_portal_links", "crm_activity", "crm_expenses", "crm_invoices", "crm_tasks",
-  "invoice_checkouts", "invoice_payments", "invoice_project_links", "job_change_orders",
-  "lead_messages", "proposal_shares", "proposals", "roof_estimates",
-  "crm_company_permit_settings", "roof_permit_applications", "roof_permit_inspections",
-  "roof_permit_noc_tracking", "roof_product_approvals", "crm_notifications",
+  "leads",
+  "crm_customers",
+  "crm_properties",
+  "roof_jobs",
+  "roof_report_orders",
+  "client_portal_links",
+  "crm_activity",
+  "crm_expenses",
+  "crm_invoices",
+  "crm_tasks",
+  "invoice_checkouts",
+  "invoice_payments",
+  "invoice_project_links",
+  "job_change_orders",
+  "lead_messages",
+  "proposal_shares",
+  "proposals",
+  "roof_estimates",
+  "crm_company_permit_settings",
+  "roof_permit_applications",
+  "roof_permit_inspections",
+  "roof_permit_noc_tracking",
+  "roof_product_approvals",
+  "crm_notifications",
 ];
 const coreRlsTables = [
-  "leads", "crm_customers", "crm_properties", "roof_jobs", "roof_report_orders",
-  "client_portal_links", "crm_activity", "crm_expenses", "crm_invoices", "crm_tasks",
-  "invoice_checkouts", "invoice_payments", "invoice_project_links", "job_change_orders",
-  "lead_messages", "proposal_shares", "proposals", "roof_estimates",
-  "crm_companies", "crm_company_memberships", "crm_company_branding",
+  "leads",
+  "crm_customers",
+  "crm_properties",
+  "roof_jobs",
+  "roof_report_orders",
+  "client_portal_links",
+  "crm_activity",
+  "crm_expenses",
+  "crm_invoices",
+  "crm_tasks",
+  "invoice_checkouts",
+  "invoice_payments",
+  "invoice_project_links",
+  "job_change_orders",
+  "lead_messages",
+  "proposal_shares",
+  "proposals",
+  "roof_estimates",
+  "crm_companies",
+  "crm_company_memberships",
+  "crm_company_branding",
 ];
 const permitRlsTables = [
-  "crm_company_permit_settings", "roof_permit_applications", "roof_permit_inspections",
-  "roof_permit_noc_tracking", "roof_product_approvals", "crm_notifications",
+  "crm_company_permit_settings",
+  "roof_permit_applications",
+  "roof_permit_inspections",
+  "roof_permit_noc_tracking",
+  "roof_product_approvals",
+  "crm_notifications",
 ];
 
 const db = postgres(databaseUrl, { max: 1, prepare: false });
@@ -78,7 +118,9 @@ try {
           WHERE n.nspname='public' AND t.typname='crm_company_role') AS no_legacy_role_enum
     `;
     if (!foundation || Object.values(foundation).some((value) => value !== true)) {
-      throw new Error("Live company foundation no longer matches the reviewed company-keyed/text-role baseline.");
+      throw new Error(
+        "Live company foundation no longer matches the reviewed company-keyed/text-role baseline.",
+      );
     }
 
     const owned = await tx.unsafe(`
@@ -89,7 +131,9 @@ try {
         AND column_name='company_id' AND is_nullable='NO'
     `);
     if (Number(owned[0]?.count) !== companyOwnedTables.length) {
-      throw new Error(`Expected non-null company_id on ${companyOwnedTables.length} tables; found ${owned[0]?.count}.`);
+      throw new Error(
+        `Expected non-null company_id on ${companyOwnedTables.length} tables; found ${owned[0]?.count}.`,
+      );
     }
 
     const coreRls = await tx.unsafe(`
@@ -170,7 +214,9 @@ try {
         ]::text[])
     `;
     if (!permitPolicyAudit || Object.values(permitPolicyAudit).some((value) => value !== true)) {
-      throw new Error("Permitting RLS policies do not match the reviewed member-read/admin-write matrix.");
+      throw new Error(
+        "Permitting RLS policies do not match the reviewed member-read/admin-write matrix.",
+      );
     }
 
     const [storage] = await tx`
@@ -217,8 +263,18 @@ try {
           AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
           FROM pg_proc p WHERE p.oid='public.can_manage_permit_document(text)'::regprocedure) AS secure_document_helper
     `;
-    if (!storage || storage.permit_bucket_ok !== true || storage.permit_bucket_policy_count_ok !== true || storage.permit_policies_ok !== true || storage.storage_rls !== true || storage.all_buckets_private !== true || storage.secure_document_helper !== true) {
-      throw new Error("Private permit-documents bucket or Storage RLS policies do not match the reviewed baseline.");
+    if (
+      !storage ||
+      storage.permit_bucket_ok !== true ||
+      storage.permit_bucket_policy_count_ok !== true ||
+      storage.permit_policies_ok !== true ||
+      storage.storage_rls !== true ||
+      storage.all_buckets_private !== true ||
+      storage.secure_document_helper !== true
+    ) {
+      throw new Error(
+        "Private permit-documents bucket or Storage RLS policies do not match the reviewed baseline.",
+      );
     }
 
     const [constraints] = await tx`
@@ -257,7 +313,9 @@ try {
           AND NOT has_function_privilege('authenticated','public.capture_instant_roof_lead(jsonb,jsonb,text,bigint)'::regprocedure,'EXECUTE') AS intake_service_only
     `;
     if (!rpcs || Object.values(rpcs).some((value) => value !== true)) {
-      throw new Error("Required company-scoped RPC signatures or grants do not match the reviewed baseline.");
+      throw new Error(
+        "Required company-scoped RPC signatures or grants do not match the reviewed baseline.",
+      );
     }
 
     const [triggers] = await tx`
@@ -287,7 +345,9 @@ try {
           WHERE x.company_id IS DISTINCT FROM a.company_id) AS mismatches
     `;
     if (Number(integrity?.mismatches) !== 0) {
-      throw new Error(`Company relationship integrity check found ${integrity?.mismatches} mismatches.`);
+      throw new Error(
+        `Company relationship integrity check found ${integrity?.mismatches} mismatches.`,
+      );
     }
 
     await tx.unsafe(`
@@ -320,7 +380,9 @@ try {
         VALUES (${migrationHash}, ${migrationTimestamp})
       `;
     } else if (baselineRows.length !== 1 || baselineRows[0].hash !== migrationHash) {
-      throw new Error("The production migration baseline table is missing or has an unexpected 0068 checkpoint; refusing to overwrite it.");
+      throw new Error(
+        "The production migration baseline table is missing or has an unexpected 0068 checkpoint; refusing to overwrite it.",
+      );
     }
   });
 

@@ -17,6 +17,7 @@ CONFIRM_PRODUCTION_BASELINE=YES npm run db:baseline:production
 ```
 
 The script:
+
 - Requires explicit confirmation and `LOVABLE_DB_MIGRATION_URL`.
 - Rechecks the reviewed 30-row original ledger, the company-keyed/text-role foundation, non-null company ownership, RLS/policies, RPC grants, triggers, Storage bucket/policies, and company relationship integrity.
 - Creates only a separate `drizzle.__drizzle_migrations_production` metadata table and a single baseline checkpoint for journal entry 0068.
