@@ -31,6 +31,15 @@ export const PIPELINE_LABELS: Record<PipelineStage, string> = {
   paid: "Paid",
   lost: "Lost",
 };
+/** Job board stages. Mirrors the `roof_jobs.status` CHECK constraint. */
+export const JOB_STATUSES = ["scheduled", "in_progress", "on_hold", "completed"] as const;
+export type JobStatus = (typeof JOB_STATUSES)[number];
+export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
+  scheduled: "Scheduled",
+  in_progress: "In progress",
+  on_hold: "On hold",
+  completed: "Completed",
+};
 export const customerSchema = z.object({
   id: z.string().uuid().optional(),
   name: z.string().trim().min(2).max(100),

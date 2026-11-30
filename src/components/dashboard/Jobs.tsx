@@ -17,7 +17,9 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { CHECKLIST } from "@/lib/crm-schema";
+import { JOB_STATUSES, JOB_STATUS_LABELS } from "@/lib/crm-foundation";
 import { ChangeOrders } from "./ChangeOrders";
+import { JobsBoard } from "./JobsBoard";
 import { MaterialOrder } from "./MaterialOrder";
 import { jobsQuery, allSharesQuery, type Job } from "./operations-data";
 import { proposalsQuery } from "./proposal-data";
@@ -25,12 +27,7 @@ import { SectionHeading, Choice, Field, CustomerSelect, Empty } from "./CrmContr
 import type { Lead } from "./data";
 import { useRoles } from "./RolesContext";
 import { seesMoney } from "@/lib/team-roles";
-const statuses = [
-  { value: "scheduled", label: "Scheduled" },
-  { value: "in_progress", label: "In progress" },
-  { value: "on_hold", label: "On hold" },
-  { value: "completed", label: "Completed" },
-];
+const statuses = JOB_STATUSES.map((value) => ({ value, label: JOB_STATUS_LABELS[value] }));
 const permits = [
   { value: "not_started", label: "Not started" },
   { value: "submitted", label: "Submitted" },
@@ -44,6 +41,7 @@ export function Jobs({ leads }: { leads: Lead[] }) {
   const [adding, setAdding] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState("all");
+  const [view, setView] = useState<"board" | "cards">("board");
   const job = jobs.data?.find((j) => j.id === selected);
   const visible = (jobs.data ?? []).filter((j) => filter === "all" || j.status === filter);
   return (
@@ -56,19 +54,43 @@ export function Jobs({ leads }: { leads: Lead[] }) {
           </Button>
         }
       />
-      <div className="mb-5 max-w-xs">
-        <Choice
-          label="Job status"
-          value={filter}
-          onChange={setFilter}
-          options={[{ value: "all", label: "All jobs" }, ...statuses]}
-        />
+      <div className="mb-5 flex flex-wrap items-end gap-3">
+        <div className="max-w-xs flex-1">
+          <Choice
+            label="Job status"
+            value={filter}
+            onChange={setFilter}
+            options={[{ value: "all", label: "All jobs" }, ...statuses]}
+          />
+        </div>
+        <div className="flex gap-1" role="group" aria-label="Jobs view">
+          <Button
+            type="button"
+            variant={view === "board" ? "default" : "outline"}
+            size="sm"
+            aria-pressed={view === "board"}
+            onClick={() => setView("board")}
+          >
+            Board
+          </Button>
+          <Button
+            type="button"
+            variant={view === "cards" ? "default" : "outline"}
+            size="sm"
+            aria-pressed={view === "cards"}
+            onClick={() => setView("cards")}
+          >
+            Cards
+          </Button>
+        </div>
       </div>
       {jobs.error && <p className="text-destructive">Could not load jobs.</p>}
       {jobs.isLoading ? (
         <p>Loading jobs…</p>
       ) : !visible.length ? (
         <Empty>No jobs found.</Empty>
+      ) : view === "board" ? (
+        <JobsBoard jobs={visible} leads={leads} onOpen={(j) => setSelected(j.id)} />
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {visible.map((j) => {
