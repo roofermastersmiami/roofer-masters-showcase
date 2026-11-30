@@ -10,7 +10,6 @@ import {
 } from "three";
 import {
   planeInfo,
-  distance,
   addressPinPosition,
   addressMarkerPosition,
   type RoofDrawing,
@@ -18,6 +17,7 @@ import {
   type SharedEdgeSuggestion,
 } from "@/lib/roof-geometry";
 import { PENETRATION_COLORS, ROOF_EDGE_STYLES, ROOF_FACE_COLORS } from "@/lib/roof-feature-styles";
+import { planeLineRuns, type LineRun } from "@/lib/roof-line-runs";
 import { planRotationFitFactor } from "@/lib/plan-rotation";
 function Dimension({ text, position }: { text: string; position: [number, number, number] }) {
   const texture = useMemo(() => {
@@ -77,6 +77,34 @@ function Plane({
   }, [plane]);
   useEffect(() => () => geometry.dispose(), [geometry]);
   const suggestedEdges = new Map(suggestions.map((item) => [item.edgeIndex, item.type]));
+  // One line per feature (Phase 5i, deliverable D): the facet's ring
+  // is drawn as collinear runs, not one stroke per stored fragment,
+  // so a straight eave/ridge/valley reads as a single line with a
+  // single label. Display classes apply suggestions first, so a
+  // suggested edge keeps its own colour and never merges into its
+  // neighbours; the underlying drawing keeps every piece.
+  const displayRuns = useMemo(() => {
+    const displayPlane: RoofPlane = {
+      ...plane,
+      edges: plane.points.map((_, i) => suggestedEdges.get(i) ?? plane.edges[i] ?? "other"),
+    };
+    return planeLineRuns(displayPlane);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plane, suggestions]);
+  const runSuggested = (run: LineRun) => {
+    if (suggestions.length === 0) return false;
+    const n = plane.points.length;
+    const start = plane.points.indexOf(run.a);
+    const end = plane.points.indexOf(run.b);
+    if (start < 0 || end < 0) return false;
+    // The run covers `segments` consecutive ring edges, either
+    // forward from its start or forward from its end (runs are
+    // oriented by the chaining order, not the ring order).
+    const forwardEnd = (start + run.segments) % n;
+    const first = forwardEnd === end ? start : end;
+    for (let k = 0; k < run.segments; k++) if (suggestedEdges.has((first + k) % n)) return true;
+    return false;
+  };
   return (
     <group>
       <mesh
@@ -93,23 +121,26 @@ function Plane({
           metalness={0.15}
         />
       </mesh>
-      {plane.points.map((p, i) => {
-        const b = plane.points[(i + 1) % plane.points.length];
-        if (!b) return null;
+      {displayRuns.map((run, i) => {
+        const suggested = runSuggested(run);
         return (
           <group key={i}>
             <Line
               points={[
-                [p.x, p.y + 0.04, p.z],
-                [b.x, b.y + 0.04, b.z],
+                [run.a.x, run.a.y + 0.04, run.a.z],
+                [run.b.x, run.b.y + 0.04, run.b.z],
               ]}
-              color={ROOF_EDGE_STYLES[suggestedEdges.get(i) ?? plane.edges[i] ?? "other"].color}
-              lineWidth={suggestedEdges.has(i) ? 4 : selected ? 3 : 2}
+              color={ROOF_EDGE_STYLES[run.type].color}
+              lineWidth={suggested ? 4 : selected ? 3 : 2}
             />
             {selected && (
               <Dimension
-                text={`${(suggestedEdges.get(i) ?? plane.edges[i] ?? "other").toUpperCase()}${suggestedEdges.has(i) ? " · SUGGESTED" : ""} · ${distance(p, b).toFixed(1)} ft`}
-                position={[(p.x + b.x) / 2, (p.y + b.y) / 2 + 0.55, (p.z + b.z) / 2]}
+                text={`${run.type.toUpperCase()}${suggested ? " · SUGGESTED" : ""} · ${run.lengthFt.toFixed(1)} ft`}
+                position={[
+                  (run.a.x + run.b.x) / 2,
+                  (run.a.y + run.b.y) / 2 + 0.55,
+                  (run.a.z + run.b.z) / 2,
+                ]}
               />
             )}
           </group>
