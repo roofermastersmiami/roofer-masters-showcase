@@ -12,25 +12,26 @@ if (!databaseUrl) {
 const journal = JSON.parse(
   readFileSync(resolve("drizzle/migrations/meta/_journal.json"), "utf8"),
 );
-const latest = journal.entries.at(-1);
-if (!latest || latest.tag !== "0068_permit_notifications") {
-  throw new Error("Production baseline checkpoint changed. Review the migration strategy before migrating.");
+const baselineEntry = journal.entries.find((entry) => entry.tag === "0068_permit_notifications");
+if (!baselineEntry || baselineEntry.idx !== 68) {
+  throw new Error("The reviewed 0068 production baseline is missing. Review the migration strategy before migrating.");
 }
 const expectedHash = createHash("sha256")
-  .update(readFileSync(resolve("drizzle/migrations", `${latest.tag}.sql`)))
+  .update(readFileSync(resolve("drizzle/migrations", `${baselineEntry.tag}.sql`)))
   .digest("hex");
+const expectedTimestamp = Number(baselineEntry.when);
 
 const db = postgres(databaseUrl, { max: 1, prepare: false });
 try {
-  const rows = await db`
-    SELECT hash, created_at::text AS created_at
+  const [checkpoint] = await db`
+    SELECT
+      count(*) FILTER (WHERE hash = ${expectedHash} AND created_at = ${expectedTimestamp})::int AS baseline_rows,
+      max(created_at)::text AS latest_created_at
     FROM drizzle.__drizzle_migrations_production
-    ORDER BY id
   `;
   if (
-    rows.length !== 1
-    || rows[0].hash !== expectedHash
-    || String(rows[0].created_at) !== String(latest.when)
+    Number(checkpoint?.baseline_rows) !== 1
+    || BigInt(checkpoint?.latest_created_at ?? "0") < BigInt(expectedTimestamp)
   ) {
     throw new Error(
       "Production baseline checkpoint is missing or does not match migration 0068. Run the reviewed baseline procedure first.",
