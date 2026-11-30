@@ -1056,6 +1056,62 @@ def _discard_task_exception(task: asyncio.Task) -> None:
         task.exception()
 
 
+_COUNTY_FOOTPRINT_PROVIDERS = ("broward", "miamidade")
+
+
+def _locate_early_exit_ready(outcomes: dict[str, dict[str, Any]], address_point: Point) -> bool:
+    """Whether the locate path may stop waiting on Overpass.
+
+    Fires once the three fast providers (ArcGIS + both county layers)
+    have all answered and one of their candidates already settles the
+    lookup:
+
+    - an ArcGIS candidate whose provider address attribute exactly
+      matches the requested street address, or
+    - a county candidate whose polygon contains the address point.
+
+    The candidate must also survive the same area (150-100,000 sq ft)
+    and distance (<= 80 m) filters the assembly below applies, so a
+    trigger candidate is one the selection could actually pick.
+
+    Why the ArcGIS leg is selection-preserving: the assembly narrows
+    the pool to exact address-attribute matches whenever any exist,
+    and Overpass candidates never carry that flag, so a missing
+    Overpass answer cannot change the winner. The county leg is
+    weaker by construction — an Overpass-only footprint could in
+    principle also contain the point and outrank the county one on
+    the area tie-break (it would need to be a distinct, larger
+    point-containing polygon, area 800-6,000 sq ft, overlapping the
+    county polygon by < 85% so it is not deduped away) — so it is
+    gated on the 7 validation houses selecting the identical
+    candidate id with and without the early exit (see
+    tests/test_locate_latency.py), and it never applies to the
+    measurement path, which always waits for the full pool.
+    """
+    for key, outcome in outcomes.items():
+        for polygon, metadata in outcome.get("candidates", []):
+            if polygon.is_empty:
+                continue
+            if key == "arcgis":
+                if not metadata.get("address_attribute_match"):
+                    continue
+            elif key in _COUNTY_FOOTPRINT_PROVIDERS:
+                if not polygon.contains(address_point):
+                    continue
+            else:
+                continue
+            area_sqft = _polygon_area_sqft(polygon)
+            if area_sqft < 150 or area_sqft > 100000:
+                continue
+            if (
+                _distance_to_footprint_meters(polygon, address_point.y, address_point.x)
+                > CANDIDATE_SEARCH_RADIUS_M
+            ):
+                continue
+            return True
+    return False
+
+
 async def get_footprint(lat: float, lon: float, street_address: str | None = None, selected_candidate_id: str | None = None, *, overall_deadline_s: float | None = None) -> tuple[Polygon, dict[str, Any]]:
     # Use a nationwide ArcGIS structures layer first. It is independent of
     # Overpass and covers US building polygons; OSM remains a secondary source.
@@ -1092,34 +1148,86 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
 
     headers = {"User-Agent": USER_AGENT}
     async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=7.0), headers=headers) as client:
-        fetch_task = asyncio.ensure_future(asyncio.gather(
-            _record("arcgis", _fetch_arcgis_candidates(client, lat, lon, street_address)),
-            _record("broward", _fetch_broward_candidates(client, lat, lon)),
-            _record("miamidade", _fetch_miamidade_candidates(client, lat, lon)),
-            _record("overpass", _fetch_overpass_candidates(client, lat, lon)),
-        ))
         deadline_exceeded = False
         if overall_deadline_s is None:
+            # Measurement path: always wait for every provider,
+            # exactly as before — no early exit here.
+            fetch_task = asyncio.ensure_future(asyncio.gather(
+                _record("arcgis", _fetch_arcgis_candidates(client, lat, lon, street_address)),
+                _record("broward", _fetch_broward_candidates(client, lat, lon)),
+                _record("miamidade", _fetch_miamidade_candidates(client, lat, lon)),
+                _record("overpass", _fetch_overpass_candidates(client, lat, lon)),
+            ))
             await fetch_task
         else:
-            # asyncio.wait, deliberately not wait_for: on expiry the
-            # lookup answers from the outcomes already recorded
-            # instead of waiting for the in-flight providers to
-            # unwind — under load that unwind is itself slow, and the
-            # deadline exists precisely for the loaded case. The fetch
-            # task is cancelled; the assembly below reads a snapshot,
-            # so its late writes can never affect this response, and
-            # the client close on block exit aborts the stragglers.
-            await asyncio.wait({fetch_task}, timeout=max(overall_deadline_s, 0.0))
-            if not fetch_task.done():
-                deadline_exceeded = True
-                fetch_task.cancel()
-                fetch_task.add_done_callback(_discard_task_exception)
-            elif not fetch_task.cancelled() and fetch_task.exception() is not None:
-                # Provider helpers convert provider failures into
-                # outcome dicts, so an exception here is a bug, not an
-                # outage — surface it exactly as the plain await did.
-                raise fetch_task.exception()
+            # Locate path: the providers run as individual tasks so
+            # the fast three can be awaited on their own. Measured
+            # 2026-11-30 (7 validation houses, live providers):
+            # ArcGIS 0.4-0.9 s, Broward 0.4-0.7 s, Miami-Dade
+            # 0.2-0.3 s — while Overpass took 20.6-20.8 s on every
+            # house and returned nothing (main endpoint at capacity,
+            # mirrors stalled). The whole lookup used to cost the
+            # slowest provider, ~21.5 s, even though the county layer
+            # had already settled the answer in under a second.
+            # Once the fast three have answered, if one of their
+            # candidates settles the lookup (see
+            # _locate_early_exit_ready) and no Miramar parcel lookup
+            # is in flight (parcel narrowing could still be moved by
+            # a late candidate), the Overpass wait is abandoned and
+            # selection proceeds from the arrived pool — the same
+            # partial-pool assembly the deadline expiry already
+            # performs. Otherwise the lookup waits for Overpass
+            # until the overall deadline, exactly as before.
+            provider_tasks = {
+                key: asyncio.ensure_future(_record(key, coro))
+                for key, coro in {
+                    "arcgis": _fetch_arcgis_candidates(client, lat, lon, street_address),
+                    "broward": _fetch_broward_candidates(client, lat, lon),
+                    "miamidade": _fetch_miamidade_candidates(client, lat, lon),
+                    "overpass": _fetch_overpass_candidates(client, lat, lon),
+                }.items()
+            }
+            fast_tasks = {provider_tasks[key] for key in ("arcgis", "broward", "miamidade")}
+            overpass_task = provider_tasks["overpass"]
+            await asyncio.wait(
+                fast_tasks, timeout=max(overall_deadline_s, 0.0),
+                return_when=asyncio.ALL_COMPLETED,
+            )
+            if (
+                all(task.done() for task in fast_tasks)
+                and not overpass_task.done()
+                and parcel_task is None
+                and _locate_early_exit_ready(outcomes, address_point)
+            ):
+                overpass_task.cancel()
+                overpass_task.add_done_callback(_discard_task_exception)
+            else:
+                # asyncio.wait, deliberately not wait_for: on expiry
+                # the lookup answers from the outcomes already
+                # recorded instead of waiting for the in-flight
+                # providers to unwind — under load that unwind is
+                # itself slow, and the deadline exists precisely for
+                # the loaded case. Cancelled tasks are dropped by
+                # their done-callback; the assembly below reads a
+                # snapshot, so late writes can never affect this
+                # response, and the client close on block exit aborts
+                # the stragglers.
+                remaining_s = overall_deadline_s - (monotonic() - fetch_started)
+                await asyncio.wait(
+                    set(provider_tasks.values()), timeout=max(remaining_s, 0.0)
+                )
+                if not all(task.done() for task in provider_tasks.values()):
+                    deadline_exceeded = True
+                    for task in provider_tasks.values():
+                        if not task.done():
+                            task.cancel()
+                            task.add_done_callback(_discard_task_exception)
+            # Provider helpers convert provider failures into
+            # outcome dicts, so an exception here is a bug, not an
+            # outage — surface it exactly as the plain await did.
+            for task in provider_tasks.values():
+                if task.done() and not task.cancelled() and task.exception() is not None:
+                    raise task.exception()
 
     harvested = dict(outcomes)
     raw_candidates: list[tuple[Polygon, dict[str, Any]]] = []
