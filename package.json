@@ -12,7 +12,9 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check:migrations": "node scripts/check-migration-journal.mjs"
+    "check:migrations": "node scripts/check-migration-journal.mjs",
+    "db:baseline:production": "node scripts/establish-production-migration-baseline.mjs",
+    "db:migrate:production": "node scripts/migrate-production.mjs"
   },
   "overrides": {
     "rolldown": "1.2.1",
