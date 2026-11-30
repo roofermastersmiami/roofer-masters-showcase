@@ -484,6 +484,13 @@
       "when": 1795791200000,
       "tag": "0068_permit_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1795910400000,
+      "tag": "0069_revoke_trigger_function_execute",
+      "breakpoints": true
     }
   ]
 }
