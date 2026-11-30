@@ -2031,7 +2031,10 @@
   },
   "reported_area_sqft": 2303.4,
   "drawing_ready": true,
-  "expected_extension": { "areas_sqft": [1033.6, 710.0, 138.5, 226.4, 110.6, 84.3], "n_discovered": 3 },
+  "expected_extension": {
+    "areas_sqft": [1033.6, 710.0, 138.5, 226.4, 110.6, 84.3],
+    "n_discovered": 3
+  },
   "expected_totals": {
     "ridge": 52.6,
     "hip": 58.5,
