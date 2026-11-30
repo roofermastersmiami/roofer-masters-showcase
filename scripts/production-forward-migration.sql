@@ -28,7 +28,8 @@
 --   S5  Applies migrations 0056-0067 (secondary operational tenant
 --       scope, scoped invoice/proposal/expense/drawing guards,
 --       change-order approval guard, core role matrix).
---   S6  Post-assertions: record counts unchanged, no unowned rows,
+--   S6  Applies 0068 (company-scoped permit notifications) and verifies RLS.
+--   S7  Post-assertions: record counts unchanged, no unowned rows,
 --       anonymous EXECUTE revoked on company helpers, permit buckets
 --       present, no legacy global-role policy left on tenant tables.
 --
@@ -165,7 +166,44 @@ DROP POLICY IF EXISTS "Production manager roof report files" ON storage.objects;
 \ir ../drizzle/migrations/0066_prevent_unverified_change_order_approval.sql
 \ir ../drizzle/migrations/0067_enforce_core_company_role_matrix.sql
 
--- ---------- S6: post-assertions ----------
+
+-- ---------- S6: permit notifications (0068) ----------
+-- Apply after 0067: 0068 depends on the company-owned permit application
+-- composite key and company-admin helper established by earlier migrations.
+\ir ../drizzle/migrations/0068_permit_notifications.sql
+
+DO $post_notifications$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname = 'crm_notifications'
+      AND c.relrowsecurity AND c.relforcerowsecurity
+  ) THEN
+    RAISE EXCEPTION 'ABORT: crm_notifications missing or FORCE ROW LEVEL SECURITY disabled';
+  END IF;
+  IF (SELECT count(*) FROM pg_policies
+      WHERE schemaname = 'public' AND tablename = 'crm_notifications'
+        AND roles @> ARRAY['authenticated']::name[]
+        AND qual ILIKE '%is_crm_company_admin%'
+        AND cmd IN ('SELECT','UPDATE','DELETE')) < 3 THEN
+    RAISE EXCEPTION 'ABORT: crm_notifications company-admin read/update/delete policies missing';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'crm_notifications'
+      AND cmd = 'INSERT' AND with_check ILIKE '%is_crm_company_admin%'
+  ) THEN
+    RAISE EXCEPTION 'ABORT: crm_notifications company-admin insert policy missing';
+  END IF;
+  IF has_table_privilege('anon','public.crm_notifications','SELECT')
+     OR has_table_privilege('anon','public.crm_notifications','INSERT')
+     OR has_table_privilege('anon','public.crm_notifications','UPDATE')
+     OR has_table_privilege('anon','public.crm_notifications','DELETE') THEN
+    RAISE EXCEPTION 'ABORT: anon retains crm_notifications table privileges';
+  END IF;
+END $post_notifications$;
+
+-- ---------- S7: post-assertions ----------
 DO $post_counts$
 DECLARE
   mismatch text;
@@ -231,6 +269,12 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'permit-documents') THEN
     RAISE EXCEPTION 'ABORT: permit-documents bucket missing after migration';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'signed-contracts') THEN
+    RAISE EXCEPTION 'ABORT: signed-contracts bucket missing after migration';
+  END IF;
+  IF to_regclass('public.crm_notifications') IS NULL THEN
+    RAISE EXCEPTION 'ABORT: migration 0068 crm_notifications table missing';
   END IF;
   IF EXISTS (
     SELECT 1 FROM pg_policies
