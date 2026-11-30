@@ -137,6 +137,7 @@ try {
 
     const [permitPolicyAudit] = await tx`
       SELECT
+        count(*) = 23 AS exact_policy_count,
         count(*) FILTER (
           WHERE tablename IN ('crm_company_permit_settings','roof_permit_applications',
             'roof_permit_inspections','roof_permit_noc_tracking','roof_product_approvals')
@@ -181,6 +182,10 @@ try {
             AND cardinality(allowed_mime_types)=3) AS permit_bucket_ok,
         (SELECT count(*) FROM pg_policies
           WHERE schemaname='storage' AND tablename='objects'
+            AND (coalesce(qual,'') ILIKE '%permit-documents%'
+              OR coalesce(with_check,'') ILIKE '%permit-documents%')) = 4 AS permit_bucket_policy_count_ok,
+        (SELECT count(*) FROM pg_policies
+          WHERE schemaname='storage' AND tablename='objects'
             AND policyname IN (
               'Company members read permit documents',
               'Company admins upload permit documents',
@@ -212,7 +217,7 @@ try {
           AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
           FROM pg_proc p WHERE p.oid='public.can_manage_permit_document(text)'::regprocedure) AS secure_document_helper
     `;
-    if (!storage || storage.permit_bucket_ok !== true || storage.permit_policies_ok !== true || storage.storage_rls !== true || storage.all_buckets_private !== true || storage.secure_document_helper !== true) {
+    if (!storage || storage.permit_bucket_ok !== true || storage.permit_bucket_policy_count_ok !== true || storage.permit_policies_ok !== true || storage.storage_rls !== true || storage.all_buckets_private !== true || storage.secure_document_helper !== true) {
       throw new Error("Private permit-documents bucket or Storage RLS policies do not match the reviewed baseline.");
     }
 
