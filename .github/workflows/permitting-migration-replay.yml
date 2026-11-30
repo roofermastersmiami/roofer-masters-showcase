@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 69 migrations and Permitting schema/security
+      - name: Verify all 70 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
