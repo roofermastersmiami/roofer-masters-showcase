@@ -5,6 +5,7 @@ import {
   roofPlaneTakeoff,
   measuredMetalPlaneRuns,
   auditRoofReport,
+  auditDrawingPlacement,
   toMaterialReport,
   suggestSharedEdgeClassifications,
   addressPinPosition,
@@ -507,5 +508,37 @@ describe("automatic metal plane runs from measured roof geometry", () => {
     drawing.roof_type = "Shingle Roof";
     expect(measuredMetalPlaneRuns(drawing)).toBeUndefined();
     expect(toMaterialReport(drawing)).not.toHaveProperty("metal_plane_runs");
+  });
+});
+
+describe("sketch placement audit (Fredy, 2026-11-30)", () => {
+  it("passes a clean drawing: every seam sits on its planes' intersection", () => {
+    const audit = auditDrawingPlacement(roofPreset("gable", 40, 30, 6));
+    expect(audit.flags).toEqual([]);
+    expect(audit.checkedPairs).toBe(1);
+    expect(audit.worstDevFt).toBe(0);
+  });
+
+  it("flags a ridge pulled off its feature, grouped by facet pair", () => {
+    const drawing = roofPreset("gable", 40, 30, 6);
+    const plane = drawing.planes[0]!;
+    const ridgeIndex = plane.edges.findIndex((edge) => edge === "ridge");
+    expect(ridgeIndex).toBeGreaterThanOrEqual(0);
+    const point = plane.points[ridgeIndex]!;
+    plane.points[ridgeIndex] = { ...point, y: point.y + 2 };
+    const audit = auditDrawingPlacement(drawing);
+    expect(audit.flags).toHaveLength(1);
+    const flag = audit.flags[0]!;
+    expect(flag.edgeType).toBe("ridge");
+    expect(flag.maxDevFt).toBeCloseTo(1.92, 1);
+    expect(flag.flaggedLengthFt).toBeCloseTo(30.07, 1);
+    expect(flag.totalLengthFt).toBeCloseTo(30.07, 1);
+  });
+
+  it("skips parallel planes instead of flagging a meaningless intersection", () => {
+    // A flat roof's facets share one plane: no intersection line to
+    // check against, so the audit must not crash or flag.
+    const audit = auditDrawingPlacement(roofPreset("flat", 40, 30, 0));
+    expect(audit.flags).toEqual([]);
   });
 });

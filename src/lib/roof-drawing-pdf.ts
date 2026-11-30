@@ -2,8 +2,10 @@ import logoMark from "@/assets/logo-mark.webp";
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFPage } from "pdf-lib";
 import polygonClipping from "polygon-clipping";
 import {
+  auditDrawingPlacement,
   measureDrawing,
   roofPlaneTakeoff,
+  type DrawingPlacementFlag,
   type EdgeType,
   type RoofDrawing,
   toMaterialReport,
@@ -109,12 +111,90 @@ type Photo = {
   matchedAddress?: string;
   latitude?: number;
   longitude?: number;
+  /** Half the side of the square aerial window, in ground metres —
+   * the value roofCoverFraming sized the fetch with. Without it the
+   * PDF cannot place the sketch on the photo (Fredy, 2026-11-30:
+   * the sketch must sit in the same position as the aerial). */
+  halfExtentMeters?: number;
 };
 
 const feetInches = (feet: number) => {
   const totalInches = Math.round(feet * 12);
   return `${Math.floor(totalInches / 12)}'${totalInches % 12}"`;
 };
+
+/** The cover photo's placed rectangle and geographic window, for the
+ * sketch-over-aerial overlay (Fredy, 2026-11-30: the sketch must sit
+ * in the SAME position as the aerial photo — same scale, position,
+ * and rotation). The server aerial is a square, north-up image
+ * centred on (latitude, longitude) with the given half-extent, so
+ * the photo's lat/lon window is known exactly; the placed rectangle
+ * is the same cover-fit rect the photo itself is drawn into, so the
+ * overlay and the photo share one transform by construction. */
+export type AerialOverlayFrame = {
+  rect: { x: number; y: number; width: number; height: number };
+  west: number;
+  east: number;
+  north: number;
+  south: number;
+};
+export function aerialOverlayFrame(
+  imageWidth: number,
+  imageHeight: number,
+  visualBox: { x: number; y: number; width: number; height: number },
+  latitude: number,
+  longitude: number,
+  halfExtentMeters: number,
+): AerialOverlayFrame | null {
+  if (
+    !Number.isFinite(imageWidth) ||
+    imageWidth <= 0 ||
+    !Number.isFinite(imageHeight) ||
+    imageHeight <= 0 ||
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    !Number.isFinite(halfExtentMeters) ||
+    halfExtentMeters <= 0
+  )
+    return null;
+  const scale = Math.max(visualBox.width / imageWidth, visualBox.height / imageHeight);
+  const width = imageWidth * scale;
+  const height = imageHeight * scale;
+  const rect = {
+    x: visualBox.x + (visualBox.width - width) / 2,
+    y: visualBox.y + (visualBox.height - height) / 2,
+    width,
+    height,
+  };
+  const dLat = halfExtentMeters / 110540;
+  const dLon = halfExtentMeters / (111320 * Math.cos((latitude * Math.PI) / 180));
+  return {
+    rect,
+    west: longitude - dLon,
+    east: longitude + dLon,
+    north: latitude + dLat,
+    south: latitude - dLat,
+  };
+}
+/** Map one drawing point (feet from the drawing's geo-reference
+ * origin: +x east, +z south) onto the cover page through the
+ * overlay frame. */
+export function aerialOverlayPoint(
+  frame: AerialOverlayFrame,
+  origin: { originLatitude: number; originLongitude: number },
+  point: { x: number; z: number },
+): { x: number; y: number } {
+  const lat = origin.originLatitude - (point.z * 0.3048) / 110540;
+  const lon =
+    origin.originLongitude +
+    (point.x * 0.3048) / (111320 * Math.cos((origin.originLatitude * Math.PI) / 180));
+  const px = (lon - frame.west) / (frame.east - frame.west);
+  const py = (frame.north - lat) / (frame.north - frame.south);
+  return {
+    x: frame.rect.x + px * frame.rect.width,
+    y: frame.rect.y + frame.rect.height - py * frame.rect.height,
+  };
+}
 const formatPitch = (pitch: number) => {
   const rounded = Math.round(pitch * 10) / 10;
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}/12`;
@@ -139,6 +219,13 @@ export async function roofDrawingPdf(
   const NAVY = theme.header;
   const FACET_FILL = theme.facetFill;
   const m = measureDrawing(d);
+  // Double-verification (Fredy, 2026-11-30): every shared seam is
+  // checked against the two facets' planes before the PDF is drawn,
+  // and any line that does not sit on its real feature is flagged
+  // on the diagram and listed in the details — not printed as if
+  // correct. This is a placement check only; it does not restore
+  // the "AUTOMATED REPORT QUALITY CHECK" block removed 2026-11-30.
+  const placement = auditDrawingPlacement(d);
   const pdf = await PDFDocument.create();
   pdf.setTitle(`${title} - Roofer Masters`);
   pdf.setAuthor("Roofer Masters");
@@ -476,6 +563,7 @@ export async function roofDrawingPdf(
     photos.find((photo) => /aerial|exterior|property/i.test(photo.category)) ?? photos[0];
   const visualBox = { x: 0, y: 348, width: PAGE_W, height: 444 };
   let drewPhoto = false;
+  let coverFrame: AerialOverlayFrame | null = null;
   if (coverPhoto) {
     try {
       const image =
@@ -492,8 +580,56 @@ export async function roofDrawingPdf(
         height,
       });
       drewPhoto = true;
+      // The sketch-over-aerial overlay (Fredy, 2026-11-30): when
+      // the cover photo is a georeferenced aerial, the sketch
+      // outlines draw ON the photo through the photo's own
+      // geographic frame, so the lines sit on the roof in the
+      // picture — same scale, position, and rotation as the aerial.
+      // A plain job photo (no centre/extent) keeps the old cover.
+      if (
+        /aerial/i.test(coverPhoto.category) &&
+        typeof coverPhoto.latitude === "number" &&
+        typeof coverPhoto.longitude === "number" &&
+        typeof coverPhoto.halfExtentMeters === "number" &&
+        d.geo_reference
+      )
+        coverFrame = aerialOverlayFrame(
+          image.width,
+          image.height,
+          visualBox,
+          coverPhoto.latitude,
+          coverPhoto.longitude,
+          coverPhoto.halfExtentMeters,
+        );
     } catch {
       drewPhoto = false;
+      coverFrame = null;
+    }
+  }
+  if (drewPhoto && coverFrame && d.geo_reference) {
+    const origin = d.geo_reference;
+    const mapOverlay = (point: { x: number; z: number }) =>
+      aerialOverlayPoint(coverFrame!, origin, point);
+    // White halo under each line so the sketch reads on any roof
+    // colour, then the edge colour on top — the same colours as
+    // the measurements diagram, so the cover and the diagram agree.
+    for (const pass of [
+      { thickness: 2.8, color: WHITE },
+      { thickness: 1.5, color: null as ReturnType<typeof rgb> | null },
+    ] as const) {
+      d.planes.forEach((plane) => {
+        const pts = plane.points.map((point) => mapOverlay(point));
+        pts.forEach((point, index) => {
+          const next = pts[(index + 1) % pts.length];
+          if (!next) return;
+          firstPage.drawLine({
+            start: point,
+            end: next,
+            thickness: pass.thickness,
+            color: pass.color ?? EDGE_COLORS[plane.edges[index] ?? "other"],
+          });
+        });
+      });
     }
   }
   if (!drewPhoto) {
@@ -724,6 +860,33 @@ export async function roofDrawingPdf(
       rotate: degrees(angle),
     });
   });
+  // Placement-check flags (Fredy, 2026-11-30): a red ring + CHECK
+  // at each seam that sits more than ~0.3 m off its real feature,
+  // so a wrong line is visible on the diagram instead of printing
+  // as if correct.
+  const flagColor = rgb(0.85, 0.1, 0.1);
+  for (const flag of placement.flags) {
+    const at = diagramMap({ x: flag.worstPoint.x, z: flag.worstPoint.z });
+    measurePage.drawCircle({
+      x: at.x,
+      y: at.y,
+      size: 11,
+      borderColor: flagColor,
+      borderWidth: 1.6,
+    });
+    measurePage.drawText("CHECK", {
+      x: at.x - 13,
+      y: at.y + 12,
+      size: 7,
+      font: bold,
+      color: flagColor,
+    });
+  }
+  if (placement.flags.length)
+    measurePage.drawText(
+      "Red rings mark lines that do not sit on their real feature — see SKETCH PLACEMENT CHECK in Report Details.",
+      { x: 46, y: 182, size: 7, font, color: flagColor },
+    );
   // Legend, RoofSnap's nine categories.
   const legendItems: Array<{ label: string; color: ReturnType<typeof rgb> }> = [
     { label: "Eave", color: EDGE_COLORS.eave },
@@ -908,23 +1071,13 @@ export async function roofDrawingPdf(
     158,
     tableY,
   );
-  tableSection(
-    "Category measurements",
-    [
-      ["Ice & water shield", ft(0)],
-      ["Ridge vent", ft(0)],
-      ["Rake edge", ft(0)],
-      ["Eave edge", ft(0)],
-      ["Step flashing", ft(0)],
-      ["Apron flashing", ft(0)],
-      ["Gutters", ft(0)],
-      ["Gutter toppers", ft(0)],
-      ["Down spouts", ft(0)],
-    ],
-    218,
-    168,
-    tableY,
-  );
+  // "Category measurements" was nine hardcoded 0.0 ft rows
+  // (Ice & water shield, Ridge vent, Rake edge, Eave edge, Step
+  // flashing, ...): "Eave edge 0.0 ft" sat beside "Eaves 154.1 ft"
+  // in Line measurements and read as a second, contradicting eave
+  // number (Fredy, 2026-11-30). The table carried no measured
+  // quantity, so it is gone; the quantities it named live in Line
+  // measurements or are not computed.
   const pitchRows = new Map<string, number>();
   for (const plane of m.planes) {
     const key = formatPitch(plane.pitch);
@@ -935,7 +1088,7 @@ export async function roofDrawingPdf(
     [...pitchRows.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([pitch, squares]): [string, string] => [pitch, `${squares.toFixed(2)} sqs.`]),
-    416,
+    218,
     166,
     tableY,
   );
@@ -1165,6 +1318,78 @@ export async function roofDrawingPdf(
       index,
     );
   });
+  // TOTAL row: each physical edge counted ONCE. The per-plane rows
+  // above list each plane's own edges, so a shared ridge, hip, or
+  // valley appears on both planes that meet there — summing the
+  // Ridge/Hip/Valley column double-counts every shared seam
+  // (Maria: 281.7 ft summed vs 149.0 ft of real seam). The TOTAL
+  // row is the number to order from: the detection service's totals
+  // when the drawing carries them, else the drawing's own
+  // once-counted totals (measureDrawing). This is the one eave
+  // number for the job (Fredy, 2026-11-30); the diagram labels
+  // each eave RUN once (see the one-line-per-feature merge).
+  const totalEdges = serviceEdges
+    ? {
+        eave: serviceEdges.eave,
+        rake: serviceEdges.rake,
+        combined: serviceEdges.ridge + serviceEdges.hip + serviceEdges.valley,
+      }
+    : {
+        eave: m.edges.eave,
+        rake: m.edges.rake,
+        combined: m.edges.ridge + m.edges.hip + m.edges.valley,
+      };
+  tableRow(
+    [
+      "TOTAL (each edge once)",
+      m.area.toFixed(1),
+      m.squares.toFixed(2),
+      "—",
+      totalEdges.eave.toFixed(1),
+      totalEdges.rake.toFixed(1),
+      totalEdges.combined.toFixed(1),
+    ],
+    planeTakeoffCols,
+    planeTakeoff.length,
+  );
+  paragraph(
+    "Per-plane rows list each plane's own edges — a shared ridge, hip, or valley appears on both planes that meet there. The TOTAL row counts each physical edge once (detection service totals when available).",
+    7,
+    false,
+    MUTED,
+  );
+  // Sketch placement check (Fredy, 2026-11-30): the double-
+  // verification step — every shared seam was checked against the
+  // two facets' planes before this PDF was generated. A flagged
+  // line does not sit on its real feature; it is marked CHECK on
+  // the measurements diagram and listed here, not printed as if
+  // correct. This replaces nothing and restores nothing: the
+  // "AUTOMATED REPORT QUALITY CHECK" block stays removed.
+  section("SKETCH PLACEMENT CHECK");
+  if (placement.flags.length === 0) {
+    paragraph(
+      `No lines flagged — every drawn seam sits on its real feature within 0.3 m (${placement.checkedPairs} facet pairs checked).`,
+      8,
+      false,
+      INK,
+    );
+  } else {
+    paragraph(
+      `${placement.flags.length} seam${placement.flags.length === 1 ? "" : "s"} flagged — the line does not sit on its real feature. Verify on site before ordering from these lines.`,
+      8,
+      true,
+      INK,
+    );
+    for (const flag of placement.flags) {
+      const devM = (flag.maxDevFt * 0.3048).toFixed(1);
+      paragraph(
+        `${flag.edgeType} — ${flag.planeA} / ${flag.planeB}: up to ${devM} m off its feature over ${flag.flaggedLengthFt.toFixed(1)} ft of seam (pair total ${flag.totalLengthFt.toFixed(1)} ft).`,
+        8,
+        false,
+        INK,
+      );
+    }
+  }
   section("ROOF DETAILS");
   row("Number of penetrations", String(d.penetrations.length));
   if (d.penetrations.length) {
