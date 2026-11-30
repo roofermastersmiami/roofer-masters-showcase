@@ -129,6 +129,43 @@ try {
       throw new Error("Legacy global-role policies remain on company-owned operational tables.");
     }
 
+    const [permitPolicyAudit] = await tx`
+      SELECT
+        count(*) FILTER (
+          WHERE tablename IN ('crm_company_permit_settings','roof_permit_applications',
+            'roof_permit_inspections','roof_permit_noc_tracking','roof_product_approvals')
+            AND cmd='SELECT' AND coalesce(qual,'') ILIKE '%is_crm_company_member%'
+            AND roles = ARRAY['authenticated']::name[]
+        ) = 5 AS member_reads,
+        count(*) FILTER (
+          WHERE tablename='crm_notifications' AND cmd='SELECT'
+            AND coalesce(qual,'') ILIKE '%is_crm_company_admin%'
+            AND roles = ARRAY['authenticated']::name[]
+        ) = 1 AS admin_notification_read,
+        count(*) FILTER (
+          WHERE cmd='INSERT' AND coalesce(with_check,'') ILIKE '%is_crm_company_admin%'
+            AND roles = ARRAY['authenticated']::name[]
+        ) = 6 AS admin_inserts,
+        count(*) FILTER (
+          WHERE cmd='UPDATE' AND coalesce(qual,'') ILIKE '%is_crm_company_admin%'
+            AND coalesce(with_check,'') ILIKE '%is_crm_company_admin%'
+            AND roles = ARRAY['authenticated']::name[]
+        ) = 6 AS admin_updates,
+        count(*) FILTER (
+          WHERE cmd='DELETE' AND coalesce(qual,'') ILIKE '%is_crm_company_admin%'
+            AND roles = ARRAY['authenticated']::name[]
+        ) = 5 AS admin_deletes
+      FROM pg_policies
+      WHERE schemaname='public'
+        AND tablename = ANY(ARRAY[
+          'crm_company_permit_settings','roof_permit_applications','roof_permit_inspections',
+          'roof_permit_noc_tracking','roof_product_approvals','crm_notifications'
+        ]::text[])
+    `;
+    if (!permitPolicyAudit || Object.values(permitPolicyAudit).some((value) => value !== true)) {
+      throw new Error("Permitting RLS policies do not match the reviewed member-read/admin-write matrix.");
+    }
+
     const [storage] = await tx`
       SELECT
         EXISTS (SELECT 1 FROM storage.buckets
