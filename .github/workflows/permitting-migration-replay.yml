@@ -310,8 +310,8 @@ jobs:
           const sql = [
             "CREATE SCHEMA IF NOT EXISTS drizzle;",
             "CREATE TABLE IF NOT EXISTS drizzle.__drizzle_migrations_production (id serial PRIMARY KEY, hash text NOT NULL, created_at bigint);",
-            "REVOKE ALL ON TABLE drizzle.__drizzle_migrations_production FROM PUBLIC, anon, authenticated;",
-            "REVOKE ALL ON SEQUENCE drizzle.__drizzle_migrations_production_id_seq FROM PUBLIC, anon, authenticated;",
+            "REVOKE ALL ON TABLE drizzle.__drizzle_migrations_production FROM PUBLIC, anon, authenticated, service_role;",
+            "REVOKE ALL ON SEQUENCE drizzle.__drizzle_migrations_production_id_seq FROM PUBLIC, anon, authenticated, service_role;",
             `INSERT INTO drizzle.__drizzle_migrations_production (hash,created_at) VALUES ('${hash}',${baseline.when});`,
           ].join("\n");
           const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-c", sql], { stdio: "inherit", env: process.env });
