@@ -23,19 +23,19 @@ Do not manufacture migration-ledger entries, rewrite historical migration files,
 
 ## Current live database snapshot
 
-| Check | Observed value |
-|---|---:|
-| PostgreSQL version | 17.12 |
-| Companies | 1 |
-| Company memberships | 1 owner |
-| Legacy `user_roles` | 1 admin |
-| Leads | 11 |
-| CRM customers | 22 |
-| CRM properties | 19 |
-| Roof report orders | 5 |
-| Roof jobs | 4 |
-| Permit-specific relations present | 0 of 5 |
-| Drizzle migration ledger rows | 30 |
+| Check                             | Observed value |
+| --------------------------------- | -------------: |
+| PostgreSQL version                |          17.12 |
+| Companies                         |              1 |
+| Company memberships               |        1 owner |
+| Legacy `user_roles`               |        1 admin |
+| Leads                             |             11 |
+| CRM customers                     |             22 |
+| CRM properties                    |             19 |
+| Roof report orders                |              5 |
+| Roof jobs                         |              4 |
+| Permit-specific relations present |         0 of 5 |
+| Drizzle migration ledger rows     |             30 |
 
 The five absent permit relations are:
 
@@ -49,16 +49,16 @@ The five current roof report orders are distributed as one record per day on Nov
 
 Other current operational row counts:
 
-| Table | Rows |
-|---|---:|
-| `crm_activity` | 13 |
-| `crm_invoices` | 2 |
-| `invoice_checkouts` | 1 |
-| `lead_messages` | 4 |
-| `proposal_shares` | 2 |
-| `proposals` | 1 |
-| `roof_drawings` | 1 |
-| `client_portal_links`, `crm_expenses`, `crm_tasks`, `invoice_payments`, `invoice_project_links`, `job_change_orders`, `roof_estimates` | 0 |
+| Table                                                                                                                                  | Rows |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ---: |
+| `crm_activity`                                                                                                                         |   13 |
+| `crm_invoices`                                                                                                                         |    2 |
+| `invoice_checkouts`                                                                                                                    |    1 |
+| `lead_messages`                                                                                                                        |    4 |
+| `proposal_shares`                                                                                                                      |    2 |
+| `proposals`                                                                                                                            |    1 |
+| `roof_drawings`                                                                                                                        |    1 |
+| `client_portal_links`, `crm_expenses`, `crm_tasks`, `invoice_payments`, `invoice_project_links`, `job_change_orders`, `roof_estimates` |    0 |
 
 The single existing proposal has no lead, property, or drawing parent. It must be explicitly classified and included in the ownership backfill plan; it must not be silently dropped or left unowned.
 

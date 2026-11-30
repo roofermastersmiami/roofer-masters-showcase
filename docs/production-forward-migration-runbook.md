@@ -132,7 +132,6 @@ beyond the R-2 policy drop.
 - `get_available_slots` is intentionally callable by anon — it backs
   the public booking page and returns availability only.
 
-
 ## Migration 0068 reconciliation — 2026-11-29
 
 This section supersedes the earlier 0056–0067 endpoint above. The production forward package now applies the journaled `0068_permit_notifications` migration immediately after 0067, inside the same all-or-nothing transaction:
