@@ -13,16 +13,13 @@ if (process.env.CONFIRM_PRODUCTION_BASELINE !== "YES") {
 
 const journalPath = resolve("drizzle/migrations/meta/_journal.json");
 const journal = JSON.parse(readFileSync(journalPath, "utf8"));
-if (journal.entries.length !== 69) {
-  throw new Error(`Expected 69 journal entries; found ${journal.entries.length}.`);
+const baselineEntry = journal.entries.find((entry) => entry.tag === "0068_permit_notifications");
+if (!baselineEntry || baselineEntry.idx !== 68 || journal.entries.length < 69) {
+  throw new Error("The reviewed 0068 production baseline is missing from the migration journal.");
 }
-const latest = journal.entries.at(-1);
-if (latest?.tag !== "0068_permit_notifications" || latest.idx !== 68) {
-  throw new Error("The expected 0068 production baseline is no longer the journal head. Review before proceeding.");
-}
-const migrationPath = resolve("drizzle/migrations", `${latest.tag}.sql`);
+const migrationPath = resolve("drizzle/migrations", `${baselineEntry.tag}.sql`);
 const migrationHash = createHash("sha256").update(readFileSync(migrationPath)).digest("hex");
-const migrationTimestamp = Number(latest.when);
+const migrationTimestamp = Number(baselineEntry.when);
 
 const companyOwnedTables = [
   "leads", "crm_customers", "crm_properties", "roof_jobs", "roof_report_orders",
@@ -233,25 +230,26 @@ try {
     const baselineRows = await tx`
       SELECT hash, created_at::text AS created_at
       FROM drizzle.__drizzle_migrations_production
+      WHERE created_at = ${migrationTimestamp}
       ORDER BY id
     `;
-    if (baselineRows.length === 0) {
+    const [tableState] = await tx`
+      SELECT count(*)::int AS row_count
+      FROM drizzle.__drizzle_migrations_production
+    `;
+    if (baselineRows.length === 0 && Number(tableState?.row_count) === 0) {
       await tx`
         INSERT INTO drizzle.__drizzle_migrations_production (hash, created_at)
         VALUES (${migrationHash}, ${migrationTimestamp})
       `;
-    } else if (
-      baselineRows.length !== 1
-      || baselineRows[0].hash !== migrationHash
-      || String(baselineRows[0].created_at) !== String(migrationTimestamp)
-    ) {
-      throw new Error("The production migration baseline table already contains unexpected history; refusing to overwrite it.");
+    } else if (baselineRows.length !== 1 || baselineRows[0].hash !== migrationHash) {
+      throw new Error("The production migration baseline table is missing or has an unexpected 0068 checkpoint; refusing to overwrite it.");
     }
   });
 
   console.log("Production migration baseline established or already verified.");
   console.log("The original drizzle.__drizzle_migrations table was not modified.");
-  console.log(`Baseline checkpoint: ${latest.tag} (${migrationTimestamp}).`);
+  console.log(`Baseline checkpoint: ${baselineEntry.tag} (${migrationTimestamp}).`);
 } finally {
   await db.end({ timeout: 5 });
 }
