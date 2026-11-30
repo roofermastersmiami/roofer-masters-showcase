@@ -1053,7 +1053,21 @@ export function detectedFacetsToDrawing(
         if (segmentTripleOwned(filled[s]!, filled[s + 1]!, targetIndex, candidate)) return true;
       return false;
     };
-    if (hasTripleSharedEdge(consolidated.map((entry) => closedRing(entry.points))))
+    // W7: the service's own partition can already carry a
+    // sampling-triple — a sliver face whose edge runs within the
+    // 0.06 ft sampling tolerance of the seam between two other faces
+    // (2875 NW 4th St: the 29.9 sf sliver's edge runs 0.03 ft off
+    // the facet-1/facet-2 seam). That is the partition's legitimate
+    // geometry, not something consolidation created, and throwing
+    // here discards the whole consolidation (gap fill, folds) for a
+    // drawing that converts and measures fine. Only reject a triple
+    // edge consolidation itself introduced: compare against the
+    // input rings.
+    const baselineTripleSharedEdge = hasTripleSharedEdge(rings);
+    if (
+      !baselineTripleSharedEdge &&
+      hasTripleSharedEdge(consolidated.map((entry) => closedRing(entry.points)))
+    )
       throw new Error("Consolidation produced a triple-shared edge");
 
     // Tiling gaps inside the footprint outline.
@@ -1443,7 +1457,14 @@ export function detectedFacetsToDrawing(
       }
     }
 
-    if (hasTripleSharedEdge(consolidated.map((entry) => closedRing(entry.points))))
+    // W7: same baseline rule as the post-merge check above — a
+    // sampling-triple the input rings already carried is the
+    // service's geometry, not a fold's doing; the per-fold check
+    // already reverts any fold that creates one.
+    if (
+      !baselineTripleSharedEdge &&
+      hasTripleSharedEdge(consolidated.map((entry) => closedRing(entry.points)))
+    )
       throw new Error("Consolidation produced a triple-shared edge");
 
     const consolidatedPoints = consolidated.map((entry) => entry.points);
@@ -1624,7 +1645,57 @@ export function detectedFacetsToDrawing(
           }
         }
         hits.sort((h1, h2) => h1.t - h2.t);
+        // W7: never manufacture a triple-owned seam. A split is safe
+        // only when every piece it creates has at most one owner
+        // besides the host: the neighbour facet already owns the
+        // piece through its edge into the split vertex, so a second
+        // other facet carrying the same piece would hand it three
+        // owners and measureDrawing must reject the drawing. That
+        // is exactly what happened at 2875 NW 4th St: a sliver
+        // face's corner sits 0.03 ft off the seam between two other
+        // faces, and the sliver's own edge already runs along that
+        // seam — splitting the seam at the corner's projection
+        // aligned the endpoints and created the triple. Walk the
+        // splits in order and keep only the ones whose piece stays
+        // singly owned, then drop trailing splits while the closing
+        // piece is triple-owned; the host edge keeps the safe splits
+        // and stays whole where it would triple. A vertex on a seam
+        // shared by exactly the host and its own facet still splits
+        // as before (one other owner per piece).
+        const splitOwners = (from: { x: number; z: number }, to: { x: number; z: number }) => {
+          const owners = new Set<number>();
+          for (let k = 0; k < facetsPoints.length; k++) {
+            if (k === i) continue;
+            const otherRing = facetsPoints[k]!;
+            for (let m = 0; m < otherRing.length; m++) {
+              const c = otherRing[m]!;
+              const d = otherRing[(m + 1) % otherRing.length]!;
+              const matches =
+                (Math.hypot(from.x - c.x, from.z - c.z) <= T_TOLERANCE_FT &&
+                  Math.hypot(to.x - d.x, to.z - d.z) <= T_TOLERANCE_FT) ||
+                (Math.hypot(from.x - d.x, from.z - d.z) <= T_TOLERANCE_FT &&
+                  Math.hypot(to.x - c.x, to.z - c.z) <= T_TOLERANCE_FT);
+              if (matches) {
+                owners.add(k);
+                break;
+              }
+            }
+          }
+          return owners;
+        };
+        const safeHits: typeof hits = [];
         for (const hit of hits) {
+          const prev = safeHits.length ? safeHits[safeHits.length - 1]!.point : a;
+          if (planDistance(hit.point, prev) <= T_TOLERANCE_FT) continue;
+          if (splitOwners(prev, hit.point).size >= 2) continue;
+          safeHits.push(hit);
+        }
+        while (safeHits.length) {
+          const last = safeHits[safeHits.length - 1]!.point;
+          if (splitOwners(last, b).size < 2) break;
+          safeHits.pop();
+        }
+        for (const hit of safeHits) {
           const last = rebuilt[rebuilt.length - 1]!;
           if (planDistance(hit.point, last) <= T_TOLERANCE_FT) continue;
           rebuilt.push({
