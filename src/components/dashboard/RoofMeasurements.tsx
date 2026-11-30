@@ -316,6 +316,16 @@ export function RoofMeasurements({
   } catch (e) {
     error = e instanceof Error ? e.message : "Check drawing geometry";
   }
+  // A report with no saved drawing opens on a blank 40 x 30 ft
+  // pitch-6 gable template so the sketch editor has something to
+  // draw on. That template is NOT a measurement: its 1,341.6 sq ft,
+  // 2 planes and 6.00:12 pitch are the preset's own dimensions, and
+  // showing them under "Measured roof area" is how 2875 NW 4th St
+  // was read as a finished report. Until a real measurement is
+  // applied or the owner draws, show the not-yet-measured state
+  // instead of the template's numbers. (save() already refuses to
+  // persist an untouched template; this gates the display.)
+  const isBlankTemplate = !initialDrawing && !userEditedDrawing.current;
   const roofSummary = measurement
     ? calculateRoofSummary({
         facets: measurement.planes.map((p) => ({
@@ -803,6 +813,16 @@ export function RoofMeasurements({
           {error}
         </p>
       )}
+      {isBlankTemplate && (
+        <div className="my-5 rounded-lg border border-dashed border-border p-5">
+          <h3 className="font-bold">Not yet measured</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            No roof measurement has been produced for this report yet. Run the automatic measurement
+            below, or trace the roof yourself — the measured area, pitch and planes will appear
+            here. The blank template shown in the editor is not a measurement.
+          </p>
+        </div>
+      )}
       {/* Measurements are shown only for a real measurement. While
         the workspace holds just the starter preset the grid renders
         at 0 / "—": the preset's area, pitch and edge lengths must
@@ -845,7 +865,7 @@ export function RoofMeasurements({
           squares
         </p>
       )}
-      {hasMeasurement && displayMeasurement ? (
+      {hasMeasurement && displayMeasurement && !isBlankTemplate ? (
         <section className="my-5 rounded-lg border border-border p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-lg font-bold">Roof plane measurements</h3>
