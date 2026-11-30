@@ -1,4 +1,4 @@
-name: Permitting Full Migration Replay
+name: Permitting Migration Replay and Production Baseline Safety
 
 on:
   pull_request:
