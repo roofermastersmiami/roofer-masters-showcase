@@ -67,7 +67,7 @@ gutter_length_3d_lf + flat_eave_lf + head_eave_lf == shipped eave total
    near-flat roof drains through scuppers or internal drains, not a
    gutter.
 2. **Head eaves** (`head_eave_lf`): an eave segment water flows
-   *into* across — the top edge of a single-slope facet, where the
+   _into_ across — the top edge of a single-slope facet, where the
    downslope points back into the roof — carries no gutter. Water
    never leaves the roof there.
 
@@ -120,14 +120,14 @@ These numbers are the proposal, not facts. They need the owner's
 call, and the payload names them in `parameters` so a different
 choice is a one-line change:
 
-| Choice | Proposed | Source |
-|---|---|---|
-| Max downspout spacing | 40 ft | common 30–40 ft rule of thumb; SMACNA ~50 ft max |
-| Roof area per downspout | 600 sq ft | standard 2×3-in downspout capacity |
-| Flat threshold | 5 deg pitch | the service's own flat-pair threshold |
-| Shared-corner merge | 1 m | two runs meeting at one corner share one outlet |
-| Corner turn | 30 deg | an outline corner the run turns through |
-| Porch/entry eaves | counted | no wall/entry data in the geometry |
+| Choice                  | Proposed    | Source                                           |
+| ----------------------- | ----------- | ------------------------------------------------ |
+| Max downspout spacing   | 40 ft       | common 30–40 ft rule of thumb; SMACNA ~50 ft max |
+| Roof area per downspout | 600 sq ft   | standard 2×3-in downspout capacity               |
+| Flat threshold          | 5 deg pitch | the service's own flat-pair threshold            |
+| Shared-corner merge     | 1 m         | two runs meeting at one corner share one outlet  |
+| Corner turn             | 30 deg      | an outline corner the run turns through          |
+| Porch/entry eaves       | counted     | no wall/entry data in the geometry               |
 
 ## What the geometry cannot prove (open questions)
 
@@ -192,16 +192,16 @@ Gutter plan is the install length; 3D is the length on the facet
 plane. Downspouts are counted at the proposed 40 ft spacing, with
 the 30 ft count alongside (see below).
 
-| House | Area sq ft | Shipped eave ft | Gutter plan ft | Gutter 3D ft | Flat ft | Head ft | Runs | DS @40 ft | DS @30 ft | Mouths | Unmatched |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Annel | 2758.9 | 123.1 | 92.9 | 92.9 | 30.3 | 0.0 | 4 | 9 | 9 | 1 | 1 |
-| Miramar | 4882.8 | 248.2 | 244.2 | 248.2 | 0.0 | 0.0 | 6 | 12 | 18 | 0 | 0 |
-| Maria | 1801.0 | 190.5 | 137.5 | 137.7 | 0.0 | 52.8 | 4 | 8 | 10 | 1 | 0 |
-| Francisco | 2303.4 | 102.2 | 73.9 | 73.9 | 28.3 | 0.0 | 4 | 7 | 9 | 3 | 0 |
-| Ave148 | 1836.4 | 73.9 | 73.9 | 73.9 | 0.0 | 0.0 | 5 | 9 | 9 | 3 | 0 |
-| West Park* | 1461.9 | 117.6 | 86.4 | 86.6 | 0.0 | 31.0 | 8 | 11 | 12 | 0 | 0 |
-| sw139 | 2615.8 | 203.3 | 203.2 | 203.3 | 0.0 | 0.0 | 6 | 9 | 10 | 1 | 0 |
-| **Total** | | **1058.8** | **912.0** | **916.5** | **58.6** | **83.8** | **37** | **65** | **77** | **9** | **1** |
+| House       | Area sq ft | Shipped eave ft | Gutter plan ft | Gutter 3D ft | Flat ft  | Head ft  | Runs   | DS @40 ft | DS @30 ft | Mouths | Unmatched |
+| ----------- | ---------- | --------------- | -------------- | ------------ | -------- | -------- | ------ | --------- | --------- | ------ | --------- |
+| Annel       | 2758.9     | 123.1           | 92.9           | 92.9         | 30.3     | 0.0      | 4      | 9         | 9         | 1      | 1         |
+| Miramar     | 4882.8     | 248.2           | 244.2          | 248.2        | 0.0      | 0.0      | 6      | 12        | 18        | 0      | 0         |
+| Maria       | 1801.0     | 190.5           | 137.5          | 137.7        | 0.0      | 52.8     | 4      | 8         | 10        | 1      | 0         |
+| Francisco   | 2303.4     | 102.2           | 73.9           | 73.9         | 28.3     | 0.0      | 4      | 7         | 9         | 3      | 0         |
+| Ave148      | 1836.4     | 73.9            | 73.9           | 73.9         | 0.0      | 0.0      | 5      | 9         | 9         | 3      | 0         |
+| West Park\* | 1461.9     | 117.6           | 86.4           | 86.6         | 0.0      | 31.0     | 8      | 11        | 12        | 0      | 0         |
+| sw139       | 2615.8     | 203.3           | 203.2          | 203.3        | 0.0      | 0.0      | 6      | 9         | 10        | 1      | 0         |
+| **Total**   |            | **1058.8**      | **912.0**      | **916.5**    | **58.6** | **83.8** | **37** | **65**    | **77**    | **9**  | **1**     |
 
 \* West Park has no drawing: hull fallback, facet-mirror path.
 The parts sum to 1058.9 ft against 1058.8 ft shipped — 0.1 ft
