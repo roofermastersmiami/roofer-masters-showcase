@@ -1,4 +1,5 @@
 name: Permitting Migration Replay and Production Baseline Safety
+# The final step validates the production-only checkpoint without touching production.
 
 on:
   pull_request:
