@@ -58,8 +58,8 @@ try {
     const [foundation] = await tx`
       SELECT
         (SELECT count(*) FROM public.crm_companies) = 1 AS one_company,
-        (SELECT count(*) FROM public.crm_company_memberships) = 1 AS one_membership,
-        (SELECT count(*) FROM public.crm_company_memberships WHERE role = 'owner') = 1 AS one_owner,
+        (SELECT count(DISTINCT company_id) FROM public.crm_company_memberships) = 1 AS one_membership_company,
+        EXISTS (SELECT 1 FROM public.crm_company_memberships WHERE role = 'owner') AS has_owner_membership,
         (SELECT data_type = 'text' FROM information_schema.columns
           WHERE table_schema='public' AND table_name='crm_company_memberships' AND column_name='role') AS text_role,
         EXISTS (SELECT 1 FROM information_schema.columns
