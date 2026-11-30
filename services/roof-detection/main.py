@@ -5465,6 +5465,7 @@ def _perimeter_totals(
     plane_models: list[tuple[float, float, float]],
     outline: Polygon,
     curved: dict[int, dict[str, Any]] | None = None,
+    intervals_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, float]:
     """Eave/rake totals (feet) for the tiling's perimeter, each
     physical edge counted exactly once, measured ON THE OUTLINE.
@@ -5498,7 +5499,18 @@ def _perimeter_totals(
     from it by floating-point dust, and GEOS line difference
     silently fails to subtract such near-coincident lines —
     measured on Maria, a difference-based version recounted a
-    third of the outline."""
+    third of the outline.
+
+    When `intervals_out` is given, one record per COUNTED segment
+    is appended (same segments, same order, same lengths as the
+    totals above — the gutter derivation reads the shipped
+    perimeter from here, never from a second measurement): the
+    owning facet, the eave/rake class, the segment endpoints in
+    local metres, its outline distances, plan and 3D lengths in
+    feet, the facet-plane height at its midpoint, the downslope's
+    outward flow across it (1 = water leaves straight out,
+    0 = along the edge, negative = water enters across it), and
+    the local pitch in degrees."""
     from shapely.ops import substring, unary_union
 
     totals = {"eave": 0.0, "rake": 0.0}
@@ -5604,9 +5616,38 @@ def _perimeter_totals(
                         span * math.sqrt(1.0 + slope_along * slope_along)
                         * _FT_PER_M
                     )
-                    totals[_perimeter_edge_class(ga, gb, ux, uy, nx, ny)] += (
-                        length_ft
-                    )
+                    cls = _perimeter_edge_class(ga, gb, ux, uy, nx, ny)
+                    totals[cls] += length_ft
+                    if intervals_out is not None:
+                        grad = math.hypot(ga, gb)
+                        if grad > 1e-6:
+                            flow = (-ga / grad) * nx + (-gb / grad) * ny
+                        else:
+                            flow = 0.0
+                        mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                        if surf is not None:
+                            z_mid = float(_curved_surface_z(surf, mx, my))
+                            z0 = float(_curved_surface_z(surf, x0, y0))
+                            z1 = float(_curved_surface_z(surf, x1, y1))
+                        else:
+                            c = plane_models[owner][2]
+                            z_mid = a * mx + b * my + c
+                            z0 = a * x0 + b * y0 + c
+                            z1 = a * x1 + b * y1 + c
+                        intervals_out.append({
+                            "s0": outline_line.project(Point(x0, y0)),
+                            "s1": outline_line.project(Point(x1, y1)),
+                            "owner": owner,
+                            "cls": cls,
+                            "x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                            "plan_ft": span * _FT_PER_M,
+                            "len3d_ft": length_ft,
+                            "z_m": z_mid,
+                            "z0_m": z0,
+                            "z1_m": z1,
+                            "flow": flow,
+                            "pitch_deg": math.degrees(math.atan(grad)),
+                        })
     return totals
 
 
@@ -5638,6 +5679,7 @@ def _graph_edge_totals(
     outline: Polygon,
     curved: dict[int, dict[str, Any]] | None = None,
     step_from_index: int | None = None,
+    intervals_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, float]:
     """EagleView-style edge totals measured on the drawing's boundary
     graph itself: for each facet pair, the summed 3D length of the
@@ -5660,7 +5702,12 @@ def _graph_edge_totals(
     keeps its chord-test class. The hull call passes its facet
     count (no discovered facets exist there); the labelled call
     passes the fitted-facet count. None leaves every pair
-    eligible, the pre-gate behaviour."""
+    eligible, the pre-gate behaviour.
+
+    `intervals_out` is passed through to _perimeter_totals: the
+    gutter derivation reads the counted perimeter segments from
+    it, so gutter length and the shipped eave total are measured
+    from the same segments by the same code."""
     totals = {
         "ridge": 0.0, "hip": 0.0, "valley": 0.0,
         "eave": 0.0, "rake": 0.0, "pitch_change": 0.0,
@@ -5753,11 +5800,871 @@ def _graph_edge_totals(
                 length_m += math.hypot(math.hypot(dx, dy), dz)
         totals[classification] += length_m * _FT_PER_M
     perimeter = _perimeter_totals(
-        by_pair, polygons, plane_models, outline, curved=curved
+        by_pair, polygons, plane_models, outline, curved=curved,
+        intervals_out=intervals_out,
     )
     totals["eave"] = perimeter["eave"]
     totals["rake"] = perimeter["rake"]
     return {key: round(value, 1) for key, value in totals.items()}
+
+
+# ---------------------------------------------------------------------
+# Gutters and downspouts (proposed rule v1 — owner approval pending).
+#
+# THE RULE, exactly as proposed for Fredy's approval:
+#
+# Gutter length
+#   Every eave the service already measures carries a gutter, with
+#   two exclusions, both reported separately so the numbers
+#   reconcile exactly to the shipped eave total:
+#   - FLAT eaves: a facet pitched under 5 degrees (the service's
+#     own flat-pair threshold) does not get a gutter — a near-flat
+#     roof drains through scuppers or internal drains, not a
+#     gutter. Its eave length is reported as flat_eave_lf.
+#   - HEAD eaves: an eave segment water flows INTO across (the top
+#     edge of a single-slope facet, where the downslope points
+#     back into the roof) carries no gutter — water never leaves
+#     the roof there. Reported as head_eave_lf.
+#   All other eaves count — including porch and entry eaves: the
+#   service has no wall or entry data, so it cannot tell an entry
+#   eave from any other, and a porch roof sheds water like any
+#   roof. If Fredy wants entries excluded, that is a placement
+#   decision for him, not a measurement the geometry can prove.
+#   Gutter length is the HORIZONTAL length of the counted eaves
+#   (gutters are installed level); the 3D length on the facet
+#   plane is reported alongside and reconciles to the shipped
+#   eave total: gutter_3d + flat_3d + head_3d == shipped eave.
+#   Eaves at different heights are separate runs: a run is one
+#   facet's counted eave at one stretch of the outline, broken
+#   wherever the owning facet changes, a rake intervenes, or the
+#   outline jumps. Two runs never share a gutter — a height step
+#   or a corner joint breaks the water path.
+#
+# Downspouts (one per run, at least)
+#   - CORNER: one at each end of every run and at every outline
+#     corner the run turns through (over 30 degrees) — corners
+#     are where water from two directions meets and where a
+#     downspout needs the fewest elbows.
+#   - VALLEY: one where a valley seam meets the eave — valleys
+#     concentrate two planes' runoff into one spot.
+#   - A corner shared by two runs takes ONE downspout, not two:
+#     downspouts within 1 m of each other are merged.
+#   - SPACING: no two downspouts on a run more than 40 ft apart
+#     (the common 30-40 ft rule of thumb for 5-inch residential
+#     gutters; SMACNA treats about 50 ft as the practical
+#     maximum). Extra downspouts are added at the largest gap's
+#     midpoint until the rule holds.
+#   - CAPACITY: a standard 2x3-inch downspout drains about
+#     600 sq ft of roof, so a run also gets at least
+#     ceil(drainage_area / 600) downspouts, where the drainage
+#     area is the owning facet's reported area split across its
+#     runs by gutter length. The larger of the spacing count and
+#     the capacity count governs.
+#   Downspout positions are the local-metre points the drawing
+#   ships, converted to lat/lon by the caller; each carries the
+#   run it serves, its distance along that run, the eave height,
+#   and the reason it is there (corner / valley / spacing /
+#   capacity), so a roofer can find it on the drawing.
+#
+# JUDGMENT CALLS (not measurements — see the PR body):
+#   the 40 ft spacing, the 600 sq ft per 2x3 downspout, the 5
+#   degree flat threshold, the 1 m corner merge, and counting
+#   every eave including porches. None of these is a price: the
+#   payload carries lengths and counts only.
+# ---------------------------------------------------------------------
+_GUTTER_MAX_SPACING_FT = 40.0
+_GUTTER_SQFT_PER_DOWNSPOUT = 600.0
+_GUTTER_FLAT_PITCH_DEG = 5.0
+_GUTTER_CORNER_TURN_DEG = 30.0
+_GUTTER_MERGE_M = 1.0
+_GUTTER_MOUTH_SNAP_M = 0.5
+
+
+def _gutters_empty_dict() -> dict[str, Any]:
+    """The `gutters` payload shape with zero values, for a tiling
+    with no counted eave at all."""
+    return {
+        "rule_version": "proposed-v1",
+        "gutter_length_lf": 0.0,
+        "gutter_length_3d_lf": 0.0,
+        "flat_eave_lf": 0.0,
+        "head_eave_lf": 0.0,
+        "measured_edge_totals_lf": {},
+        "runs": [],
+        "downspout_count": 0,
+        "downspouts": [],
+        "valley_mouths": [],
+        "unmatched_valley_mouths": [],
+        "parameters": {
+            "max_spacing_ft": _GUTTER_MAX_SPACING_FT,
+            "sqft_per_downspout": _GUTTER_SQFT_PER_DOWNSPOUT,
+            "flat_pitch_deg": _GUTTER_FLAT_PITCH_DEG,
+        },
+    }
+
+
+def _gutter_merge_detail(existing: str, new: str) -> str:
+    """Join two downspout detail strings without repeating a
+    fragment: a corner that is both a seam foot and a valley
+    mouth is "valley foot; valley 1~5 mouth", not the same
+    fragment twice."""
+    parts = [part for part in existing.split("; ") if part] if existing else []
+    for part in new.split("; "):
+        if part and part not in parts:
+            parts.append(part)
+    return "; ".join(parts)
+
+
+def _gutter_run_projection(
+    runs: list[dict[str, Any]], x: float, y: float
+) -> tuple[int, float, float] | None:
+    """Nearest run to (x, y): (run index, distance along in
+    metres, distance to the run in metres)."""
+    best: tuple[int, float, float] | None = None
+    for ri, run in enumerate(runs):
+        verts = run["verts"]
+        for k in range(len(verts) - 1):
+            ax, ay, _az = verts[k]
+            bx, by, _bz = verts[k + 1]
+            dx, dy = bx - ax, by - ay
+            seg_len = math.hypot(dx, dy)
+            if seg_len <= 0:
+                continue
+            t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (seg_len * seg_len)))
+            px, py = ax + t * dx, ay + t * dy
+            dist = math.hypot(x - px, y - py)
+            if best is None or dist < best[2]:
+                best = (ri, run["cum_m"][k] + t * seg_len, dist)
+    return best
+
+
+def _gutters_payload(
+    runs: list[dict[str, Any]],
+    downspouts: list[dict[str, Any]],
+    mouths: list[dict[str, Any]],
+    unmatched: list[dict[str, Any]],
+    flat_3d: float,
+    head_3d: float,
+    measured_totals: dict[str, float],
+    pitches: list[float],
+) -> dict[str, Any]:
+    """The `gutters` payload dict from finished runs and
+    downspouts. Run lengths stay unrounded internally; the
+    payload rounds the summed totals, so the reconciliation
+    (gutter 3D + flat + head against the shipped eave total)
+    can sit at most 0.2 ft off from the three roundings."""
+    for run in runs:
+        run.pop("_records", None)
+    gutter_3d = round(sum(run["len3d_ft"] for run in runs), 1)
+    gutter_plan = round(sum(run["plan_ft"] for run in runs), 1)
+    return {
+        "rule_version": "proposed-v1",
+        "gutter_length_lf": gutter_plan,
+        "gutter_length_3d_lf": gutter_3d,
+        "flat_eave_lf": round(flat_3d, 1),
+        "head_eave_lf": round(head_3d, 1),
+        "measured_edge_totals_lf": measured_totals,
+        "runs": [
+            {
+                "run": ri,
+                "facet": f"facet-{run['facet'] + 1}",
+                "pitch_deg": round(pitches[run["facet"]], 2),
+                "length_lf": round(run["plan_ft"], 1),
+                "length_3d_lf": round(run["len3d_ft"], 1),
+                "eave_z_m": [run["z_min"], run["z_max"]],
+                "drainage_sqft": run["drainage_sqft"],
+                "downspouts": sum(
+                    1 for d in downspouts if ri in d["runs"]
+                ),
+            }
+            for ri, run in enumerate(runs)
+        ],
+        "downspout_count": len(downspouts),
+        "downspouts": downspouts,
+        "valley_mouths": [
+            {
+                "run": m["run"],
+                "distance_along_run_ft": round(m["s_m"] * _FT_PER_M, 1),
+                "pair": m["pair"],
+            }
+            for m in mouths
+        ],
+        "unmatched_valley_mouths": unmatched,
+        "parameters": {
+            "max_spacing_ft": _GUTTER_MAX_SPACING_FT,
+            "sqft_per_downspout": _GUTTER_SQFT_PER_DOWNSPOUT,
+            "flat_pitch_deg": _GUTTER_FLAT_PITCH_DEG,
+        },
+    }
+
+
+def _compute_gutters_on_tiling(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    facet_areas_sqft: list[float] | None,
+    outline: Polygon,
+    curved: dict[int, dict[str, Any]] | None = None,
+    step_from_index: int | None = None,
+) -> dict[str, Any]:
+    """Gutter runs and downspouts for one roof tiling, measured
+    from the SAME geometry the shipped edge totals describe.
+
+    The counted perimeter comes from _graph_edge_totals' own
+    interval records (see _perimeter_totals), so the eave
+    partition is exact by construction: gutter 3D + flat 3D +
+    head 3D == the shipped eave total. Valley mouths come from
+    the same boundary graph, classifying each pair exactly as
+    _graph_edge_totals does. Nothing here moves a line, changes
+    an area, or touches a total — it only reads the tiling.
+
+    `facet_areas_sqft` is the reported (plane-based) area per
+    facet, in result order; when None it is derived from the
+    polygons' plan area at their own pitch. Downspout positions
+    are local metres here; the caller converts them to lat/lon.
+
+    Returns the `gutters` payload dict (see the rule block
+    above), or a zero-valued dict when the tiling has no counted
+    eave at all."""
+    empty: dict[str, Any] = {
+        "rule_version": "proposed-v1",
+        "gutter_length_lf": 0.0,
+        "gutter_length_3d_lf": 0.0,
+        "flat_eave_lf": 0.0,
+        "head_eave_lf": 0.0,
+        "measured_edge_totals_lf": {},
+        "runs": [],
+        "downspout_count": 0,
+        "downspouts": [],
+        "valley_mouths": [],
+        "unmatched_valley_mouths": [],
+        "parameters": {
+            "max_spacing_ft": _GUTTER_MAX_SPACING_FT,
+            "sqft_per_downspout": _GUTTER_SQFT_PER_DOWNSPOUT,
+            "flat_pitch_deg": _GUTTER_FLAT_PITCH_DEG,
+        },
+    }
+    if not polygons or not plane_models or len(polygons) != len(plane_models):
+        return empty
+    if facet_areas_sqft is None:
+        facet_areas_sqft = []
+        for polygon, pitch in zip(polygons, pitches):
+            cos_pitch = max(math.cos(math.radians(pitch)), 1e-6)
+            facet_areas_sqft.append(
+                polygon.area / cos_pitch * _SQFT_PER_SQM
+            )
+    if len(facet_areas_sqft) != len(polygons):
+        return empty
+
+    intervals: list[dict[str, Any]] = []
+    totals = _graph_edge_totals(
+        polygons, plane_models, pitches, outline,
+        curved=curved, step_from_index=step_from_index,
+        intervals_out=intervals,
+    )
+
+    # --- bucket the counted eave segments ---
+    flat_3d = 0.0
+    head_3d = 0.0
+    gutter_records: list[dict[str, Any]] = []
+    for record in intervals:
+        if record["cls"] != "eave":
+            continue
+        if record["pitch_deg"] < _GUTTER_FLAT_PITCH_DEG:
+            flat_3d += record["len3d_ft"]
+        elif record["flow"] <= 0.0:
+            head_3d += record["len3d_ft"]
+        else:
+            gutter_records.append(record)
+
+    # --- chain consecutive records of one facet into runs ---
+    # Records arrive in outline order. A run breaks wherever the
+    # owning facet changes, a rake intervenes (rake records are
+    # simply not eave records, so the chain breaks), or the
+    # outline distance jumps by more than a dropped sliver
+    # (the 0.3 m segment floor can drop a corner sliver between
+    # two kept records of one run).
+    runs: list[dict[str, Any]] = []
+    current: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        if not current:
+            return
+        runs.append(_gutter_run_from_records(current))
+
+    for record in gutter_records:
+        if current:
+            prev = current[-1]
+            gap = record["s0"] - prev["s1"]
+            if record["owner"] != prev["owner"] or gap > 0.35 or gap < -0.01:
+                flush()
+                current = []
+        current.append(record)
+    flush()
+    # A run that wraps the outline's zero point was split by the
+    # interval order: merge first and last runs of one facet.
+    if (
+        len(runs) > 1
+        and runs[0]["facet"] == runs[-1]["facet"]
+        and not runs[0]["closed"]
+        and not runs[-1]["closed"]
+    ):
+        head = runs[0]
+        tail = runs.pop()
+        # The tail owns the outline's end, the head its start:
+        # in walk order the tail's records come first.
+        merged_records = tail.pop("_records") + head.pop("_records")
+        runs[0] = _gutter_run_from_records(merged_records)
+
+    # Drainage area per run: the owning facet's reported area
+    # split across its runs by gutter length.
+    facet_gutter_plan: dict[int, float] = {}
+    for run in runs:
+        facet_gutter_plan[run["facet"]] = (
+            facet_gutter_plan.get(run["facet"], 0.0) + run["plan_ft"]
+        )
+    for run in runs:
+        total = facet_gutter_plan[run["facet"]]
+        run["drainage_sqft"] = (
+            round(facet_areas_sqft[run["facet"]] * run["plan_ft"] / total, 1)
+            if total > 0
+            else 0.0
+        )
+
+    # --- valley mouths: valley seams meeting the outline ---
+    graph = _boundary_chains(polygons, outline)
+    by_pair: dict[frozenset, list[dict[str, Any]]] = {}
+    for chain in graph["chains"]:
+        if len(chain["pair"]) == 2:
+            by_pair.setdefault(frozenset(chain["pair"]), []).append(chain)
+    seam_ends: list[tuple[float, float, str]] = []
+    valley_pairs: set[tuple[int, int]] = set()
+    for pair, pair_chains in by_pair.items():
+        if -1 in pair:
+            continue
+        i, j = sorted(pair)
+        plan_len = sum(
+            sum(
+                math.hypot(x1 - x0, y1 - y0)
+                for (x0, y0), (x1, y1) in zip(
+                    chain["verts"], chain["verts"][1:]
+                )
+            )
+            for chain in pair_chains
+        )
+        if plan_len < _GRAPH_MIN_SEAM_M:
+            continue
+        surf_i = curved.get(i) if curved else None
+        surf_j = curved.get(j) if curved else None
+        if surf_i is not None or surf_j is not None:
+            if surf_i is not None:
+                classification = _classify_pair_curved_chord(
+                    polygons[i], surf_i, plane_models[i], pitches[i],
+                    polygons[j], plane_models[j], pitches[j],
+                )
+            else:
+                classification = _classify_pair_curved_chord(
+                    polygons[j], surf_j, plane_models[j], pitches[j],
+                    polygons[i], plane_models[i], pitches[i],
+                )
+        else:
+            classification = _classify_pair_local_chord(
+                polygons[i], plane_models[i], pitches[i],
+                polygons[j], plane_models[j], pitches[j],
+                allow_step=(
+                    step_from_index is None
+                    or i >= step_from_index
+                    or j >= step_from_index
+                ),
+            )
+        for chain in pair_chains:
+            for vx, vy in (chain["verts"][0], chain["verts"][-1]):
+                seam_ends.append((vx, vy, classification or "unknown"))
+        if classification == "valley":
+            valley_pairs.add((i, j))
+    outline_line = outline.boundary
+
+    mouths: list[dict[str, Any]] = []
+    unmatched: list[dict[str, Any]] = []
+    for (i, j) in sorted(valley_pairs):
+        for chain in by_pair[frozenset((i, j))]:
+            for vx, vy in (chain["verts"][0], chain["verts"][-1]):
+                if outline_line.distance(Point(vx, vy)) > 0.05:
+                    continue  # interior end of the valley
+                proj = _gutter_run_projection(runs, vx, vy)
+                if proj is not None and proj[2] <= _GUTTER_MOUTH_SNAP_M:
+                    ri, s_m, _d = proj
+                    mouths.append({
+                        "run": ri, "s_m": s_m, "x": vx, "y": vy,
+                        "pair": f"{i}~{j}",
+                    })
+                else:
+                    unmatched.append({
+                        "x": round(vx, 2), "y": round(vy, 2),
+                        "pair": f"{i}~{j}",
+                        "nearest_run_m": None if proj is None else round(proj[2], 2),
+                    })
+
+    downspouts = _gutter_place_downspouts(
+        runs, mouths, intervals, seam_ends
+    )
+    return _gutters_payload(
+        runs, downspouts, mouths, unmatched,
+        flat_3d, head_3d, totals, pitches,
+    )
+
+
+def _compute_gutters_from_facets(
+    facets: list[dict[str, Any]],
+    frozen_pair_classes: dict[tuple[int, int], str] | None = None,
+    measured_totals: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Gutter runs and downspouts for FITTED facet hulls — the
+    fallback path, used when no drawing shipped (see
+    _facets_from_local_points).
+
+    The drawing path reads its eave segments off the outline
+    (_perimeter_totals), which only works when the polygons tile
+    the outline. Fitted hulls do not tile it: they leave gaps,
+    so the outline method counts barely half the eave (measured
+    on West Park: 58.6 ft against the shipped 111.9 ft). This
+    path therefore mirrors _compute_edge_lengths instead — the
+    same loop, the same 0.75 m neighbour buffer, the same 0.3 m
+    segment floor, the same _perimeter_edge_class verdict — and
+    keeps the segments instead of summing them, so its eave
+    partition reconciles against the _compute_edge_lengths
+    totals the hull path ships by construction. Shared edges
+    come from _shared_edge_span with the same frozen pair
+    classes _compute_edge_lengths uses, so a valley mouth here
+    is the same valley the totals count.
+
+    Eave segments are chained into runs by endpoint
+    connectivity (a run breaks where a rake or a shared seam
+    intervenes, since those segments are not in the chain);
+    drainage, valley mouths, downspout placement and the
+    payload are the same code as the drawing path
+    (_gutter_place_downspouts, _gutters_payload). A curved
+    discovered facet is measured on its tangent pseudo-plane,
+    exactly as _compute_edge_lengths measures it — the shipped
+    totals use the same plane, so the reconciliation holds.
+
+    Returns the `gutters` payload dict, or a zero-valued dict
+    when the facets have no counted eave at all."""
+    from shapely.ops import unary_union
+
+    if not facets:
+        return _gutters_empty_dict()
+    polygons: list[Polygon] = []
+    for facet in facets:
+        polygon = Polygon(facet["boundary_xy"])
+        if not polygon.is_valid:
+            fixed = make_valid(polygon)
+            parts = (
+                [fixed] if fixed.geom_type == "Polygon"
+                else [part for part in getattr(fixed, "geoms", []) if part.geom_type == "Polygon"]
+            )
+            if not parts:
+                return _gutters_empty_dict()
+            polygon = max(parts, key=lambda part: part.area)
+        polygons.append(polygon)
+    planes = [
+        tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
+        for facet in facets
+    ]
+    pitches = [float(facet["pitch_degrees"]) for facet in facets]
+    areas = [float(facet["area_sqft"]) for facet in facets]
+    if measured_totals is None:
+        measured_totals = _compute_edge_lengths(
+            facets, frozen_pair_classes=frozen_pair_classes
+        ) or {}
+
+    # --- shared edges: seams, valley pairs, seam endpoints ---
+    seam_ends: list[tuple[float, float, str]] = []
+    valley_pairs: set[tuple[int, int]] = set()
+    valley_seams: dict[tuple[int, int], Any] = {}
+    for i in range(len(facets)):
+        for j in range(i + 1, len(facets)):
+            a_i, b_i, c_i = planes[i]
+            a_j, b_j, c_j = planes[j]
+            span = _shared_edge_span(
+                polygons[i], a_i, b_i, c_i, pitches[i],
+                polygons[j], a_j, b_j, c_j, pitches[j],
+            )
+            if span is None:
+                continue
+            _length_m, classification, seam = span
+            if frozen_pair_classes:
+                classification = frozen_pair_classes.get(
+                    (i, j), classification
+                )
+            for component in _line_components(seam):
+                coords = list(component.coords)
+                if len(coords) < 2:
+                    continue
+                seam_ends.append((coords[0][0], coords[0][1], classification))
+                seam_ends.append((coords[-1][0], coords[-1][1], classification))
+            if classification == "valley":
+                valley_pairs.add((i, j))
+                valley_seams[(i, j)] = seam
+
+    # --- unshared perimeter, per facet, per straight segment ---
+    # Verbatim the _compute_edge_lengths loop, keeping segments.
+    records: list[dict[str, Any]] = []
+    for i, facet in enumerate(facets):
+        others = [polygons[j].buffer(0.75) for j in range(len(facets)) if j != i]
+        if others:
+            perimeter = polygons[i].boundary.difference(unary_union(others))
+        else:
+            perimeter = polygons[i].boundary
+        a, b, c = planes[i]
+        grad = math.hypot(a, b)
+        for component in _line_components(perimeter):
+            coords = list(component.coords)
+            for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
+                span = math.hypot(x1 - x0, y1 - y0)
+                if span < 0.3:
+                    continue
+                ux, uy = (x1 - x0) / span, (y1 - y0) / span
+                slope_along = a * ux + b * uy
+                length_ft = span * math.sqrt(1.0 + slope_along * slope_along) * _FT_PER_M
+                nx, ny = _outward_normal(
+                    polygons[i], (x0 + x1) / 2.0, (y0 + y1) / 2.0, ux, uy
+                )
+                cls = _perimeter_edge_class(a, b, ux, uy, nx, ny)
+                if grad > 1e-6:
+                    flow = (-a / grad) * nx + (-b / grad) * ny
+                else:
+                    flow = 0.0
+                mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                records.append({
+                    "s0": 0.0, "s1": 0.0,
+                    "owner": i, "cls": cls,
+                    "x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                    "plan_ft": span * _FT_PER_M,
+                    "len3d_ft": length_ft,
+                    "z_m": a * mx + b * my + c,
+                    "z0_m": a * x0 + b * y0 + c,
+                    "z1_m": a * x1 + b * y1 + c,
+                    "flow": flow,
+                    "pitch_deg": pitches[i],
+                })
+
+    # --- bucket the counted eave segments ---
+    flat_3d = 0.0
+    head_3d = 0.0
+    gutter_records: list[dict[str, Any]] = []
+    for record in records:
+        if record["cls"] != "eave":
+            continue
+        if record["pitch_deg"] < _GUTTER_FLAT_PITCH_DEG:
+            flat_3d += record["len3d_ft"]
+        elif record["flow"] <= 0.0:
+            head_3d += record["len3d_ft"]
+        else:
+            gutter_records.append(record)
+
+    # --- chain one facet's segments into runs by endpoints ---
+    # Segments arrive in no particular order (the difference
+    # returns components arbitrarily), so each run is grown from
+    # both ends until no unvisited segment touches it. A run
+    # breaks where a rake or a shared seam intervenes — those
+    # segments are simply not in the chain — and at a corner
+    # sliver the 0.3 m floor dropped. _gutter_run_from_records
+    # flips a backwards record onto the walk itself.
+    runs: list[dict[str, Any]] = []
+    by_owner: dict[int, list[dict[str, Any]]] = {}
+    for record in gutter_records:
+        by_owner.setdefault(record["owner"], []).append(record)
+    for owner in sorted(by_owner):
+        remaining = list(by_owner[owner])
+        while remaining:
+            chain = [remaining.pop(0)]
+            grew = True
+            while grew:
+                grew = False
+                head_x, head_y = chain[0]["x0"], chain[0]["y0"]
+                tail_x, tail_y = chain[-1]["x1"], chain[-1]["y1"]
+                for k, rec in enumerate(remaining):
+                    d_head_start = math.hypot(rec["x0"] - head_x, rec["y0"] - head_y)
+                    d_head_end = math.hypot(rec["x1"] - head_x, rec["y1"] - head_y)
+                    d_tail_start = math.hypot(rec["x0"] - tail_x, rec["y0"] - tail_y)
+                    d_tail_end = math.hypot(rec["x1"] - tail_x, rec["y1"] - tail_y)
+                    if min(d_head_start, d_head_end) <= 0.05:
+                        chain.insert(0, rec)
+                        remaining.pop(k)
+                        grew = True
+                        break
+                    if min(d_tail_start, d_tail_end) <= 0.05:
+                        chain.append(rec)
+                        remaining.pop(k)
+                        grew = True
+                        break
+            runs.append(_gutter_run_from_records(chain))
+
+    # Drainage area per run: the owning facet's reported area
+    # split across its runs by gutter length.
+    facet_gutter_plan: dict[int, float] = {}
+    for run in runs:
+        facet_gutter_plan[run["facet"]] = (
+            facet_gutter_plan.get(run["facet"], 0.0) + run["plan_ft"]
+        )
+    for run in runs:
+        total = facet_gutter_plan[run["facet"]]
+        run["drainage_sqft"] = (
+            round(areas[run["facet"]] * run["plan_ft"] / total, 1)
+            if total > 0
+            else 0.0
+        )
+
+    # --- valley mouths: valley seams meeting the outer boundary ---
+    union_boundary = unary_union(polygons).boundary
+    mouths: list[dict[str, Any]] = []
+    unmatched: list[dict[str, Any]] = []
+    for (i, j) in sorted(valley_pairs):
+        seam = valley_seams[(i, j)]
+        for component in _line_components(seam):
+            coords = list(component.coords)
+            if len(coords) < 2:
+                continue
+            for vx, vy in (coords[0], coords[-1]):
+                if union_boundary.distance(Point(vx, vy)) > 0.05:
+                    continue  # interior end of the valley
+                proj = _gutter_run_projection(runs, vx, vy)
+                if proj is not None and proj[2] <= _GUTTER_MOUTH_SNAP_M:
+                    ri, s_m, _d = proj
+                    mouths.append({
+                        "run": ri, "s_m": s_m, "x": vx, "y": vy,
+                        "pair": f"{i}~{j}",
+                    })
+                else:
+                    unmatched.append({
+                        "x": round(vx, 2), "y": round(vy, 2),
+                        "pair": f"{i}~{j}",
+                        "nearest_run_m": None if proj is None else round(proj[2], 2),
+                    })
+
+    downspouts = _gutter_place_downspouts(
+        runs, mouths, records, seam_ends
+    )
+    return _gutters_payload(
+        runs, downspouts, mouths, unmatched,
+        flat_3d, head_3d, measured_totals, pitches,
+    )
+
+
+def _gutter_run_from_records(
+    records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """One gutter run from consecutive outline-interval records
+    of one facet: ordered vertices with heights, cumulative
+    plan distances, plan and 3D lengths. The records follow the
+    outline, so each record starts where the previous ended
+    (up to a dropped corner sliver); a record that arrives
+    backwards is flipped onto the walk."""
+    verts: list[tuple[float, float, float]] = []
+    cum: list[float] = [0.0]
+    len3d = 0.0
+    zs: list[float] = []
+    for record in records:
+        a = (record["x0"], record["y0"])
+        b = (record["x1"], record["y1"])
+        z_a = record["z0_m"]
+        z_b = record["z1_m"]
+        if not verts:
+            verts.append((a[0], a[1], z_a))
+            verts.append((b[0], b[1], z_b))
+            cum.append(record["plan_ft"] / _FT_PER_M)
+        else:
+            last = verts[-1]
+            d_a = math.hypot(a[0] - last[0], a[1] - last[1])
+            d_b = math.hypot(b[0] - last[0], b[1] - last[1])
+            if d_a <= d_b:
+                verts.append((b[0], b[1], z_b))
+                cum.append(cum[-1] + record["plan_ft"] / _FT_PER_M)
+            else:
+                verts.append((a[0], a[1], z_a))
+                cum.append(cum[-1] + record["plan_ft"] / _FT_PER_M)
+        len3d += record["len3d_ft"]
+        zs.append(record["z_m"])
+    closed = (
+        len(verts) >= 3
+        and math.hypot(verts[0][0] - verts[-1][0], verts[0][1] - verts[-1][1]) <= 0.01
+    )
+    # Lengths stay unrounded here: the payload rounds the summed
+    # totals, and rounding per run first would drift the
+    # reconciliation by up to 0.05 ft per run.
+    return {
+        "facet": records[0]["owner"],
+        "verts": verts,
+        "cum_m": cum,
+        "plan_ft": cum[-1] * _FT_PER_M,
+        "len3d_ft": len3d,
+        "z_min": round(min(zs), 2),
+        "z_max": round(max(zs), 2),
+        "closed": closed,
+        "_records": records,
+    }
+
+
+def _gutter_place_downspouts(
+    runs: list[dict[str, Any]],
+    mouths: list[dict[str, Any]],
+    intervals: list[dict[str, Any]],
+    seam_ends: list[tuple[float, float, str]],
+) -> list[dict[str, Any]]:
+    """Downspout positions (local metres) for the runs: corners,
+    valley mouths, then spacing/capacity infill; shared corners
+    merged across runs. Returns one dict per downspout with
+    local x/y, the runs it serves, its distance along the first
+    of them, the eave height there, and why it is there."""
+    # Rake endpoints, for "rake junction" run-end labels.
+    rake_points: list[tuple[float, float]] = []
+    for record in intervals:
+        if record["cls"] == "rake":
+            rake_points.append((record["x0"], record["y0"]))
+            rake_points.append((record["x1"], record["y1"]))
+
+    def endpoint_kind(x: float, y: float) -> str:
+        for rx, ry in rake_points:
+            if math.hypot(x - rx, y - ry) <= 0.05:
+                return "rake junction"
+        for sx, sy, cls in seam_ends:
+            if math.hypot(x - sx, y - sy) <= 0.3:
+                return "valley foot" if cls == "valley" else "seam foot"
+        return "outline corner"
+
+    def z_at(run: dict[str, Any], s_m: float) -> float:
+        verts, cum = run["verts"], run["cum_m"]
+        if s_m <= 0:
+            return verts[0][2]
+        if s_m >= cum[-1]:
+            return verts[-1][2]
+        for k in range(len(cum) - 1):
+            if cum[k] <= s_m <= cum[k + 1]:
+                if cum[k + 1] == cum[k]:
+                    return verts[k][2]
+                t = (s_m - cum[k]) / (cum[k + 1] - cum[k])
+                return verts[k][2] + t * (verts[k + 1][2] - verts[k][2])
+        return verts[-1][2]
+
+    def point_at(run: dict[str, Any], s_m: float) -> tuple[float, float]:
+        verts, cum = run["verts"], run["cum_m"]
+        if s_m <= 0:
+            return verts[0][0], verts[0][1]
+        if s_m >= cum[-1]:
+            return verts[-1][0], verts[-1][1]
+        for k in range(len(cum) - 1):
+            if cum[k] <= s_m <= cum[k + 1]:
+                if cum[k + 1] == cum[k]:
+                    return verts[k][0], verts[k][1]
+                t = (s_m - cum[k]) / (cum[k + 1] - cum[k])
+                return (
+                    verts[k][0] + t * (verts[k + 1][0] - verts[k][0]),
+                    verts[k][1] + t * (verts[k + 1][1] - verts[k][1]),
+                )
+        return verts[-1][0], verts[-1][1]
+
+    placed: list[dict[str, Any]] = []
+    for ri, run in enumerate(runs):
+        length_m = run["cum_m"][-1]
+        length_ft = length_m * _FT_PER_M
+        need = max(
+            1, math.ceil(run["drainage_sqft"] / _GUTTER_SQFT_PER_DOWNSPOUT)
+        ) if run["drainage_sqft"] > 0 else 1
+        if run["closed"]:
+            count = max(2, math.ceil(length_ft / _GUTTER_MAX_SPACING_FT), need)
+            pts = [k * length_m / count for k in range(count)]
+            reasons = {
+                s: ("spacing", "closed-loop even spacing") for s in pts
+            }
+        else:
+            fixed: list[tuple[float, str, str]] = []
+            x0, y0, _z0 = run["verts"][0]
+            x1, y1, _z1 = run["verts"][-1]
+            fixed.append((0.0, "corner", endpoint_kind(x0, y0)))
+            fixed.append((length_m, "corner", endpoint_kind(x1, y1)))
+            # Interior outline corners the run turns through.
+            turn_min = math.cos(math.radians(_GUTTER_CORNER_TURN_DEG))
+            for k in range(1, len(run["verts"]) - 1):
+                ax, ay, _az = run["verts"][k - 1]
+                bx, by, _bz = run["verts"][k]
+                cx, cy, _cz = run["verts"][k + 1]
+                v1x, v1y = bx - ax, by - ay
+                v2x, v2y = cx - bx, cy - by
+                n1 = math.hypot(v1x, v1y)
+                n2 = math.hypot(v2x, v2y)
+                if n1 <= 0 or n2 <= 0:
+                    continue
+                if (v1x * v2x + v1y * v2y) / (n1 * n2) < turn_min:
+                    fixed.append((run["cum_m"][k], "corner", "outline corner"))
+            for mouth in mouths:
+                if mouth["run"] == ri:
+                    fixed.append((mouth["s_m"], "valley", f"valley {mouth['pair']} mouth"))
+            fixed.sort()
+            merged: list[list[Any]] = []
+            for s_m, reason, detail in fixed:
+                if merged and abs(s_m - merged[-1][0]) <= 0.5:
+                    prev = merged[-1]
+                    reasons_set = set(prev[1].split("+")) | {reason}
+                    prev[1] = "+".join(sorted(reasons_set))
+                    prev[2] = _gutter_merge_detail(prev[2], detail)
+                else:
+                    merged.append([s_m, reason, detail])
+            pts = [m[0] for m in merged]
+            reasons = {m[0]: (m[1], m[2]) for m in merged}
+            guard = 0
+            while guard < 50:
+                guard += 1
+                ordered = sorted(pts)
+                gaps = [(b - a, a, b) for a, b in zip(ordered, ordered[1:])]
+                max_gap_ft = (
+                    max(g for g, _a, _b in gaps) * _FT_PER_M if gaps else 0.0
+                )
+                if len(ordered) >= need and max_gap_ft <= _GUTTER_MAX_SPACING_FT:
+                    break
+                if not gaps:
+                    break
+                _g, a, b = max(gaps)
+                mid = (a + b) / 2.0
+                pts.append(mid)
+                reasons[mid] = (
+                    ("capacity", "capacity")
+                    if len(ordered) < need
+                    else ("spacing", "largest-gap midpoint")
+                )
+            pts = sorted(pts)
+        for s_m in pts:
+            x, y = point_at(run, s_m)
+            reason, detail = reasons.get(s_m, ("spacing", ""))
+            placed.append({
+                "run": ri, "s_m": s_m, "x": x, "y": y, "z_m": z_at(run, s_m),
+                "reason": reason, "detail": detail,
+            })
+
+    # Shared corners serve two runs with one downspout.
+    final: list[dict[str, Any]] = []
+    for d in sorted(placed, key=lambda d: (d["run"], d["s_m"])):
+        dup = None
+        for f in final:
+            if math.hypot(d["x"] - f["x"], d["y"] - f["y"]) <= _GUTTER_MERGE_M:
+                dup = f
+                break
+        if dup is None:
+            final.append({
+                "x": round(d["x"], 2), "y": round(d["y"], 2),
+                "z_m": round(d["z_m"], 2),
+                "runs": [d["run"]],
+                "s_ft": round(d["s_m"] * _FT_PER_M, 1),
+                "reason": d["reason"], "detail": d["detail"],
+            })
+        else:
+            if d["run"] not in dup["runs"]:
+                dup["runs"].append(d["run"])
+            reasons_set = set(dup["reason"].split("+")) | set(d["reason"].split("+"))
+            dup["reason"] = "+".join(sorted(reasons_set))
+            dup["detail"] = _gutter_merge_detail(dup["detail"], d["detail"])
+    final.sort(key=lambda d: (min(d["runs"]), d["s_ft"]))
+    return final
 
 
 def _dedupe_ring_points(polygon: Polygon) -> Polygon:
@@ -8394,6 +9301,7 @@ def _drawing_partition(
     points: np.ndarray | None = None,
     facet_areas_sqft: list[float] | None = None,
     extension_out: dict[str, Any] | None = None,
+    gutters_out: dict[str, Any] | None = None,
 ) -> tuple[list[Polygon], bool]:
     """The drawing's facet geometry: the fitted facets re-rendered as
     an exact partition of the roof outline whose shared seams are the
@@ -8410,7 +9318,14 @@ def _drawing_partition(
     graph (_graph_edge_totals) and written into `totals_out` when the
     caller provides it: the totals then describe exactly the lines
     the drawing ships, classified by a chord test that depends only
-    on the two planes and their seam.
+    on the two planes and their seam. The gutters are measured on
+    the same tiling by the same call (see
+    _compute_gutters_on_tiling) and written into `gutters_out`
+    when the caller provides it — the hull drawing's gutters when
+    the hull ships, the labelled attempt's when it ships. When
+    the partition is not fully partitioned, neither dict is
+    filled: the caller falls back to the fitted hulls, whose
+    shipped totals come from _compute_edge_lengths, not from here.
 
     The boolean reports whether EVERY facet's drawing polygon came
     from the partition (no fitted-polygon fallback anywhere): the
@@ -8545,6 +9460,15 @@ def _drawing_partition(
                     step_from_index=len(plane_models),
                 )
             )
+        hull_gutters: dict[str, Any] = {}
+        if fully_partitioned and gutters_out is not None:
+            try:
+                hull_gutters = _compute_gutters_on_tiling(
+                    result, plane_models, pitches, facet_areas_sqft,
+                    outline, step_from_index=len(plane_models),
+                )
+            except Exception:  # noqa: BLE001 — gutters never void a drawing
+                hull_gutters = {}
         if (
             fully_partitioned
             and points is not None
@@ -8576,13 +9500,15 @@ def _drawing_partition(
                 strip=strip,
             )
             if labelled is not None:
-                lab_result, lab_totals, extension, lab_divergent = labelled
+                lab_result, lab_totals, extension, lab_divergent, lab_gutters = labelled
                 if lab_divergent <= hull_divergent:
                     if totals_out is not None:
                         totals_out.clear()
                         totals_out.update(lab_totals)
                     if extension_out is not None:
                         extension_out.update(extension)
+                    if gutters_out is not None:
+                        gutters_out.update(lab_gutters)
                     return lab_result, True
         if (
             fully_partitioned
@@ -8618,6 +9544,8 @@ def _drawing_partition(
                     },
                     "outline_policy": "point_cloud",
                 })
+        if gutters_out is not None:
+            gutters_out.update(hull_gutters)
         return result, fully_partitioned
     except Exception:  # noqa: BLE001 — drawing geometry must never break a response
         return fitted_polygons, False
@@ -8682,16 +9610,19 @@ def _labelled_attempt_once(
     partition: list[Polygon],
     max_discovered: int | None = None,
     strip: Polygon | None = None,
-) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float] | None:
+) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float, dict[str, Any]] | None:
     """One labelled-drawing attempt at a given discovered-facet
     budget: label the outline from the point cloud, run the
     boundary-graph surgery over the labelled tiling, and accept
     only a fully-partitioned, single-polygon-per-facet result.
-    Returns (polygons, graph totals, extension, divergent_seam_ft)
-    or None. The surgery runs with graph-level chain
+    Returns (polygons, graph totals, extension, divergent_seam_ft,
+    gutters) or None. The surgery runs with graph-level chain
     simplification: raster tilings carry per-cell staircase chains
     that hull tilings never produce (see
-    _simplify_boundary_chains)."""
+    _simplify_boundary_chains). The gutters are measured on the
+    same tiling and totals as the attempt ships (see
+    _compute_gutters_on_tiling); a gutter failure degrades to an
+    empty dict and never voids the attempt."""
     labelled = _dsm_labelling_tiling(
         fitted_polygons,
         plane_models,
@@ -8795,6 +9726,14 @@ def _labelled_attempt_once(
         # take the step classification.
         step_from_index=len(fitted_polygons),
     )
+    try:
+        gutters = _compute_gutters_on_tiling(
+            result, ext_planes, ext_pitches, labelled["areas_sqft"],
+            outline, curved=curved_map or None,
+            step_from_index=len(fitted_polygons),
+        )
+    except Exception:  # noqa: BLE001 — gutters never void a drawing
+        gutters = {}
     extension = {
         "areas_sqft": labelled["areas_sqft"],
         "discovered": labelled["discovered"],
@@ -8810,7 +9749,7 @@ def _labelled_attempt_once(
     divergent = _divergent_seam_ft(
         result, ext_planes, outline, curved=curved_map or None
     )
-    return result, totals, extension, divergent
+    return result, totals, extension, divergent, gutters
 
 
 def _labelled_drawing_attempt(
@@ -8823,11 +9762,12 @@ def _labelled_drawing_attempt(
     partition: list[Polygon],
     hull_divergent: float | None = None,
     strip: Polygon | None = None,
-) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float] | None:
+) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float, dict[str, Any]] | None:
     """The Phase 4 attempt, with Phase 5c facet-admission
     arbitration. Returns (polygons, graph totals, extension,
-    divergent_seam_ft) or None — any doubt at all keeps the hull
-    drawing the caller already has.
+    divergent_seam_ft, gutters) or None — any doubt at all keeps
+    the hull drawing the caller already has. The gutters are the
+    accepted attempt's own (see _labelled_attempt_once).
 
     The full attempt admits every discovered facet (Phase 4
     discovery plus the Phase 5c split/boundary passes). When the
@@ -8930,12 +9870,17 @@ def _facets_from_local_points(
     from_local: Transformer,
     ring_points: np.ndarray | None = None,
     footprint_provider: str | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, float] | None, bool]:
+) -> tuple[list[dict[str, Any]], dict[str, float] | None, bool, dict[str, Any] | None]:
     """Fit roof planes to deduplicated local-metric points and express each
     facet boundary back in lat/lon with modeled elevations. Ring points
     (already in local coordinates) never enter fitting; they only evidence
     overhang growth in _fit_facets. The footprint provider decides whether
-    that growth may fire (see ROOF_OUTLINE_PROVIDERS)."""
+    that growth may fire (see ROOF_OUTLINE_PROVIDERS). Returns
+    (facets, edge_lengths, drawing_ready, gutters): the gutters are
+    measured on the shipped drawing when one exists, else on the
+    fitted hulls (see _compute_gutters_from_facets); None when the
+    gutter measurement itself failed, which never voids the facets
+    or the totals."""
     footprint_local = _transform_polygon(polygon, to_local)
     pair_classes: dict[tuple[int, int], str] = {}
     raw_facets = _fit_facets(
@@ -8964,6 +9909,7 @@ def _facets_from_local_points(
     fitted_polygons = [Polygon(facet["boundary_xy"]) for facet in raw_facets]
     drawing_totals: dict[str, float] = {}
     drawing_extension: dict[str, Any] = {}
+    drawing_gutters: dict[str, Any] = {}
     drawing_polygons, drawing_ready = _drawing_partition(
         fitted_polygons,
         [
@@ -8977,6 +9923,7 @@ def _facets_from_local_points(
         points=unique_points,
         facet_areas_sqft=[float(facet["area_sqft"]) for facet in raw_facets],
         extension_out=drawing_extension,
+        gutters_out=drawing_gutters,
     )
     if drawing_ready and drawing_totals:
         edge_lengths = drawing_totals
@@ -9036,6 +9983,46 @@ def _facets_from_local_points(
                 public["radius_m"] = round(float(surf["radius_m"]), 2)
                 raw_facets[-1]["curved"] = public
                 raw_facets[-1]["_surface"] = surf
+    # Gutters: the drawing's own when one shipped, else the fitted
+    # hulls' (the hull path ships _compute_edge_lengths totals, so
+    # its gutters reconcile against those, not against graph
+    # totals — _compute_gutters_from_facets mirrors that loop
+    # segment for segment, where the outline-interval method
+    # undercounts hulls that do not tile the outline. The
+    # reconciliation below records the difference either way).
+    # A gutter failure degrades to None and never touches the
+    # facets or the totals.
+    gutters: dict[str, Any] | None = None
+    try:
+        if drawing_ready and drawing_gutters:
+            gutters = drawing_gutters
+        else:
+            gutters = _compute_gutters_from_facets(
+                raw_facets,
+                frozen_pair_classes=pair_classes,
+                measured_totals=edge_lengths,
+            )
+    except Exception:  # noqa: BLE001 — gutters never void a measurement
+        gutters = None
+    if gutters:
+        for downspout in gutters.get("downspouts", []):
+            lon, lat = from_local.transform(downspout.pop("x"), downspout.pop("y"))
+            downspout["lon"] = round(float(lon), 7)
+            downspout["lat"] = round(float(lat), 7)
+        shipped_eave = (
+            float(edge_lengths["eave"])
+            if edge_lengths and edge_lengths.get("eave") is not None
+            else None
+        )
+        gutters["shipped_eave_lf"] = shipped_eave
+        if shipped_eave is not None:
+            gutters["reconciliation_ft"] = round(
+                gutters["gutter_length_3d_lf"]
+                + gutters["flat_eave_lf"]
+                + gutters["head_eave_lf"]
+                - shipped_eave,
+                1,
+            )
     boundary_polygons = _condition_polygons_for_emission(
         drawing_polygons, exact_tiling=drawing_ready
     )
@@ -9048,7 +10035,7 @@ def _facets_from_local_points(
         float(polygon.centroid.x),
         to_local,
     )
-    return all_facets, edge_lengths, drawing_ready
+    return all_facets, edge_lengths, drawing_ready, gutters
 
 
 def _serialize_facet_boundaries(
@@ -9510,13 +10497,14 @@ def _read_lidar_facets(
         if tile_ring_points
         else np.empty((0, 3))
     )
-    all_facets, edge_lengths, drawing_ready = _facets_from_local_points(
+    all_facets, edge_lengths, drawing_ready, gutters = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
     )
 
     return all_facets, {
         "edge_lengths_lf": edge_lengths,
+        "gutters": gutters,
         "drawing_ready": drawing_ready,
         "footprint_provider": footprint_provider,
         "roof_outline_footprint": footprint_provider in ROOF_OUTLINE_PROVIDERS,
@@ -9926,12 +10914,13 @@ def _tnm_points_local(
         if tile_ring_points
         else np.empty((0, 3))
     )
-    all_facets, edge_lengths, drawing_ready = _facets_from_local_points(
+    all_facets, edge_lengths, drawing_ready, gutters = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
     )
     return all_facets, {
         "edge_lengths_lf": edge_lengths,
+        "gutters": gutters,
         "drawing_ready": drawing_ready,
         "footprint_provider": footprint_provider,
         "roof_outline_footprint": footprint_provider in ROOF_OUTLINE_PROVIDERS,
@@ -10294,14 +11283,14 @@ async def _measure_footprint(
     footprint: Polygon,
     footprint_provider: Any,
     report: ProgressReporter | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any], Any]:
+) -> tuple[list[dict[str, Any]], dict[str, Any], Any, Any]:
     """Measure one building footprint with the LiDAR facet pipeline:
     the COPC path first, the USGS TNM LAZ tiles as fallback — the
     exact sequence the main structure has always used, shared so a
     detached structure is measured identically to the main house.
-    Returns (facets, lidar_meta, edge_lengths_lf); the edge totals
-    are popped out of the metadata exactly as the single-structure
-    flow did."""
+    Returns (facets, lidar_meta, edge_lengths_lf, gutters); the edge
+    totals and the gutters are popped out of the metadata exactly as
+    the single-structure flow did."""
     try:
         facets, lidar_meta = _read_lidar_facets(footprint, footprint_provider)
     except Exception as exc:
@@ -10334,11 +11323,13 @@ async def _measure_footprint(
         else:
             lidar_meta = {**lidar_meta, "tnm_fallback": tnm_meta}
     edge_lengths_lf = lidar_meta.pop("edge_lengths_lf", None)
-    return facets, lidar_meta, edge_lengths_lf
+    gutters = lidar_meta.pop("gutters", None)
+    return facets, lidar_meta, edge_lengths_lf, gutters
 
 
 def _structure_roof_payload(
-    facets: list[dict[str, Any]], lidar_meta: dict[str, Any], edge_lengths_lf: Any
+    facets: list[dict[str, Any]], lidar_meta: dict[str, Any], edge_lengths_lf: Any,
+    gutters: Any = None,
 ) -> dict[str, Any]:
     """The `roof` object for one structure, shaped exactly like the
     top-level response's roof object."""
@@ -10354,6 +11345,7 @@ def _structure_roof_payload(
         ),
         "facets": facets,
         "edge_lengths_lf": edge_lengths_lf if facets else None,
+        "gutters": gutters if facets else None,
         "drawing_ready": bool(lidar_meta.get("drawing_ready")) if facets else False,
     }
 
@@ -10416,7 +11408,7 @@ async def _run_analysis(
     footprint_provider = footprint_meta.get("provider")
     if report is not None:
         report("lidar", "Reading public LiDAR coverage for the building", None)
-    facets, lidar_meta, edge_lengths_lf = await _measure_footprint(
+    facets, lidar_meta, edge_lengths_lf, gutters = await _measure_footprint(
         footprint, footprint_provider, report
     )
     lidar_area = sum(facet["area_sqft"] for facet in facets)
@@ -10457,6 +11449,7 @@ async def _run_analysis(
             ),
             "facets": facets,
             "edge_lengths_lf": edge_lengths_lf if facets else None,
+            "gutters": gutters if facets else None,
             "drawing_ready": bool(lidar_meta.get("drawing_ready")) if facets else False,
         },
         "fallback": {
@@ -10515,7 +11508,7 @@ async def _run_analysis(
                     f"Measuring detached structure {index} of {len(detached)}",
                     None,
                 )
-            s_facets, s_lidar_meta, s_edges = await _measure_footprint(
+            s_facets, s_lidar_meta, s_edges, s_gutters = await _measure_footprint(
                 structure_polygon, structure_meta.get("provider"), report
             )
             audit_entry = audit_by_candidate.get(structure_meta.get("candidate_id")) or {}
@@ -10539,7 +11532,7 @@ async def _run_analysis(
                         "source": "Microsoft Planetary Computer / USGS 3DEP COPC",
                         **s_lidar_meta,
                     },
-                    "roof": _structure_roof_payload(s_facets, s_lidar_meta, s_edges),
+                    "roof": _structure_roof_payload(s_facets, s_lidar_meta, s_edges, s_gutters),
                 }
             )
         result["structures"] = structures
