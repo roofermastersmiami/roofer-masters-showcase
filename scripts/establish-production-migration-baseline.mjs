@@ -293,10 +293,10 @@ try {
       )
     `);
     await tx.unsafe(`
-      REVOKE ALL ON TABLE drizzle.__drizzle_migrations_production FROM PUBLIC, anon, authenticated
+      REVOKE ALL ON TABLE drizzle.__drizzle_migrations_production FROM PUBLIC, anon, authenticated, service_role
     `);
     await tx.unsafe(`
-      REVOKE ALL ON SEQUENCE drizzle.__drizzle_migrations_production_id_seq FROM PUBLIC, anon, authenticated
+      REVOKE ALL ON SEQUENCE drizzle.__drizzle_migrations_production_id_seq FROM PUBLIC, anon, authenticated, service_role
     `);
 
     const baselineRows = await tx`
