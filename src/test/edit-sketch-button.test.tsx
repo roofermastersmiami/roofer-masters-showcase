@@ -103,12 +103,45 @@ function renderButton(row: RoofDrawingRow | null = drawingRow) {
 }
 
 describe("EditSketchButton (report list)", () => {
-  it("renders an Edit sketch action when the report has a saved drawing, and nothing when it does not", () => {
+  it("renders an Edit sketch action whether or not the report has a saved drawing", () => {
     const { unmount } = renderButton();
     expect(screen.getByRole("button", { name: /edit sketch/i })).toBeTruthy();
     unmount();
     const empty = renderButton(null);
-    expect(empty.container.querySelector("button")).toBeNull();
+    expect(empty.container.querySelector("button")).not.toBeNull();
+  });
+
+  it("opens onto an empty canvas anchored on the measurement pin when the report has no saved drawing", () => {
+    // Miramar: the measurement failed validation, so the report has
+    // no drawing row at all — the action must still open the editor
+    // instead of hiding, with the canvas anchored on the pin the
+    // operator placed on the house.
+    const miramarReport = {
+      ...report,
+      notes: "Measurement pin: 25.980217, -80.399783",
+    } as unknown as RoofOrder;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <EditSketchButton report={miramarReport} drawingRow={null} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
+    // The full sketch editor is mounted (its toolbar Done/Cancel show).
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+    // The empty canvas shows its no-facets state in the Facets panel.
+    fireEvent.click(screen.getByRole("button", { name: "Facets" }));
+    expect(screen.getByText("No facets yet — draw one.")).toBeTruthy();
+    // The pin seeded the canvas's geo reference, so the editor's
+    // satellite backdrop is the Broward tiles over the property.
+    const tileImages = [...container.querySelectorAll("img")].filter((img) =>
+      (img.getAttribute("src") ?? "").includes("/MapServer/tile/"),
+    );
+    expect(tileImages.length).toBeGreaterThan(0);
+    // Cancel closes without saving a revision.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    expect(saveMock).not.toHaveBeenCalled();
   });
 
   it("opens the editor from the list and Cancel closes it without saving", () => {

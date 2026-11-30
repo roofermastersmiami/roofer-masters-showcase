@@ -1497,10 +1497,21 @@ export function detectedFacetsToDrawing(
   // a narrow neck of this facet), it falls back to subtracting only
   // the overlap region itself, and if that would amputate too, the
   // ring is left as it is rather than silently losing area.
-  // Drawing-ready geometry skips the trim as well: its overlaps in
-  // this frame are already under the service's repair threshold, and
-  // trimming exact tilings is what produced junction spikes.
-  if (!drawingReady) {
+  // A facet the trim cannot save is dropped, not left overlapping:
+  // when the ground it still keeps outside the accepted rings is a
+  // sliver (under 25 sq ft, or under 35% of the facet — the service's
+  // own duplicate rule from its fitter), the facet is a duplicate of
+  // the larger facet that already claims its ground, and keeping it
+  // would fail the whole drawing. Miramar shipped exactly this: a
+  // drawing_ready payload whose facet-7 ring lies entirely inside
+  // facet-1 (558.7 sq ft), so no subtraction can keep any of it.
+  // Drawing-ready geometry enters this pass only when it still needs
+  // it: its overlaps in this frame are normally already under the
+  // service's repair threshold, and trimming exact tilings is what
+  // produced junction spikes — so an exact tiling never enters the
+  // loop at all, and a tiling with a real overlap is repaired
+  // instead of failing the measurement.
+  {
     const ringOf = (points: LocalPoint[]) => {
       const ring = points.map((p) => [p.x, p.z] as [number, number]);
       const first = ring[0];
@@ -1515,62 +1526,105 @@ export function detectedFacetsToDrawing(
       }
       return Math.abs(area) / 2;
     };
-    const order = facetsPoints
-      .map((points, index) => ({ index, area: ringArea(ringOf(points)) }))
-      .sort((a, b) => b.area - a.area);
-    const acceptedRings: [number, number][][] = [];
-    for (const { index } of order) {
-      const points = facetsPoints[index] ?? [];
-      let ring = ringOf(points);
-      const originalArea = ringArea(ring);
-      let changed = false;
-      for (const accepted of acceptedRings) {
-        const intersection: [number, number][][][] = polygonClipping.intersection(
-          [[ring]],
-          [[accepted]],
-        );
-        const overlap = intersection.reduce(
-          (sum: number, poly: [number, number][][]) => sum + ringArea(poly[0] ?? []),
+    const overlapArea = (a: [number, number][], b: [number, number][]) =>
+      polygonClipping
+        .intersection([[a]], [[b]])
+        .reduce((sum: number, poly: [number, number][][]) => sum + ringArea(poly[0] ?? []), 0);
+    const needsTrim =
+      !drawingReady ||
+      facetsPoints.some((points, index) =>
+        facetsPoints.some(
+          (other, otherIndex) =>
+            otherIndex > index && overlapArea(ringOf(points), ringOf(other)) > 0.1,
+        ),
+      );
+    if (needsTrim) {
+      const order = facetsPoints
+        .map((points, index) => ({ index, area: ringArea(ringOf(points)) }))
+        .sort((a, b) => b.area - a.area);
+      const acceptedRings: [number, number][][] = [];
+      const dropped: number[] = [];
+      for (const { index } of order) {
+        const points = facetsPoints[index] ?? [];
+        let ring = ringOf(points);
+        const originalArea = ringArea(ring);
+        let changed = false;
+        for (const accepted of acceptedRings) {
+          const intersection: [number, number][][][] = polygonClipping.intersection(
+            [[ring]],
+            [[accepted]],
+          );
+          const overlap = intersection.reduce(
+            (sum: number, poly: [number, number][][]) => sum + ringArea(poly[0] ?? []),
+            0,
+          );
+          if (overlap <= 0.08) continue;
+          // Choose a trimmed ring from a difference result, or nothing
+          // when keeping only its largest piece would discard more than
+          // a sliver of the facet.
+          const chooseTrim = (parts: [number, number][][][]) => {
+            let largest: [number, number][] | undefined;
+            let largestArea = 0;
+            let totalArea = 0;
+            for (const part of parts) {
+              const outer = part[0];
+              if (!outer) continue;
+              const area = ringArea(outer);
+              totalArea += area;
+              if (area > largestArea) {
+                largestArea = area;
+                largest = outer;
+              }
+            }
+            if (!largest || totalArea - largestArea > 0.02 * originalArea) return undefined;
+            return largest;
+          };
+          let trimmed = chooseTrim(polygonClipping.difference([[ring]], [[accepted]]));
+          if (!trimmed) trimmed = chooseTrim(polygonClipping.difference([[ring]], intersection));
+          if (!trimmed) continue;
+          ring = trimmed;
+          changed = true;
+        }
+        // The trim could not remove every overlap: measure the ground
+        // the final ring still shares with the accepted rings. When
+        // what is left outside them is a duplicate sliver, drop the
+        // facet — its territory already belongs to a larger facet —
+        // instead of shipping a drawing measureDrawing must reject.
+        const remainingOverlap = acceptedRings.reduce(
+          (sum, accepted) => sum + overlapArea(ring, accepted),
           0,
         );
-        if (overlap <= 0.08) continue;
-        // Choose a trimmed ring from a difference result, or nothing
-        // when keeping only its largest piece would discard more than
-        // a sliver of the facet.
-        const chooseTrim = (parts: [number, number][][][]) => {
-          let largest: [number, number][] | undefined;
-          let largestArea = 0;
-          let totalArea = 0;
-          for (const part of parts) {
-            const outer = part[0];
-            if (!outer) continue;
-            const area = ringArea(outer);
-            totalArea += area;
-            if (area > largestArea) {
-              largestArea = area;
-              largest = outer;
-            }
-          }
-          if (!largest || totalArea - largestArea > 0.02 * originalArea) return undefined;
-          return largest;
-        };
-        let trimmed = chooseTrim(polygonClipping.difference([[ring]], [[accepted]]));
-        if (!trimmed) trimmed = chooseTrim(polygonClipping.difference([[ring]], intersection));
-        if (!trimmed) continue;
-        ring = trimmed;
-        changed = true;
-      }
-      acceptedRings.push(ring);
-      if (changed) {
-        const trimmed = ring.slice(0, -1).map(([x, z]) => ({
-          x,
-          z,
-          elevation: planeElevation(index, x, z) ?? 0,
-        }));
-        if (trimmed.length >= 3) {
-          facetsPoints[index] = trimmed;
-          leveledElevations[index] = trimmed.map((point) => point.elevation);
+        const remainder = ringArea(ring) - remainingOverlap;
+        if (remainingOverlap > 0.1 && (remainder < 25 || remainder < 0.35 * originalArea)) {
+          dropped.push(index);
+          console.warn(
+            `Dropping ${projected[index]?.facet.id ?? `facet ${index}`} from the drawing: ` +
+              `only ${remainder.toFixed(1)} sq ft of its ${originalArea.toFixed(1)} sq ft ` +
+              `lies outside larger facets.`,
+          );
+          continue;
         }
+        acceptedRings.push(ring);
+        if (changed) {
+          const trimmed = ring.slice(0, -1).map(([x, z]) => ({
+            x,
+            z,
+            elevation: planeElevation(index, x, z) ?? 0,
+          }));
+          if (trimmed.length >= 3) {
+            facetsPoints[index] = trimmed;
+            leveledElevations[index] = trimmed.map((point) => point.elevation);
+          }
+        }
+      }
+      // Remove dropped facets from every parallel array so the
+      // T-junction, classification and plane-building steps below
+      // keep one index per facet.
+      for (const index of [...dropped].sort((a, b) => b - a)) {
+        facetsPoints.splice(index, 1);
+        projected.splice(index, 1);
+        leveledElevations.splice(index, 1);
+        facetPlanes.splice(index, 1);
       }
     }
   }

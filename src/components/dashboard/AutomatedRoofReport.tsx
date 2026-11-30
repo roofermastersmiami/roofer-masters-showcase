@@ -110,6 +110,16 @@ export function AutomatedRoofReport({
   const activeController = useRef<AbortController | null>(null);
   const autoAnalyzedAddress = useRef("");
   const autoAppliedAddress = useRef("");
+  // The measurement result last offered to onApply. The apply
+  // effect re-runs whenever its onApply dep changes identity — it
+  // is an inline prop, so every parent render recreates it — and a
+  // declined or failed apply must not re-prompt on the next render:
+  // the user would be stuck answering the same replacement dialog
+  // forever (Miramar: every OK failed validation on the overlap,
+  // every Cancel declined, and the dialog came straight back). A
+  // fresh measurement produces a new result object and is offered
+  // again; a re-render with the same result is not.
+  const offeredResult = useRef<RoofDetectionResponse | null>(null);
   // Overall-progress clock: the percent is derived from the job's stage
   // (see analysis-progress.ts) and must never rewind within one attempt,
   // so the last shown value and the current stage's start are kept here.
@@ -319,9 +329,14 @@ export function AutomatedRoofReport({
       !visibleResult ||
       visibleResult.status !== "lidar_facets" ||
       visibleResult.roof.facets.length === 0 ||
-      autoAppliedAddress.current === currentAddress
+      autoAppliedAddress.current === currentAddress ||
+      offeredResult.current === visibleResult
     )
       return;
+    // Mark the offer before calling onApply: a declined or failed
+    // apply is still an offer, and the effect must not re-prompt
+    // for the same result on the next render.
+    offeredResult.current = visibleResult;
     try {
       // Multi-structure mode: convert every measured detached
       // structure through the same converter. One structure that

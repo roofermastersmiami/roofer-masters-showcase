@@ -105,7 +105,7 @@ export type RoofCoverFraming = {
  */
 export function roofCoverFraming(drawing: {
   planes: { points: { x: number; z: number }[] }[];
-  geo_reference?: { originLatitude: number; originLongitude: number } | null;
+  geo_reference?: { originLatitude: number; originLongitude: number } | null | undefined;
 }): RoofCoverFraming | null {
   const origin = drawing.geo_reference;
   if (!origin) return null;
@@ -129,6 +129,38 @@ export function roofCoverFraming(drawing: {
     Math.max(24, eastWestM * 0.65, northSouthM * (0.65 / (444 / 612))),
   );
   return { latitude, longitude, halfExtentMeters };
+}
+
+export type HousePhotoCenter = {
+  latitude: number;
+  longitude: number;
+  halfExtentMeters?: number;
+};
+
+/** Where the workspace's house-photo view centres its fetch: the
+ * roof-centred framing when the drawing carries coordinates, the
+ * drawing's own origin when it has one but no planes yet, else the
+ * report's measurement pin — the operator's own placement on the
+ * house. A failed measurement leaves the workspace without a drawing
+ * (and therefore without coordinates), but the pin still locates
+ * the property, so the photo must not wait for a drawing that may
+ * never save. Miramar: the measurement failed validation, the
+ * workspace had no coordinates, and the photo pane reported
+ * "unavailable" while the imagery chain itself was healthy. Returns
+ * null only when neither source has coordinates. */
+export function housePhotoCenter(
+  drawing: {
+    planes: { points: { x: number; z: number }[] }[];
+    geo_reference?: { originLatitude: number; originLongitude: number } | null | undefined;
+  },
+  pin: { lat: number; lon: number } | null,
+): HousePhotoCenter | null {
+  const framing = roofCoverFraming(drawing);
+  if (framing) return framing;
+  const origin = drawing.geo_reference;
+  if (origin) return { latitude: origin.originLatitude, longitude: origin.originLongitude };
+  if (pin) return { latitude: pin.lat, longitude: pin.lon };
+  return null;
 }
 
 export async function fetchAerialPhoto(

@@ -23,7 +23,7 @@ import {
   type RoofDrawing,
 } from "@/lib/roof-geometry";
 import { calculateRoofSummary, measuredEdgeTotalsToInputs } from "@/lib/roof-calculations";
-import { roofCoverFraming } from "@/lib/aerial-photo";
+import { housePhotoCenter, roofCoverFraming } from "@/lib/aerial-photo";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
 import { restoreRoofDrawingMedia, type RoofDrawingMedia } from "@/lib/roof-drawing-media";
 import { propertiesQuery, customersQuery } from "./foundation-data";
@@ -193,8 +193,14 @@ export function RoofMeasurements({
   } | null>(null);
   const storedAerialItem = media.find((item) => item.category === "aerial");
   const coverFraming = roofCoverFraming(d);
-  const coverLatitude = coverFraming?.latitude ?? d.geo_reference?.originLatitude;
-  const coverLongitude = coverFraming?.longitude ?? d.geo_reference?.originLongitude;
+  // The photo centres on the drawing when it has coordinates, else
+  // on the report's measurement pin: a failed measurement leaves the
+  // workspace without a drawing, and without this fallback the photo
+  // fetch is never attempted at all.
+  const measurementPin = report ? parseMeasurementPin(report.notes) : null;
+  const photoCenter = housePhotoCenter(d, measurementPin);
+  const coverLatitude = photoCenter?.latitude;
+  const coverLongitude = photoCenter?.longitude;
   const photoKey = [
     storedAerialItem?.path ?? "",
     report?.id ?? "",
@@ -950,7 +956,7 @@ export function RoofMeasurements({
       )}
       <AutomatedRoofReport
         address={workspaceAddress}
-        pointHint={report ? parseMeasurementPin(report.notes) : null}
+        pointHint={measurementPin}
         includeOutbuilding={report ? parseIncludeOutbuilding(report.notes) : false}
         roofType={d.roof_type}
         retrySignal={retrySignal}

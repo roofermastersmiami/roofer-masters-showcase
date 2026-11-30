@@ -146,6 +146,103 @@ function jsonResponse(status: number, body: unknown): Response {
   } as Response;
 }
 
+// A minimal valid lidar_facets result: a two-facet gable, 40 ft wide,
+// 15 ft per slope at 6/12, centred on 25.7, -80.3, with drawing-ready
+// rings so the converter applies it as-is. The south slope runs from
+// the eave (10 m) up to the ridge (12.286 m); the north slope mirrors
+// it. Plan 40 x 15 ft per slope; slope area 600 / cos(26.565°) ≈ 670.8.
+const LIDAR_FACETS_RESULT = {
+  status: "lidar_facets",
+  verification: "unverified_public_data",
+  matched_address: "123 Main Street, Miami, FL",
+  location: { lat: 25.7, lon: -80.3 },
+  footprint: {
+    source: "Test footprints",
+    area_sqft: 1200,
+    polygon_geojson: {
+      type: "Polygon",
+      coordinates: [
+        [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 1],
+          [0, 0],
+        ],
+      ],
+    },
+  },
+  roof: {
+    facet_count: 2,
+    area_sqft: 1341.6,
+    total_squares: 13.42,
+    dominant_pitch_rise_per_12: 6,
+    facets: [
+      {
+        id: "facet-1",
+        point_count: 100,
+        pitch_degrees: 26.565,
+        pitch_rise_per_12: 6,
+        azimuth_degrees: 180,
+        area_sqft: 670.8,
+        squares: 6.71,
+        boundary_latlon: [
+          [25.7, -80.3, 10],
+          [25.7, -80.2998785, 10],
+          [25.7000414, -80.2998785, 12.286],
+          [25.7000414, -80.3, 12.286],
+          [25.7, -80.3, 10],
+        ],
+      },
+      {
+        id: "facet-2",
+        point_count: 100,
+        pitch_degrees: 26.565,
+        pitch_rise_per_12: 6,
+        azimuth_degrees: 0,
+        area_sqft: 670.8,
+        squares: 6.71,
+        boundary_latlon: [
+          [25.7000414, -80.3, 12.286],
+          [25.7000414, -80.2998785, 12.286],
+          [25.7000828, -80.2998785, 10],
+          [25.7000828, -80.3, 10],
+          [25.7000414, -80.3, 12.286],
+        ],
+      },
+    ],
+    edge_lengths_lf: {
+      ridge: 40,
+      hip: 0,
+      valley: 0,
+      eave: 80,
+      rake: 33.5,
+      pitch_change: 0,
+    },
+    drawing_ready: true,
+  },
+  fallback: {
+    available: true,
+    mode: null,
+    footprint_area_sqft: 1200,
+    message: null,
+  },
+  disclaimer: "Preliminary public-data result.",
+};
+
+function mockLidarJob(fetchMock: ReturnType<typeof vi.fn>, resultBody: unknown) {
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/v1/roof/analyze/jobs") && init?.method === "POST") {
+      return jsonResponse(202, { job_id: "job-1", status: "queued" });
+    }
+    if (url.endsWith("/v1/roof/analyze/jobs/job-1")) {
+      return jsonResponse(200, { job_id: "job-1", status: "complete", result: resultBody });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  });
+}
+
 describe("AutomatedRoofReport background job analysis", () => {
   beforeEach(() => {
     vi.stubEnv("VITE_ROOF_DETECTION_API_URL", "https://roof-detection.example.com");
@@ -364,5 +461,85 @@ describe("AutomatedRoofReport background job analysis", () => {
     expect(shown).toBeGreaterThanOrEqual(1);
     expect(shown).toBeLessThanOrEqual(3);
     expect(screen.getByRole("status").textContent).toContain("Elapsed");
+  });
+});
+
+describe("AutomatedRoofReport auto-apply offers each result once", () => {
+  beforeEach(() => {
+    vi.stubEnv("VITE_ROOF_DETECTION_API_URL", "https://roof-detection.example.com");
+    vi.stubGlobal("fetch", vi.fn());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("does not re-offer a declined result when the parent re-renders", async () => {
+    // Miramar: the parent's onApply is an inline prop, so every
+    // parent render recreates it and the apply effect re-runs. A
+    // declined apply (Cancel, or a validation failure on OK) used to
+    // re-prompt on the next render — the same replacement dialog
+    // popping up again after every answer, with no way out.
+    mockLidarJob(vi.mocked(fetch), LIDAR_FACETS_RESULT);
+    const onApply = vi.fn(() => false);
+    const { rerender } = render(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Metal Roof"
+        onApply={onApply}
+      />,
+    );
+    await waitFor(() => expect(onApply).toHaveBeenCalledTimes(1));
+
+    // A parent re-render hands the component a fresh onApply
+    // identity — the same thing a poll tick or a toast does in the
+    // workspace. The declined result must not be offered again.
+    const onApplyAgain = vi.fn(() => false);
+    rerender(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Metal Roof"
+        onApply={onApplyAgain}
+      />,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(onApplyAgain).not.toHaveBeenCalled();
+  });
+
+  it("offers a fresh measurement again after Retry", async () => {
+    // A declined result stays declined, but a new measurement is a
+    // new offer: Retry must still be able to apply.
+    let submits = 0;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/roof/analyze/jobs") && init?.method === "POST") {
+        submits += 1;
+        return jsonResponse(202, { job_id: `job-${submits}`, status: "queued" });
+      }
+      if (url.includes("/v1/roof/analyze/jobs/")) {
+        return jsonResponse(200, {
+          job_id: `job-${submits}`,
+          status: "complete",
+          result: LIDAR_FACETS_RESULT,
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    const onApply = vi.fn(() => false);
+    render(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Metal Roof"
+        onApply={onApply}
+      />,
+    );
+    await waitFor(() => expect(onApply).toHaveBeenCalledTimes(1));
+
+    screen.getByRole("button", { name: "Retry" }).click();
+    await waitFor(() => expect(onApply).toHaveBeenCalledTimes(2));
+    expect(submits).toBe(2);
   });
 });
