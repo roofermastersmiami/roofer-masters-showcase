@@ -133,6 +133,12 @@ jobs:
         run: |
           createdb -h localhost -U postgres crm_permit_noc_test
           psql "postgresql://postgres@localhost:5432/crm_permit_noc_test" -v ON_ERROR_STOP=1 -f scripts/test-company-permit-noc-tracking.sql
+      - name: Run permit notification and trigger ACL PostgreSQL integration test
+        env:
+          PGPASSWORD: postgres
+        run: |
+          createdb -h localhost -U postgres crm_permit_trigger_acl_test
+          psql "postgresql://postgres@localhost:5432/crm_permit_trigger_acl_test" -v ON_ERROR_STOP=1 -f scripts/test-trigger-function-acl.sql
       - name: Run lint checks (baseline audit)
         run: npm run lint
         continue-on-error: true
