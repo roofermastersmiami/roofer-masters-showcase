@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -47,6 +47,11 @@ import {
 } from "@/lib/plan-rotation";
 import { loadReportAerial } from "@/lib/report-aerial.functions";
 import { ROOF_FEATURE_LEGEND } from "@/lib/roof-feature-styles";
+import { titleCarriesAddress } from "@/lib/roof-address-compare";
+import {
+  getMeasurementActivitySnapshot,
+  subscribeMeasurementActivity,
+} from "@/lib/measurement-activity";
 import { DrawingErrorBoundary } from "./DrawingErrorBoundary";
 import {
   HousePhotoView,
@@ -56,6 +61,13 @@ import {
   type WorkspaceView,
 } from "./HousePhotoView";
 const Scene = lazy(() => import("./RoofScene"));
+// The gable preset is the editor's blank canvas only: a starting
+// shape to draw on, never a measurement. Until a real measurement
+// exists (a saved drawing, an applied automatic run, or the owner's
+// own edit) every number on screen stays at 0 / "—" — see
+// hasMeasurement below. Showing the preset's 1,341.6 sq ft and
+// 6.00:12 pitch as if measured is exactly what put fake numbers in
+// front of Fredy on 2026-11-30.
 const initial = roofPreset("gable");
 type Media = RoofDrawingMedia;
 export function RoofMeasurements({
@@ -108,6 +120,18 @@ export function RoofMeasurements({
     [zoomKey, setZoomKey] = useState(0),
     [media] = useState<Media[]>(() => restoreRoofDrawingMedia(initialDrawing?.media));
   const [aerialImageUrl, setAerialImageUrl] = useState("");
+  // Has a real measurement: a saved drawing that parsed, an
+  // automatic run Fredy applied, or his own edit. False while the
+  // workspace only holds the starter preset — the numbers below are
+  // gated on this, never on the preset.
+  const [hasMeasurement, setHasMeasurement] = useState(stored.success);
+  // The last automatic-measurement failure surfaced in this
+  // workspace (a validation failure in onApply, or the background
+  // engine's terminal outcome for this report). Shown with a retry
+  // instead of the preset numbers.
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const [retrySignal, setRetrySignal] = useState(0);
+  const [suppressedEngineMessage, setSuppressedEngineMessage] = useState<string | null>(null);
   // Multi-structure picker: "main" (the report's own drawing), a
   // detached structure's candidate key, or "all" (combined view).
   // Picking swaps the displayed drawing + measurements instantly
@@ -281,6 +305,7 @@ export function RoofMeasurements({
   }, [photo.status]);
   function edit(next: RoofDrawing) {
     userEditedDrawing.current = true;
+    setHasMeasurement(true);
     setD({ ...next, verified: false });
     setDirty(true);
   }
@@ -349,9 +374,12 @@ export function RoofMeasurements({
   const workspaceAddress = report?.address?.trim() || propertyRow?.address?.trim() || "";
   // The address is shown exactly once in this header: address-created
   // reports are titled by their address, so when the title already
-  // carries it the subtitle does not repeat it.
-  const titleCarriesAddress =
-    workspaceAddress !== "" && title.trim().toLowerCase().includes(workspaceAddress.toLowerCase());
+  // carries it the subtitle does not repeat it. The comparison is
+  // punctuation- and case-insensitive: the title comes from the
+  // geocoder ("2875 NW 4TH ST, MIAMI, FL, 33125") while the address
+  // can be the CRM-entered form ("2875 NW 4th St, Miami, FL 33125"),
+  // and a plain substring check misses that match.
+  const addressInTitle = titleCarriesAddress(title, workspaceAddress);
   async function save(): Promise<boolean> {
     if (report && !initialDrawing && !parent && !userEditedDrawing.current) {
       toast.error("Run the automatic measurement before saving this report");
@@ -453,6 +481,41 @@ export function RoofMeasurements({
         year: "numeric",
       })
     : null;
+  // The background engine's terminal outcome for this report, when
+  // it failed before the workspace opened: the engine records it in
+  // the measurement-activity store ("Automatic measurement stopped:
+  // …" on the report card), but the workspace never read it — so
+  // opening the report showed the preset numbers with no error.
+  // A failed/attention entry survives the workspace's claim (only
+  // running entries are forgotten on hand-off), so it is still here
+  // to display. A fresh page load has an empty store, but then the
+  // workspace's own automatic run fails the same way and sets
+  // applyError instead.
+  const activitySnapshot = useSyncExternalStore(
+    subscribeMeasurementActivity,
+    getMeasurementActivitySnapshot,
+    getMeasurementActivitySnapshot,
+  );
+  const engineFailure =
+    report && !hasMeasurement
+      ? activitySnapshot.find(
+          (entry) =>
+            entry.id === report.id && (entry.status === "failed" || entry.status === "attention"),
+        )
+      : undefined;
+  const engineFailureMessage =
+    engineFailure?.message && engineFailure.message !== suppressedEngineMessage
+      ? engineFailure.message
+      : null;
+  // This workspace's own failed apply takes precedence; either way
+  // the failure is shown with its reason and a retry, and the
+  // numbers stay at 0 until a measurement succeeds.
+  const failureMessage = applyError ?? engineFailureMessage;
+  function retryMeasurement() {
+    setApplyError(null);
+    if (engineFailure?.message) setSuppressedEngineMessage(engineFailure.message);
+    setRetrySignal((value) => value + 1);
+  }
   return (
     <div>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
@@ -460,7 +523,7 @@ export function RoofMeasurements({
           <h2 className="text-xl font-bold">{title}</h2>
           <p className="mt-1 flex flex-wrap gap-x-2 text-sm text-muted-foreground">
             {customer?.name && <span>{customer.name}</span>}
-            {workspaceAddress && !titleCarriesAddress && <span>· {workspaceAddress}</span>}
+            {workspaceAddress && !addressInTitle && <span>· {workspaceAddress}</span>}
             {statusLabel && <span>· {statusLabel}</span>}
             {reportDate && <span>· {reportDate}</span>}
           </p>
@@ -702,6 +765,14 @@ export function RoofMeasurements({
               }}
             />
           )}
+          {/* The 3D / 2D views render the starter preset as their
+            canvas until a measurement lands — label it, so the
+            shape is never mistaken for the measured roof. */}
+          {!hasMeasurement && view !== "photo" && (
+            <div className="pointer-events-none absolute left-3 top-3 z-10 rounded bg-background/95 px-2 py-1 text-xs font-medium shadow">
+              Starter outline — not a measured roof yet
+            </div>
+          )}
         </div>
         {view !== "photo" && (
           <div
@@ -732,40 +803,49 @@ export function RoofMeasurements({
           {error}
         </p>
       )}
-      {displayMeasurement && (
-        <div className="grid grid-cols-2 gap-4 border-b border-border py-5 sm:grid-cols-4">
-          <div>
-            <p className="text-xs text-muted-foreground">Measured roof area</p>
-            <p className="text-xl font-bold">{displayMeasurement.area.toFixed(1)} sq ft</p>
-          </div>
-          <div>
-            <p className="text-xs text-muted-foreground">Roofing squares</p>
-            <p className="text-xl font-bold">{displayMeasurement.squares.toFixed(2)}</p>
-          </div>
-          <div>
-            <p className="text-xs text-muted-foreground">Ridge / hip / valley</p>
-            <p className="text-sm font-bold">
-              {displayMeasurement.edges.ridge.toFixed(1)} /{" "}
-              {displayMeasurement.edges.hip.toFixed(1)} /{" "}
-              {displayMeasurement.edges.valley.toFixed(1)} ft
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-muted-foreground">Eaves / rakes</p>
-            <p className="text-sm font-bold">
-              {displayMeasurement.edges.eave.toFixed(1)} /{" "}
-              {displayMeasurement.edges.rake.toFixed(1)} ft
-            </p>
-          </div>
+      {/* Measurements are shown only for a real measurement. While
+        the workspace holds just the starter preset the grid renders
+        at 0 / "—": the preset's area, pitch and edge lengths must
+        never read as measured data. */}
+      <div className="grid grid-cols-2 gap-4 border-b border-border py-5 sm:grid-cols-4">
+        <div>
+          <p className="text-xs text-muted-foreground">Measured roof area</p>
+          <p className="text-xl font-bold">
+            {hasMeasurement && displayMeasurement
+              ? `${displayMeasurement.area.toFixed(1)} sq ft`
+              : "0.0 sq ft"}
+          </p>
         </div>
-      )}
-      {displaySummary && (
+        <div>
+          <p className="text-xs text-muted-foreground">Roofing squares</p>
+          <p className="text-xl font-bold">
+            {hasMeasurement && displayMeasurement ? displayMeasurement.squares.toFixed(2) : "0.00"}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs text-muted-foreground">Ridge / hip / valley</p>
+          <p className="text-sm font-bold">
+            {hasMeasurement && displayMeasurement
+              ? `${displayMeasurement.edges.ridge.toFixed(1)} / ${displayMeasurement.edges.hip.toFixed(1)} / ${displayMeasurement.edges.valley.toFixed(1)} ft`
+              : "0.0 / 0.0 / 0.0 ft"}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs text-muted-foreground">Eaves / rakes</p>
+          <p className="text-sm font-bold">
+            {hasMeasurement && displayMeasurement
+              ? `${displayMeasurement.edges.eave.toFixed(1)} / ${displayMeasurement.edges.rake.toFixed(1)} ft`
+              : "0.0 / 0.0 ft"}
+          </p>
+        </div>
+      </div>
+      {hasMeasurement && displaySummary && (
         <p className="mt-2 text-xs text-muted-foreground">
           Including {displayDrawing.waste}% waste: {displaySummary.orderSquares.toFixed(2)} order
           squares
         </p>
       )}
-      {displayMeasurement && (
+      {hasMeasurement && displayMeasurement ? (
         <section className="my-5 rounded-lg border border-border p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-lg font-bold">Roof plane measurements</h3>
@@ -816,15 +896,54 @@ export function RoofMeasurements({
             classifications with field measurements before ordering materials or pricing work.
           </p>
         </section>
+      ) : (
+        // No measurement yet: the plane table (and its per-plane
+        // pitches) is replaced, never pre-filled with the starter
+        // preset's planes. A failed run names its reason and offers
+        // a retry; a pending run says so plainly.
+        <section
+          className="my-5 rounded-lg border border-border p-5"
+          aria-label="Measurement status"
+        >
+          {failureMessage ? (
+            <div role="alert">
+              <h3 className="text-lg font-bold">Measurement failed</h3>
+              <p className="mt-1 text-sm text-muted-foreground">{failureMessage}</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                No measurements are shown until a measurement succeeds — the numbers above stay at
+                0.
+              </p>
+              <Button className="mt-3" onClick={retryMeasurement}>
+                Retry measurement
+              </Button>
+            </div>
+          ) : (
+            <div role="status">
+              <h3 className="text-lg font-bold">Waiting for the automatic measurement</h3>
+              <p className="mt-1 text-sm text-muted-foreground">
+                No measurements yet — the automatic measurement is running below. The numbers above
+                stay at 0 until it finishes.
+              </p>
+            </div>
+          )}
+        </section>
       )}
       <AutomatedRoofReport
         address={workspaceAddress}
         pointHint={report ? parseMeasurementPin(report.notes) : null}
         includeOutbuilding={report ? parseIncludeOutbuilding(report.notes) : false}
         roofType={d.roof_type}
+        retrySignal={retrySignal}
         onApply={(detectedDrawing, detachedStructures = []) => {
+          // Only real work blocks a hands-off replace: a saved
+          // drawing, or an edit Fredy made in this session. The
+          // starter preset is NOT existing work — counting its two
+          // planes here used to pop a confirm dialog in front of
+          // the first automatic measurement, so a fresh report
+          // could only finish if Fredy happened to click through
+          // it, and a Cancel left the preset numbers on screen.
           const hasExistingWork =
-            Boolean(initialDrawing) || userEditedDrawing.current || d.planes.length > 1;
+            Boolean(initialDrawing) || userEditedDrawing.current || hasMeasurement;
           if (
             hasExistingWork &&
             !confirm(
@@ -860,6 +979,7 @@ export function RoofMeasurements({
             // Validate externally sourced geometry before it enters the editable report.
             measureDrawing(nextDrawing);
             edit(nextDrawing);
+            setApplyError(null);
             setPickedStructureKey("main");
             setSelected(nextDrawing.planes[0]?.id ?? "");
             setFit((value) => value + 1);
@@ -872,11 +992,19 @@ export function RoofMeasurements({
             if (report) autoSaveArmed.current = true;
             return true;
           } catch (cause) {
-            toast.error(
+            // The facets failed validation (e.g. the 2026-11-30
+            // 2875 run: "A roof edge cannot be shared by more than
+            // two planes"). Record the reason as the workspace's
+            // failure state instead of dropping it in a toast: the
+            // drawing stays the starter preset, and without this
+            // the screen kept showing the preset's numbers as if
+            // they were a measurement.
+            const message =
               cause instanceof Error
                 ? cause.message
-                : "LiDAR facets failed roof geometry validation.",
-            );
+                : "LiDAR facets failed roof geometry validation.";
+            setApplyError(message);
+            toast.error(message);
             return false;
           }
         }}
