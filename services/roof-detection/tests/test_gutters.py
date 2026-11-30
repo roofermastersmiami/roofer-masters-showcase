@@ -1,0 +1,334 @@
+"""Gutter + downspout rule tests (proposed rule v1 — see GUTTERS.md).
+
+Two layers:
+- synthetic tilings: the rule mechanics on hand-built geometry
+  (spacing, capacity, shared-corner merge, flat and head
+  exclusions, valley mouths, reconciliation to the shipped eave);
+- golden tests over the seven validation houses (below): the
+  shipped code path replayed from the golden fixtures, pinning
+  the per-house gutter lengths and downspout counts.
+
+The gutter function only reads the tiling. Nothing here may change
+an area, an edge total, or a line: the reconciliation assertion
+(gutter 3D + flat 3D + head 3D == shipped eave) is the gate.
+"""
+
+import json
+import math
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np
+import pytest
+from shapely import wkb
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+
+import main as svc
+from main import (
+    _compute_edge_lengths,
+    _compute_gutters_from_facets,
+    _compute_gutters_on_tiling,
+    _drawing_partition,
+    _graph_edge_totals,
+)
+
+FT = 3.280839895
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "dsm_labelling"
+
+PRODUCTION_AREA_SQFT = {
+    "annel": 2758.9,
+    "miramar": 4882.8,
+    "maria": 1801.0,
+    "francisco": 2303.4,
+    "ave148": 1836.4,
+    "westpark": 1461.9,
+    "sw139": 2616.7,
+}
+
+# Golden gutter numbers, measured 2026-11-30 on current main
+# (aacd955) by replaying the fixtures through the shipped code
+# path — see GUTTERS.md and the PR body for the per-house story.
+# Totals are the replay's own (current-main) totals, pinned with
+# the same ±1.0 ft tolerance as test_dsm_labelling_golden.py:
+# they differ from the phase-5g gate file, which was measured on
+# older code (no 5h outline growth, pre-5g face assignment).
+# If 5g merges, these pins move with it — deliberately: the test
+# must fail loudly when the geometry underneath the gutters
+# changes, not silently re-measure.
+# Per house: replay totals, gutter plan/3D, flat, head, runs,
+# downspouts, valley mouths, unmatched mouths.
+GOLDEN = {
+    "annel": (
+        {"ridge": 81.2, "hip": 14.4, "valley": 48.2, "eave": 123.1, "rake": 102.6, "pitch_change": 0.0},
+        92.9, 92.9, 30.3, 0.0, 4, 9, 1, 1,
+    ),
+    "miramar": (
+        {"ridge": 65.2, "hip": 283.0, "valley": 0.0, "eave": 248.2, "rake": 36.1, "pitch_change": 12.5},
+        244.2, 248.2, 0.0, 0.0, 6, 12, 0, 0,
+    ),
+    "maria": (
+        {"ridge": 53.6, "hip": 74.8, "valley": 17.5, "eave": 190.5, "rake": 1.1, "pitch_change": 0.0},
+        137.5, 137.7, 0.0, 52.8, 4, 8, 1, 0,
+    ),
+    "francisco": (
+        {"ridge": 52.6, "hip": 58.5, "valley": 70.1, "eave": 102.2, "rake": 101.8, "pitch_change": 0.0},
+        73.9, 73.9, 28.3, 0.0, 4, 7, 3, 0,
+    ),
+    "ave148": (
+        {"ridge": 80.3, "hip": 0.0, "valley": 45.6, "eave": 73.9, "rake": 108.4, "pitch_change": 0.0},
+        73.9, 73.9, 0.0, 0.0, 5, 9, 3, 0,
+    ),
+    # West Park has no drawing: the hull fallback path, measured
+    # on the fitted hulls with the facet mirror (see
+    # _compute_gutters_from_facets). Totals are _compute_edge_lengths'.
+    "westpark": (
+        {"ridge": 22.8, "hip": 0.0, "valley": 0.0, "eave": 117.6, "rake": 122.8, "pitch_change": 0.0},
+        86.4, 86.6, 0.0, 31.0, 8, 11, 0, 0,
+    ),
+    "sw139": (
+        {"ridge": 22.0, "hip": 148.2, "valley": 27.0, "eave": 203.3, "rake": 1.8, "pitch_change": 0.0},
+        203.2, 203.3, 0.0, 0.0, 6, 9, 1, 0,
+    ),
+}
+
+
+def _replay_gutters(slug: str):
+    """Replay one house's fixture through the shipped gutter
+    path: the drawing partition with gutters_out, or the
+    hull-fallback facet mirror for West Park. Returns
+    (totals, gutters, reported_area_sqft)."""
+    fixture = json.loads((FIXTURES / f"{slug}.json").read_text())
+    capture = fixture["capture"]
+    fitted = [wkb.loads(bytes.fromhex(h)) for h in capture["fitted_wkb"]]
+    footprint = wkb.loads(bytes.fromhex(capture["footprint_wkb"]))
+    planes = [tuple(m) for m in capture["plane_models"]]
+    pitches = capture["pitch_degrees"]
+    areas = capture["facet_area_sqft"]
+    totals: dict = {}
+    extension: dict = {}
+    gutters_out: dict = {}
+    _result, fully = _drawing_partition(
+        fitted, planes, footprint, capture["provider"],
+        pitches=pitches, totals_out=totals,
+        points=np.array(capture["points"], dtype=float),
+        facet_areas_sqft=areas, extension_out=extension,
+        gutters_out=gutters_out,
+    )
+    if fully and gutters_out:
+        return totals, gutters_out, sum(areas)
+    # No drawing: the production fallback in
+    # _facets_from_local_points measures the fitted hulls. The
+    # frozen pair classes are not available to this replay (they
+    # are produced by the fit itself); West Park's only shared
+    # pair classifies the same way live, so the numbers match.
+    facet_dicts = [{
+        "boundary_xy": [[round(float(x), 3), round(float(y), 3)]
+                        for x, y in p.exterior.coords],
+        "plane_model": {"z_equals_ax_plus_by_plus_c": list(pl)},
+        "pitch_degrees": pi,
+        "area_sqft": ar,
+    } for p, pl, pi, ar in zip(fitted, planes, pitches, areas)]
+    hull_totals = _compute_edge_lengths(facet_dicts)
+    gutters = _compute_gutters_from_facets(
+        facet_dicts, measured_totals=hull_totals
+    )
+    return hull_totals or {}, gutters, sum(areas)
+
+
+@pytest.mark.parametrize("slug", sorted(GOLDEN))
+def test_golden_gutters(slug: str):
+    (want_totals, want_plan, want_3d, want_flat, want_head,
+     want_runs, want_ds, want_mouths, want_unmatched) = GOLDEN[slug]
+    totals, g, area = _replay_gutters(slug)
+    # The gate: totals unchanged by the gutter code.
+    assert set(totals) == set(want_totals)
+    for key, want in want_totals.items():
+        assert totals[key] == pytest.approx(want, abs=1.0)
+    assert area == pytest.approx(PRODUCTION_AREA_SQFT[slug], rel=0.005)
+    # The pinned gutter numbers.
+    assert g["gutter_length_lf"] == pytest.approx(want_plan, abs=0.2)
+    assert g["gutter_length_3d_lf"] == pytest.approx(want_3d, abs=0.2)
+    assert g["flat_eave_lf"] == pytest.approx(want_flat, abs=0.2)
+    assert g["head_eave_lf"] == pytest.approx(want_head, abs=0.2)
+    assert len(g["runs"]) == want_runs
+    assert g["downspout_count"] == want_ds
+    assert len(g["valley_mouths"]) == want_mouths
+    assert len(g["unmatched_valley_mouths"]) == want_unmatched
+    # The reconciliation gate: the partition covers the shipped
+    # eave exactly (to 0.2 ft — three 0.1 ft roundings).
+    assert g["measured_edge_totals_lf"]["eave"] == pytest.approx(
+        totals["eave"], abs=0.1
+    )
+    assert (
+        g["gutter_length_3d_lf"] + g["flat_eave_lf"] + g["head_eave_lf"]
+        == pytest.approx(totals["eave"], abs=0.2)
+    )
+    # Every run's downspouts are accounted for, and no run is
+    # left without an outlet.
+    assert all(run["downspouts"] >= 1 for run in g["runs"])
+    assert sum(run["downspouts"] for run in g["runs"]) >= g["downspout_count"]
+
+
+def _pitch(a: float, b: float) -> float:
+    return math.degrees(math.atan(math.hypot(a, b)))
+
+
+def _area(polygon: Polygon, pitch_deg: float) -> float:
+    return polygon.area / max(math.cos(math.radians(pitch_deg)), 1e-6) * svc._SQFT_PER_SQM
+
+
+def _gutters(polygons, planes):
+    pitches = [_pitch(a, b) for a, b, _c in planes]
+    areas = [_area(p, pitch) for p, pitch in zip(polygons, pitches)]
+    outline = unary_union(polygons)
+    assert outline.geom_type == "Polygon", outline.geom_type
+    return _compute_gutters_on_tiling(
+        polygons, planes, pitches, areas, outline,
+        step_from_index=len(polygons),
+    )
+
+
+def _gable(width_m=10.0, half_depth_m=8.0, rise=0.5):
+    """Two-facet gable: ridge east-west, eaves north and south."""
+    south = Polygon([(0, 0), (width_m, 0), (width_m, half_depth_m), (0, half_depth_m)])
+    north = Polygon([(0, half_depth_m), (width_m, half_depth_m), (width_m, 2 * half_depth_m), (0, 2 * half_depth_m)])
+    # Ridge at y=half_depth, z=10; eaves at z=10-rise*half_depth.
+    planes = [(0.0, rise, 10.0 - rise * half_depth_m), (0.0, -rise, 10.0 + rise * half_depth_m)]
+    return [south, north], planes
+
+
+def test_gable_gutter_length_is_both_eaves():
+    polygons, planes = _gable()
+    g = _gutters(polygons, planes)
+    # Two 10 m eaves, level, so plan == 3D: 20 m = 65.6 ft.
+    assert g["gutter_length_lf"] == pytest.approx(65.6, abs=0.1)
+    assert g["gutter_length_3d_lf"] == pytest.approx(65.6, abs=0.1)
+    assert g["flat_eave_lf"] == 0.0
+    assert g["head_eave_lf"] == 0.0
+    assert g["measured_edge_totals_lf"]["eave"] == pytest.approx(65.6, abs=0.1)
+    # Reconciliation gate: the partition is exact.
+    assert (
+        g["gutter_length_3d_lf"] + g["flat_eave_lf"] + g["head_eave_lf"]
+        == pytest.approx(g["measured_edge_totals_lf"]["eave"], abs=0.1)
+    )
+    assert len(g["runs"]) == 2
+    # One downspout at each corner: 4, none shared (opposite eaves).
+    assert g["downspout_count"] == 4
+    assert {d["reason"] for d in g["downspouts"]} == {"corner"}
+
+
+def test_long_run_gets_spacing_downspout():
+    # One 20 m eave, shallow slope: capacity needs 2, corners give
+    # 2, but the 65.6 ft gap breaks the 40 ft spacing rule.
+    facet = Polygon([(0, 0), (20, 0), (20, 3), (0, 3)])
+    planes = [(0.0, 0.5, 6.0)]
+    g = _gutters([facet], planes)
+    assert g["gutter_length_lf"] == pytest.approx(65.6, abs=0.1)
+    # Head edge (the 20 m top edge) is excluded; only the eave counts.
+    assert g["head_eave_lf"] == pytest.approx(65.6, abs=0.1)
+    assert g["downspout_count"] == 3
+    reasons = sorted(d["reason"] for d in g["downspouts"])
+    assert reasons == ["corner", "corner", "spacing"]
+    gaps = sorted(d["s_ft"] for d in g["downspouts"] if d["runs"] == [0])
+    assert gaps[1] - gaps[0] == pytest.approx(32.8, abs=0.2)
+    assert gaps[2] - gaps[1] == pytest.approx(32.8, abs=0.2)
+
+
+def test_capacity_governs_over_spacing():
+    # 12 m eave (39.4 ft, within spacing) but a deep facet: the
+    # drainage area needs 3 downspouts, corners alone give 2.
+    facet = Polygon([(0, 0), (12, 0), (12, 12), (0, 12)])
+    planes = [(0.0, 0.5, 6.0)]
+    g = _gutters([facet], planes)
+    assert g["gutter_length_lf"] == pytest.approx(39.4, abs=0.1)
+    assert g["downspout_count"] == 3
+    reasons = sorted(d["reason"] for d in g["downspouts"])
+    assert reasons == ["capacity", "corner", "corner"]
+    assert g["runs"][0]["drainage_sqft"] == pytest.approx(1733.0, abs=5.0)
+
+
+def test_flat_facet_gets_no_gutter():
+    facet = Polygon([(0, 0), (10, 0), (10, 8), (0, 8)])
+    planes = [(0.0, math.tan(math.radians(1.0)), 6.0)]
+    g = _gutters([facet], planes)
+    assert g["gutter_length_lf"] == 0.0
+    assert g["downspout_count"] == 0
+    assert g["runs"] == []
+    # Both eave-classed edges (bottom and top) are flat-excluded.
+    assert g["flat_eave_lf"] == pytest.approx(65.6, abs=0.2)
+    assert (
+        g["gutter_length_3d_lf"] + g["flat_eave_lf"] + g["head_eave_lf"]
+        == pytest.approx(g["measured_edge_totals_lf"]["eave"], abs=0.1)
+    )
+
+
+def test_head_edge_of_shed_roof_excluded():
+    # Single-slope facet: the low eave counts, the top edge (water
+    # flows into the roof across it) does not.
+    facet = Polygon([(0, 0), (10, 0), (10, 8), (0, 8)])
+    planes = [(0.0, 0.5, 6.0)]
+    g = _gutters([facet], planes)
+    assert g["gutter_length_lf"] == pytest.approx(32.8, abs=0.1)
+    assert g["head_eave_lf"] == pytest.approx(32.8, abs=0.1)
+    assert g["downspout_count"] == 2
+
+
+def test_hip_roof_corners_share_one_downspout_each():
+    # Square hip: four triangular facets, apex at the centre. Each
+    # run ends at an outline corner shared with the next run, so
+    # four corners take four downspouts, not eight.
+    apex = (5.0, 5.0, 12.0)
+    south = Polygon([(0, 0), (10, 0), apex[:2]])
+    north = Polygon([(0, 10), (10, 10), apex[:2]])
+    west = Polygon([(0, 0), (0, 10), apex[:2]])
+    east = Polygon([(10, 0), (10, 10), apex[:2]])
+    planes = [
+        (0.0, 0.8, 8.0),
+        (0.0, -0.8, 16.0),
+        (0.8, 0.0, 8.0),
+        (-0.8, 0.0, 16.0),
+    ]
+    polygons = [south, north, west, east]
+    g = _gutters(polygons, planes)
+    # Four 10 m sides would be 131.2 ft, but the shipped perimeter
+    # convention drops sub-0.3 m claim slivers at the corners
+    # (~0.2 m per corner): the gutter length follows the shipped
+    # eave total, 128.6 ft, and the reconciliation is exact.
+    assert g["gutter_length_lf"] == pytest.approx(128.6, abs=0.2)
+    assert g["measured_edge_totals_lf"]["eave"] == pytest.approx(128.6, abs=0.1)
+    assert len(g["runs"]) == 4
+    assert g["downspout_count"] == 4
+    assert all(len(d["runs"]) == 2 for d in g["downspouts"])
+    assert all(d["reason"] == "corner" for d in g["downspouts"])
+
+
+def test_butterfly_valley_mouth_without_gutter_is_unmatched():
+    # Two planes draining INTO a central valley: the roof has no
+    # gutter eave at all, and the valley's ends meet rakes, not
+    # gutters. The mouths are reported, not forced onto a run.
+    west = Polygon([(0, 0), (5, 0), (5, 10), (0, 10)])
+    east = Polygon([(5, 0), (10, 0), (10, 10), (5, 10)])
+    planes = [(-0.5, 0.0, 11.0), (0.5, 0.0, 6.0)]
+    g = _gutters([west, east], planes)
+    assert g["gutter_length_lf"] == 0.0
+    assert g["downspout_count"] == 0
+    assert len(g["unmatched_valley_mouths"]) == 2
+    assert all(u["pair"] == "0~1" for u in g["unmatched_valley_mouths"])
+
+
+def test_reconciliation_holds_on_every_synthetic_tiling():
+    cases = [
+        _gable(),
+        ([Polygon([(0, 0), (20, 0), (20, 3), (0, 3)])], [(0.0, 0.5, 6.0)]),
+        ([Polygon([(0, 0), (12, 0), (12, 12), (0, 12)])], [(0.0, 0.5, 6.0)]),
+    ]
+    for polygons, planes in cases:
+        g = _gutters(polygons, planes)
+        assert (
+            g["gutter_length_3d_lf"] + g["flat_eave_lf"] + g["head_eave_lf"]
+            == pytest.approx(g["measured_edge_totals_lf"]["eave"], abs=0.1)
+        )
