@@ -186,10 +186,32 @@ try {
               'Company admins upload permit documents',
               'Company admins update permit documents',
               'Company admins delete permit documents'
-            )) = 4 AS permit_policies_ok,
-        (SELECT relrowsecurity FROM pg_class WHERE oid='storage.objects'::regclass) AS storage_rls
+            )) = 4
+          AND (SELECT count(*) FROM pg_policies
+            WHERE schemaname='storage' AND tablename='objects'
+              AND policyname='Company members read permit documents'
+              AND coalesce(qual,'') ILIKE '%is_crm_company_member%') = 1
+          AND (SELECT count(*) FROM pg_policies
+            WHERE schemaname='storage' AND tablename='objects'
+              AND policyname='Company admins upload permit documents'
+              AND coalesce(with_check,'') ILIKE '%is_crm_company_admin%') = 1
+          AND (SELECT count(*) FROM pg_policies
+            WHERE schemaname='storage' AND tablename='objects'
+              AND policyname='Company admins update permit documents'
+              AND coalesce(qual,'') ILIKE '%can_manage_permit_document%'
+              AND coalesce(with_check,'') ILIKE '%can_manage_permit_document%') = 1
+          AND (SELECT count(*) FROM pg_policies
+            WHERE schemaname='storage' AND tablename='objects'
+              AND policyname='Company admins delete permit documents'
+              AND coalesce(qual,'') ILIKE '%can_manage_permit_document%') = 1 AS permit_policies_ok,
+        (SELECT relrowsecurity FROM pg_class WHERE oid='storage.objects'::regclass) AS storage_rls,
+        (SELECT p.prosecdef AND p.proconfig IS NOT NULL
+          AND array_to_string(p.proconfig, ',') ILIKE '%search_path%'
+          AND has_function_privilege('authenticated',p.oid,'EXECUTE')
+          AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
+          FROM pg_proc p WHERE p.oid='public.can_manage_permit_document(text)'::regprocedure) AS secure_document_helper
     `;
-    if (!storage || storage.permit_bucket_ok !== true || storage.permit_policies_ok !== true || storage.storage_rls !== true) {
+    if (!storage || storage.permit_bucket_ok !== true || storage.permit_policies_ok !== true || storage.storage_rls !== true || storage.secure_document_helper !== true) {
       throw new Error("Private permit-documents bucket or Storage RLS policies do not match the reviewed baseline.");
     }
 
