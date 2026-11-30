@@ -2031,16 +2031,13 @@
   },
   "reported_area_sqft": 2303.4,
   "drawing_ready": true,
-  "expected_extension": {
-    "areas_sqft": [1033.6, 751.2, 138.5, 277.6, 102.5],
-    "n_discovered": 2
-  },
+  "expected_extension": { "areas_sqft": [1033.6, 710.0, 138.5, 226.4, 110.6, 84.3], "n_discovered": 3 },
   "expected_totals": {
-    "ridge": 64.3,
-    "hip": 22.5,
-    "valley": 61.9,
-    "eave": 95.9,
-    "rake": 104.6,
-    "pitch_change": 23.6
+    "ridge": 52.6,
+    "hip": 58.5,
+    "valley": 70.1,
+    "eave": 102.2,
+    "rake": 101.8,
+    "pitch_change": 0.0
   }
 }

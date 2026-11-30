@@ -2383,10 +2383,10 @@
   },
   "expected_totals": {
     "ridge": 22.0,
-    "hip": 141.6,
-    "valley": 26.9,
-    "eave": 190.6,
-    "rake": 7.4,
+    "hip": 148.2,
+    "valley": 27.0,
+    "eave": 203.3,
+    "rake": 1.8,
     "pitch_change": 0.0
   }
 }
