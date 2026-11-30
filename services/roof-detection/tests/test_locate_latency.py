@@ -234,6 +234,173 @@ def test_footprint_deadline_empty_partial_pool_returns_503_not_404(monkeypatch):
     assert excinfo.value.detail["code"] == "building_footprint_provider_unavailable"
 
 
+# --- Locate early exit: stop waiting on Overpass --------------------
+# Measured 2026-11-30 (7 validation houses, live providers): the three
+# fast providers answer in 0.2-0.9 s while Overpass takes 20.6-20.8 s
+# and returns nothing (main endpoint at capacity, mirrors stalled),
+# so a locate costs ~21.5 s even when the county layer settled the
+# answer in under a second. Once the fast three have answered and one
+# of their candidates settles the lookup, the locate path abandons
+# the Overpass wait. These tests pin that behaviour and its limits:
+# the winner is identical with a hanging Overpass as with a fast one,
+# a non-containing county candidate does NOT trigger the exit, and
+# the measurement path (no deadline) still waits for Overpass.
+
+
+def _county_contains_client_class():
+    """Miami-Dade returns the house containing the point; the other
+    fast providers answer empty immediately."""
+    miamidade = {"features": [
+        _feature({"OBJECTID": 91246, "UNIQUEID": "D5_Small_Building_707",
+                  "SOURCE": "L", "YEARUPDATE": 2018}, _HOUSE),
+    ]}
+
+    async def get_handler(url):
+        if "BuildingFootprint2D_gdb" in url:
+            return FakeResponse(miamidade)
+        return FakeResponse({"features": []})
+
+    return get_handler
+
+
+def test_locate_early_exit_county_contains_skips_hanging_overpass(monkeypatch):
+    """County candidate contains the point + Overpass hangs 30 s:
+    the locate answers in seconds, with the same winner as the
+    full-pool run."""
+    get_handler = _county_contains_client_class()
+
+    async def fast_post(_url):
+        return FakeResponse({"elements": []})
+
+    async def hanging_post(_url):
+        await asyncio.sleep(30)
+        return FakeResponse({"elements": []})
+
+    async def run(post_handler):
+        monkeypatch.setattr(
+            roof_service.httpx, "AsyncClient",
+            _client_class(get_handler, post_handler),
+        )
+        return await asyncio.wait_for(
+            roof_service.get_footprint(
+                25.74705, -80.34425, "9211 Southwest 24th Terrace",
+                overall_deadline_s=25.0,
+            ),
+            timeout=10,
+        )
+
+    started = time.monotonic()
+    _polygon, full_meta = asyncio.run(run(fast_post))
+    full_elapsed = time.monotonic() - started
+
+    started = time.monotonic()
+    _polygon, early_meta = asyncio.run(run(hanging_post))
+    early_elapsed = time.monotonic() - started
+
+    assert full_meta["candidate_id"] == early_meta["candidate_id"]
+    assert early_meta["provider"] == "Miami-Dade County Building Footprints"
+    assert early_meta["source_id"] == 91246
+    assert early_elapsed < 5
+    assert full_elapsed < 5
+
+
+def test_locate_early_exit_arcgis_address_match_skips_hanging_overpass(monkeypatch):
+    """ArcGIS exact address-attribute match + Overpass hangs 30 s:
+    same frozen winner as the sequential-parity fixture, in seconds."""
+    async def hanging_post(_url):
+        await asyncio.sleep(30)
+        return FakeResponse({"elements": []})
+
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _parity_client_class(post_handler=hanging_post),
+    )
+
+    async def run():
+        return await asyncio.wait_for(
+            roof_service.get_footprint(
+                25.74705, -80.34425, "9211 Southwest 24th Terrace",
+                overall_deadline_s=25.0,
+            ),
+            timeout=10,
+        )
+
+    started = time.monotonic()
+    _polygon, metadata = asyncio.run(run())
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5
+    assert metadata["candidate_id"] == "71df8c5fd3d8fdb9eab02450"
+    assert metadata["provider"] == "ArcGIS USA Structures"
+    assert metadata["source_id"] == 5001
+
+
+def test_locate_no_early_exit_when_county_candidate_does_not_contain(monkeypatch):
+    """County candidate 40 m away (point NOT inside) + Overpass hangs:
+    the lookup must NOT exit early — it waits out the deadline and
+    answers from the partial pool."""
+    async def get_handler(url):
+        if "Broward_BuildingFootPrints" in url:
+            return FakeResponse({"features": [_feature(
+                {"OBJECTID": 6002, "AREA": 2400, "COUNTY_NAM": "Broward",
+                 "capture_dates_range": "2020"}, _NEIGHBOUR)]})
+        return FakeResponse({"features": []})
+
+    async def hanging_post(_url):
+        await asyncio.sleep(30)
+        return FakeResponse({"elements": []})
+
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _client_class(get_handler, hanging_post),
+    )
+
+    async def run():
+        return await asyncio.wait_for(
+            roof_service.get_footprint(
+                25.74705, -80.34425, "9211 Southwest 24th Terrace",
+                overall_deadline_s=1.0,
+            ),
+            timeout=10,
+        )
+
+    started = time.monotonic()
+    _polygon, metadata = asyncio.run(run())
+    elapsed = time.monotonic() - started
+
+    assert elapsed >= 0.9
+    assert metadata["provider"] == "Broward County Building Footprints"
+    assert metadata["source_id"] == 6002
+
+
+def test_footprint_without_deadline_still_waits_for_slow_overpass(monkeypatch):
+    """Measurement path (no deadline): a slow Overpass answer is
+    still waited for, and its candidate can still win."""
+    async def get_handler(_url):
+        return FakeResponse({"features": []})
+
+    async def post_handler(url):
+        if "overpass-api.de" in url:
+            await asyncio.sleep(1.2)
+            return FakeResponse({"elements": [_osm_element(777, _HOUSE)]})
+        return FakeResponse({"elements": []})
+
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _client_class(get_handler, post_handler),
+    )
+
+    started = time.monotonic()
+    _polygon, metadata = asyncio.run(
+        roof_service.get_footprint(25.74705, -80.34425, "9211 Southwest 24th Terrace")
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed >= 1.2
+    assert metadata["provider"] == "OpenStreetMap"
+    assert metadata["source_id"] == 777
+
+
 def test_locate_endpoint_geocode_deadline_returns_503(monkeypatch):
     async def slow_geocode(_address):
         await asyncio.sleep(30)
@@ -286,7 +453,7 @@ def _osm_element(way_id, polygon):
     }
 
 
-def _parity_client_class():
+def _parity_client_class(post_handler=None):
     arcgis = {"features": [
         _ARCGIS_FEATURE,
         _feature({"OBJECTID": 5002, "OCC_CLS": "Residential",
@@ -312,7 +479,7 @@ def _parity_client_class():
             return FakeResponse(miamidade)
         raise AssertionError(f"Unexpected provider URL: {url}")
 
-    async def post_handler(url):
+    async def default_post_handler(url):
         if "overpass-api.de" in url:
             return FakeResponse({"elements": [
                 _osm_element(777, _NEIGHBOUR), _osm_element(778, _SHED),
@@ -322,7 +489,7 @@ def _parity_client_class():
             return FakeResponse({"elements": [_osm_element(999, _HOUSE)]})
         return FakeResponse({"elements": []})
 
-    return _client_class(get_handler, post_handler)
+    return _client_class(get_handler, post_handler or default_post_handler)
 
 
 def test_footprint_selection_parity_with_sequential_implementation(monkeypatch):
