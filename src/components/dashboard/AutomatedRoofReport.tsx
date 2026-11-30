@@ -37,6 +37,9 @@ type Props = {
    * handed to onApply alongside the main drawing. */
   includeOutbuilding?: boolean;
   roofType: RoofDrawing["roof_type"];
+  /** Bumped by the workspace's failure banner to re-run the
+   * measurement after a failed attempt (same address, fresh job). */
+  retrySignal?: number;
   onApply: (
     drawing: ReturnType<typeof detectedFacetsToDrawing>,
     detachedStructures?: DetachedStructure[],
@@ -91,6 +94,7 @@ export function AutomatedRoofReport({
   pointHint,
   includeOutbuilding,
   roofType,
+  retrySignal = 0,
   onApply,
 }: Props) {
   const [result, setResult] = useState<RoofDetectionResponse | null>(null);
@@ -272,6 +276,19 @@ export function AutomatedRoofReport({
     autoAnalyzedAddress.current = currentAddress;
     void analyze();
   }, [analyze, currentAddress]);
+
+  // A retry requested from the workspace (after a failed attempt):
+  // run the same address again as a fresh job, not a no-op — the
+  // once-per-address guard above would otherwise swallow it.
+  const firstRetrySignal = useRef(retrySignal);
+  useEffect(() => {
+    if (retrySignal === firstRetrySignal.current) return;
+    firstRetrySignal.current = retrySignal;
+    if (!currentAddress) return;
+    autoAnalyzedAddress.current = currentAddress;
+    autoAppliedAddress.current = "";
+    void analyze();
+  }, [retrySignal, analyze, currentAddress]);
 
   // Load valid LiDAR facets into a fresh measurement automatically.
   // Existing drawings are protected by the parent workflow's replacement confirmation.

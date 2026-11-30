@@ -66,6 +66,38 @@ describe("AutomatedRoofReport automatic analysis", () => {
     render(<AutomatedRoofReport address=" " onApply={vi.fn()} />);
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it("re-runs the analysis when the workspace requests a retry", async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({ detail: "Service temporarily unavailable" }),
+    } as Response);
+
+    const { rerender } = render(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Metal Roof"
+        retrySignal={0}
+        onApply={vi.fn()}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Service temporarily unavailable");
+    const firstRunCalls = vi.mocked(fetch).mock.calls.length;
+    expect(firstRunCalls).toBeGreaterThan(0);
+
+    rerender(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Metal Roof"
+        retrySignal={1}
+        onApply={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(firstRunCalls);
+    });
+  });
 });
 
 const FOOTPRINT_ONLY_RESULT = {

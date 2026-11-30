@@ -21,6 +21,9 @@ import type { RoofOrder } from "@/components/dashboard/roof-orders-data";
 //  - the hands-off chain still runs end to end: an applied automatic
 //    measurement saves, generates + attaches the report PDF, and
 //    builds the automatic material list with its Takeoff PDF export.
+//  - while no measurement exists the workspace shows 0 / "—", never
+//    the starter preset's numbers (1,341.6 sq ft, 6.00:12 pitch);
+//    a failed measurement shows its reason with a retry instead.
 
 const ADDRESS = "4311 SW 32nd Dr, West Park, FL 33023";
 
@@ -129,22 +132,27 @@ vi.mock("@/components/dashboard/foundation-data", () => ({
 
 // Stands in for the automatic measurement: one click applies a
 // measured gable drawing, exactly like a finished LiDAR run does.
+// A second button applies facets that fail validation (two planes
+// on the same footprint), like the 2026-11-30 2875 run whose facets
+// failed with "A roof edge cannot be shared by more than two
+// planes" — the workspace must show the failure, not the preset.
 vi.mock("@/components/dashboard/AutomatedRoofReport", async () => {
-  const { createElement } = await import("react");
+  const { createElement, Fragment } = await import("react");
   const plane = (id: string, name: string, points: { x: number; y: number; z: number }[]) => ({
     id,
     name,
     points,
     edges: ["eave", "rake", "ridge", "rake"],
   });
+  const quad = [
+    { x: 0, y: 0, z: 15 },
+    { x: 40, y: 0, z: 15 },
+    { x: 40, y: 7.5, z: 0 },
+    { x: 0, y: 7.5, z: 0 },
+  ];
   const detectedDrawing = {
     planes: [
-      plane("front", "Front slope", [
-        { x: 0, y: 0, z: 15 },
-        { x: 40, y: 0, z: 15 },
-        { x: 40, y: 7.5, z: 0 },
-        { x: 0, y: 7.5, z: 0 },
-      ]),
+      plane("front", "Front slope", quad),
       plane("back", "Back slope", [
         { x: 40, y: 0, z: -15 },
         { x: 0, y: 0, z: -15 },
@@ -159,13 +167,24 @@ vi.mock("@/components/dashboard/AutomatedRoofReport", async () => {
     condition: "",
     verified: false,
   };
+  const brokenDrawing = {
+    ...detectedDrawing,
+    planes: [plane("front", "Front slope", quad), plane("back", "Back slope", quad)],
+  };
   return {
     AutomatedRoofReport: ({ onApply }: { onApply: (drawing: typeof detectedDrawing) => boolean }) =>
-      createElement(
-        "button",
-        { onClick: () => onApply(detectedDrawing) },
-        "Apply automatic measurement",
-      ),
+      createElement(Fragment, null, [
+        createElement(
+          "button",
+          { key: "apply", onClick: () => onApply(detectedDrawing) },
+          "Apply automatic measurement",
+        ),
+        createElement(
+          "button",
+          { key: "broken", onClick: () => onApply(brokenDrawing) },
+          "Apply broken measurement",
+        ),
+      ]),
   };
 });
 
@@ -191,26 +210,34 @@ const report = {
   file_path: null,
 } as unknown as RoofOrder;
 
-function renderWorkspace() {
+function renderWorkspace(reportOverride?: RoofOrder) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <RoofMeasurements report={report} initialDrawing={null} />
+      <RoofMeasurements report={reportOverride ?? report} initialDrawing={null} />
     </QueryClientProvider>,
   );
+}
+
+function countOccurrences(container: HTMLElement, text: string) {
+  return (container.textContent ?? "").split(text).length - 1;
 }
 
 function addressOccurrences(container: HTMLElement) {
   return (container.textContent ?? "").split(ADDRESS).length - 1;
 }
 
+const confirmSpy = vi.fn(() => true);
+
 beforeEach(() => {
   saveDrawingMock.mockClear();
   attachPdfMock.mockClear();
   storageUploadMock.mockClear();
-  // Applying a measurement over the starter preset asks for
-  // confirmation in the real UI; accept it here.
-  vi.stubGlobal("confirm", () => true);
+  confirmSpy.mockClear();
+  // Replacing the starter preset needs no confirmation: the preset
+  // is a blank canvas, not existing work. The spy pins that the
+  // hands-off apply never asks.
+  vi.stubGlobal("confirm", confirmSpy);
   URL.createObjectURL = vi.fn(() => "blob:test");
   URL.revokeObjectURL = vi.fn();
 });
@@ -236,12 +263,75 @@ describe("RoofMeasurements workspace header", () => {
     await waitFor(() => expect(addressOccurrences(container)).toBe(1));
   });
 
+  it("shows 0 while the measurement is pending, never the preset's numbers", async () => {
+    const { container } = renderWorkspace();
+    await waitFor(() =>
+      expect(screen.getByText("Waiting for the automatic measurement")).toBeTruthy(),
+    );
+    // The starter preset is a 40×30 gable at 6:12 — its numbers must
+    // never read as a measurement while the run is still pending.
+    expect(container.textContent).not.toContain("1341.6");
+    expect(container.textContent).not.toContain("670.8");
+    expect(container.textContent).not.toContain("6.00:12");
+    expect(screen.getByText("0.0 sq ft")).toBeTruthy();
+    expect(screen.getByText("0.00")).toBeTruthy();
+    expect(screen.getByText("0.0 / 0.0 / 0.0 ft")).toBeTruthy();
+    expect(screen.getByText("0.0 / 0.0 ft")).toBeTruthy();
+    // No plane table and no waste-derived order squares either.
+    expect(screen.queryByText("Roof plane measurements")).toBeNull();
+    expect(container.textContent).not.toContain("order squares");
+  });
+
+  it("shows a failed measurement with its reason and a retry, never the preset's numbers", async () => {
+    const { container } = renderWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: "Apply broken measurement" }));
+    // The failure is a persistent state with its reason — not a
+    // toast over the preset's numbers.
+    expect(await screen.findByText("Measurement failed")).toBeTruthy();
+    expect(screen.getByText(/overlaps .* in plan/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry measurement" })).toBeTruthy();
+    expect(container.textContent).not.toContain("1341.6");
+    expect(container.textContent).not.toContain("670.8");
+    expect(container.textContent).not.toContain("6.00:12");
+    expect(screen.getByText("0.0 sq ft")).toBeTruthy();
+    expect(screen.queryByText("Roof plane measurements")).toBeNull();
+    // Retry clears the failure back to the pending state.
+    fireEvent.click(screen.getByRole("button", { name: "Retry measurement" }));
+    await waitFor(() =>
+      expect(screen.getByText("Waiting for the automatic measurement")).toBeTruthy(),
+    );
+    expect(screen.queryByText("Measurement failed")).toBeNull();
+  });
+
+  it("dedupes the address when title and address differ only by format", async () => {
+    // Fredy's 2875 report: the title is the geocoder's matched
+    // address, the address the CRM-entered one — same property,
+    // different case and a comma before the ZIP. The subtitle must
+    // still not repeat it.
+    const divergent = {
+      ...report,
+      title: "2875 NW 4TH ST, MIAMI, FL, 33125",
+      address: "2875 NW 4th St, Miami, FL 33125",
+    } as unknown as RoofOrder;
+    const { container } = renderWorkspace(divergent);
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      "2875 NW 4TH ST, MIAMI, FL, 33125",
+    );
+    await waitFor(() =>
+      expect(countOccurrences(container, "2875 NW 4TH ST, MIAMI, FL, 33125")).toBe(1),
+    );
+    expect(countOccurrences(container, "2875 NW 4th St, Miami, FL 33125")).toBe(0);
+  });
+
   it("still finishes hands-off: saves the drawing, hands the PDF step to the engine, and builds the material list", async () => {
     const { container } = renderWorkspace();
     fireEvent.click(screen.getByRole("button", { name: "Apply automatic measurement" }));
     // The automatic chain runs without any further click.
     expect(await screen.findByText("Material list — generated automatically")).toBeTruthy();
     await waitFor(() => expect(saveDrawingMock).toHaveBeenCalledTimes(1));
+    // Applying over the starter preset asks nobody: the preset is
+    // a blank canvas, not existing work.
+    expect(confirmSpy).not.toHaveBeenCalled();
     // One finisher: the workspace itself never attaches a report
     // PDF — that step belongs to the background engine (mounted
     // alongside in the convergence describe below, where the single

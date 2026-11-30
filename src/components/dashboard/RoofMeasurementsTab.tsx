@@ -33,6 +33,7 @@ import {
   type LatLon,
 } from "@/lib/satellite-map";
 import { BUILDING_TYPES, composeRoofOrderNotes, type BuildingType } from "@/lib/roof-order-notes";
+import { titleCarriesAddress } from "@/lib/roof-address-compare";
 import { locateBuildingPin, roofDetectionApiBase } from "@/lib/roof-analysis";
 import { SatelliteMap, type SatelliteMapPin } from "./SatelliteMap";
 import { Empty, Field, SectionHeading } from "./CrmControls";
@@ -324,11 +325,9 @@ export function RoofMeasurementsTab({
     const headerCustomerName = customers.data?.find(
       (customer) => customer.id === report.customer_id,
     )?.name;
-    const titleCarriesAddress =
-      report.address.trim() !== "" &&
-      report.title.trim().toLowerCase().includes(report.address.trim().toLowerCase());
+    const addressInTitle = titleCarriesAddress(report.title, report.address);
     const workspaceHeading =
-      headerCustomerName ?? (titleCarriesAddress ? "Roof measurement report" : report.title);
+      headerCustomerName ?? (addressInTitle ? "Roof measurement report" : report.title);
     return (
       <div>
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -337,7 +336,7 @@ export function RoofMeasurementsTab({
               Roof measurements · Linked report
             </p>
             <h1 className="mt-1 break-words text-lg font-bold">{workspaceHeading}</h1>
-            {headerCustomerName && !titleCarriesAddress && report.title !== headerCustomerName && (
+            {headerCustomerName && !addressInTitle && report.title !== headerCustomerName && (
               <p className="text-sm text-muted-foreground">{report.title}</p>
             )}
           </div>
