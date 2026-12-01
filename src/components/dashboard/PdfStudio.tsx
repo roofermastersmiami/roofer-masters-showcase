@@ -29,6 +29,8 @@ import {
   RotateCw,
   ScanText,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -62,8 +64,11 @@ import {
   ocrPdfToSearchable,
   rasterizePdf,
   renderPagePreview,
+  renderPdfPagePreviews,
+  type PdfPagePreview,
   type RedactionRect,
 } from "@/lib/pdf-tools-browser";
+import { PDF_ZOOM_FIT, PDF_ZOOM_MAX, PDF_ZOOM_MIN, zoomIn, zoomOut } from "@/lib/pdf-zoom";
 import { useCrm } from "./CrmContext";
 import { PdfSignatureStudio } from "./PdfSignatureStudio";
 
@@ -333,8 +338,25 @@ function PanelShell({
   );
 }
 
-/** Central document viewer: thumbnail rail + page view with zoom/rotate. */
-function StudioViewer({
+/**
+ * Central document viewer: thumbnail rail + a continuous, vertically
+ * scrollable column of every page, with zoom and rotate.
+ *
+ * Fredy asked for this directly (2026-12-01): the old viewer showed one
+ * page at a time and made him click Prev/Next through a multi-page
+ * report, and the only zoom was a small dropdown. Now all pages render
+ * in one scrollable column — scroll (or a thumbnail, or Prev/Next) to
+ * move through the document — and zoom is Zoom in / Zoom out buttons
+ * plus Ctrl + scroll (trackpad pinch sends the same gesture), 50%–200%
+ * in 25% steps, with a Fit-width reset. Zooming re-renders the pages
+ * at the new resolution, so zoomed-in pages stay sharp instead of
+ * stretching the old raster.
+ *
+ * Click/drag placement for the tools (Edit, Comments, Redact, Form,
+ * Fill & Sign) works on every page in the column, in PDF points, the
+ * same as before — only the page shown is no longer a single page.
+ */
+export function StudioViewer({
   doc,
   pageCount,
   pageIndex,
@@ -349,41 +371,93 @@ function StudioViewer({
   thumbs: string[];
   interaction: Interaction | null;
 }) {
-  const [pagePreview, setPagePreview] = useState<{
-    dataUrl: string;
-    widthPt: number;
-    heightPt: number;
-  } | null>(null);
+  const [pages, setPages] = useState<PdfPagePreview[]>([]);
   const [renderError, setRenderError] = useState("");
-  const [zoom, setZoom] = useState<"fit" | number>("fit");
+  const [zoom, setZoom] = useState(PDF_ZOOM_FIT);
   const [rotation, setRotation] = useState(0);
   const dragStart = useRef<{ fx: number; fy: number } | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
+  // The scroll observer fires after renders; mirror the props in refs so
+  // it always reports against the latest page and callback.
+  const pageIndexRef = useRef(pageIndex);
+  pageIndexRef.current = pageIndex;
+  const onPageChangeRef = useRef(onPageChange);
+  onPageChangeRef.current = onPageChange;
 
+  // A new document starts over: no stale pages, no leftover rotation.
   useEffect(() => {
     setRotation(0);
-    setPagePreview(null);
+    setPages([]);
+    setZoom(PDF_ZOOM_FIT);
   }, [doc]);
 
+  // Render every page, once per document/zoom, in a single pdf.js load.
+  // On a zoom change the previous pages stay visible until the sharper
+  // set is ready, so zooming never blanks the viewer mid-scroll.
   useEffect(() => {
     if (!doc) return;
     let cancelled = false;
     setRenderError("");
-    renderPagePreview(doc.bytes, pageIndex, 1100)
-      .then((result) => {
-        if (!cancelled) setPagePreview(result);
+    renderPdfPagePreviews(doc.bytes, { targetWidth: Math.round(1000 * zoom) })
+      .then((previews) => {
+        if (!cancelled) setPages(previews);
       })
       .catch((caught) => {
         if (!cancelled) {
-          setPagePreview(null);
+          setPages([]);
           setRenderError(
-            caught instanceof Error ? caught.message : "This page could not be rendered.",
+            caught instanceof Error ? caught.message : "These pages could not be rendered.",
           );
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [doc, pageIndex]);
+  }, [doc, zoom]);
+
+  // Ctrl + scroll (and trackpad pinch, which browsers report the same
+  // way) zooms instead of scrolling. Plain scrolling moves through the
+  // pages, as it should. The listener must be non-passive so the
+  // browser lets us prevent the scroll while zooming.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || !doc) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      setZoom((current) => (event.deltaY < 0 ? zoomIn(current) : zoomOut(current)));
+    };
+    container.addEventListener("wheel", onWheel, { passive: false });
+    return () => container.removeEventListener("wheel", onWheel);
+  }, [doc]);
+
+  // Follow the scroll: the page most visible in the column becomes the
+  // current page, so the thumbnail rail, the "Page N of M" readout, and
+  // the tools' "currently viewing page" all track where Fredy is.
+  // Environments without IntersectionObserver (old browsers, jsdom)
+  // simply skip this — thumbnails and Prev/Next still navigate.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let best: { index: number; ratio: number } | null = null;
+        for (const entry of entries) {
+          const index = Number((entry.target as HTMLElement).dataset["pageIndex"]);
+          if (entry.isIntersecting && (!best || entry.intersectionRatio > best.ratio)) {
+            best = { index, ratio: entry.intersectionRatio };
+          }
+        }
+        if (best && best.index !== pageIndexRef.current) onPageChangeRef.current(best.index);
+      },
+      { root: container, threshold: [0, 0.25, 0.5, 0.75, 1] },
+    );
+    for (const element of pageRefs.current) {
+      if (element) observer.observe(element);
+    }
+    return () => observer.disconnect();
+  }, [pages]);
 
   if (!doc)
     return (
@@ -400,16 +474,21 @@ function StudioViewer({
     );
 
   const interactive = Boolean(interaction && (interaction.onPoint || interaction.onRect));
-  const toPdf = (event: ReactMouseEvent<HTMLImageElement>) => {
+  const toPdf = (event: ReactMouseEvent<HTMLImageElement>, preview: PdfPagePreview) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const fx = (event.clientX - rect.left) / rect.width;
     const fy = (event.clientY - rect.top) / rect.height;
     return {
       fx,
       fy,
-      x: fx * (pagePreview?.widthPt ?? 0),
-      y: (pagePreview?.heightPt ?? 0) - fy * (pagePreview?.heightPt ?? 0),
+      x: fx * preview.widthPt,
+      y: preview.heightPt - fy * preview.heightPt,
     };
+  };
+  const scrollToPage = (index: number) => {
+    const clamped = Math.min(Math.max(index, 0), Math.max(pageCount - 1, 0));
+    pageRefs.current[clamped]?.scrollIntoView({ behavior: "smooth", block: "start" });
+    onPageChange(clamped);
   };
 
   return (
@@ -420,12 +499,12 @@ function StudioViewer({
           variant="outline"
           size="sm"
           disabled={pageIndex === 0}
-          onClick={() => onPageChange(pageIndex - 1)}
+          onClick={() => scrollToPage(pageIndex - 1)}
           aria-label="Previous page"
         >
           <ChevronLeft className="size-4" />
         </Button>
-        <span className="text-sm">
+        <span className="text-sm" aria-live="polite">
           Page {pageCount === 0 ? 0 : pageIndex + 1} of {pageCount}
         </span>
         <Button
@@ -433,27 +512,44 @@ function StudioViewer({
           variant="outline"
           size="sm"
           disabled={pageIndex >= pageCount - 1}
-          onClick={() => onPageChange(pageIndex + 1)}
+          onClick={() => scrollToPage(pageIndex + 1)}
           aria-label="Next page"
         >
           <ChevronRight className="size-4" />
         </Button>
-        <select
-          className="h-8 rounded border bg-background px-2 text-sm"
-          value={zoom === "fit" ? "fit" : String(zoom)}
-          onChange={(event) =>
-            setZoom(event.target.value === "fit" ? "fit" : Number(event.target.value))
-          }
-          aria-label="Zoom"
+        <span className="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={zoom <= PDF_ZOOM_MIN}
+          onClick={() => setZoom((current) => zoomOut(current))}
+          aria-label="Zoom out"
         >
-          <option value="fit">Fit width</option>
-          <option value="50">50%</option>
-          <option value="75">75%</option>
-          <option value="100">100%</option>
-          <option value="125">125%</option>
-          <option value="150">150%</option>
-          <option value="200">200%</option>
-        </select>
+          <ZoomOut className="size-4" />
+        </Button>
+        <span className="w-12 text-center text-sm" aria-live="polite">
+          {Math.round(zoom * 100)}%
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={zoom >= PDF_ZOOM_MAX}
+          onClick={() => setZoom((current) => zoomIn(current))}
+          aria-label="Zoom in"
+        >
+          <ZoomIn className="size-4" />
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={zoom === PDF_ZOOM_FIT}
+          onClick={() => setZoom(PDF_ZOOM_FIT)}
+        >
+          Fit width
+        </Button>
         <Button
           type="button"
           variant="outline"
@@ -477,14 +573,19 @@ function StudioViewer({
           </span>
         )}
       </div>
+      <p className="text-xs text-muted-foreground">
+        Scroll to move through the pages — Ctrl + scroll (or pinch) to zoom in and out.
+      </p>
       <div className="flex gap-2">
         {pageCount > 1 && (
-          <div className="grid max-h-[70vh] w-24 shrink-0 gap-2 overflow-y-auto pr-1">
+          <div className="grid max-h-[70vh] w-24 shrink-0 content-start gap-2 overflow-y-auto pr-1">
             {thumbs.map((thumb, index) => (
               <button
                 key={index}
                 type="button"
-                onClick={() => onPageChange(index)}
+                onClick={() => scrollToPage(index)}
+                aria-label={`Go to page ${index + 1}`}
+                aria-current={index === pageIndex}
                 className={`rounded border p-1 ${
                   index === pageIndex ? "border-primary bg-primary/5" : "hover:bg-muted/50"
                 }`}
@@ -497,62 +598,83 @@ function StudioViewer({
             ))}
           </div>
         )}
-        <div className="max-h-[70vh] flex-1 overflow-auto rounded border bg-muted/40 p-3">
-          {pagePreview ? (
-            <img
-              src={pagePreview.dataUrl}
-              alt={`Page ${pageIndex + 1} of ${doc.name}`}
-              className={`mx-auto rounded bg-white shadow ${
-                interactive && rotation === 0 ? "cursor-crosshair" : ""
-              }`}
-              style={{
-                width: zoom === "fit" ? "100%" : `${zoom}%`,
-                transform: rotation ? `rotate(${rotation}deg)` : undefined,
-              }}
-              draggable={false}
-              onMouseDown={(event) => {
-                if (!interactive || rotation !== 0) return;
-                const point = toPdf(event);
-                dragStart.current = { fx: point.fx, fy: point.fy };
-              }}
-              onMouseUp={(event) => {
-                if (!interactive || rotation !== 0 || !pagePreview) return;
-                const end = toPdf(event);
-                const start = dragStart.current;
-                dragStart.current = null;
-                if (
-                  interaction?.onRect &&
-                  start &&
-                  (Math.abs(end.fx - start.fx) > 0.02 || Math.abs(end.fy - start.fy) > 0.02)
-                ) {
-                  const x = Math.min(start.fx, end.fx) * pagePreview.widthPt;
-                  const topFy = Math.min(start.fy, end.fy);
-                  const width = Math.abs(end.fx - start.fx) * pagePreview.widthPt;
-                  const height = Math.abs(end.fy - start.fy) * pagePreview.heightPt;
-                  interaction.onRect(
-                    {
-                      x,
-                      y: pagePreview.heightPt - topFy * pagePreview.heightPt - height,
-                      width,
-                      height,
-                    },
-                    pageIndex,
-                  );
-                } else if (interaction?.onPoint) {
-                  interaction.onPoint(end.x, end.y, pageIndex);
-                }
-              }}
-            />
+        <div
+          ref={scrollRef}
+          role="region"
+          aria-label="PDF pages — scroll to move through the document"
+          className="max-h-[70vh] flex-1 overflow-auto rounded border bg-muted/40 p-3"
+        >
+          {pages.length > 0 ? (
+            <div className="mx-auto grid gap-4" style={{ maxWidth: Math.round(900 * zoom) }}>
+              {pages.map((preview, index) => (
+                <div
+                  key={index}
+                  id={`pdf-studio-page-${index}`}
+                  data-page-index={index}
+                  ref={(element) => {
+                    pageRefs.current[index] = element;
+                  }}
+                  className="grid gap-1"
+                >
+                  <span className="text-xs text-muted-foreground">
+                    Page {index + 1} of {pageCount}
+                  </span>
+                  <img
+                    src={preview.dataUrl}
+                    alt={`Page ${index + 1} of ${doc.name}`}
+                    className={`w-full rounded bg-white shadow ${
+                      interactive && rotation === 0 ? "cursor-crosshair" : ""
+                    }`}
+                    style={{
+                      transform: rotation ? `rotate(${rotation}deg)` : undefined,
+                    }}
+                    draggable={false}
+                    onMouseDown={(event) => {
+                      if (!interactive || rotation !== 0) return;
+                      const point = toPdf(event, preview);
+                      dragStart.current = { fx: point.fx, fy: point.fy };
+                    }}
+                    onMouseUp={(event) => {
+                      if (!interactive || rotation !== 0) return;
+                      const end = toPdf(event, preview);
+                      const start = dragStart.current;
+                      dragStart.current = null;
+                      if (
+                        interaction?.onRect &&
+                        start &&
+                        (Math.abs(end.fx - start.fx) > 0.02 || Math.abs(end.fy - start.fy) > 0.02)
+                      ) {
+                        const x = Math.min(start.fx, end.fx) * preview.widthPt;
+                        const topFy = Math.min(start.fy, end.fy);
+                        const width = Math.abs(end.fx - start.fx) * preview.widthPt;
+                        const height = Math.abs(end.fy - start.fy) * preview.heightPt;
+                        interaction.onRect(
+                          {
+                            x,
+                            y: preview.heightPt - topFy * preview.heightPt - height,
+                            width,
+                            height,
+                          },
+                          index,
+                        );
+                      } else if (interaction?.onPoint) {
+                        interaction.onPoint(end.x, end.y, index);
+                      }
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
           ) : renderError ? (
             <p
               role="alert"
               className="m-3 rounded border border-destructive/40 bg-destructive/10 p-3 text-sm"
             >
-              Could not render page {pageIndex + 1}: {renderError} — the file may be damaged or
+              Could not render this PDF: {renderError} — the file may be damaged or
               password-protected.
             </p>
           ) : (
-            <p className="py-16 text-center text-sm text-muted-foreground">Rendering page…</p>
+            <p className="py-16 text-center text-sm text-muted-foreground">Rendering pages…</p>
           )}
         </div>
       </div>
