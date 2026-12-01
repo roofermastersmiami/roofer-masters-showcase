@@ -371,7 +371,7 @@ END $$;
 -- Verify customer deletion uses the target customer's company membership,
 -- rather than requiring the authenticated user to have exactly one membership.
 \ir ../drizzle/migrations/0046_company_scoped_customer_delete.sql
-\ir ../drizzle/migrations/0068_customer_delete_target_company_membership.sql
+\ir ../drizzle/migrations/0070_customer_delete_target_company_membership.sql
 
 RESET ROLE;
 INSERT INTO public.crm_company_memberships(company_id,user_id,role) VALUES
