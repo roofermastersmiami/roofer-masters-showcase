@@ -30,7 +30,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pyproj import CRS, Transformer
 from shapely.geometry import Polygon
 
-from main import _serialize_facet_boundaries
+from main import (
+    _dedupe_ring_points,
+    _repair_boundaries_for_converter,
+    _serialize_facet_boundaries,
+)
 
 # The CRM converter's own projection (src/lib/roof-detection.ts):
 # x = (lon - originLon) * 111320 * cos(originLat) / 0.3048,
@@ -122,3 +126,175 @@ def test_empty_conditioned_polygon_falls_back_to_fitted_ring():
     assert ring[0] == ring[-1]
     keys = _converter_keys(ring, 25.6743, -80.4260)
     assert len(set(keys)) == len(keys)
+
+
+def test_dedupe_ring_points_removes_zero_width_spur():
+    # Miramar facet-7 (live Dec 2026): the surgery rebuild left a
+    # 17 m out-and-back spur in the ring — out to the roof's far
+    # corner and back to within 68 nm of the base vertex. The spur
+    # encloses no area, but serializing it collapses the base
+    # exactly, the ring goes invalid in the converter's frame, and
+    # the converter repair rebuilds it as a triangle inside the
+    # neighbouring facet (a 624 sq ft hole plus a doubled facet).
+    # The spur's tip and return drop together; the true region and
+    # its area survive.
+    spurred = Polygon(
+        [
+            (0, 0),
+            (10, 0),
+            (10, 10),
+            (25, 25),  # spur tip, 21 m from the base
+            (10, 10 + 1e-7),  # spur return, 0.1 um from the base
+            (0, 10),
+        ]
+    )
+    assert spurred.is_valid
+    assert abs(spurred.area - 100.0) < 1e-4
+    cleaned = _dedupe_ring_points(spurred)
+    assert cleaned.is_valid
+    assert abs(cleaned.area - 100.0) < 1e-4
+    assert [tuple(p) for p in cleaned.exterior.coords][:-1] == [
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 10.0),
+        (0.0, 10.0),
+    ]
+
+
+def test_dedupe_ring_points_keeps_clean_ring_and_real_peninsula():
+    # No spur, no change — including a genuine thin peninsula whose
+    # return vertex is a real 0.5 m from its base (outside the
+    # 0.1 mm spur tolerance), so the lobe survives.
+    clean = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
+    assert _dedupe_ring_points(clean).equals(clean)
+    peninsula = Polygon(
+        [
+            (0, 0),
+            (10, 0),
+            (10, 10),
+            (6, 10),
+            (6, 14),
+            (4, 14),
+            (4, 10),
+            (0, 10),
+        ]
+    )
+    assert peninsula.is_valid
+    kept = _dedupe_ring_points(peninsula)
+    assert kept.equals(peninsula)
+
+
+def test_dedupe_ring_points_keeps_multi_vertex_excursion():
+    # The narrowing: a repeat with MORE than one vertex between the
+    # repeats is a hairline sliver lobe (a real facet region), not a
+    # spur — removing it moves validated edge totals away from the
+    # pro reports (Ave148/Maria, Dec 2026). It survives untouched.
+    # (A triangular finger out of the top edge, two vertices between
+    # the base and its return.)
+    sliver = Polygon(
+        [
+            (0, 0),
+            (20, 0),
+            (20, 10),
+            (14, 10),  # base
+            (16, 20),  # excursion out ...
+            (12, 20),
+            (14, 10 + 1e-7),  # ... and back to the base
+            (10, 10),
+            (0, 10),
+        ]
+    )
+    assert sliver.is_valid
+    assert _dedupe_ring_points(sliver).equals(sliver)
+
+
+def test_dedupe_ring_points_keeps_near_micro_spike():
+    # A single-tip repeat whose tip is 0.5 m from the base — outside
+    # the consecutive-duplicate tolerance, inside the 1 m spur
+    # threshold — is not a far corner-and-back, so the spur rule
+    # leaves it (the converter repair sanitizes micro-spikes).
+    spiked = Polygon(
+        [
+            (0, 0),
+            (10, 0),
+            (10, 10),
+            (10.5, 10),  # tip 0.5 m from the base
+            (10, 10 + 1e-7),  # return
+            (0, 10),
+        ]
+    )
+    assert spiked.is_valid
+    assert _dedupe_ring_points(spiked).equals(spiked)
+
+
+def test_converter_repair_guard_reverts_overlapping_rebuild():
+    # The Miramar failure shape, synthetic: facet-2's ring carries a
+    # spur from its NE corner (10, 0) out to the neighbour's far
+    # corner (60, 60) and back; the spur's tip-to-next diagonal
+    # crosses the ring's own east edge inside the neighbour, so the
+    # deduped ring is a figure-eight whose larger lobe (290 sq ft)
+    # is a triangle entirely inside facet-1 while the true region
+    # is only 57 sq ft. The old repair kept the triangle (the trim
+    # finds no remainder outside facet-1) — a 289.5 sq ft overlap.
+    # The guard reverts facet-2 to the ring it arrived with, so no
+    # overlap is manufactured.
+    origin_lat, origin_lon = 25.98, -80.40
+    feet_per_degree_lon = (
+        METERS_PER_LON_DEGREE * math.cos(math.radians(origin_lat))
+        / 0.3048
+    )
+    feet_per_degree_lat = METERS_PER_LAT_DEGREE / 0.3048
+
+    def to_latlon(x_ft, z_ft):
+        return (
+            origin_lat - z_ft / feet_per_degree_lat,
+            origin_lon + x_ft / feet_per_degree_lon,
+        )
+
+    def repair_facet(fid, ring_ft):
+        ring = [[lat, lon, 10.0] for lat, lon in (to_latlon(x, z) for x, z in ring_ft)]
+        ring.append(ring[0])
+        return {
+            "id": fid,
+            "boundary_latlon": ring,
+            "plane_model": {"z_equals_ax_plus_by_plus_c": (0.0, 0.0, 10.0)},
+        }
+
+    facets = [
+        repair_facet("facet-1", [(0, 0), (60, 0), (60, 60), (0, 60)]),
+        repair_facet(
+            "facet-2",
+            [
+                (0, -10),
+                (20, -10),
+                (20, 0),
+                (10, 0),  # spur base
+                (60, 60),  # spur tip
+                (10, 0),  # spur return
+                (15, -6.93),  # next vertex
+            ],
+        ),
+    ]
+    original = [list(f["boundary_latlon"]) for f in facets]
+    to_local = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
+    _repair_boundaries_for_converter(facets, origin_lat, origin_lon, to_local)
+    # Facet-2 is reverted to the ring it arrived with (the guard),
+    # not rebuilt as a triangle inside facet-1.
+    assert facets[1]["boundary_latlon"] == original[1]
+
+    def feet_polygon(facet):
+        ring = [
+            (
+                (lon - origin_lon) * feet_per_degree_lon,
+                (origin_lat - lat) * feet_per_degree_lat,
+            )
+            for lat, lon, _e in facet["boundary_latlon"][:-1]
+        ]
+        return Polygon(ring)
+
+    from shapely.validation import make_valid
+
+    facet_1 = feet_polygon(facets[0])
+    facet_2 = feet_polygon(facets[1])
+    facet_2 = make_valid(facet_2) if not facet_2.is_valid else facet_2
+    assert facet_1.intersection(facet_2).area <= 0.1
