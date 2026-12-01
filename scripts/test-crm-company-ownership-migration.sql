@@ -370,8 +370,8 @@ END $$;
 
 -- Verify customer deletion uses the target customer's company membership,
 -- rather than requiring the authenticated user to have exactly one membership.
-\\ir ../drizzle/migrations/0046_company_scoped_customer_delete.sql
-\\ir ../drizzle/migrations/0068_customer_delete_target_company_membership.sql
+\ir ../drizzle/migrations/0046_company_scoped_customer_delete.sql
+\ir ../drizzle/migrations/0068_customer_delete_target_company_membership.sql
 
 RESET ROLE;
 INSERT INTO public.crm_company_memberships(company_id,user_id,role) VALUES
@@ -435,4 +435,4 @@ BEGIN
   END IF;
 END $$;
 
-\\echo 'PASS: migration 0068 allows target-company deletion for multi-company users while preserving cross-company and role restrictions'
+\echo 'PASS: migration 0068 allows target-company deletion for multi-company users while preserving cross-company and role restrictions'
