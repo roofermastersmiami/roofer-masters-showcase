@@ -164,9 +164,7 @@ async function scheduleHvhzInspectionMilestones(
     .eq("application_id", application.id);
   if (inspectionReadError) throw inspectionReadError;
 
-  const existingTypes = new Set(
-    (existingInspections ?? []).map((item) => item.inspection_type),
-  );
+  const existingTypes = new Set((existingInspections ?? []).map((item) => item.inspection_type));
   const inspectionRows = milestones
     .filter((item) => !existingTypes.has(item.inspectionType))
     .map((item) => ({
