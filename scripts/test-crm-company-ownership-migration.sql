@@ -435,4 +435,4 @@ BEGIN
   END IF;
 END $$;
 
-\echo 'PASS: migration 0068 allows target-company deletion for multi-company users while preserving cross-company and role restrictions'
+\echo 'PASS: migration 0070 allows target-company deletion for multi-company users while preserving cross-company and role restrictions'
