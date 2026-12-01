@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aerialTilePlan, roofCoverFraming } from "@/lib/aerial-photo";
+import { aerialTilePlan, housePhotoCenter, roofCoverFraming } from "@/lib/aerial-photo";
 
 describe("aerialTilePlan", () => {
   it("plans a small tile grid whose crop window covers the property", () => {
@@ -75,5 +75,50 @@ describe("roofCoverFraming (step 10)", () => {
     expect(framing.halfExtentMeters).toBeCloseTo(27.3, 0);
     const huge = roofCoverFraming(drawing(0, 400, 0, 400))!;
     expect(huge.halfExtentMeters).toBe(42);
+  });
+});
+
+describe("housePhotoCenter (Miramar photo fallback)", () => {
+  const origin = { originLatitude: 25.98, originLongitude: -80.4 };
+  const pin = { lat: 25.980217, lon: -80.399783 };
+  const drawing = (minX: number, maxX: number, minZ: number, maxZ: number) => ({
+    planes: [
+      {
+        points: [
+          { x: minX, z: minZ },
+          { x: maxX, z: minZ },
+          { x: maxX, z: maxZ },
+          { x: minX, z: maxZ },
+        ],
+      },
+    ],
+    geo_reference: origin,
+  });
+
+  it("prefers the roof-centred framing when the drawing has coordinates", () => {
+    const center = housePhotoCenter(drawing(-70, -20, -95, -40), pin)!;
+    expect(center.latitude).toBeCloseTo(origin.originLatitude + (67.5 * 0.3048) / 110540, 6);
+    expect(center.halfExtentMeters).toBe(24);
+  });
+
+  it("falls back to the measurement pin when the drawing has no coordinates", () => {
+    // A failed measurement leaves the workspace on the empty preset
+    // drawing: no geo_reference, no planes with coordinates. The pin
+    // is the operator's own placement on the house, so the photo
+    // fetch centres there instead of never running.
+    const center = housePhotoCenter({ planes: [] }, pin)!;
+    expect(center.latitude).toBe(pin.lat);
+    expect(center.longitude).toBe(pin.lon);
+    expect(center.halfExtentMeters).toBeUndefined();
+  });
+
+  it("falls back to the drawing origin when it has one but no planes", () => {
+    const center = housePhotoCenter({ planes: [], geo_reference: origin }, pin)!;
+    expect(center.latitude).toBe(origin.originLatitude);
+    expect(center.longitude).toBe(origin.originLongitude);
+  });
+
+  it("returns null only when neither source has coordinates", () => {
+    expect(housePhotoCenter({ planes: [] }, null)).toBeNull();
   });
 });

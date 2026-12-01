@@ -9291,6 +9291,33 @@ def _dsm_labelling_tiling(
     }
 
 
+def _tiling_max_overlap_sqft(regions: list[Polygon]) -> float:
+    """Largest pairwise plan overlap between tiling regions, in sq ft.
+
+    A drawing is a tiling: its regions must be disjoint. The CRM's
+    drawing validator rejects any pair overlapping by more than
+    0.1 sq ft, so a shipped drawing that overlaps by more is a
+    measurement that can never save — Miramar's southern footprint
+    shipped facet-7 entirely inside facet-1 (558.7 sq ft) with
+    drawing_ready=True, because the labelled attempt's arbitration
+    ranks invented adjacencies below the divergent-seam score and
+    nothing checks the shipped tiling itself. Measured here, in the
+    partition's own metre frame, so acceptance can refuse a tiling
+    the consumer cannot use. Shared seams touch with zero area and
+    never count."""
+    worst = 0.0
+    for i in range(len(regions)):
+        if regions[i].is_empty:
+            continue
+        for j in range(i + 1, len(regions)):
+            if regions[j].is_empty:
+                continue
+            overlap = regions[i].intersection(regions[j]).area
+            if overlap > worst:
+                worst = overlap
+    return worst * _SQFT_PER_SQM
+
+
 def _drawing_partition(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -9343,7 +9370,15 @@ def _drawing_partition(
     discovered ones) AND its shipped-ring divergent seam is no
     worse than the hull drawing's under the same ruler — a
     per-house fallback expressed as a relative comparison, with no
-    house-specific constants. Phase 5c adds facet-admission
+    house-specific constants. Acceptance also requires the shipped
+    tiling to be disjoint (see _tiling_max_overlap_sqft): the
+    arbitration ranks invented adjacencies below the divergent
+    score, and never runs when no Phase 5c admissions exist, so a
+    core invented adjacency — one facet's region inside another's
+    — would otherwise ship as a drawing the consumer's validator
+    cannot save. A tiling that overlaps falls back to the hull
+    drawing, and a hull drawing that overlaps is not
+    drawing_ready either. Phase 5c adds facet-admission
     arbitration inside the attempt: when the full facet set
     rebuilds worse than the hull, the newest (split/boundary)
     facets are withdrawn one at a time down to the Phase 4 set
@@ -9501,7 +9536,23 @@ def _drawing_partition(
             )
             if labelled is not None:
                 lab_result, lab_totals, extension, lab_divergent, lab_gutters = labelled
-                if lab_divergent <= hull_divergent:
+                # The divergent comparison alone cannot refuse a
+                # tiling whose invented adjacency no rung excludes:
+                # the arbitration ranks invented adjacencies below
+                # the divergent score, and when no Phase 5c
+                # admissions exist it never runs at all — so a core
+                # invented adjacency ships whenever the labelled
+                # tiling rebuilds no worse than the hull. A tiling
+                # that overlaps in plan is not a drawing the CRM can
+                # save (its validator rejects overlaps over 0.1 sq
+                # ft), so the upgrade is accepted only when its
+                # regions are disjoint; otherwise the hull drawing
+                # below stands, exactly as for a worse divergent
+                # seam.
+                if (
+                    lab_divergent <= hull_divergent
+                    and _tiling_max_overlap_sqft(lab_result) <= 0.1
+                ):
                     if totals_out is not None:
                         totals_out.clear()
                         totals_out.update(lab_totals)
@@ -9510,6 +9561,14 @@ def _drawing_partition(
                     if gutters_out is not None:
                         gutters_out.update(lab_gutters)
                     return lab_result, True
+        # The hull drawing is a tiling too: if its regions overlap
+        # in plan, it is not drawing-ready either. Demoting it keeps
+        # the strip credits (computed from the broken tiling) out of
+        # the extension and returns the drawing with
+        # drawing_ready=False, so the consumer's own trim runs
+        # instead of trusting the flag.
+        if fully_partitioned and _tiling_max_overlap_sqft(result) > 0.1:
+            fully_partitioned = False
         if (
             fully_partitioned
             and not strip.is_empty

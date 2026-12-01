@@ -323,6 +323,18 @@ describe("RoofMeasurements workspace header", () => {
     expect(countOccurrences(container, "2875 NW 4th St, Miami, FL 33125")).toBe(0);
   });
 
+  it("applies the automatic measurement over the untouched preset without asking for confirmation", async () => {
+    // Miramar: a fresh report has no saved drawing and no user edits,
+    // so there is nothing to protect — the replacement warning must
+    // not appear at all, and a failed measurement must never leave
+    // the user answering it in a loop.
+    renderWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: "Apply automatic measurement" }));
+    expect(await screen.findByText("Material list — generated automatically")).toBeTruthy();
+    await waitFor(() => expect(saveDrawingMock).toHaveBeenCalledTimes(1));
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
   it("still finishes hands-off: saves the drawing, hands the PDF step to the engine, and builds the material list", async () => {
     const { container } = renderWorkspace();
     fireEvent.click(screen.getByRole("button", { name: "Apply automatic measurement" }));

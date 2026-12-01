@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { measureDrawing } from "@/lib/roof-geometry";
 import {
@@ -864,5 +866,151 @@ describe("LiDAR drawing sliver folds (step 10)", () => {
     // A keeps body + finger (627 sf at 6/12); the tip vertex stays.
     expect(measured.planes[0]!.area).toBeCloseTo(627 * Math.sqrt(1.25), 0);
     expect(Math.max(...drawing.planes[0]!.points.map((p) => p.x))).toBeCloseTo(29, 0);
+  });
+});
+
+describe("Miramar drawing_ready overlap (facet-7 inside facet-1)", () => {
+  // Live production payload, 2026-11-30: the pin-steered Miramar run
+  // shipped drawing_ready: true with facet-7's ring lying entirely
+  // inside facet-1 (558.7 sq ft of plan overlap), so the workspace
+  // and the background engine both failed with "LiDAR facet-1
+  // overlaps LiDAR facet-7 in plan" and no drawing could ever save.
+  const livePayload = JSON.parse(
+    readFileSync(resolve(process.cwd(), "src/test/fixtures/miramar-overlap-payload.json"), "utf8"),
+  );
+
+  it("converts the live payload and measures it (contained facet dropped)", () => {
+    const drawing = detectedFacetsToDrawing(livePayload, "Metal Roof");
+    expect(drawing.planes).toHaveLength(9);
+    expect(drawing.planes.map((plane) => plane.id)).not.toContain("lidar-facet-7");
+    // Facet-1 keeps its whole shipped ring: the drop removes the
+    // duplicate, it does not trim the facet that owns the ground.
+    const facet1 = drawing.planes.find((plane) => plane.id === "lidar-facet-1")!;
+    expect(facet1.points.length).toBeGreaterThan(3);
+    const measured = measureDrawing(drawing);
+    // The drawing area is the shipped tiling's union (4,555.6 sq ft
+    // plan) at the facets' pitches — the 558.7 sq ft facet-7 counted
+    // twice is gone, so the total sits well under the service's
+    // double-counted 5,684.5 sq ft.
+    expect(measured.area).toBeCloseTo(4983.3, 0);
+  });
+
+  it("drops a facet whose ring lies entirely inside a larger facet", () => {
+    // Synthetic version of the same shape: a small facet fully
+    // inside a larger one, on a different plane so consolidation
+    // cannot merge them first. The footprint is exactly the large
+    // facet's ring, so no gap-fill moves anything either.
+    const origin = response.location;
+    const lonScale = 111320 * Math.cos((origin.lat * Math.PI) / 180) * (1 / 0.3048);
+    const latScale = 110540 * (1 / 0.3048);
+    const ring = (points: [number, number, number][]) =>
+      points.map(([x, z, elevation]) => [
+        origin.lat - z / latScale,
+        origin.lon + x / lonScale,
+        elevation,
+      ]) as [number, number, number][];
+    const facet = (id: string, pitchRise: number, points: [number, number, number][]) => ({
+      id,
+      point_count: 500,
+      pitch_degrees: (Math.atan(pitchRise / 12) * 180) / Math.PI,
+      pitch_rise_per_12: pitchRise,
+      azimuth_degrees: 180,
+      area_sqft: 600,
+      squares: 6,
+      boundary_latlon: ring([...points, points[0]!]),
+    });
+    const payload: RoofDetectionResponse = {
+      ...response,
+      footprint: {
+        source: "Test",
+        area_sqft: 1200,
+        polygon_geojson: {
+          type: "Polygon",
+          coordinates: [
+            ring([
+              [0, 0, 10],
+              [40, 0, 10],
+              [40, 30, 10],
+              [0, 30, 10],
+            ]).map(([lat, lon]) => [lon, lat]),
+          ],
+        },
+      },
+      roof: {
+        ...response.roof,
+        facet_count: 2,
+        drawing_ready: true,
+        facets: [
+          facet("facet-1", 6, [
+            [0, 0, 10],
+            [40, 0, 10],
+            [40, 30, 12.5],
+            [0, 30, 12.5],
+          ]),
+          facet("facet-2", 12, [
+            [15, 10, 11],
+            [25, 10, 11],
+            [25, 20, 12],
+            [15, 20, 12],
+          ]),
+        ] as RoofDetectionResponse["roof"]["facets"],
+      },
+    };
+    const drawing = detectedFacetsToDrawing(payload, "Metal Roof");
+    expect(drawing.planes).toHaveLength(1);
+    expect(drawing.planes[0]!.id).toBe("lidar-facet-1");
+    expect(() => measureDrawing(drawing)).not.toThrow();
+  });
+
+  it("leaves an exact drawing_ready tiling untouched", () => {
+    // The repair must not trim a tiling that already measures: two
+    // adjacent gable facets sharing one ridge must keep both planes
+    // and their exact vertices.
+    const origin = response.location;
+    const lonScale = 111320 * Math.cos((origin.lat * Math.PI) / 180) * (1 / 0.3048);
+    const latScale = 110540 * (1 / 0.3048);
+    const ring = (points: [number, number, number][]) =>
+      points.map(([x, z, elevation]) => [
+        origin.lat - z / latScale,
+        origin.lon + x / lonScale,
+        elevation,
+      ]) as [number, number, number][];
+    const facet = (id: string, pitchRise: number, points: [number, number, number][]) => ({
+      id,
+      point_count: 500,
+      pitch_degrees: (Math.atan(pitchRise / 12) * 180) / Math.PI,
+      pitch_rise_per_12: pitchRise,
+      azimuth_degrees: 180,
+      area_sqft: 600,
+      squares: 6,
+      boundary_latlon: ring([...points, points[0]!]),
+    });
+    const EAVE_M = 10;
+    const RIDGE_M = 12.286; // 7.5 ft above the eave over a 15 ft run = 6/12
+    const payload: RoofDetectionResponse = {
+      ...response,
+      roof: {
+        ...response.roof,
+        facet_count: 2,
+        drawing_ready: true,
+        facets: [
+          facet("facet-1", 6, [
+            [0, 0, EAVE_M],
+            [40, 0, EAVE_M],
+            [40, 15, RIDGE_M],
+            [0, 15, RIDGE_M],
+          ]),
+          facet("facet-2", 6, [
+            [0, 15, RIDGE_M],
+            [40, 15, RIDGE_M],
+            [40, 30, EAVE_M],
+            [0, 30, EAVE_M],
+          ]),
+        ] as RoofDetectionResponse["roof"]["facets"],
+      },
+    };
+    const drawing = detectedFacetsToDrawing(payload, "Metal Roof");
+    expect(drawing.planes).toHaveLength(2);
+    expect(measureDrawing(drawing).area).toBeCloseTo(1200 * Math.sqrt(1.25), 0);
   });
 });

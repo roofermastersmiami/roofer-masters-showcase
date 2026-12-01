@@ -8,6 +8,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
 import { restoreRoofDrawingMedia } from "@/lib/roof-drawing-media";
 import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
+import { parseMeasurementPin } from "@/lib/roof-order-notes";
 import type { RoofOrder } from "./roof-orders-data";
 import { SketchEditor } from "./SketchEditor";
 import { requestReportPdfRefresh } from "./use-auto-finish";
@@ -25,8 +26,14 @@ type RoofDrawingRow = Database["public"]["Tables"]["roof_drawings"]["Row"];
  * workspace uses (saveRoofDrawing: a new immutable revision linked to
  * the previous one, marked unreviewed, with the report's measurements
  * updated server-side and the same toasts on blockers). Cancel just
- * closes. A report with no saved drawing has nothing to edit yet, so
- * the action is not rendered for it.
+ * closes. A report with no saved drawing opens onto an empty canvas
+ * instead of hiding the action: the editor is built for the
+ * no-facets state ("No facets yet — draw one"), and its Done gate
+ * still requires at least one drawn facet before anything saves —
+ * so a failed measurement never leaves the house with no way into
+ * the editor. The empty canvas is anchored on the report's
+ * measurement pin when one exists, so the sketch sits on the
+ * property instead of a bare grid.
  *
  * Saving an edit updates everything downstream automatically, the
  * same way the workspace's save does: the query invalidations refresh
@@ -53,10 +60,40 @@ export function EditSketchButton({
   const [editorDrawing, setEditorDrawing] = useState<RoofDrawing | null>(null);
   const savingRef = useRef(false);
 
-  if (!drawingRow) return null;
   const currentRow = drawingRow;
 
+  /** Empty canvas for a report with no saved drawing yet, anchored
+   * on the report's measurement pin when one exists. The editor's
+   * Done gate still requires at least one drawn facet before
+   * anything saves (the drawing schema needs a plane). */
+  function emptyDrawing(): RoofDrawing {
+    const pin = parseMeasurementPin(report.notes);
+    return {
+      planes: [],
+      penetrations: [],
+      waste: 10,
+      roof_type: "Metal Roof",
+      notes: "",
+      condition: "",
+      verified: false,
+      ...(pin
+        ? {
+            geo_reference: {
+              addressLatitude: pin.lat,
+              addressLongitude: pin.lon,
+              originLatitude: pin.lat,
+              originLongitude: pin.lon,
+            },
+          }
+        : {}),
+    };
+  }
+
   function openEditor() {
+    if (!currentRow) {
+      setEditorDrawing(emptyDrawing());
+      return;
+    }
     const stored = drawingSchema.safeParse(currentRow.geometry);
     if (!stored.success) {
       toast.error("Drawing data could not load");
@@ -84,8 +121,8 @@ export function EditSketchButton({
           property_id: report.property_id,
           title: report.title,
           geometry: { ...editedGeometry, verified: false },
-          parent_id: currentRow.id,
-          media: restoreRoofDrawingMedia(currentRow.media),
+          parent_id: currentRow?.id ?? null,
+          media: currentRow ? restoreRoofDrawingMedia(currentRow.media) : [],
           report_order_id: report.id,
         },
       });
