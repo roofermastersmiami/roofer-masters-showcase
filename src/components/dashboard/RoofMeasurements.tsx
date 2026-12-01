@@ -819,16 +819,6 @@ export function RoofMeasurements({
           {error}
         </p>
       )}
-      {isBlankTemplate && (
-        <div className="my-5 rounded-lg border border-dashed border-border p-5">
-          <h3 className="font-bold">Not yet measured</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            No roof measurement has been produced for this report yet. Run the automatic measurement
-            below, or trace the roof yourself — the measured area, pitch and planes will appear
-            here. The blank template shown in the editor is not a measurement.
-          </p>
-        </div>
-      )}
       {/* Measurements are shown only for a real measurement. While
         the workspace holds just the starter preset the grid renders
         at 0 / "—": the preset's area, pitch and edge lengths must
@@ -922,38 +912,28 @@ export function RoofMeasurements({
             classifications with field measurements before ordering materials or pricing work.
           </p>
         </section>
-      ) : (
+      ) : failureMessage ? (
         // No measurement yet: the plane table (and its per-plane
         // pitches) is replaced, never pre-filled with the starter
         // preset's planes. A failed run names its reason and offers
-        // a retry; a pending run says so plainly.
+        // a retry; a pending run shows nothing here — the grid above
+        // already reads 0 until the measurement lands.
         <section
           className="my-5 rounded-lg border border-border p-5"
           aria-label="Measurement status"
         >
-          {failureMessage ? (
-            <div role="alert">
-              <h3 className="text-lg font-bold">Measurement failed</h3>
-              <p className="mt-1 text-sm text-muted-foreground">{failureMessage}</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                No measurements are shown until a measurement succeeds — the numbers above stay at
-                0.
-              </p>
-              <Button className="mt-3" onClick={retryMeasurement}>
-                Retry measurement
-              </Button>
-            </div>
-          ) : (
-            <div role="status">
-              <h3 className="text-lg font-bold">Waiting for the automatic measurement</h3>
-              <p className="mt-1 text-sm text-muted-foreground">
-                No measurements yet — the automatic measurement is running below. The numbers above
-                stay at 0 until it finishes.
-              </p>
-            </div>
-          )}
+          <div role="alert">
+            <h3 className="text-lg font-bold">Measurement failed</h3>
+            <p className="mt-1 text-sm text-muted-foreground">{failureMessage}</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              No measurements are shown until a measurement succeeds — the numbers above stay at 0.
+            </p>
+            <Button className="mt-3" onClick={retryMeasurement}>
+              Retry measurement
+            </Button>
+          </div>
         </section>
-      )}
+      ) : null}
       <AutomatedRoofReport
         address={workspaceAddress}
         pointHint={measurementPin}

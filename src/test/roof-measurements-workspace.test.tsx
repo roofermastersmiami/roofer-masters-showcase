@@ -265,9 +265,11 @@ describe("RoofMeasurements workspace header", () => {
 
   it("shows 0 while the measurement is pending, never the preset's numbers", async () => {
     const { container } = renderWorkspace();
-    await waitFor(() =>
-      expect(screen.getByText("Waiting for the automatic measurement")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("0.0 sq ft")).toBeTruthy());
+    // No prose banner while pending: the 0s are the state, and the
+    // "Not yet measured" explainer is gone too.
+    expect(screen.queryByText("Waiting for the automatic measurement")).toBeNull();
+    expect(screen.queryByText("Not yet measured")).toBeNull();
     // The starter preset is a 40×30 gable at 6:12 — its numbers must
     // never read as a measurement while the run is still pending.
     expect(container.textContent).not.toContain("1341.6");
@@ -295,12 +297,12 @@ describe("RoofMeasurements workspace header", () => {
     expect(container.textContent).not.toContain("6.00:12");
     expect(screen.getByText("0.0 sq ft")).toBeTruthy();
     expect(screen.queryByText("Roof plane measurements")).toBeNull();
-    // Retry clears the failure back to the pending state.
+    // Retry clears the failure back to the pending state — 0s, no
+    // banner, no failure message.
     fireEvent.click(screen.getByRole("button", { name: "Retry measurement" }));
-    await waitFor(() =>
-      expect(screen.getByText("Waiting for the automatic measurement")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("0.0 sq ft")).toBeTruthy());
     expect(screen.queryByText("Measurement failed")).toBeNull();
+    expect(screen.queryByText("Waiting for the automatic measurement")).toBeNull();
   });
 
   it("dedupes the address when title and address differ only by format", async () => {
@@ -321,6 +323,30 @@ describe("RoofMeasurements workspace header", () => {
       expect(countOccurrences(container, "2875 NW 4TH ST, MIAMI, FL, 33125")).toBe(1),
     );
     expect(countOccurrences(container, "2875 NW 4th St, Miami, FL 33125")).toBe(0);
+  });
+
+  it("dedupes the address when the title is the Nominatim full-word form", async () => {
+    // The geocoder can title a report "Southwest 16th Street" with
+    // the county inserted, while the CRM address reads "SW 16th St".
+    // Same house — the address must appear exactly once (the title).
+    const nominatim = {
+      ...report,
+      title: "608, Southwest 16th Street, Coral Gables, Miami-Dade County, Florida, 33134",
+      address: "608 SW 16th St, Coral Gables, FL 33134",
+    } as unknown as RoofOrder;
+    const { container } = renderWorkspace(nominatim);
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      "608, Southwest 16th Street, Coral Gables, Miami-Dade County, Florida, 33134",
+    );
+    await waitFor(() =>
+      expect(
+        countOccurrences(
+          container,
+          "608, Southwest 16th Street, Coral Gables, Miami-Dade County, Florida, 33134",
+        ),
+      ).toBe(1),
+    );
+    expect(countOccurrences(container, "608 SW 16th St, Coral Gables, FL 33134")).toBe(0);
   });
 
   it("applies the automatic measurement over the untouched preset without asking for confirmation", async () => {
