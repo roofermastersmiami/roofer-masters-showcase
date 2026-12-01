@@ -6707,7 +6707,22 @@ def _dedupe_ring_points(polygon: Polygon) -> Polygon:
     (minimum consecutive-vertex distance) and the converter's
     duplicate-point rejection. Returns the input unchanged when
     nothing is dropped or the rebuild is not a faithful copy (same
-    validity, area within 0.1%)."""
+    validity, area within 0.1%).
+
+    Out-and-back spurs are dropped the same way: a vertex that
+    returns to (within 0.1 mm of) an earlier vertex of the same ring,
+    with exactly one vertex between them, more than 1 m from the
+    base, is the tip of a spur the polygonize walk left behind — the
+    walk went out to a distant corner and straight back (Miramar
+    facet-7, Dec 2026: a 17 m spur to the roof's far corner and back,
+    base 68 nm apart). The spur encloses no area, but serializing the ring
+    to the 7 dp lat/lon grid collapses its base exactly, the ring
+    goes invalid in the converter's frame, and the converter repair
+    then rebuilds it as a triangle inside the neighbouring facet
+    (a 624 sq ft hole in the sketch plus a doubled facet). Dropping
+    the spur's tip and return together removes the defect at the
+    source; the fidelity check below refuses the removal whenever
+    the excursion encloses real area."""
     if polygon.is_empty or polygon.geom_type != "Polygon":
         return polygon
     ring = _ring_coords(polygon)
@@ -6722,6 +6737,53 @@ def _dedupe_ring_points(polygon: Polygon) -> Polygon:
         deduped[-1][0] - deduped[0][0], deduped[-1][1] - deduped[0][1]
     ) <= 1e-4:
         deduped.pop()
+    # Out-and-back spurs: a vertex that returns to (within 0.1 mm
+    # of) an earlier vertex of the same ring, with exactly ONE vertex
+    # between them, more than 1 m from the base — the polygonize walk
+    # went out to a distant corner and straight back. Miramar facet-7
+    # (Dec 2026) carried exactly this: a 17 m spur out to the roof's
+    # far corner and back, its base 68 nm apart. The spur encloses no
+    # area, but serializing the ring to the 7 dp lat/lon grid
+    # collapses its base exactly, the ring goes invalid in the
+    # converter's frame, and the converter repair then rebuilds it as
+    # a triangle inside the neighbouring facet (a 624 sq ft hole in
+    # the sketch plus a doubled facet). Dropping the spur's tip and
+    # return together removes the defect at the source; the fidelity
+    # check below refuses the removal whenever it moves real area.
+    #
+    # The rule is deliberately narrow — one tip vertex, far from the
+    # base — because the wider form (any repeat, any excursion)
+    # fires on real geometry elsewhere and moves validated totals
+    # away from the pro reports: multi-vertex excursions between
+    # repeats are hairline sliver lobes (real facet regions, e.g.
+    # Maria's 19 m excursion), and a tip at the base is a
+    # zero-length micro-spike the converter repair already
+    # sanitizes. Only the far single-tip needle is removed here; a
+    # multi-vertex spur that ever reaches the converter is still
+    # caught by the fidelity guard in _repair_boundaries_for_converter.
+    changed = True
+    while changed and len(deduped) > 3:
+        changed = False
+        count = len(deduped)
+        for i in range(count):
+            j = i + 2
+            if j >= count:
+                continue
+            if i == 0 and j == count - 1:
+                continue  # the ring's own closure, not a spur
+            if math.hypot(
+                deduped[i][0] - deduped[j][0],
+                deduped[i][1] - deduped[j][1],
+            ) > 1e-4:
+                continue
+            if math.hypot(
+                deduped[i + 1][0] - deduped[i][0],
+                deduped[i + 1][1] - deduped[i][1],
+            ) <= 1.0:
+                continue  # micro-spike, not a far corner-and-back
+            del deduped[i + 1 : j + 1]
+            changed = True
+            break
     if len(deduped) == len(ring) or len(deduped) < 3:
         return polygon
     rebuilt = Polygon(deduped)
@@ -10242,6 +10304,12 @@ def _repair_boundaries_for_converter(
         )
 
     projected: list[Polygon] = []
+    # The serialized rings as received, for the fidelity guard at the
+    # end: a repair that rebuilds a ring must never leave it worse
+    # than it arrived (see below).
+    original_boundaries: list[list[list[float]]] = [
+        [list(point) for point in facet["boundary_latlon"]] for facet in facets
+    ]
     for facet in facets:
         ring = [to_feet(lat, lon) for lat, lon, _elev in facet["boundary_latlon"][:-1]]
         projected.append(Polygon(ring))
@@ -10440,6 +10508,68 @@ def _repair_boundaries_for_converter(
                 boundary = serialize(largest, facet)
         if len(boundary) >= 4:
             facet["boundary_latlon"] = boundary
+
+    # Fidelity guard (Miramar facet-7, Dec 2026): the sanitation
+    # above once rebuilt a spurred ring into a triangle sitting
+    # entirely inside its neighbour — a 624 sq ft hole in the sketch
+    # plus a doubled facet — and the trim loop kept it, because a
+    # facet with no remainder outside the claimed union has nothing
+    # to trim to. A repair exists to remove hairline defects, not to
+    # redraw facets: in the converter's own frame, a facet whose
+    # final ring overlaps a neighbour by more than the CRM
+    # validator's 0.1 sq ft, or is invalid where its original ring
+    # was valid, is reverted to the ring it arrived with. The
+    # reverted ring may still carry the defect that brought it here
+    # (the converter's own trim remains the next line of defence),
+    # but it can never be a ring in the wrong place. Overlaps are
+    # measured on make_valid parts: a raw overlay of a self-touching
+    # ring is meaningless (GEOS reads the Miramar spur ring as
+    # overlapping its neighbour by the whole neighbour).
+    def _overlap_sqft(a: Polygon, b: Polygon) -> float:
+        try:
+            left = make_valid(a) if not a.is_valid else a
+            right = make_valid(b) if not b.is_valid else b
+            return left.intersection(right).area
+        except Exception:  # noqa: BLE001 — best-effort guard
+            return 0.0
+
+    final_rings: list[Polygon] = []
+    for facet in facets:
+        ring = (
+            [to_feet(lat, lon) for lat, lon, _e in facet["boundary_latlon"][:-1]]
+            if len(facet["boundary_latlon"]) >= 4
+            else []
+        )
+        final_rings.append(Polygon(ring) if len(ring) >= 3 else Polygon())
+    original_rings: list[Polygon] = []
+    for boundary in original_boundaries:
+        ring = (
+            [to_feet(lat, lon) for lat, lon, _e in boundary[:-1]]
+            if len(boundary) >= 4
+            else []
+        )
+        original_rings.append(Polygon(ring) if len(ring) >= 3 else Polygon())
+    for index, facet in enumerate(facets):
+        final = final_rings[index]
+        original = original_rings[index]
+        if final.is_empty:
+            continue
+        final_overlap = 0.0
+        for other_index, other in enumerate(final_rings):
+            if other_index == index or other.is_empty:
+                continue
+            final_overlap = max(final_overlap, _overlap_sqft(final, other))
+        original_overlap = 0.0
+        for other_index, other in enumerate(original_rings):
+            if other_index == index or other.is_empty:
+                continue
+            original_overlap = max(
+                original_overlap, _overlap_sqft(original, other)
+            )
+        overlaps = final_overlap > 0.1 and original_overlap <= 0.1
+        invalidated = not final.is_valid and original.is_valid
+        if overlaps or invalidated:
+            facet["boundary_latlon"] = original_boundaries[index]
 
 
 def _copc_item_horizontal_crs(item: Any) -> CRS | None:
