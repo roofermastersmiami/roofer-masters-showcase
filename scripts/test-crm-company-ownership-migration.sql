@@ -41,7 +41,8 @@ CREATE TABLE public.roof_report_orders (
 
 INSERT INTO auth.users(id) VALUES
  ('00000000-0000-0000-0000-000000000001'),
- ('00000000-0000-0000-0000-000000000002');
+ ('00000000-0000-0000-0000-000000000002'),
+ ('00000000-0000-0000-0000-000000000003');
 INSERT INTO public.crm_companies(id,name,created_by) VALUES
  ('10000000-0000-0000-0000-000000000001','Legacy Roofer Masters','00000000-0000-0000-0000-000000000001');
 INSERT INTO public.crm_company_memberships(company_id,user_id,role) VALUES
@@ -374,25 +375,44 @@ END $$;
 \ir ../drizzle/migrations/0070_customer_delete_target_company_membership.sql
 
 RESET ROLE;
+-- Mirror the two affected Roofer Masters accounts: each is office in the
+-- target company and has an owner membership in a separate company.
+UPDATE public.crm_company_memberships SET role='office'
+WHERE user_id='00000000-0000-0000-0000-000000000001';
 INSERT INTO public.crm_company_memberships(company_id,user_id,role) VALUES
  ('10000000-0000-0000-0000-000000000002',
-  '00000000-0000-0000-0000-000000000001','owner');
+  '00000000-0000-0000-0000-000000000001','owner'),
+ ('10000000-0000-0000-0000-000000000001',
+  '00000000-0000-0000-0000-000000000003','office'),
+ ('10000000-0000-0000-0000-000000000002',
+  '00000000-0000-0000-0000-000000000003','owner');
 INSERT INTO public.crm_customers(id,company_id,name) VALUES
  ('30000000-0000-0000-0000-000000000010',
-  '10000000-0000-0000-0000-000000000001','Multi-company deletion target'),
+  '10000000-0000-0000-0000-000000000001','First office multi-company deletion target'),
  ('30000000-0000-0000-0000-000000000011',
-  '10000000-0000-0000-0000-000000000001','Cross-company deletion target');
+  '10000000-0000-0000-0000-000000000001','Cross-company deletion target'),
+ ('30000000-0000-0000-0000-000000000012',
+  '10000000-0000-0000-0000-000000000001','Second office multi-company deletion target');
 
 SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000001',false);
 SELECT public.delete_crm_customer('30000000-0000-0000-0000-000000000010');
 
+-- A second office user with a different second-company membership must also
+-- be able to delete a customer owned by the target company.
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000003',false);
+SELECT public.delete_crm_customer('30000000-0000-0000-0000-000000000012');
+
 RESET ROLE;
-DO $$
+DO $
 BEGIN
   IF EXISTS (SELECT 1 FROM public.crm_customers
     WHERE id='30000000-0000-0000-0000-000000000010') THEN
     RAISE EXCEPTION 'A valid member with multiple companies could not delete its own company customer';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.crm_customers
+    WHERE id='30000000-0000-0000-0000-000000000012') THEN
+    RAISE EXCEPTION 'Second office user with multiple companies could not delete its own company customer';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.crm_customers
     WHERE id='30000000-0000-0000-0000-000000000011'
