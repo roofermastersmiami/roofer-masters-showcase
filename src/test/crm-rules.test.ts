@@ -180,6 +180,12 @@ describe("CRM invoices and roofing operations", () => {
           },
         ],
         [{ proposal_id: "p", signed_at: null, revoked_at: null, expires_at: "2026-12-01" }],
+        // Pinned "now": the overflow case only throws while the
+        // share is unexpired. The default (real current date)
+        // passed the hardcoded 2026-12-01 expiry at midnight on
+        // Dec 1, 2026, so the proposal silently dropped out of
+        // expected revenue and the throw never happened.
+        Date.parse("2026-11-20"),
       ),
     ).toThrow("supported amount");
   });
