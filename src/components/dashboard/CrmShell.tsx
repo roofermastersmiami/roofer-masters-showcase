@@ -578,7 +578,7 @@ export function CrmShell({
               )}
               title={logoUrl ? "Change company logo" : "Add your company logo"}
               aria-label={logoUrl ? "Change company logo" : "Add company logo"}
-              disabled={logoUploading}
+              disabled={logoUploading || !["owner", "admin"].includes(brandingRole ?? "")}
               onClick={() => logoInputRef.current?.click()}
             >
               {logoUploading ? (
@@ -899,6 +899,7 @@ export function CrmShell({
               accept="image/png,image/jpeg,image/webp"
               className="sr-only"
               aria-label="Upload company logo"
+              disabled={!["owner", "admin"].includes(brandingRole ?? "")}
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
                 if (file) void uploadCompanyLogo(file);
