@@ -56,9 +56,9 @@ export const SECTION_ROLES: Record<string, readonly R[]> = {
   appointments: ["office", "sales", "production_manager"],
   "roof-reports": ["office", "sales", "production_manager"],
   measurements: ["office", "sales", "production_manager"],
-  // Permit records currently depend on owner-only roof_jobs access. Expand only after a
-  // role-checked server projection and tenant-scoped permit policies are available.
-  permitting: [],
+  // Office staff may view the company permit-status overview. Permit record mutations
+  // remain owner/admin-only until a separate read-only permit projection is implemented.
+  permitting: ["office"],
   estimates: ["office", "sales"],
   proposals: ["office", "sales"],
   "pdf-tools": ["office", "sales", "production_manager"],

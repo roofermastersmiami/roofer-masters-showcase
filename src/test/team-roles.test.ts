@@ -25,8 +25,9 @@ describe("team roles", () => {
       expect(canOpen(["sales"], s)).toBe(true);
     expect(canOpen(["sales"], "jobs")).toBe(false);
   });
-  it("keeps permitting owner-only until a role-checked service is available", () => {
-    for (const r of ["office", "sales", "production_manager", "crew", "accounting"])
+  it("allows Office to open the read-only permitting overview, not other restricted roles", () => {
+    expect(canOpen(["office"], "permitting")).toBe(true);
+    for (const r of ["sales", "production_manager", "crew", "accounting"])
       expect(canOpen([r], "permitting")).toBe(false);
     expect(canOpen(["admin"], "permitting")).toBe(true);
   });

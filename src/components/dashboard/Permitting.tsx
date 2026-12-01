@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { jobsQuery } from "./operations-data";
 import type { Lead } from "./data";
 import { PermitRecords } from "./PermitRecords";
+import { useRoles } from "./RolesContext";
 import {
   getRecordedBudgetForNocScreening,
   requiresNoticeOfCommencement,
@@ -63,6 +64,8 @@ function PermitCount({
 }
 
 export function Permitting({ leads }: { leads: Lead[] }) {
+  const roles = useRoles();
+  const canManagePermitRecords = roles.includes("admin");
   const jobs = useQuery({ ...jobsQuery, refetchInterval: 30_000 });
   const [filter, setFilter] = useState("active");
   const records = jobs.data ?? [];
@@ -264,9 +267,20 @@ export function Permitting({ leads }: { leads: Lead[] }) {
         </CardContent>
       </Card>
 
-      <PermitRecords />
+      {canManagePermitRecords ? <PermitRecords /> : (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Permit record access</CardTitle>
+            <CardDescription>
+              You can view the company permit-status overview. Creating or editing permit applications,
+              inspections, product approvals, NOC records, company qualifier settings, and permit documents
+              remains restricted to company owners and administrators.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      )}
 
-      <Card className="border-amber-500/30 bg-amber-500/5">
+      {canManagePermitRecords && <Card className="border-amber-500/30 bg-amber-500/5">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <FileCheck2 className="size-4" />
@@ -281,7 +295,7 @@ export function Permitting({ leads }: { leads: Lead[] }) {
             confirmation are not automated without a supported official integration.
           </CardDescription>
         </CardHeader>
-      </Card>
+      </Card>}
     </div>
   );
 }
