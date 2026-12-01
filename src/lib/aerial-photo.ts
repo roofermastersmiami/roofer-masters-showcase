@@ -79,6 +79,10 @@ export type AerialPhoto = {
   source: string;
   latitude: number;
   longitude: number;
+  /** Half the side of the square window this photo covers, in
+   * ground metres — the PDF needs it to place the sketch on the
+   * photo (Fredy, 2026-11-30). */
+  halfExtentMeters?: number;
 };
 
 export type RoofCoverFraming = {
@@ -217,6 +221,7 @@ export async function fetchAerialPhoto(
       source: AERIAL_SOURCE,
       latitude,
       longitude,
+      halfExtentMeters: halfExtentMeters ?? 42,
     };
   } catch {
     return null;

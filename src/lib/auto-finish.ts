@@ -114,6 +114,9 @@ type ReportPhoto = {
   matchedAddress?: string;
   latitude?: number;
   longitude?: number;
+  /** Half the side of the square aerial window, in ground metres —
+   * the PDF needs it to place the sketch on the photo. */
+  halfExtentMeters?: number;
 };
 
 /** Assemble the report PDF photos exactly like the workspace export:
@@ -195,6 +198,10 @@ async function collectReportPhotos(
           source: result.source,
           latitude: result.latitude,
           longitude: result.longitude,
+          // The server fetched exactly the framed window, so the
+          // PDF can place the sketch on the photo at the same
+          // scale/position (Fredy, 2026-11-30).
+          ...(framing?.halfExtentMeters ? { halfExtentMeters: framing.halfExtentMeters } : {}),
         };
       }
     } catch {

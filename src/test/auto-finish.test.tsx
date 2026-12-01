@@ -26,6 +26,7 @@ import {
 } from "@/lib/measurement-activity";
 import { drawingSchema, measureDrawing, roofPreset } from "@/lib/roof-geometry";
 import { attachRoofOrderPdf } from "@/lib/roof-orders.functions";
+import { roofDrawingPdf } from "@/lib/roof-drawing-pdf";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
 
 // Storage + order-row seams the finish chain uses directly.
@@ -48,12 +49,10 @@ type OrderRowReadResult = {
   error: null;
 };
 const orderRowRead = vi.hoisted(() =>
-  vi.fn(
-    async (): Promise<OrderRowReadResult> => ({
-      data: { updated_at: "2026-11-27T12:00:00.000Z", file_path: null, status: "requested" },
-      error: null,
-    }),
-  ),
+  vi.fn(async (): Promise<OrderRowReadResult> => ({
+    data: { updated_at: "2026-11-27T12:00:00.000Z", file_path: null, status: "requested" },
+    error: null,
+  })),
 );
 
 /** Queue the order rows successive state re-reads will observe;
@@ -295,6 +294,38 @@ describe("finishRoofReport", () => {
     expect(phases).toContain("measuring");
     expect(phases).toContain("saving");
     expect(phases).toContain("building-pdf");
+  });
+
+  it("passes the aerial window's half-extent to the PDF so the sketch can sit on the photo", async () => {
+    mockDetectionService();
+    const deps = makeDeps();
+    deps.loadAerial = vi.fn(async () => ({
+      imageBase64: "AAAA",
+      mime: "image/jpeg",
+      source: "USDA National Agriculture Imagery Program (NAIP)",
+      latitude: 25.47,
+      longitude: -80.48,
+    }));
+
+    const outcome = await finishRoofReport(
+      deps,
+      { order: makeOrder(), drawingRow: null, customerName: "West Park Owner" },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("done");
+    expect(deps.loadAerial).toHaveBeenCalledTimes(1);
+    const pdfMock = vi.mocked(roofDrawingPdf);
+    expect(pdfMock).toHaveBeenCalled();
+    const photos = pdfMock.mock.calls[0]![4] as Array<{
+      category: string;
+      halfExtentMeters?: number;
+    }>;
+    const aerial = photos.find((photo) => photo.category === "aerial");
+    expect(aerial).toBeDefined();
+    // roofCoverFraming sizes the window from the roof: 24–42 m.
+    expect(aerial!.halfExtentMeters).toBeGreaterThanOrEqual(24);
+    expect(aerial!.halfExtentMeters).toBeLessThanOrEqual(42);
   });
 
   it("resubmits automatically when the service loses the job", async () => {

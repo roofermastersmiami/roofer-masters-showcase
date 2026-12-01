@@ -283,3 +283,111 @@ describe("sketch report themes", () => {
     }
   });
 });
+
+describe("PDF report sketch fixes (Fredy, 2026-11-30)", () => {
+  const onePxPng = new Uint8Array(
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  );
+  const pageTexts = async (bytes: Uint8Array) => {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false } as never).promise;
+    const texts: string[] = [];
+    for (let index = 1; index <= doc.numPages; index++) {
+      const page = await doc.getPage(index);
+      const content = await page.getTextContent();
+      texts.push(content.items.map((item) => (item as { str: string }).str).join(" "));
+    }
+    return texts;
+  };
+
+  it("maps the sketch onto the aerial through the photo's own geographic frame", async () => {
+    const { aerialOverlayFrame, aerialOverlayPoint } = await import("@/lib/roof-drawing-pdf");
+    const visualBox = { x: 0, y: 348, width: 612, height: 444 };
+    const frame = aerialOverlayFrame(100, 100, visualBox, 25.998, -80.3995, 42);
+    expect(frame).not.toBeNull();
+    // Cover-fit of a square image into the 612x444 box: the image
+    // spans the full width and overflows top and bottom equally.
+    expect(frame!.rect).toEqual({ x: 0, y: 264, width: 612, height: 612 });
+    expect(frame!.north).toBeCloseTo(25.998 + 42 / 110540, 6);
+    expect(frame!.south).toBeCloseTo(25.998 - 42 / 110540, 6);
+    const origin = { originLatitude: 25.998, originLongitude: -80.3995 };
+    // The drawing origin is the photo centre: it maps to the centre
+    // of the placed photo rect.
+    const centre = aerialOverlayPoint(frame!, origin, { x: 0, z: 0 });
+    expect(centre.x).toBeCloseTo(306, 0);
+    expect(centre.y).toBeCloseTo(570, 0);
+    // 10 ft east of the origin lands ~10 ft east on the page
+    // (612 pt across 84 m of photo).
+    const east = aerialOverlayPoint(frame!, origin, { x: 10, z: 0 });
+    expect(east.x).toBeCloseTo(328.2, 0);
+    expect(east.y).toBeCloseTo(570, 0);
+    expect(aerialOverlayFrame(0, 100, visualBox, 25.998, -80.3995, 42)).toBeNull();
+    expect(aerialOverlayFrame(100, 100, visualBox, 25.998, -80.3995, 0)).toBeNull();
+  });
+
+  it("renders with a georeferenced aerial cover, one eave number, and the placement check", async () => {
+    const drawing = detectedFacetsToDrawing(response, "Metal Roof");
+    const address = "3062 Southwest 189th Avenue, Miramar, FL 33029";
+    const aerial = {
+      bytes: onePxPng,
+      mime: "image/png",
+      category: "aerial",
+      name: "Aerial view",
+      source: "USGS National Map",
+      latitude: 25.998,
+      longitude: -80.3995,
+      halfExtentMeters: 42,
+    };
+    const withAerial = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      address,
+      [aerial],
+      {},
+      { theme: "roofsnap" },
+    );
+    const aerialNoExtent = {
+      bytes: onePxPng,
+      mime: "image/png",
+      category: "aerial",
+      name: "Aerial view",
+      source: "USGS National Map",
+      latitude: 25.998,
+      longitude: -80.3995,
+    };
+    const withoutExtent = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      address,
+      [aerialNoExtent],
+      {},
+      { theme: "roofsnap" },
+    );
+    // The overlay never changes the page count, and a photo without
+    // a framed window still renders (no overlay, old cover).
+    expect((await PDFDocument.load(withAerial)).getPageCount()).toBe(
+      (await PDFDocument.load(withoutExtent)).getPageCount(),
+    );
+    const texts = await pageTexts(withAerial);
+    const all = texts.join(" ");
+    // L3: the zero "Category measurements" table is gone, so the
+    // second eave number ("Eave edge 0.0 ft") with it; the takeoff
+    // carries one TOTAL row counting each edge once.
+    expect(all).not.toContain("Category measurements");
+    expect(all).not.toContain("Eave edge");
+    expect(all).not.toContain("Rake edge");
+    expect(all).toContain("TOTAL (each edge once)");
+    expect(all).toContain("Line measurements");
+    // L4: the placement check is present; the old quality-check
+    // block stays removed.
+    expect(all).toContain("SKETCH PLACEMENT CHECK");
+    expect(all).not.toContain("AUTOMATED REPORT QUALITY CHECK");
+    // The synthetic gable drawing is clean: no lines flagged.
+    expect(all).toContain("No lines flagged");
+  });
+});

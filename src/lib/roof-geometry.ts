@@ -564,6 +564,195 @@ export function measureDrawing(raw: RoofDrawing) {
     penetrations: d.penetrations.length,
   };
 }
+
+/** One flagged facet pair from the sketch placement check. */
+export type DrawingPlacementFlag = {
+  planeA: string;
+  planeB: string;
+  edgeType: EdgeType;
+  /** Worst distance from the drawn seam to the two planes'
+   * intersection line, in feet. */
+  maxDevFt: number;
+  /** Length of the seam that sits off its feature, in feet. */
+  flaggedLengthFt: number;
+  /** Total shared-seam length for this pair, in feet. */
+  totalLengthFt: number;
+  /** The worst point, in drawing plan coordinates. */
+  worstPoint: { x: number; z: number };
+};
+export type DrawingPlacementAudit = {
+  flags: DrawingPlacementFlag[];
+  checkedPairs: number;
+  worstDevFt: number;
+};
+/** Flag threshold: Fredy's standard — a line more than ~0.3 m off
+ * its real feature is wrong (0.3 m = 0.984 ft). */
+export const PLACEMENT_FLAG_THRESHOLD_FT = 0.3 / 0.3048;
+
+/**
+ * Double-verification for the sketch (Fredy, 2026-11-30): before a
+ * PDF is generated, every shared seam is checked against the
+ * aerial — here, against the two facets' own planes, which is the
+ * drawing-side form of the same check (the service's placement
+ * audit measures the same seams against the LiDAR-fitted planes).
+ * Each facet's plane is fit from its drawn 3D points; the drawn
+ * seam must follow the two planes' intersection line. A seam whose
+ * endpoints sit more than ~0.3 m off that line is flagged, grouped
+ * by facet pair so one bad chain is one flag, not dozens. Parallel
+ * planes have no intersection line (a step/flat seam) and are not
+ * flaggable by this test — they are skipped, not passed.
+ */
+export function auditDrawingPlacement(raw: RoofDrawing): DrawingPlacementAudit {
+  const d = drawingSchema.parse(raw);
+  // Least-squares plane y = a*x + b*z + c through a facet's points.
+  const fitPlane = (points: Point[]): { a: number; b: number; c: number } | null => {
+    const n = points.length;
+    if (n < 3) return null;
+    let sx = 0,
+      sz = 0,
+      sy = 0,
+      sxx = 0,
+      sxz = 0,
+      szz = 0,
+      sxy = 0,
+      szy = 0;
+    for (const p of points) {
+      sx += p.x;
+      sz += p.z;
+      sy += p.y;
+      sxx += p.x * p.x;
+      sxz += p.x * p.z;
+      szz += p.z * p.z;
+      sxy += p.x * p.y;
+      szy += p.z * p.y;
+    }
+    // Normal equations, solved by Cramer's rule.
+    const m = [
+      [sxx, sxz, sx, sxy],
+      [sxz, szz, sz, szy],
+      [sx, sz, n, sy],
+    ];
+    const det = (a: number[][]) =>
+      a[0]![0]! * (a[1]![1]! * a[2]![2]! - a[1]![2]! * a[2]![1]!) -
+      a[0]![1]! * (a[1]![0]! * a[2]![2]! - a[1]![2]! * a[2]![0]!) +
+      a[0]![2]! * (a[1]![0]! * a[2]![1]! - a[1]![1]! * a[2]![0]!);
+    const base = det([m[0]!.slice(0, 3), m[1]!.slice(0, 3), m[2]!.slice(0, 3)]);
+    if (!Number.isFinite(base) || Math.abs(base) < 1e-9) return null;
+    const rep = (col: number, rhs: number[]) => {
+      const rows = [0, 1, 2].map((r) => {
+        const row = m[r]!.slice(0, 3);
+        row[col] = rhs[r]!;
+        return row;
+      });
+      return det(rows) / base;
+    };
+    const rhs = [sxy, szy, sy];
+    return { a: rep(0, rhs), b: rep(1, rhs), c: rep(2, rhs) };
+  };
+  const planes = d.planes.map((p) => fitPlane(p.points));
+  const planDistance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
+  const sameSegment = (a: Point, b: Point, c: Point, dPt: Point) =>
+    (planDistance(a, c) <= 0.05 && planDistance(b, dPt) <= 0.05) ||
+    (planDistance(a, dPt) <= 0.05 && planDistance(b, c) <= 0.05);
+  const flags: DrawingPlacementFlag[] = [];
+  let checkedPairs = 0;
+  let worstDevFt = 0;
+  for (let i = 0; i < d.planes.length; i++) {
+    for (let j = i + 1; j < d.planes.length; j++) {
+      const a = d.planes[i]!;
+      const b = d.planes[j]!;
+      const pa = planes[i];
+      const pb = planes[j];
+      if (!pa || !pb) continue;
+      // Intersection line of the two planes. Normals in (x, y, z):
+      // (-a, 1, -b); the direction is their cross product. Nearly
+      // parallel planes (a step or flat seam) have no meaningful
+      // intersection line — the line's position blows up and the
+      // distance reads tens of metres for a real seam — so they are
+      // skipped, not flagged: a dihedral under ~2 degrees is not
+      // auditable by this test.
+      const n1 = { x: -pa.a, y: 1, z: -pa.b };
+      const n2 = { x: -pb.a, y: 1, z: -pb.b };
+      const n1Len = Math.hypot(n1.x, n1.y, n1.z);
+      const n2Len = Math.hypot(n2.x, n2.y, n2.z);
+      const cosAngle = Math.abs((n1.x * n2.x + n1.y * n2.y + n1.z * n2.z) / (n1Len * n2Len));
+      if (cosAngle > 0.9994) continue;
+      const dir = cross(n1, n2);
+      const dirLen = Math.hypot(dir.x, dir.y, dir.z);
+      if (dirLen < 1e-9) continue; // parallel planes: no line to check against
+      // A point on the line: fix the coordinate with the larger
+      // coefficient in (pa.a - pb.a) * x + (pa.b - pb.b) * z + (pa.c - pb.c) = 0.
+      let flag: DrawingPlacementFlag | null = null;
+      let pairLength = 0;
+      checkedPairs++;
+      for (let k = 0; k < a.points.length; k++) {
+        const p0 = a.points[k]!;
+        const p1 = a.points[(k + 1) % a.points.length]!;
+        // The matching segment on plane j (either direction).
+        let matched = false;
+        for (let m = 0; m < b.points.length; m++) {
+          const q0 = b.points[m]!;
+          const q1 = b.points[(m + 1) % b.points.length]!;
+          if (sameSegment(p0, p1, q0, q1)) {
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) continue;
+        const segLen = distance(p0, p1);
+        pairLength += segLen;
+        const midX = (p0.x + p1.x) / 2;
+        const midZ = (p0.z + p1.z) / 2;
+        const da = pa.a - pb.a;
+        const db = pa.b - pb.b;
+        const dc = pa.c - pb.c;
+        let linePoint: Point;
+        if (Math.abs(da) >= Math.abs(db)) {
+          const x = -((db * midZ + dc) / da);
+          linePoint = { x, y: pa.a * x + pa.b * midZ + pa.c, z: midZ };
+        } else {
+          const z = -((da * midX + dc) / db);
+          linePoint = { x: midX, y: pa.a * midX + pa.b * z + pa.c, z };
+        }
+        const devAt = (p: Point) => {
+          const v = sub(p, linePoint);
+          const cr = cross(v, dir);
+          return Math.hypot(cr.x, cr.y, cr.z) / dirLen;
+        };
+        const dev0 = devAt(p0);
+        const dev1 = devAt(p1);
+        const dev = Math.max(dev0, dev1);
+        worstDevFt = Math.max(worstDevFt, dev);
+        if (dev <= PLACEMENT_FLAG_THRESHOLD_FT) continue;
+        const worst = dev0 >= dev1 ? p0 : p1;
+        if (!flag) {
+          flag = {
+            planeA: a.name,
+            planeB: b.name,
+            edgeType: a.edges[k] ?? "other",
+            maxDevFt: dev,
+            flaggedLengthFt: segLen,
+            totalLengthFt: 0,
+            worstPoint: { x: worst.x, z: worst.z },
+          };
+        } else {
+          flag.flaggedLengthFt += segLen;
+          if (dev > flag.maxDevFt) {
+            flag.maxDevFt = dev;
+            flag.worstPoint = { x: worst.x, z: worst.z };
+          }
+        }
+      }
+      if (flag) {
+        flag.totalLengthFt = pairLength;
+        flags.push(flag);
+      }
+    }
+  }
+  flags.sort((x, y) => y.maxDevFt - x.maxDevFt);
+  return { flags, checkedPairs, worstDevFt };
+}
+
 export type RoofShape = "gable" | "hip" | "flat" | "shed" | "mansard" | "complex";
 export function roofPreset(shape: RoofShape, width = 40, length = 30, pitch = 6): RoofDrawing {
   if (!Number.isFinite(width) || width < 1 || width > 500)
