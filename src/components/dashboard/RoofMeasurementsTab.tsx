@@ -399,10 +399,10 @@ export function RoofMeasurementsTab({
   }
 
   if (activeId && report) {
-    // The workspace header below shows the address exactly once, so
-    // this page header never prints it (or a title that is the
-    // address) again: it heads with the customer when known, else a
-    // plain label or a client-given title.
+    // The workspace below heads with the report title itself and
+    // shows the address exactly once, so this page header never
+    // prints the title (or an address) again: it heads with the
+    // customer when known, else a plain label or a client-given title.
     const headerCustomerName = customers.data?.find(
       (customer) => customer.id === report.customer_id,
     )?.name;
@@ -417,9 +417,6 @@ export function RoofMeasurementsTab({
               Roof measurements · Linked report
             </p>
             <h1 className="mt-1 break-words text-lg font-bold">{workspaceHeading}</h1>
-            {headerCustomerName && !addressInTitle && report.title !== headerCustomerName && (
-              <p className="text-sm text-muted-foreground">{report.title}</p>
-            )}
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
