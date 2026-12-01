@@ -33,8 +33,12 @@ describe("company-scoped permit notifications", () => {
     expect(forwardMigration).toContain("RETIRED — DO NOT EXECUTE");
     expect(forwardMigration).toContain("RAISE EXCEPTION");
     expect(forwardMigration).toContain("production migration checkpoint");
-    expect(productionRunbook).toContain("PRODUCTION PERMITTING SCHEMA AND SECURITY CUTOVER ARE ALREADY PRESENT");
-    expect(productionRunbook).toContain("Do not execute the retired historical forward-migration SQL");
+    expect(productionRunbook).toContain(
+      "PRODUCTION PERMITTING SCHEMA AND SECURITY CUTOVER ARE ALREADY PRESENT",
+    );
+    expect(productionRunbook).toContain(
+      "Do not execute the retired historical forward-migration SQL",
+    );
   });
   it("verifies migration 0069 after the incremental production runner completes", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 69);

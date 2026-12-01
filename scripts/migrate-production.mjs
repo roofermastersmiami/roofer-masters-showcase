@@ -20,9 +20,13 @@ const expectedHash = createHash("sha256")
   .update(readFileSync(resolve("drizzle/migrations", `${baselineEntry.tag}.sql`)))
   .digest("hex");
 const expectedTimestamp = Number(baselineEntry.when);
-const triggerAclEntry = journal.entries.find((entry) => entry.tag === "0069_revoke_trigger_function_execute");
+const triggerAclEntry = journal.entries.find(
+  (entry) => entry.tag === "0069_revoke_trigger_function_execute",
+);
 if (!triggerAclEntry || triggerAclEntry.idx !== 69) {
-  throw new Error("The reviewed 0069 trigger-function ACL migration is missing. Refusing production migration.");
+  throw new Error(
+    "The reviewed 0069 trigger-function ACL migration is missing. Refusing production migration.",
+  );
 }
 const triggerAclHash = createHash("sha256")
   .update(readFileSync(resolve("drizzle/migrations", `${triggerAclEntry.tag}.sql`)))

@@ -20,6 +20,7 @@ Last verified against the connected production project on 2026-12-01. The checks
 Do not compare the 30-row ordinary ledger to the 69-entry repository journal as if they must match. Production received several changes out-of-band and has a company/branding foundation that intentionally differs from historical migrations 0038/0039. The separate `__drizzle_migrations_production` table is the approved checkpoint for future incremental production migrations.
 
 **Never:**
+
 - Run `drizzle-kit migrate` using `drizzle.config.ts` against production.
 - Replay migrations 0030–0069 or execute `scripts/production-forward-migration.sql`.
 - Insert synthetic rows into the ordinary Drizzle ledger to make its count match the repository.
