@@ -229,11 +229,16 @@ export function CrmShell({
             .eq("user_id", user.id);
           if (membershipError) throw membershipError;
           const officeMemberships = (memberships ?? []).filter((item) => item.role === "office");
-          const selectedMembership = officeMemberships.length === 1
-            ? officeMemberships[0]
-            : memberships?.length === 1 ? memberships[0] : null;
+          const selectedMembership =
+            officeMemberships.length === 1
+              ? officeMemberships[0]
+              : memberships?.length === 1
+                ? memberships[0]
+                : null;
           if (!selectedMembership?.company_id)
-            throw new Error("Choose one company workspace for branding; this account has multiple eligible company memberships.");
+            throw new Error(
+              "Choose one company workspace for branding; this account has multiple eligible company memberships.",
+            );
           const companyId = selectedMembership.company_id as string;
           setBrandingCompanyId(companyId);
           setBrandingRole(selectedMembership.role as string);
@@ -383,7 +388,8 @@ export function CrmShell({
     };
   }, [accent, theme]);
   useEffect(() => {
-    if (!brandingLoaded || !brandingCompanyId || !["owner", "admin"].includes(brandingRole ?? "")) return;
+    if (!brandingLoaded || !brandingCompanyId || !["owner", "admin"].includes(brandingRole ?? ""))
+      return;
     void supabase
       .from("crm_company_branding")
       .upsert(
