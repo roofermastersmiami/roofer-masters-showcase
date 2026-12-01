@@ -159,6 +159,7 @@ export function CrmShell({
     [sidebarAppearance, setSidebarAppearance] = useState("navy"),
     [sidebarPreferencesLoaded, setSidebarPreferencesLoaded] = useState(false),
     [brandingCompanyId, setBrandingCompanyId] = useState<string | null>(null),
+    [brandingRole, setBrandingRole] = useState<string | null>(null),
     [brandingLoaded, setBrandingLoaded] = useState(false),
     [logoPath, setLogoPath] = useState<string | null>(null),
     [logoUrl, setLogoUrl] = useState(""),
@@ -222,16 +223,20 @@ export function CrmShell({
         } = await supabase.auth.getUser();
         if (cancelled) return;
         if (user) {
-          const { data: membership, error: membershipError } = await supabase
+          const { data: memberships, error: membershipError } = await supabase
             .from("crm_company_memberships")
-            .select("company_id")
-            .eq("user_id", user.id)
-            .maybeSingle();
+            .select("company_id, role")
+            .eq("user_id", user.id);
           if (membershipError) throw membershipError;
-          if (!membership?.company_id)
-            throw new Error("Your account is not assigned to a company workspace.");
-          const companyId = membership.company_id as string;
+          const officeMemberships = (memberships ?? []).filter((item) => item.role === "office");
+          const selectedMembership = officeMemberships.length === 1
+            ? officeMemberships[0]
+            : memberships?.length === 1 ? memberships[0] : null;
+          if (!selectedMembership?.company_id)
+            throw new Error("Choose one company workspace for branding; this account has multiple eligible company memberships.");
+          const companyId = selectedMembership.company_id as string;
           setBrandingCompanyId(companyId);
+          setBrandingRole(selectedMembership.role as string);
           const { data, error: loadError } = await supabase
             .from("crm_company_branding")
             .select("logo_path, theme_palette, theme_accent, sidebar_appearance")
@@ -378,7 +383,7 @@ export function CrmShell({
     };
   }, [accent, theme]);
   useEffect(() => {
-    if (!brandingLoaded || !brandingCompanyId) return;
+    if (!brandingLoaded || !brandingCompanyId || !["owner", "admin"].includes(brandingRole ?? "")) return;
     void supabase
       .from("crm_company_branding")
       .upsert(
@@ -396,7 +401,7 @@ export function CrmShell({
           setBrandingError("Your branding preference could not be saved to your account.");
         else setBrandingError("");
       });
-  }, [brandingLoaded, brandingCompanyId, logoPath, theme, accent, sidebarAppearance]);
+  }, [brandingLoaded, brandingCompanyId, brandingRole, logoPath, theme, accent, sidebarAppearance]);
   async function uploadCompanyLogo(file: File) {
     setBrandingError("");
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
