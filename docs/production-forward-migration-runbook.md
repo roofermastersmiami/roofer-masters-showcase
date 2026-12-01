@@ -57,16 +57,15 @@ The production Permitting schema, table RLS, private document bucket/policies, a
 
 No production schema, data, permissions, migration ledgers, Storage objects, or deployments were changed by this verification.
 
-
 ## Authenticated production tenant probes — 2026-12-01
 
 These checks were run as `authenticated` inside transaction-local role/JWT contexts and rolled back. They were read-only and made no changes.
 
-| Authenticated identity | Roofer Masters membership | Tenant A | Tenant B | Visible companies | Visible memberships |
-|---|---:|---:|---:|---:|---:|
-| Tenant A test owner (also Roofer Masters Office) | Yes | Yes | No | 2 | 4 |
-| Tenant B test owner (also Roofer Masters Office) | Yes | No | Yes | 2 | 4 |
-| Roofer Masters Owner | Yes | N/A | N/A | 1 | 3 |
+| Authenticated identity                           | Roofer Masters membership | Tenant A | Tenant B | Visible companies | Visible memberships |
+| ------------------------------------------------ | ------------------------: | -------: | -------: | ----------------: | ------------------: |
+| Tenant A test owner (also Roofer Masters Office) |                       Yes |      Yes |       No |                 2 |                   4 |
+| Tenant B test owner (also Roofer Masters Office) |                       Yes |       No |      Yes |                 2 |                   4 |
+| Roofer Masters Owner                             |                       Yes |      N/A |      N/A |                 1 |                   3 |
 
 The Roofer Masters Office identity was also checked directly: company membership was true, company-admin was false, and the user could read the single company permit-settings row. This matches the intended read-only Office policy. The Roofer Masters Owner returned company-admin true and could read the same permit-settings row.
 
