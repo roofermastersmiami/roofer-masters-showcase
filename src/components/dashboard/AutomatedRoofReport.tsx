@@ -16,6 +16,7 @@ import {
   type RoofDetectionResponse,
 } from "@/lib/roof-detection";
 import {
+  friendlyMeasurementError,
   requestAnalysis,
   roofDetectionApiBase,
   verifyPinOnBuilding,
@@ -288,7 +289,14 @@ export function AutomatedRoofReport({
         setResultAddress(requestedAddress);
       } catch (cause) {
         if (activeRequest !== requestId.current) return;
-        setError(cause instanceof Error ? cause.message : "Roof detection could not be completed.");
+        // The service's raw errors (and any error thrown while handling
+        // the outcome) are rewritten to plain language before display:
+        // a USGS outage must read as one, never as a raw service URL.
+        setError(
+          friendlyMeasurementError(
+            cause instanceof Error ? cause.message : "Roof detection could not be completed.",
+          ),
+        );
         setErrorAddress(requestedAddress);
       } finally {
         if (activeRequest === requestId.current) {
