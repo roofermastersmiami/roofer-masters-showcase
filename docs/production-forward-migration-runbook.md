@@ -7,6 +7,7 @@ Last verified against the connected production project on 2026-12-01. The checks
 ## Current production state
 
 - The ordinary `drizzle.__drizzle_migrations` ledger contains 30 historical rows and ends at migration 0029. This is expected legacy history, not the production migration checkpoint.
+- The live database currently contains 3 company records and 5 memberships: Roofer Masters plus two explicitly named temporary tenant test companies. These additional tenants mean the earlier one-company production snapshot is no longer current. The temporary tenant records were not created or modified during this verification.
 - The separate `drizzle.__drizzle_migrations_production` checkpoint contains exactly the reviewed 0068 and 0069 entries:
   - 0068 `permit_notifications`: `795532fd4122b64650aa63888067bc0e4f44ee9a3671d097fc9717b2a7317bb3`
   - 0069 `revoke_trigger_function_execute`: `782cdf37b4bfa6d039aace28ddf7f14975358ea739f339f6520ad2c533a2319e`
@@ -43,7 +44,7 @@ If no migration is pending, do not dispatch the workflow.
 
 ## Remaining production certification
 
-1. Run two-company adversarial tenant-isolation tests on a production-shaped clone; the live database has only one company and must not be populated with a fake second tenant for this purpose.
+1. Preserve the existing temporary tenant test companies; do not delete or repurpose them without explicit authorization. An authenticated-role probe on 2026-12-01 verified the two test tenants are isolated from each other: the Tenant A user returned `member_of_a=true`, `member_of_b=false`; the Tenant B user returned `member_of_a=false`, `member_of_b=true`. Each also legitimately belongs to Roofer Masters as Office, so each saw Roofer Masters plus only their own test tenant (2 visible companies and 4 visible memberships). This proves company/membership visibility isolation for these identities, but not populated-row isolation across every operational table, RPC, or Storage path; retain the full adversarial suite on a production-shaped clone.
 2. Exercise permit application creation, document upload/read/update/delete, product approval, NOC tracking, and inspection workflows in a sanitized clone.
 3. Run authenticated live CRM smoke tests for the real Owner and Office roles. Office access is read-only; permit mutations remain Owner/Admin-only.
 4. Verify permit approval generates three CRM inspection planning tasks. These are internal target dates, not municipal booking confirmations.
@@ -54,3 +55,18 @@ If no migration is pending, do not dispatch the workflow.
 The production Permitting schema, table RLS, private document bucket/policies, and 0068/0069 production checkpoints are present. Production migration execution is **not currently needed**. Remaining work is authenticated end-to-end workflow certification and production-shaped adversarial testing, not replaying the historical migration chain.
 
 No production schema, data, permissions, migration ledgers, Storage objects, or deployments were changed by this verification.
+
+
+## Authenticated production tenant probes — 2026-12-01
+
+These checks were run as `authenticated` inside transaction-local role/JWT contexts and rolled back. They were read-only and made no changes.
+
+| Authenticated identity | Roofer Masters membership | Tenant A | Tenant B | Visible companies | Visible memberships |
+|---|---:|---:|---:|---:|---:|
+| Tenant A test owner (also Roofer Masters Office) | Yes | Yes | No | 2 | 4 |
+| Tenant B test owner (also Roofer Masters Office) | Yes | No | Yes | 2 | 4 |
+| Roofer Masters Owner | Yes | N/A | N/A | 1 | 3 |
+
+The Roofer Masters Office identity was also checked directly: company membership was true, company-admin was false, and the user could read the single company permit-settings row. This matches the intended read-only Office policy. The Roofer Masters Owner returned company-admin true and could read the same permit-settings row.
+
+**Limit:** the permit application, inspection, NOC, notification, and product-approval tables currently contain zero rows. These probes establish the membership and settings-read boundaries, not create/update/delete behavior on populated permit records. Permit write denial for Office and successful Owner permit CRUD still require authenticated application-level smoke tests using approved test data.
