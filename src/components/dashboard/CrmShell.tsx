@@ -217,12 +217,14 @@ export function CrmShell({
       } catch {
         // Browser storage may be disabled; use the in-memory defaults.
       }
+      let brandingStage = "session";
       try {
         const {
           data: { user },
         } = await supabase.auth.getUser();
         if (cancelled) return;
         if (user) {
+          brandingStage = "company memberships";
           const { data: memberships, error: membershipError } = await supabase
             .from("crm_company_memberships")
             .select("company_id, role")
@@ -242,6 +244,7 @@ export function CrmShell({
           const companyId = selectedMembership.company_id as string;
           setBrandingCompanyId(companyId);
           setBrandingRole(selectedMembership.role as string);
+          brandingStage = "company branding settings";
           const { data, error: loadError } = await supabase
             .from("crm_company_branding")
             .select("logo_path, theme_palette, theme_accent, sidebar_appearance")
@@ -268,6 +271,7 @@ export function CrmShell({
               setSidebarAppearance(data.sidebar_appearance);
             setLogoPath(data.logo_path);
             if (data.logo_path) {
+              brandingStage = "company logo signed URL";
               const { data: signedLogo, error: signedUrlError } = await supabase.storage
                 .from("crm-company-branding")
                 .createSignedUrl(data.logo_path, 60 * 60);
@@ -278,7 +282,8 @@ export function CrmShell({
             }
           }
         }
-      } catch {
+      } catch (error) {
+        console.error(`[CRM branding] Failed during ${brandingStage}.`, error);
         if (!cancelled)
           setBrandingError(
             "Company branding could not be loaded. Your current appearance remains available.",
