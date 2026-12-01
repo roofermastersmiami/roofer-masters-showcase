@@ -654,6 +654,7 @@ export function CrmShell({
                     className={cn(
                       "h-10 justify-start rounded-md",
                       `${sidebarMutedText} ${sidebarHover}`,
+                      item.id === "permitting" && "ml-6 w-[calc(100%-1.5rem)] border-l border-white/20 pl-3",
                       compact && "justify-center px-0",
                       section === item.id && sidebarActive,
                     )}
