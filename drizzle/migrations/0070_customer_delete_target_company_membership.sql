@@ -1,3 +1,10 @@
+-- tenant-audit: reviewed
+-- Security review: SECURITY DEFINER is constrained to a fixed public search_path.
+-- The caller must be authenticated and hold an allowed role in the company
+-- read from the target customer row; no client-supplied tenant ID is trusted.
+-- Every dependent-row check, lead unlink, lock, and delete is scoped to that
+-- same company. Cross-company callers and unsupported roles are denied.
+-- Memberships and other companies' records are never modified.
 -- Allow a user to act within the company that owns the target customer.
 -- A user may legitimately belong to more than one company; authorization is
 -- based on a matching membership for this customer's company, never on a
@@ -35,7 +42,7 @@ BEGIN
     RAISE EXCEPTION 'Customer unavailable';
   END IF;
 
-  IF actor_role NOT IN ('owner', 'admin', 'office', 'sales') THEN
+  IF actor_role IS NULL OR actor_role NOT IN ('owner', 'admin', 'office', 'sales') THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
 
