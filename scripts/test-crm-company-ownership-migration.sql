@@ -41,7 +41,8 @@ CREATE TABLE public.roof_report_orders (
 
 INSERT INTO auth.users(id) VALUES
  ('00000000-0000-0000-0000-000000000001'),
- ('00000000-0000-0000-0000-000000000002');
+ ('00000000-0000-0000-0000-000000000002'),
+ ('00000000-0000-0000-0000-000000000003');
 INSERT INTO public.crm_companies(id,name,created_by) VALUES
  ('10000000-0000-0000-0000-000000000001','Legacy Roofer Masters','00000000-0000-0000-0000-000000000001');
 INSERT INTO public.crm_company_memberships(company_id,user_id,role) VALUES
@@ -366,3 +367,92 @@ BEGIN
     RAISE EXCEPTION 'Authenticated role is missing customer-save RPC execution';
   END IF;
 END $$;
+
+
+-- Verify customer deletion uses the target customer's company membership,
+-- rather than requiring the authenticated user to have exactly one membership.
+\ir ../drizzle/migrations/0046_company_scoped_customer_delete.sql
+\ir ../drizzle/migrations/0070_customer_delete_target_company_membership.sql
+
+RESET ROLE;
+-- Mirror the two affected Roofer Masters accounts: each is office in the
+-- target company and has an owner membership in a separate company.
+UPDATE public.crm_company_memberships SET role='office'
+WHERE user_id='00000000-0000-0000-0000-000000000001';
+INSERT INTO public.crm_company_memberships(company_id,user_id,role) VALUES
+ ('10000000-0000-0000-0000-000000000002',
+  '00000000-0000-0000-0000-000000000001','owner'),
+ ('10000000-0000-0000-0000-000000000001',
+  '00000000-0000-0000-0000-000000000003','office'),
+ ('10000000-0000-0000-0000-000000000002',
+  '00000000-0000-0000-0000-000000000003','owner');
+INSERT INTO public.crm_customers(id,company_id,name) VALUES
+ ('30000000-0000-0000-0000-000000000010',
+  '10000000-0000-0000-0000-000000000001','First office multi-company deletion target'),
+ ('30000000-0000-0000-0000-000000000011',
+  '10000000-0000-0000-0000-000000000001','Cross-company deletion target'),
+ ('30000000-0000-0000-0000-000000000012',
+  '10000000-0000-0000-0000-000000000001','Second office multi-company deletion target');
+
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000001',false);
+SELECT public.delete_crm_customer('30000000-0000-0000-0000-000000000010');
+
+-- A second office user with a different second-company membership must also
+-- be able to delete a customer owned by the target company.
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000003',false);
+SELECT public.delete_crm_customer('30000000-0000-0000-0000-000000000012');
+
+RESET ROLE;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.crm_customers
+    WHERE id='30000000-0000-0000-0000-000000000010') THEN
+    RAISE EXCEPTION 'A valid member with multiple companies could not delete its own company customer';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.crm_customers
+    WHERE id='30000000-0000-0000-0000-000000000012') THEN
+    RAISE EXCEPTION 'Second office user with multiple companies could not delete its own company customer';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.crm_customers
+    WHERE id='30000000-0000-0000-0000-000000000011'
+      AND company_id='10000000-0000-0000-0000-000000000001') THEN
+    RAISE EXCEPTION 'Customer ownership changed during multi-company deletion test';
+  END IF;
+END $$;
+
+-- A member of Company B cannot delete a Company A customer.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000002',false);
+DO $$
+BEGIN
+  BEGIN
+    PERFORM public.delete_crm_customer('30000000-0000-0000-0000-000000000011');
+    RAISE EXCEPTION 'Cross-company customer deletion unexpectedly succeeded';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM = 'Cross-company customer deletion unexpectedly succeeded' THEN RAISE; END IF;
+    IF SQLERRM <> 'Customer unavailable' THEN RAISE; END IF;
+  END;
+
+  BEGIN
+    PERFORM public.delete_crm_customer('30000000-0000-0000-0000-000000000002');
+    RAISE EXCEPTION 'Crew role unexpectedly deleted a customer';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM = 'Crew role unexpectedly deleted a customer' THEN RAISE; END IF;
+    IF SQLERRM <> 'Access denied' THEN RAISE; END IF;
+  END;
+END $$;
+RESET ROLE;
+
+DO $$
+BEGIN
+  IF has_function_privilege('anon','public.delete_crm_customer(uuid)','EXECUTE')
+     OR has_function_privilege('service_role','public.delete_crm_customer(uuid)','EXECUTE') THEN
+    RAISE EXCEPTION 'Anonymous or service_role unexpectedly has customer-delete RPC execution';
+  END IF;
+  IF NOT has_function_privilege('authenticated','public.delete_crm_customer(uuid)','EXECUTE') THEN
+    RAISE EXCEPTION 'Authenticated role is missing customer-delete RPC execution';
+  END IF;
+END $$;
+
+\echo 'PASS: migration 0070 allows target-company deletion for multi-company users while preserving cross-company and role restrictions'
