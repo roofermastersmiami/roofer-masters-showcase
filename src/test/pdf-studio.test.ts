@@ -546,4 +546,28 @@ describe("PDF Studio functional test pass", () => {
     expect(source).toContain("onDrop");
     expect(source).toContain("dataTransfer.files");
   });
+
+  it("studio viewer: continuous scroll through all pages with zoom controls", () => {
+    const source = readFileSync(
+      resolve(process.cwd(), "src/components/dashboard/PdfStudio.tsx"),
+      "utf8",
+    );
+    // Every page renders in one scrollable column (single pdf.js load),
+    // not one page behind Prev/Next.
+    expect(source).toContain("renderPdfPagePreviews");
+    expect(source).toContain("pages.map((preview, index)");
+    expect(source).toContain("overflow-auto");
+    // Zoom in / out buttons, a percentage readout, and a Fit-width reset.
+    expect(source).toContain('aria-label="Zoom in"');
+    expect(source).toContain('aria-label="Zoom out"');
+    expect(source).toContain("Fit width");
+    // Ctrl + scroll (trackpad pinch) zooms; plain scrolling moves pages.
+    expect(source).toContain("ctrlKey");
+    expect(source).toContain("passive: false");
+    // Scroll position tracks the current page for thumbnails and tools.
+    expect(source).toContain("IntersectionObserver");
+    expect(source).toContain("scrollIntoView");
+    // Thumbnails and Prev/Next still navigate — now by scrolling.
+    expect(source).toContain("scrollToPage");
+  });
 });
