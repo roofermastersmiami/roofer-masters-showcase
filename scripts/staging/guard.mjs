@@ -8,8 +8,8 @@ export function validateStagingTarget(env = process.env) {
  let u; try{u=new URL(db)}catch{throw new Error("SUPABASE_STAGING_DATABASE_URL is not a valid URL.")}
  if(!["postgres:","postgresql:"].includes(u.protocol)) throw new Error("Staging database URL must use postgres:// or postgresql://.");
  if(["localhost","127.0.0.1"].includes(u.hostname)) throw new Error("A local database is not a remote staging target.");
- const user=decodeURIComponent(u.username), direct=u.hostname===`db.${ref}.supabase.co`, pool=u.hostname.endsWith(".pooler.supabase.com")&&user.endsWith(`.${ref}`);
- if(!direct&&!pool) throw new Error("Database host/user does not identify the declared staging project ref.");
+ const user=decodeURIComponent(u.username), direct=u.hostname===`db.${ref}.supabase.co`, pool=u.hostname.endsWith(".pooler.supabase.com")&&user.endsWith(`.${ref}`)&&u.port==="5432";
+ if(!direct&&!pool) throw new Error("Database host/user/port does not identify a supported staging connection. Use the direct database host or the Supabase session pooler on port 5432; transaction pooler connections are not supported.");
  if(u.hostname===`db.${prod}.supabase.co`||user.endsWith(`.${prod}`)) throw new Error("Production database target is explicitly forbidden.");
  return {projectRef:ref,databaseUrl:db};
 }
