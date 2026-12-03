@@ -39,7 +39,7 @@ export const leadsQuery = queryOptions({
     return (legacy.data ?? []).map((lead) => ({
       ...lead,
       company_id: null,
-    })) as Lead[];
+    })) as unknown as Lead[];
   },
   refetchInterval: 30_000,
 });

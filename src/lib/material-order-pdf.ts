@@ -81,7 +81,7 @@ export async function materialTakeoffPdf(input: MaterialTakeoffPdfInput): Promis
   y = PAGE_HEIGHT - 105;
   page.drawText("PROJECT DETAILS", { x: LEFT, y, size: 9, font: bold, color: BLUE });
   y -= 18;
-  const details = [
+  const details: [string, string][] = [
     ["Roof system", input.report.roof_type],
     ["Report source", input.source],
     ["Measured area", `${input.report.area_sqft.toLocaleString("en-US")} sq ft`],

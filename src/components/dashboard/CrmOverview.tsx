@@ -113,7 +113,7 @@ export function CrmOverview() {
         setHiddenPanels(
           saved.hiddenPanels.filter(
             (item: unknown): item is string =>
-              typeof item === "string" && allowedPanels.includes(item),
+              typeof item === "string" && allowedPanels.includes(item as DashboardPanelId),
           ),
         );
       }
@@ -358,7 +358,11 @@ export function CrmOverview() {
       target = index + offset;
     if (index < 0 || target < 0 || target >= current.length) return;
     const next = [...current];
-    [next[index], next[target]] = [next[target], next[index]];
+    const from = next[index],
+      to = next[target];
+    if (from === undefined || to === undefined) return;
+    next[index] = to;
+    next[target] = from;
     setCardOrder(next);
   };
   return (
@@ -553,7 +557,7 @@ export function CrmOverview() {
                     variant={cardStyle === style ? "default" : "outline"}
                     onClick={() => setCardStyle(style)}
                   >
-                    {style[0].toUpperCase() + style.slice(1)}
+                    {style.charAt(0).toUpperCase() + style.slice(1)}
                   </Button>
                 ))}
               </div>

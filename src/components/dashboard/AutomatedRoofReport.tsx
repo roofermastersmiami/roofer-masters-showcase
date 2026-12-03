@@ -50,8 +50,12 @@ type Props = {
 
 function CandidateOutline({ candidate }: { candidate: BuildingCandidate }) {
   const ring = candidate.polygon_geojson.coordinates[0] ?? [];
-  const xs = ring.map(([x]) => x).filter(Number.isFinite);
-  const ys = ring.map(([, y]) => y).filter(Number.isFinite);
+  const xs = ring
+    .map(([x]) => x)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const ys = ring
+    .map(([, y]) => y)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
   if (xs.length < 3 || ys.length < 3) return <div className="h-20 rounded bg-muted" />;
   const minX = Math.min(...xs),
     maxX = Math.max(...xs);
@@ -60,7 +64,10 @@ function CandidateOutline({ candidate }: { candidate: BuildingCandidate }) {
   const width = Math.max(maxX - minX, 1e-8),
     height = Math.max(maxY - minY, 1e-8);
   const points = ring
-    .map(([x, y]) => `${10 + ((x - minX) / width) * 80},${60 - ((y - minY) / height) * 50}`)
+    .map(
+      ([x = minX, y = minY]) =>
+        `${10 + ((x - minX) / width) * 80},${60 - ((y - minY) / height) * 50}`,
+    )
     .join(" ");
   return (
     <svg

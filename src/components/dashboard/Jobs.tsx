@@ -171,10 +171,14 @@ function NewJob({
     setBusy(true);
     try {
       const selectedProposal = accepted.find((p) => p.id === proposal);
+      // The job belongs to the same company as the customer it is created for.
+      const companyId = leads.find((lead) => lead.id === customer)?.company_id;
+      if (!companyId) throw new Error("Could not verify customer company");
       const { data, error } = await supabase
         .from("roof_jobs")
         .insert({
           title,
+          company_id: companyId,
           lead_id: customer,
           proposal_id: selectedProposal?.id ?? null,
           property_id: selectedProposal?.property_id ?? null,

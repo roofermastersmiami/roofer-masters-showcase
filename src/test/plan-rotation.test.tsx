@@ -299,19 +299,19 @@ describe("RoofMeasurements 2D Plan rotation controls", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "2D Plan" }));
     const scene = await screen.findByTestId("roof-scene");
-    expect(scene.dataset.planRotation).toBe("0");
+    expect(scene.dataset["planRotation"]).toBe("0");
     expect(screen.getByLabelText("Current plan rotation").textContent).toBe("0°");
 
     fireEvent.click(screen.getByRole("button", { name: "Rotate plan by +15 degrees" }));
     fireEvent.click(screen.getByRole("button", { name: "Rotate plan by +15 degrees" }));
-    expect(scene.dataset.planRotation).toBe("30");
+    expect(scene.dataset["planRotation"]).toBe("30");
     expect(screen.getByLabelText("Current plan rotation").textContent).toBe("30°");
 
     fireEvent.click(screen.getByRole("button", { name: "Rotate plan by -15 degrees" }));
-    expect(scene.dataset.planRotation).toBe("15");
+    expect(scene.dataset["planRotation"]).toBe("15");
 
     fireEvent.click(screen.getByRole("button", { name: "Reset plan rotation" }));
-    expect(scene.dataset.planRotation).toBe("0");
+    expect(scene.dataset["planRotation"]).toBe("0");
     expect(screen.getByLabelText("Current plan rotation").textContent).toBe("0°");
 
     // …and not in the 3D view either.
@@ -327,7 +327,7 @@ describe("RoofMeasurements 2D Plan rotation controls", () => {
     await screen.findByTestId("roof-scene");
     const plus = screen.getByRole("button", { name: "Rotate plan by +15 degrees" });
     for (let i = 0; i < 13; i++) fireEvent.click(plus); // 13 × 15° = 195° → −165°
-    expect(screen.getByTestId("roof-scene").dataset.planRotation).toBe("-165");
+    expect(screen.getByTestId("roof-scene").dataset["planRotation"]).toBe("-165");
     expect(screen.getByLabelText("Current plan rotation").textContent).toBe("-165°");
   });
 
@@ -357,7 +357,7 @@ describe("RoofMeasurements 2D Plan rotation controls", () => {
     // Grab east of centre (angle 0°), drag to north of centre (90°).
     pointer(overlay, "pointerdown", { clientX: 200, clientY: 100 });
     pointer(overlay, "pointermove", { clientX: 100, clientY: 0 });
-    expect(Number(screen.getByTestId("roof-scene").dataset.planRotation)).toBeCloseTo(90);
+    expect(Number(screen.getByTestId("roof-scene").dataset["planRotation"])).toBeCloseTo(90);
     expect(screen.getByLabelText("Current plan rotation").textContent).toBe("90°");
     pointer(overlay, "pointerup", { clientX: 100, clientY: 0 });
 
@@ -370,7 +370,7 @@ describe("RoofMeasurements 2D Plan rotation controls", () => {
       screen.getByRole("button", { name: "Rotate plan by dragging" }).getAttribute("aria-pressed"),
     ).toBe("false");
     // The chosen rotation itself is kept for the session.
-    expect(Number(screen.getByTestId("roof-scene").dataset.planRotation)).toBeCloseTo(90);
+    expect(Number(screen.getByTestId("roof-scene").dataset["planRotation"])).toBeCloseTo(90);
   });
 });
 

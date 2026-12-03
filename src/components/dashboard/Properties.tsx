@@ -17,7 +17,9 @@ import { propertySchema } from "@/lib/crm-foundation";
 import { customersQuery, propertiesQuery } from "./foundation-data";
 import { Field, Choice, SectionHeading, Empty } from "./CrmControls";
 import { RoofReports } from "./RoofReports";
+import { useCrm } from "./CrmContext";
 export function Properties() {
+  const { openRoofMeasurements } = useCrm();
   const customers = useQuery(customersQuery),
     properties = useQuery(propertiesQuery),
     qc = useQueryClient();
@@ -40,11 +42,19 @@ export function Properties() {
       toast.error("Choose a customer and enter a property address");
       return;
     }
+    // A property belongs to the same company as its customer.
+    const companyId = customers.data?.find((c) => c.id === parsed.data.customer_id)?.company_id;
+    if (!id && !companyId) {
+      toast.error("Could not verify customer company");
+      return;
+    }
     setBusy(true);
     try {
       const result = id
         ? await supabase.from("crm_properties").update(parsed.data).eq("id", id)
-        : await supabase.from("crm_properties").insert(parsed.data);
+        : await supabase
+            .from("crm_properties")
+            .insert({ ...parsed.data, company_id: companyId ?? "" });
       if (result.error) throw result.error;
       await qc.invalidateQueries({ queryKey: ["crm-properties"] });
       setEdit(false);
@@ -62,10 +72,7 @@ export function Properties() {
         <Button className="mb-5" variant="outline" onClick={() => setReportProperty(null)}>
           Back to properties
         </Button>
-        <RoofReports
-          initialCustomer={reportProperty.customer_id}
-          initialAddress={reportProperty.address}
-        />
+        <RoofReports onOpenMeasurement={openRoofMeasurements} />
       </div>
     );
   return (

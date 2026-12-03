@@ -61,7 +61,7 @@ describe("estimate and recorded profitability", () => {
       "Discount exceeds the supported currency range",
     );
     const largeButValidLines = Array.from({ length: 10 }, (_, i) => ({
-      ...option.lines[0],
+      ...option.lines[0]!,
       id: String(i),
       quantity: 1000000,
       unit_cents: 100000000,

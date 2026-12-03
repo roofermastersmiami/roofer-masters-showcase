@@ -81,6 +81,7 @@ async function permitContext(userId: string) {
       "Permitting requires an active company selection; multiple company memberships were found.",
     );
   const membership = memberships[0];
+  if (!membership) throw new Error("No company membership is available for permitting.");
   if (membership.role !== "owner" && membership.role !== "admin")
     throw new Error("Only company owners and administrators can manage permit records.");
   return { db, companyId: membership.company_id as string };
@@ -426,7 +427,13 @@ export const createPermitApplication = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((raw: unknown) => applicationInput.parse(raw))
   .handler(async ({ data, context }) => {
-    if (!canCreatePermitApplication(data.application_status, data)) {
+    if (
+      !canCreatePermitApplication(data.application_status, {
+        permit_number: data.permit_number ?? null,
+        submitted_at: data.submitted_at ?? null,
+        issued_at: data.issued_at ?? null,
+      })
+    ) {
       throw new Error(
         "New permit applications must start as drafts. Record submission and issuance through the permit workflow.",
       );
@@ -594,7 +601,12 @@ export const createPermitInspection = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((raw: unknown) => inspectionInput.parse(raw))
   .handler(async ({ data, context }) => {
-    if (!canCreatePermitInspection(data.scheduling_status, data)) {
+    if (
+      !canCreatePermitInspection(data.scheduling_status, {
+        scheduled_at: data.scheduled_at ?? null,
+        completed_at: data.completed_at ?? null,
+      })
+    ) {
       throw new Error(
         "New inspections must start as requested. Confirm an appointment before recording an outcome.",
       );

@@ -1,5 +1,6 @@
 # Roadmap
 
+- [x] Cleared all project type errors (162 → 0); permit save actions now send their details, new jobs and properties carry their customer's company; 944 tests pass. Not checked in a browser: permit saves, creating a job or property
 - [x] Agent access: sign-in-protected read-only CRM tools (leads, customers, roof reports, invoices), approval page, sign-in return handling and in-page navigation tools; 18 tests pass, signed-out and copied-session calls refused. Not checked: approval click-through and tool reads with a real assistant (approval only works from the site address, after publishing)
 - [x] Verify early download recovery and Safari route-import recovery without preload events; 9 focused tests and automatic build pass, mobile blocked-script test restores sign-in after one reload, persistent failure shows retry without looping
 - [x] Fix /auth blank screen from optional site-content transport failure; mobile browser with blocked RPC kept sign-in visible with no uncaught errors, 7 focused tests and automatic build passed; removed stray calculation-file path causing type errors, no records changed

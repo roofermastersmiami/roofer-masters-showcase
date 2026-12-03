@@ -15,5 +15,5 @@ export function resolvePublicLeadCompanyId(value: string | undefined): string {
 }
 
 export function getPublicLeadCompanyId(): string {
-  return resolvePublicLeadCompanyId(process.env.CRM_PUBLIC_COMPANY_ID);
+  return resolvePublicLeadCompanyId(process.env["CRM_PUBLIC_COMPANY_ID"]);
 }

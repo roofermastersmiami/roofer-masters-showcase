@@ -19,12 +19,12 @@ function validPoint(value: unknown): value is FootprintPoint {
   if (!value || typeof value !== "object") return false;
   const point = value as Record<string, unknown>;
   return (
-    typeof point.lat === "number" &&
-    Number.isFinite(point.lat) &&
-    Math.abs(point.lat) <= 90 &&
-    typeof point.lon === "number" &&
-    Number.isFinite(point.lon) &&
-    Math.abs(point.lon) <= 180
+    typeof point["lat"] === "number" &&
+    Number.isFinite(point["lat"]) &&
+    Math.abs(point["lat"]) <= 90 &&
+    typeof point["lon"] === "number" &&
+    Number.isFinite(point["lon"]) &&
+    Math.abs(point["lon"]) <= 180
   );
 }
 function localXY(point: FootprintPoint, originLat: number): [number, number] {
@@ -224,7 +224,7 @@ export function parseBuildingFootprints(
       center,
       distanceMeters: Math.round(distanceMeters * 10) / 10,
       containsAddress,
-      buildingType: typeof tags.building === "string" ? tags.building.slice(0, 40) : "yes",
+      buildingType: typeof tags["building"] === "string" ? tags["building"].slice(0, 40) : "yes",
     });
   }
   return results

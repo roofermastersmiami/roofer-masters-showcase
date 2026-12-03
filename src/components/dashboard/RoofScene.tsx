@@ -1,4 +1,4 @@
-import { useMemo, useEffect, useRef, useState } from "react";
+import { useMemo, useEffect, useRef, useState, type ComponentRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, Line, Environment, Lightformer, useTexture } from "@react-three/drei";
 import {
@@ -266,11 +266,7 @@ export default function RoofScene({
   planRotateActive?: boolean;
 }) {
   const [ready, setReady] = useState(false);
-  const controls = useRef<{
-    dollyIn: (scale?: number) => void;
-    dollyOut: (scale?: number) => void;
-    update: () => void;
-  } | null>(null);
+  const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
   useEffect(() => {
     if (zoomKey === 0 || !controls.current) return;
     if (zoomDirection === "in") controls.current.dollyIn(1.25);

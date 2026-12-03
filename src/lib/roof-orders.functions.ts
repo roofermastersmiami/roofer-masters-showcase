@@ -178,7 +178,7 @@ export const transferRoofOrder = createServerFn({ method: "POST" })
       .maybeSingle();
     if (membershipError || !membership) throw new Error("A single company membership is required");
     if (
-      !allowedRoles.includes(membership.role as (typeof allowedRoles)[number]) &&
+      !(allowedRoles as readonly string[]).includes(membership.role) &&
       membership.role !== "owner" &&
       membership.role !== "admin"
     )

@@ -707,9 +707,15 @@ export function RoofMeasurements({
                 <Scene
                   drawing={displayDrawing}
                   aerialImageUrl={aerialGroundImage ? aerialImageUrl : ""}
-                  aerialImageCenter={
-                    aerialImageCenter ? [aerialImageCenter.x, 0.05, aerialImageCenter.z] : undefined
-                  }
+                  {...(aerialImageCenter
+                    ? {
+                        aerialImageCenter: [aerialImageCenter.x, 0.05, aerialImageCenter.z] as [
+                          number,
+                          number,
+                          number,
+                        ],
+                      }
+                    : {})}
                   selected={selected}
                   onSelect={setSelected}
                   view={view}

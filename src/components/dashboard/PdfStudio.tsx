@@ -3,11 +3,13 @@ import {
   useEffect,
   useRef,
   useState,
+  type ComponentType,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefAttributes,
 } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import SignatureCanvas from "react-signature-canvas";
+import SignatureCanvas, { type SignatureCanvasProps } from "react-signature-canvas";
 import { toast } from "sonner";
 import {
   Archive,
@@ -79,6 +81,12 @@ import { PdfSignatureStudio } from "./PdfSignatureStudio";
  * the browser; results can be downloaded to the computer, emailed, or
  * opened back in the studio to keep working.
  */
+
+// The library types its lifecycle methods as optional, which strict optional
+// property checking rejects for JSX; the component itself is unchanged.
+const SignaturePadCanvas = SignatureCanvas as unknown as ComponentType<
+  SignatureCanvasProps & RefAttributes<SignatureCanvas>
+>;
 
 type ToolId =
   | "export"
@@ -1571,7 +1579,7 @@ function SignPanel({ doc, onResult, registerInteraction }: PanelProps) {
       <div className="grid gap-2">
         <p className="text-sm font-medium">Draw your signature</p>
         <div className="w-fit rounded border bg-white">
-          <SignatureCanvas ref={signaturePad} canvasProps={{ width: 340, height: 120 }} />
+          <SignaturePadCanvas ref={signaturePad} canvasProps={{ width: 340, height: 120 }} />
         </div>
         <div className="flex gap-2">
           <Button

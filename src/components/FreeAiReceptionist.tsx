@@ -25,7 +25,7 @@ type SpeechWindow = Window & {
 };
 
 const API_URL =
-  (import.meta.env.VITE_RECEPTIONIST_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
+  (import.meta.env["VITE_RECEPTIONIST_API_URL"] as string | undefined)?.replace(/\/$/, "") ?? "";
 const localTime = (iso: string) =>
   new Intl.DateTimeFormat(undefined, {
     weekday: "short",

@@ -459,7 +459,7 @@ export async function roofDrawingPdf(
     year: "numeric",
   });
 
-  let page: PDFPage;
+  let page!: PDFPage;
   let pageNumber = 0;
   const addPage = () => {
     page = pdf.addPage([PAGE_W, PAGE_H]);

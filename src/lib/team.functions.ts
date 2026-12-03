@@ -1,11 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient, User } from "@supabase/supabase-js";
 const ASSIGNABLE = ["office", "sales", "production_manager", "crew", "accounting"] as const;
 
 async function listAuthUsers(supabaseAdmin: SupabaseClient) {
-  const users: Awaited<ReturnType<typeof supabaseAdmin.auth.admin.listUsers>>["data"]["users"] = [];
+  const users: User[] = [];
   let page = 1;
   while (true) {
     const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 200 });

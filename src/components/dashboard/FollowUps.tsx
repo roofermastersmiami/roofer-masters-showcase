@@ -98,7 +98,10 @@ export function FollowUps({
                   .in("role", ["owner", "admin", "office", "sales"]);
                 if (membershipError || memberships?.length !== 1)
                   throw new Error("A single office or sales company membership is required");
-                companyId = memberships[0].company_id;
+                const onlyMembership = memberships[0];
+                if (!onlyMembership?.company_id)
+                  throw new Error("Could not verify company membership");
+                companyId = onlyMembership.company_id;
               }
               const { data: membership, error: membershipError } = await supabase
                 .from("crm_company_memberships")

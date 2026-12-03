@@ -22,7 +22,13 @@ describe("AutomatedRoofReport automatic analysis", () => {
       json: async () => ({ detail: "Service temporarily unavailable" }),
     } as Response);
 
-    render(<AutomatedRoofReport address="123 Main Street, Miami, FL" onApply={vi.fn()} />);
+    render(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Shingle Roof"
+        onApply={vi.fn()}
+      />,
+    );
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Service temporarily unavailable");
     const calls = vi.mocked(fetch).mock.calls;
@@ -48,7 +54,13 @@ describe("AutomatedRoofReport automatic analysis", () => {
       json: async () => ({ detail: "Service temporarily unavailable" }),
     } as Response);
 
-    render(<AutomatedRoofReport address="456 Oak Avenue, Miami, FL" onApply={vi.fn()} />);
+    render(
+      <AutomatedRoofReport
+        address="456 Oak Avenue, Miami, FL"
+        roofType="Shingle Roof"
+        onApply={vi.fn()}
+      />,
+    );
 
     await waitFor(() => {
       expect(fetch).toHaveBeenCalledWith(
@@ -63,7 +75,7 @@ describe("AutomatedRoofReport automatic analysis", () => {
   });
 
   it("does not start an address analysis when no property address is selected", () => {
-    render(<AutomatedRoofReport address=" " onApply={vi.fn()} />);
+    render(<AutomatedRoofReport address=" " roofType="Shingle Roof" onApply={vi.fn()} />);
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -274,7 +286,13 @@ describe("AutomatedRoofReport background job analysis", () => {
       throw new Error(`unexpected fetch ${url}`);
     });
 
-    render(<AutomatedRoofReport address="123 Main Street, Miami, FL" onApply={vi.fn()} />);
+    render(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Shingle Roof"
+        onApply={vi.fn()}
+      />,
+    );
 
     expect(
       await screen.findByText("Footprint found; roof facets were not measurable"),
@@ -305,7 +323,13 @@ describe("AutomatedRoofReport background job analysis", () => {
       throw new Error(`unexpected fetch ${url}`);
     });
 
-    render(<AutomatedRoofReport address="123 Main Street, Miami, FL" onApply={vi.fn()} />);
+    render(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Shingle Roof"
+        onApply={vi.fn()}
+      />,
+    );
 
     expect(
       await screen.findByText("Footprint found; roof facets were not measurable"),
@@ -329,7 +353,13 @@ describe("AutomatedRoofReport background job analysis", () => {
       throw new Error(`unexpected fetch ${url}`);
     });
 
-    render(<AutomatedRoofReport address="123 Main Street, Miami, FL" onApply={vi.fn()} />);
+    render(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Shingle Roof"
+        onApply={vi.fn()}
+      />,
+    );
 
     expect(await screen.findByRole("alert")).toHaveTextContent("kept restarting");
     // Initial submission plus the full resubmit budget, then it stops.
@@ -356,7 +386,13 @@ describe("AutomatedRoofReport background job analysis", () => {
       throw new Error(`unexpected fetch ${url}`);
     });
 
-    render(<AutomatedRoofReport address="123 Main Street, Miami, FL" onApply={vi.fn()} />);
+    render(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Shingle Roof"
+        onApply={vi.fn()}
+      />,
+    );
 
     expect(
       await screen.findByText(/Verify the selected building before using these measurements/),
@@ -389,6 +425,7 @@ describe("AutomatedRoofReport background job analysis", () => {
       <AutomatedRoofReport
         address="123 Main Street, Miami, FL"
         pointHint={{ lat: 25.97935, lon: -80.18659 }}
+        roofType="Shingle Roof"
         onApply={vi.fn()}
       />,
     );
@@ -421,7 +458,13 @@ describe("AutomatedRoofReport background job analysis", () => {
       throw new Error(`unexpected fetch ${url}`);
     });
 
-    render(<AutomatedRoofReport address="123 Main Street, Miami, FL" onApply={vi.fn()} />);
+    render(
+      <AutomatedRoofReport
+        address="123 Main Street, Miami, FL"
+        roofType="Shingle Roof"
+        onApply={vi.fn()}
+      />,
+    );
 
     expect(await screen.findByText(/Downloading USGS LiDAR tiles — 42 MB of 178 MB/)).toBeTruthy();
     // The big number is the overall measurement progress, not the raw
@@ -451,7 +494,7 @@ describe("AutomatedRoofReport background job analysis", () => {
     render(
       <AutomatedRoofReport
         address="123 Main Street, Miami, FL"
-        roofType="shingle"
+        roofType="Shingle Roof"
         onApply={vi.fn()}
       />,
     );

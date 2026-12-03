@@ -167,7 +167,7 @@ async function fetchExportImage(
     return {
       failure: {
         stage: "imagery",
-        status: response?.status,
+        ...(response ? { status: response.status } : {}),
         error: response
           ? `${sourceName} imagery returned HTTP ${response.status}.`
           : `Could not connect to ${sourceName} imagery or the request timed out.`,

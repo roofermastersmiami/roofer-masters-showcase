@@ -134,17 +134,17 @@ vi.mock("@/integrations/supabase/client", () => ({
               const order = state.store.order;
               return {
                 data: {
-                  updated_at: order.updated_at,
-                  file_path: order.file_path,
-                  status: order.status,
-                  drawing_id: order.drawing_id,
+                  updated_at: order["updated_at"],
+                  file_path: order["file_path"],
+                  status: order["status"],
+                  drawing_id: order["drawing_id"],
                 },
                 error: null,
               };
             }
             if (table === "roof_drawings") {
               return {
-                data: state.store.drawings.find((row) => row.id === value) ?? null,
+                data: state.store.drawings.find((row) => row["id"] === value) ?? null,
                 error: null,
               };
             }
@@ -311,7 +311,7 @@ describe("Edit Sketch save → automatic update everywhere", () => {
       expect(storageRemove).toHaveBeenCalledWith([OLD_PDF_PATH]);
       await waitFor(() =>
         expect(notices.filter((notice) => notice.id === ORDER_ID)).toEqual([
-          { kind: "ready", id: ORDER_ID, address: state.store.order.address },
+          { kind: "ready", id: ORDER_ID, address: state.store.order["address"] },
         ]),
       );
       expect(getMeasurementActivitySnapshot().find((entry) => entry.id === ORDER_ID)?.status).toBe(

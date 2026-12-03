@@ -3,6 +3,7 @@ import { z } from "zod";
 import { instantInputSchema, instantRange, qualifyRoofLead } from "./instant-estimate-schema";
 import { chatFetchSchema, chatMessageSchema, chatStartSchema, leadFormSchema } from "./lead-schema";
 import { getPublicLeadCompanyId } from "./public-lead-company";
+import type { Database } from "@/integrations/supabase/types";
 
 /**
  * tenant-audit: reviewed — privileged Supabase access is server-only. Public lead
@@ -17,6 +18,11 @@ async function admin() {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   return supabaseAdmin;
 }
+
+// The pre-migration fallback writes deliberately omit company_id, which the
+// generated (post-migration) insert types require.
+type LeadInsert = Database["public"]["Tables"]["leads"]["Insert"];
+type LeadMessageInsert = Database["public"]["Tables"]["lead_messages"]["Insert"];
 
 type PostgrestLikeError = { code?: string; message?: string } | null | undefined;
 
@@ -130,7 +136,7 @@ export const submitLead = createServerFn({ method: "POST" })
     if (error && isMissingLeadCompanyColumn(error)) {
       // Pre-migration schema: retry the identical insert without company_id.
       console.warn("submitLead using pre-migration schema fallback");
-      ({ error } = await db.from("leads").insert(leadRow));
+      ({ error } = await db.from("leads").insert(leadRow as unknown as LeadInsert));
     }
     if (error) {
       console.error("submitLead failed", error);
@@ -166,7 +172,7 @@ export const startChat = createServerFn({ method: "POST" })
       console.warn("startChat using pre-migration schema fallback");
       ({ data: lead, error } = await db
         .from("leads")
-        .insert(leadRow)
+        .insert(leadRow as unknown as LeadInsert)
         .select("id, chat_token")
         .single());
     }
@@ -182,7 +188,7 @@ export const startChat = createServerFn({ method: "POST" })
       ...(typeof leadCompanyId === "string" && leadCompanyId ? { company_id: leadCompanyId } : {}),
       sender: "customer",
       body: data.message,
-    });
+    } as unknown as LeadMessageInsert);
     if (messageError) {
       console.error("startChat message insert failed", messageError);
       const { error: cleanupError } = await db
