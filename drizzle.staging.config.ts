@@ -1,0 +1,3 @@
+import {defineConfig} from "drizzle-kit";
+if(!process.env.SUPABASE_STAGING_DATABASE_URL) throw new Error("SUPABASE_STAGING_DATABASE_URL is required; staging config never falls back to production variables.");
+export default defineConfig({dialect:"postgresql",schema:"./drizzle/schema.ts",out:"./drizzle/migrations",migrations:{schema:"drizzle",table:"__drizzle_migrations_staging"},dbCredentials:{url:process.env.SUPABASE_STAGING_DATABASE_URL}});
