@@ -6,9 +6,19 @@
  * and confirm the current checklist with that building department before filing.
  */
 export type RoofingSystem =
-  "low_slope" | "asphalt_shingle" | "tile" | "metal" | "wood_shake" | "other";
+  | "low_slope"
+  | "asphalt_shingle"
+  | "tile"
+  | "metal"
+  | "wood_shake"
+  | "other";
 export type PermitProjectKind =
-  "reroof" | "multifamily_reroof" | "new_roof" | "repair" | "commercial_reroof" | "unknown";
+  | "reroof"
+  | "multifamily_reroof"
+  | "new_roof"
+  | "repair"
+  | "commercial_reroof"
+  | "unknown";
 
 export type ChecklistItem = {
   id: string;
