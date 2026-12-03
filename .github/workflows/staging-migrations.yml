@@ -12,8 +12,29 @@ concurrency:
   group: roofer-masters-staging-migrations
   cancel-in-progress: false
 jobs:
-  migrate:
+  preflight:
     if: ${{ inputs.confirm_staging_only == 'STAGING' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require an explicit staging-protection setup confirmation
+        env:
+          PROTECTION_CONFIRMED: ${{ vars.STAGING_ENVIRONMENT_PROTECTION_CONFIRMED }}
+          STAGING_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
+          PRODUCTION_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF }}
+          STAGING_DB: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
+          STAGING_ANON: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+          STAGING_SERVICE: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          test "$PROTECTION_CONFIRMED" = "true" || { echo "::error::Configure required reviewers on the roofer-masters-staging GitHub Environment, then set STAGING_ENVIRONMENT_PROTECTION_CONFIRMED=true."; exit 1; }
+          [[ "$STAGING_REF" =~ ^[a-zA-Z0-9]{20}$ ]] || { echo "::error::Missing or invalid staging project ref."; exit 1; }
+          [[ "$PRODUCTION_REF" =~ ^[a-zA-Z0-9]{20}$ ]] || { echo "::error::Missing production project deny-list ref."; exit 1; }
+          test "$STAGING_REF" != "$PRODUCTION_REF" || { echo "::error::Staging ref must differ from production."; exit 1; }
+          test -n "$STAGING_DB" && test -n "$STAGING_ANON" && test -n "$STAGING_SERVICE" || { echo "::error::Staging database URL and staging-only API keys are required."; exit 1; }
+  migrate:
+    needs: preflight
+    if: ${{ inputs.confirm_staging_only == 'STAGING' && needs.preflight.result == 'success' }}
     runs-on: ubuntu-latest
     environment: roofer-masters-staging
     timeout-minutes: 20
@@ -26,7 +47,7 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile
       - name: Test staging target guards
-        run: bun run test -- scripts/staging/guard.test.mjs
+        run: bunx vitest run scripts/staging/guard.test.mjs
       - name: Verify staging target
         env:
           SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
