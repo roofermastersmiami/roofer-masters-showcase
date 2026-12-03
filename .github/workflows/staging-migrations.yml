@@ -1,5 +1,8 @@
 name: Staging migrations
 on:
+  push:
+    branches:
+      - feature/staging-environment-setup
   workflow_dispatch:
     inputs:
       confirm_staging_only:
@@ -12,7 +15,22 @@ concurrency:
   group: roofer-masters-staging-migrations
   cancel-in-progress: false
 jobs:
+  guard-tests:
+    if: ${{ github.event_name == 'push' || inputs.confirm_staging_only == 'STAGING' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - name: Run isolated staging guard tests
+        run: bunx vitest run scripts/staging/guard.test.mjs
   preflight:
+    needs: guard-tests
     if: ${{ inputs.confirm_staging_only == 'STAGING' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -34,7 +52,7 @@ jobs:
           test -n "$STAGING_DB" && test -n "$STAGING_ANON" && test -n "$STAGING_SERVICE" || { echo "::error::Staging database URL and staging-only API keys are required."; exit 1; }
   migrate:
     needs: preflight
-    if: ${{ inputs.confirm_staging_only == 'STAGING' && needs.preflight.result == 'success' }}
+    if: ${{ inputs.confirm_staging_only == 'STAGING' && needs.preflight.result == 'success' && needs.guard-tests.result == 'success' }}
     runs-on: ubuntu-latest
     environment: roofer-masters-staging
     timeout-minutes: 20
@@ -46,8 +64,6 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
-      - name: Test staging target guards
-        run: bunx vitest run scripts/staging/guard.test.mjs
       - name: Verify staging target
         env:
           SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
