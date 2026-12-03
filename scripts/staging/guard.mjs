@@ -1,0 +1,24 @@
+import { URL } from "node:url";
+export function validateStagingTarget(env = process.env) {
+ const ref=env.SUPABASE_STAGING_PROJECT_REF?.trim(), db=env.SUPABASE_STAGING_DATABASE_URL?.trim(), prod=env.SUPABASE_PRODUCTION_PROJECT_REF?.trim();
+ if(!ref||!/^[a-zA-Z0-9]{20}$/.test(ref)) throw new Error("SUPABASE_STAGING_PROJECT_REF must be the 20-character staging project ref.");
+ if(!db) throw new Error("SUPABASE_STAGING_DATABASE_URL is required.");
+ if(!prod||!/^[a-zA-Z0-9]{20}$/.test(prod)) throw new Error("SUPABASE_PRODUCTION_PROJECT_REF must be set as an explicit deny-list value.");
+ if(ref===prod) throw new Error("Staging project ref matches the production deny-list.");
+ let u; try{u=new URL(db)}catch{throw new Error("SUPABASE_STAGING_DATABASE_URL is not a valid URL.")}
+ if(!["postgres:","postgresql:"].includes(u.protocol)) throw new Error("Staging database URL must use postgres:// or postgresql://.");
+ if(["localhost","127.0.0.1"].includes(u.hostname)) throw new Error("A local database is not a remote staging target.");
+ const user=decodeURIComponent(u.username), direct=u.hostname===`db.${ref}.supabase.co`, pool=u.hostname.endsWith(".pooler.supabase.com")&&user.endsWith(`.${ref}`);
+ if(!direct&&!pool) throw new Error("Database host/user does not identify the declared staging project ref.");
+ if(u.hostname===`db.${prod}.supabase.co`||user.endsWith(`.${prod}`)) throw new Error("Production database target is explicitly forbidden.");
+ return {projectRef:ref,databaseUrl:db};
+}
+export function assertStagingApiKeys(env=process.env) {
+ const ref=env.SUPABASE_STAGING_PROJECT_REF;
+ for(const name of ["SUPABASE_STAGING_ANON_KEY","SUPABASE_STAGING_SERVICE_ROLE_KEY"]) {
+  const token=env[name]; if(!token) throw new Error(`${name} is required.`);
+  const parts=token.split("."); if(parts.length!==3) throw new Error(`${name} is not a JWT.`);
+  let payload; try{payload=JSON.parse(Buffer.from(parts[1],"base64url").toString("utf8"))}catch{throw new Error(`${name} has an unreadable JWT payload.`)}
+  if(typeof payload.iss!=="string"||!payload.iss.includes(`//${ref}.supabase.co/`)) throw new Error(`${name} issuer does not match the staging project ref.`);
+ }
+}
