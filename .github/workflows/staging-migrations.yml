@@ -1,0 +1,44 @@
+name: Staging migrations
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_staging_only:
+        description: Type STAGING to authorize the isolated staging migration
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: roofer-masters-staging-migrations
+  cancel-in-progress: false
+jobs:
+  migrate:
+    if: ${{ inputs.confirm_staging_only == 'STAGING' }}
+    runs-on: ubuntu-latest
+    environment: roofer-masters-staging
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Verify staging target
+        env:
+          SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
+          SUPABASE_PRODUCTION_PROJECT_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF }}
+          SUPABASE_STAGING_DATABASE_URL: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
+          SUPABASE_STAGING_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+          SUPABASE_STAGING_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
+        run: node --input-type=module -e "import {validateStagingTarget,assertStagingApiKeys} from './scripts/staging/guard.mjs'; validateStagingTarget(); assertStagingApiKeys();"
+      - name: Apply migrations to staging only
+        env:
+          SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
+          SUPABASE_PRODUCTION_PROJECT_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF }}
+          SUPABASE_STAGING_DATABASE_URL: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
+          SUPABASE_STAGING_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+          SUPABASE_STAGING_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/migrate.mjs
