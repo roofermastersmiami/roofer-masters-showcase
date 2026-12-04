@@ -10,6 +10,7 @@ import { WASTE_SCENARIOS } from "@/lib/pricing-templates";
 import { money } from "@/lib/crm-schema";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, Choice } from "./CrmControls";
 
@@ -26,7 +27,13 @@ type MaterialRow = {
 
 const categoryLabel = (value: string) => value.replaceAll("_", " ");
 
+/** Short tab label for a roof system: "Metal Roof" → "Metal", "TPO" → "TPO". */
+const systemTabLabel = (system: string) => system.replace(/ Roof$/, "");
+
+type RoofSystem = (typeof ROOF_TYPES)[number];
+
 export function MaterialsTemplates() {
+  const [activeSystem, setActiveSystem] = useState<RoofSystem>("Metal Roof");
   const query = useQuery({
     queryKey: ["roof-material-templates"],
     queryFn: async () => {
@@ -35,29 +42,49 @@ export function MaterialsTemplates() {
       return (data ?? []) as unknown as MaterialRow[];
     },
   });
+  const materials = query.data ?? [];
   return (
     <section className="mt-12 border-t border-border pt-8">
       <h3 className="text-xl font-bold">Materials by roof system</h3>
       <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
         Your standard material stack for each roof system, with a photo and the product information
-        beside it. When a measured roof is imported into the detailed estimator, its material lines
-        are priced from this list automatically — keep the prices current and the proposals price
-        themselves. Material calculations are shown at waste scenarios of{" "}
-        {WASTE_SCENARIOS.join("% / ")}% (the takeoff applies 10% on flat roofs and 12–15% by
-        complexity unless a job sets its own waste %).
+        beside it. Pick a roof system below to see only its materials. When a measured roof is
+        imported into the detailed estimator, its material lines are priced from this list
+        automatically — keep the prices current and the proposals price themselves. Material
+        calculations are shown at waste scenarios of {WASTE_SCENARIOS.join("% / ")}% (the takeoff
+        applies 10% on flat roofs and 12–15% by complexity unless a job sets its own waste %).
       </p>
       {query.error ? (
         <p className="mt-6 text-destructive">Could not load materials.</p>
       ) : query.isLoading ? (
         <p className="mt-6">Loading…</p>
       ) : (
-        ROOF_TYPES.map((system) => (
+        <>
+          <Tabs
+            value={activeSystem}
+            onValueChange={(value) => setActiveSystem(value as RoofSystem)}
+            className="mt-8"
+          >
+            <TabsList aria-label="Roof system materials" className="h-auto flex-wrap">
+              {ROOF_TYPES.map((system) => {
+                const count = materials.filter((m) => m.system === system).length;
+                return (
+                  <TabsTrigger key={system} value={system} className="px-4 py-1.5">
+                    {systemTabLabel(system)}
+                    <span className="ml-1.5 text-xs font-medium text-muted-foreground">
+                      {count}
+                    </span>
+                  </TabsTrigger>
+                );
+              })}
+            </TabsList>
+          </Tabs>
           <SystemMaterials
-            key={system}
-            system={system}
-            materials={(query.data ?? []).filter((m) => m.system === system)}
+            key={activeSystem}
+            system={activeSystem}
+            materials={materials.filter((m) => m.system === activeSystem)}
           />
-        ))
+        </>
       )}
     </section>
   );
@@ -72,7 +99,7 @@ function SystemMaterials({
 }) {
   const [adding, setAdding] = useState(false);
   return (
-    <div className="mt-10">
+    <div className="mt-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h4 className="text-lg font-bold">
           {system}{" "}
