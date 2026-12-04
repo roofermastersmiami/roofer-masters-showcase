@@ -126,6 +126,21 @@ try {
     ["Company admins update permit documents", "UPDATE"],
     ["Company admins delete permit documents", "DELETE"],
   ];
+
+  const unscopedStoragePolicies = await sql`
+    select policyname, cmd, roles, qual, with_check
+    from pg_policies
+    where schemaname = 'storage' and tablename = 'objects'
+      and (
+        (qual is not null and qual !~* '\\mbucket_id\\M')
+        or (with_check is not null and with_check !~* '\\mbucket_id\\M')
+      )
+  `;
+  if (unscopedStoragePolicies.length) {
+    throw new Error(
+      `Unbucketed Storage policies can bypass bucket-specific tenant restrictions: ${unscopedStoragePolicies.map(policy => policy.policyname).join(", ")}.`,
+    );
+  }
   if (storagePolicies.length !== expectedPolicies.length) {
     throw new Error(
       `Permit Storage policy set is not exact: expected ${expectedPolicies.length} policies referencing permit-documents; found ${storagePolicies.length}. Extra policies can broaden object access.`,
