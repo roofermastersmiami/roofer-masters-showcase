@@ -37,6 +37,26 @@
  * All sources are free and keyless. The returned `source` names
  * the imagery that actually produced the photo, and the report
  * cover prints it as the attribution line.
+ *
+ * Extent honesty (2026-12-04): every consumer of these photos
+ * (the PDF cover overlay, the workspace photo view) places the
+ * sketch by assuming the image spans EXACTLY the requested
+ * window — centre plus/minus the half extent, nothing else. An
+ * ArcGIS exportImage does not promise that: it enforces square
+ * pixels in imageSR units, and because the requested degree
+ * window is wider than it is tall (a degree of longitude is
+ * fewer metres than a degree of latitude here), the service
+ * silently EXPANDS the latitude span to compensate — measured
+ * live on Woolpert2025: the returned extent's north–south span
+ * is 1.1037x the requested one, centre preserved. A photo used
+ * as-is therefore renders the sketch stretched ~10% vertically
+ * against the house: eaves land ~0.5–1.0 m off the roof in the
+ * picture. So the export paths below request the image with
+ * f=pjson, read the extent the service ACTUALLY returned, and
+ * crop the downloaded JPEG back to the requested window before
+ * returning it — the square-window contract every consumer
+ * relies on is then true by construction, for any ImageServer
+ * and any latitude.
  */
 
 import { decode as decodeJpeg, encode as encodeJpeg } from "jpeg-js";
@@ -106,7 +126,12 @@ function exportImageUrl(
     imageSR: "4326",
     size: `${sizePx},${sizePx}`,
     format: "jpg",
-    f: "image",
+    // pjson, not image: the JSON answer carries the href of the
+    // rendered image AND the extent it actually covers, which
+    // the caller must honour (see the module docstring — the
+    // service expands the requested window to square its
+    // pixels, and the photo is cropped back to the window).
+    f: "pjson",
   });
   return `${base}?${params}`;
 }
@@ -142,27 +167,174 @@ function failure(stage: string, message: string, status?: number) {
   return { error: message, stage } as const;
 }
 
+export type GeoWindow = { west: number; south: number; east: number; north: number };
+
+function geoWindowFromBboxParam(bbox: string | null): GeoWindow | null {
+  if (!bbox) return null;
+  const parts = bbox.split(",").map(Number);
+  if (parts.length !== 4 || parts.some((value) => !Number.isFinite(value))) return null;
+  const [west, south, east, north] = parts as [number, number, number, number];
+  if (!(east > west) || !(north > south)) return null;
+  return { west, south, east, north };
+}
+
+function geoWindowFromExtent(extent: unknown): GeoWindow | null {
+  if (typeof extent !== "object" || extent === null) return null;
+  const { xmin, ymin, xmax, ymax } = extent as Record<string, unknown>;
+  if (
+    typeof xmin !== "number" ||
+    typeof ymin !== "number" ||
+    typeof xmax !== "number" ||
+    typeof ymax !== "number" ||
+    !(xmax > xmin) ||
+    !(ymax > ymin)
+  )
+    return null;
+  return { west: xmin, south: ymin, east: xmax, north: ymax };
+}
+
+/** The pixel rectangle of `image` (which spans `extent`) that
+ * covers exactly `window` — the crop that makes an exportImage
+ * result honest about the window it was asked for. Null when
+ * the image already spans the window (within rounding on every
+ * side: use the bytes as-is) or when the window is not fully
+ * inside the extent (the service returned some other geography;
+ * there is nothing honest to crop to). */
+export function exportCropRect(
+  imageWidth: number,
+  imageHeight: number,
+  extent: GeoWindow,
+  window: GeoWindow,
+): { x: number; y: number; width: number; height: number } | null {
+  const spanX = extent.east - extent.west;
+  const spanY = extent.north - extent.south;
+  if (!(spanX > 0) || !(spanY > 0) || imageWidth <= 0 || imageHeight <= 0) return null;
+  const x0 = Math.round(((window.west - extent.west) / spanX) * imageWidth);
+  const x1 = Math.round(((window.east - extent.west) / spanX) * imageWidth);
+  const y0 = Math.round(((extent.north - window.north) / spanY) * imageHeight);
+  const y1 = Math.round(((extent.north - window.south) / spanY) * imageHeight);
+  if (x0 === 0 && y0 === 0 && x1 === imageWidth && y1 === imageHeight) return null;
+  if (x0 < 0 || y0 < 0 || x1 > imageWidth || y1 > imageHeight) return null;
+  if (x1 - x0 < 8 || y1 - y0 < 8) return null;
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+/** How far the returned extent's edges sit from the requested
+ * window's, in image pixels — the size of the misregistration
+ * a consumer would bake in by trusting the window blindly. */
+export function exportWindowMismatchPx(
+  imageWidth: number,
+  imageHeight: number,
+  extent: GeoWindow,
+  window: GeoWindow,
+): number {
+  const spanX = extent.east - extent.west;
+  const spanY = extent.north - extent.south;
+  if (!(spanX > 0) || !(spanY > 0)) return Number.POSITIVE_INFINITY;
+  return Math.max(
+    (Math.abs(window.west - extent.west) / spanX) * imageWidth,
+    (Math.abs(window.east - extent.east) / spanX) * imageWidth,
+    (Math.abs(window.north - extent.north) / spanY) * imageHeight,
+    (Math.abs(window.south - extent.south) / spanY) * imageHeight,
+  );
+}
+
+/** Crop a downloaded export JPEG to the requested window, using
+ * the extent the service says the image spans. The image is a
+ * geographic (Plate Carrée) raster — pixels are linear in
+ * longitude/latitude across the extent — so the crop is exact.
+ * Null on any decode/geometry failure. */
+export function cropJpegToWindow(
+  bytes: Uint8Array,
+  extent: GeoWindow,
+  window: GeoWindow,
+): Uint8Array | null {
+  try {
+    const decoded = decodeJpeg(bytes, { useTArray: true, formatAsRGBA: true });
+    const rect = exportCropRect(decoded.width, decoded.height, extent, window);
+    if (!rect) return null;
+    const cropped = new Uint8Array(rect.width * rect.height * 4);
+    for (let row = 0; row < rect.height; row++) {
+      const src = ((rect.y + row) * decoded.width + rect.x) * 4;
+      cropped.set(decoded.data.subarray(src, src + rect.width * 4), row * rect.width * 4);
+    }
+    const encoded = encodeJpeg({ width: rect.width, height: rect.height, data: cropped }, 90);
+    return new Uint8Array(encoded.data);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWithTimeout(
+  fetcher: typeof fetch,
+  url: string,
+  accept: string,
+): Promise<Response | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    return await fetcher(url, {
+      signal: controller.signal,
+      redirect: "follow",
+      headers: { Accept: accept },
+    });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** One exportImage attempt against an ArcGIS ImageServer:
- * validated JPEG bytes, or a classified failure. */
+ * validated JPEG bytes spanning exactly the requested window,
+ * or a classified failure. Two requests by design: the pjson
+ * probe (which reports the extent the service will actually
+ * render — see the module docstring) and the image itself,
+ * cropped back to the requested window when the service
+ * expanded it. */
 async function fetchExportImage(
   url: string,
   sourceName: string,
   fetcher: typeof fetch,
 ): Promise<{ bytes: Uint8Array } | { failure: AttemptFailure }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
-  let response: Response | null = null;
+  const window = geoWindowFromBboxParam(new URL(url).searchParams.get("bbox"));
+  if (!window)
+    return {
+      failure: {
+        stage: "imagery_response",
+        error: `${sourceName} export URL has no usable window.`,
+      },
+    };
+  const probe = await fetchWithTimeout(fetcher, url, "application/json");
+  if (!probe?.ok)
+    return {
+      failure: {
+        stage: "imagery",
+        ...(probe ? { status: probe.status } : {}),
+        error: probe
+          ? `${sourceName} imagery returned HTTP ${probe.status}.`
+          : `Could not connect to ${sourceName} imagery or the request timed out.`,
+      },
+    };
+  let href: string | null = null;
+  let extent: GeoWindow | null = null;
   try {
-    response = await fetcher(url, {
-      signal: controller.signal,
-      redirect: "follow",
-      headers: { Accept: "image/jpeg, image/*;q=0.8" },
-    });
+    const meta = (await probe.json()) as { href?: unknown; extent?: unknown };
+    if (typeof meta.href === "string" && /^https?:\/\//.test(meta.href)) href = meta.href;
+    extent = geoWindowFromExtent(meta.extent);
   } catch {
-    response = null;
-  } finally {
-    clearTimeout(timer);
+    href = null;
+    extent = null;
   }
+  if (!href || !extent)
+    return {
+      failure: {
+        stage: "imagery_response",
+        status: probe.status,
+        error: `${sourceName} returned no usable image reference or extent.`,
+      },
+    };
+  const response = await fetchWithTimeout(fetcher, href, "image/jpeg, image/*;q=0.8");
   if (!response?.ok)
     return {
       failure: {
@@ -192,7 +364,10 @@ async function fetchExportImage(
   }
   if (bytes.length > MAX_BYTES)
     return {
-      failure: { stage: "imagery_size", error: "The aerial image exceeds the 10 MB upload limit." },
+      failure: {
+        stage: "imagery_size",
+        error: "The aerial image exceeds the 10 MB upload limit.",
+      },
     };
   // JPEG SOI marker; an ArcGIS error page can arrive with a 200 status.
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8)
@@ -203,6 +378,34 @@ async function fetchExportImage(
         error: `${sourceName} returned an empty or invalid aerial image.`,
       },
     };
+  // Honour the returned extent: if the service expanded the
+  // window (its square-pixel rule), crop the image back to the
+  // requested window so the photo spans what every consumer
+  // assumes it spans. A mismatch we cannot crop away honestly
+  // fails the attempt — the chain falls back rather than ship
+  // a photo the sketch cannot sit on.
+  let imageWidth = 0;
+  let imageHeight = 0;
+  try {
+    const decoded = decodeJpeg(bytes, { useTArray: true, formatAsRGBA: true });
+    imageWidth = decoded.width;
+    imageHeight = decoded.height;
+  } catch {
+    imageWidth = 0;
+    imageHeight = 0;
+  }
+  if (imageWidth > 0 && exportWindowMismatchPx(imageWidth, imageHeight, extent, window) > 0.5) {
+    const cropped = cropJpegToWindow(bytes, extent, window);
+    if (!cropped)
+      return {
+        failure: {
+          stage: "imagery_response",
+          status: response.status,
+          error: `${sourceName} returned an image whose extent could not be aligned to the requested window.`,
+        },
+      };
+    bytes = cropped;
+  }
   return { bytes };
 }
 

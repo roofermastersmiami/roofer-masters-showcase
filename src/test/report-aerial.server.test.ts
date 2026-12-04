@@ -6,9 +6,12 @@ import {
   AERIAL_SOURCE_MIAMI_DADE,
   REPORT_AERIAL_SOURCE,
   aerialCountyFor,
+  exportCropRect,
+  exportWindowMismatchPx,
   fetchReportAerialImage,
   fpacExportImageUrl,
   woolpertExportImageUrl,
+  type GeoWindow,
 } from "@/lib/report-aerial.server";
 
 // Minimal JPEG: SOI + APP0 + payload + EOI (enough for the
@@ -64,6 +67,40 @@ function routingFetcher(
   }) as typeof fetch;
 }
 
+const EXPORT_HREF = "https://arcgisoutput.invalid/exported-image.jpg";
+
+/** A pjson probe answer for an exportImage request: the JSON
+ * body ArcGIS returns, carrying the rendered image's href and
+ * the extent the service actually rendered. By default the
+ * extent equals the requested bbox (no adjustment); `expandNs`
+ * widens the latitude span around the centre, mimicking the
+ * square-pixel expansion measured live on Woolpert2025 (the
+ * returned north–south span is ~1.1037x the requested one at
+ * Miami latitudes). */
+function exportProbeResponse(url: string, expandNs = 1) {
+  const bbox = new URL(url).searchParams.get("bbox")!.split(",").map(Number);
+  const [west, south, east, north] = bbox as [number, number, number, number];
+  const midLat = (south + north) / 2;
+  const halfNs = ((north - south) / 2) * expandNs;
+  return new Response(
+    JSON.stringify({
+      href: EXPORT_HREF,
+      extent: { xmin: west, ymin: midLat - halfNs, xmax: east, ymax: midLat + halfNs },
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
+/** Routes for one export source under the two-step flow: its
+ * pjson probe plus the shared image href, whose handler
+ * supplies the image response. */
+function exportRoutes(match: string, respond: (url: string) => Response | Error, expandNs = 1) {
+  return [
+    { match, respond: (url: string) => exportProbeResponse(url, expandNs) },
+    { match: "arcgisoutput.invalid", respond },
+  ];
+}
+
 // Test points (verified against the live services, 2026-11-27).
 const MIRAMAR = { lat: 25.9802103, lon: -80.399521 }; // Broward
 const WEST_PARK = { lat: 25.979306, lon: -80.186822 }; // Broward
@@ -97,6 +134,9 @@ describe("export URL builders", () => {
     expect(url).toContain("imageserverintra.miamidade.gov");
     expect(url).toContain("Woolpert2025");
     expect(url).toContain("format=jpg");
+    // The extent probe: the JSON answer carries the extent the
+    // service actually rendered (see the extent-honesty tests).
+    expect(url).toContain("f=pjson");
     // Native pixels are 0.0762 m: an 84 m window is ~1102 px.
     expect(url).toContain("size=1102%2C1102");
     const bbox = new URL(url).searchParams.get("bbox")!.split(",").map(Number);
@@ -119,15 +159,20 @@ describe("export URL builders", () => {
 });
 
 describe("report aerial source chain", () => {
-  it("Miami-Dade: one Woolpert request, county attribution, bytes round-trip", async () => {
+  it("Miami-Dade: Woolpert probe + image, county attribution, bytes round-trip", async () => {
     const calls: string[] = [];
     const result = await fetchReportAerialImage(
       MIAMI.lat,
       MIAMI.lon,
-      routingFetcher([{ match: "Woolpert2025", respond: () => jpegResponse() }], calls),
+      routingFetcher(
+        exportRoutes("Woolpert2025", () => jpegResponse()),
+        calls,
+      ),
     );
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     expect(calls[0]).toContain("Woolpert2025");
+    expect(calls[0]).toContain("f=pjson");
+    expect(calls[1]).toBe(EXPORT_HREF);
     if (!("imageBase64" in result))
       throw new Error(`expected success, got ${JSON.stringify(result)}`);
     expect(new Uint8Array(Buffer.from(result.imageBase64, "base64"))).toEqual(JPEG_BYTES);
@@ -144,12 +189,12 @@ describe("report aerial source chain", () => {
       routingFetcher(
         [
           { match: "Woolpert2025", respond: () => new Response("nope", { status: 503 }) },
-          { match: "conus_naip", respond: () => jpegResponse() },
+          ...exportRoutes("conus_naip", () => jpegResponse()),
         ],
         calls,
       ),
     );
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     if (!("imageBase64" in result))
       throw new Error(`expected success, got ${JSON.stringify(result)}`);
     expect(result.source).toBe(REPORT_AERIAL_SOURCE);
@@ -161,10 +206,14 @@ describe("report aerial source chain", () => {
     const result = await fetchReportAerialImage(
       JACKSONVILLE.lat,
       JACKSONVILLE.lon,
-      routingFetcher([{ match: "conus_naip", respond: () => jpegResponse() }], calls),
+      routingFetcher(
+        exportRoutes("conus_naip", () => jpegResponse()),
+        calls,
+      ),
     );
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     expect(calls[0]).toContain("conus_naip");
+    expect(calls[1]).toBe(EXPORT_HREF);
     if (!("imageBase64" in result))
       throw new Error(`expected success, got ${JSON.stringify(result)}`);
     expect(result.source).toBe(REPORT_AERIAL_SOURCE);
@@ -318,7 +367,7 @@ describe("Broward cover stitch", () => {
         [
           { match: "Aerials2026_V2", respond: () => new Response("no tile", { status: 404 }) },
           { match: "World_Imagery", respond: () => new Response("no tile", { status: 404 }) },
-          { match: "conus_naip", respond: () => jpegResponse() },
+          ...exportRoutes("conus_naip", () => jpegResponse()),
         ],
         calls,
       ),
@@ -336,7 +385,10 @@ describe("report aerial framing", () => {
     const result = await fetchReportAerialImage(
       MIAMI.lat,
       MIAMI.lon,
-      routingFetcher([{ match: "Woolpert2025", respond: () => jpegResponse() }], calls),
+      routingFetcher(
+        exportRoutes("Woolpert2025", () => jpegResponse()),
+        calls,
+      ),
       25,
     );
     expect("imageBase64" in result).toBe(true);
@@ -358,5 +410,126 @@ describe("report aerial framing", () => {
     );
     const bbox = new URL(calls[0]!).searchParams.get("bbox")!.split(",").map(Number);
     expect(bbox[3]! - bbox[1]!).toBeCloseTo((2 * 60) / 110540, 5);
+  });
+});
+
+describe("export extent honesty", () => {
+  // The window a ±42 m Miami-Dade request asks for, and the
+  // extent Woolpert2025 actually returned for it live on
+  // 2026-12-04: same centre and longitude span, latitude span
+  // widened by the square-pixel rule (x1.1037).
+  const WINDOW: GeoWindow = {
+    west: -80.3366882,
+    south: 25.8864424,
+    east: -80.3352452,
+    north: 25.8877424,
+  };
+  const EXPANDED: GeoWindow = {
+    west: -80.3366882,
+    south: 25.886375083711126,
+    east: -80.3352452,
+    north: 25.887809716288874,
+  };
+
+  it("measures the live Woolpert expansion at ~89 px on a 1897x1886 image", () => {
+    expect(exportWindowMismatchPx(1897, 1886, EXPANDED, WINDOW)).toBeGreaterThan(80);
+    expect(exportWindowMismatchPx(1897, 1886, EXPANDED, WINDOW)).toBeLessThan(97);
+    expect(exportWindowMismatchPx(1897, 1886, WINDOW, WINDOW)).toBe(0);
+  });
+
+  it("crops an expanded extent symmetrically back to the window", () => {
+    const rect = exportCropRect(1897, 1886, EXPANDED, WINDOW);
+    if (!rect) throw new Error("expected a crop rect");
+    expect(rect.x).toBe(0);
+    expect(rect.width).toBe(1897);
+    // The requested window is the middle 1/1.1037 of the height.
+    expect(rect.y).toBeGreaterThan(80);
+    expect(rect.y).toBeLessThan(97);
+    expect(Math.abs(rect.height - 1886 / 1.1037)).toBeLessThan(3);
+    expect(Math.abs(rect.y - (1886 - rect.height) / 2)).toBeLessThanOrEqual(1);
+  });
+
+  it("needs no crop when the extent already equals the window", () => {
+    expect(exportCropRect(1102, 1102, WINDOW, WINDOW)).toBeNull();
+  });
+
+  it("refuses to crop when the window is not inside the returned extent", () => {
+    const elsewhere: GeoWindow = {
+      west: WINDOW.west + 0.01,
+      south: WINDOW.south,
+      east: WINDOW.east + 0.01,
+      north: WINDOW.north,
+    };
+    expect(exportCropRect(1102, 1102, elsewhere, WINDOW)).toBeNull();
+  });
+
+  it("crops the fetched photo back to the requested window end to end", async () => {
+    // A position-dependent pattern (R follows x, G follows y)
+    // so the crop's placement is checkable pixel by pixel.
+    const SIZE = 512;
+    const data = new Uint8Array(SIZE * SIZE * 4);
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        const i = (y * SIZE + x) * 4;
+        data[i] = Math.round((x / (SIZE - 1)) * 255);
+        data[i + 1] = Math.round((y / (SIZE - 1)) * 255);
+        data[i + 2] = 64;
+        data[i + 3] = 255;
+      }
+    }
+    const pattern = new Uint8Array(encodeJpeg({ width: SIZE, height: SIZE, data }, 95).data);
+    const result = await fetchReportAerialImage(
+      MIAMI.lat,
+      MIAMI.lon,
+      routingFetcher(
+        exportRoutes("Woolpert2025", () => jpegResponse(pattern), 1.1037),
+        [],
+      ),
+    );
+    if (!("imageBase64" in result))
+      throw new Error(`expected success, got ${JSON.stringify(result)}`);
+    const bytes = new Uint8Array(Buffer.from(result.imageBase64, "base64"));
+    const { decode } = await import("jpeg-js");
+    const decoded = decode(bytes, { useTArray: true });
+    // Width untouched; height is the requested window's share
+    // of the expanded image, and the kept rows are the middle
+    // ones: the top row's G matches the source row the crop
+    // starts at, not row 0.
+    expect(decoded.width).toBe(SIZE);
+    expect(Math.abs(decoded.height - SIZE / 1.1037)).toBeLessThanOrEqual(2);
+    const px = (x: number, y: number) => {
+      const i = (y * decoded.width + x) * 4;
+      return [decoded.data[i]!, decoded.data[i + 1]!] as const;
+    };
+    const y0 = Math.round(((SIZE - decoded.height) / 2) * (255 / (SIZE - 1)));
+    expect(Math.abs(px(0, 0)[1] - y0)).toBeLessThanOrEqual(10);
+    expect(px(0, 0)[1]).toBeGreaterThan(6);
+    expect(px(SIZE - 1, 0)[0]).toBeGreaterThan(px(0, 0)[0]);
+    const yLast = Math.round(
+      ((SIZE - decoded.height) / 2 + decoded.height - 1) * (255 / (SIZE - 1)),
+    );
+    expect(Math.abs(px(0, decoded.height - 1)[1] - yLast)).toBeLessThanOrEqual(10);
+  });
+
+  it("fails the attempt when the probe carries no usable extent", async () => {
+    const result = await fetchReportAerialImage(
+      JACKSONVILLE.lat,
+      JACKSONVILLE.lon,
+      routingFetcher(
+        [
+          {
+            match: "conus_naip",
+            respond: () =>
+              new Response(JSON.stringify({ href: EXPORT_HREF }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+          },
+          { match: "arcgisoutput.invalid", respond: () => jpegResponse() },
+        ],
+        [],
+      ),
+    );
+    expect(result).toMatchObject({ stage: "imagery_response" });
   });
 });
