@@ -105,3 +105,36 @@ it("legacy expense object keys are not re-authorized by proposal storage policie
   expect(sql).toContain("public.can_access_company_proposal_file(name, false)");
   expect(sql).toContain("public.can_access_company_proposal_file(name, true)");
 });
+
+it("permit document storage stays private and binds every object path to its company and application", async () => {
+  const sql = await read("../../drizzle/migrations/0049_company_scoped_permit_document_storage.sql");
+  expect(sql).toContain("'permit-documents'");
+  expect(sql).toContain("public = false");
+  expect(sql).toContain("cardinality(storage.foldername(name)) = 2");
+  expect(sql).toContain("a.id::text = (storage.foldername(name))[2]");
+  expect(sql).toContain("a.company_id::text = (storage.foldername(name))[1]");
+  expect(sql).toContain("public.is_crm_company_member(a.company_id)");
+  expect(sql).toContain("public.can_manage_permit_document(name)");
+  expect(sql).toContain("REVOKE ALL ON FUNCTION public.can_manage_permit_document(text) FROM PUBLIC, anon");
+});
+
+it("trigger ACL migration revokes API execution and asserts the resulting privileges", async () => {
+  const sql = await read("../../drizzle/migrations/0069_revoke_trigger_function_execute.sql");
+  expect(sql).toContain("p.prorettype = 'trigger'::regtype");
+  expect(sql).toContain("FROM PUBLIC, anon, authenticated, service_role");
+  expect(sql).toContain("has_function_privilege('anon', p.oid, 'EXECUTE')");
+  expect(sql).toContain("has_function_privilege('authenticated', p.oid, 'EXECUTE')");
+  expect(sql).toContain("has_function_privilege('service_role', p.oid, 'EXECUTE')");
+});
+
+it("customer deletion authorizes by target company and never mutates company memberships", async () => {
+  const sql = await read("../../drizzle/migrations/0070_customer_delete_target_company_membership.sql");
+  expect(sql).toContain("WHERE id = p_customer_id");
+  expect(sql).toContain("WHERE user_id = auth.uid()");
+  expect(sql).toContain("AND company_id = customer_company_id");
+  expect(sql).toContain("FOR UPDATE");
+  expect(sql).toContain("AND company_id = customer_company_id");
+  expect(sql).not.toMatch(/(?:UPDATE|DELETE)\s+public\.crm_company_memberships/i);
+  expect(sql).toContain("GRANT EXECUTE ON FUNCTION public.delete_crm_customer(uuid) TO authenticated");
+  expect(sql).toContain("FROM PUBLIC, anon, service_role");
+});
