@@ -1,4 +1,5 @@
 import postgres from "postgres";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { validateStagingTarget } from "./guard.mjs";
 
@@ -23,22 +24,26 @@ try {
   }
 
   const journal = JSON.parse(await readFile(new URL("../../drizzle/migrations/meta/_journal.json", import.meta.url), "utf8"));
-  const expectedMigrationCount = journal.entries.length;
-  const latestJournalTimestamp = Math.max(...journal.entries.map(entry => entry.when));
+  const expectedMigrations = await Promise.all(journal.entries.map(async entry => {
+    const source = await readFile(new URL(`../../drizzle/migrations/${entry.tag}.sql`, import.meta.url), "utf8");
+    return {
+      hash: createHash("sha256").update(source).digest("hex"),
+      createdAt: entry.when,
+    };
+  }));
   const ledger = await sql`
-    select
-      count(*)::int as applied,
-      count(distinct hash)::int as distinct_hashes,
-      max(created_at)::bigint as latest_created_at
+    select hash, created_at::bigint as created_at
     from drizzle.__drizzle_migrations_staging
+    order by created_at
   `;
-  if (
-    ledger[0]?.applied !== expectedMigrationCount
-    || ledger[0]?.distinct_hashes !== expectedMigrationCount
-    || Number(ledger[0]?.latest_created_at) !== latestJournalTimestamp
-  ) {
+  const ledgerMatchesJournal = ledger.length === expectedMigrations.length
+    && expectedMigrations.every((expected, index) =>
+      ledger[index]?.hash === expected.hash
+      && Number(ledger[index]?.created_at) === expected.createdAt
+    );
+  if (!ledgerMatchesJournal) {
     throw new Error(
-      `Staging migration ledger mismatch: expected ${expectedMigrationCount} distinct migrations through journal timestamp ${latestJournalTimestamp}; found ${ledger[0]?.applied ?? 0} rows, ${ledger[0]?.distinct_hashes ?? 0} distinct hashes, latest timestamp ${ledger[0]?.latest_created_at ?? "none"}.`,
+      `Staging migration ledger does not exactly match the repository journal: expected ${expectedMigrations.length} ordered migration hashes/timestamps; found ${ledger.length} rows.`,
     );
   }
 
@@ -145,11 +150,11 @@ try {
 
   console.log(JSON.stringify({
     projectRef,
-    migrationCount: ledger[0].applied,
-    latestMigrationTimestamp: Number(ledger[0].latest_created_at),
+    migrationCount: ledger.length,
+    latestMigrationTimestamp: expectedMigrations.at(-1)?.createdAt ?? null,
     permitTablesWithForcedRls: requiredPermitTables,
     permitDocumentsPrivate: true,
-    permitStoragePolicies: [...expectedCommands],
+    permitStoragePolicies: expectedPolicies.map(([name, command]) => ({ name, command })),
     triggerOnlyFunctionsExposed: false,
     customerDeleteRpcAuthenticatedOnly: true,
     readOnly: true,
