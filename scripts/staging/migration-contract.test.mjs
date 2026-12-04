@@ -245,7 +245,7 @@ it("staging catalog verifier is read-only and checks applied migrations and perm
   expect(verifier).toContain("migrationLedgerMatches");
   const ledger = await read("./ledger.mjs");
   expect(ledger).toContain('createHash("sha256")');
-  expect(ledger).toContain("ledger.length === expected.length");
+  expect(ledger).toContain("actual.length === expected.length");
   expect(verifier).toContain("expectedPolicies.map(([name, command])");
   expect(verifier).toContain("readOnly: true");
   expect(verifier).toContain("relrowsecurity");
