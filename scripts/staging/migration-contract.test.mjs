@@ -321,3 +321,13 @@ it("permit table verifier rejects unexpected permissive policies and non-authent
   expect(verifier).toContain("Extra permissive policies can bypass tenant restrictions");
   expect(verifier).toContain("expectedPermitPolicies.length");
 });
+
+
+it("permit Storage verifier rejects extra policies and checks the full helper grant set", async () => {
+  const verifier = await read("./verify.mjs");
+  expect(verifier).toContain("coalesce(qual, '') ilike '%permit-documents%'");
+  expect(verifier).toContain("coalesce(with_check, '') ilike '%permit-documents%'");
+  expect(verifier).toContain("storagePolicies.length !== expectedPolicies.length");
+  expect(verifier).toContain("policy.roles.length !== 1 || policy.roles[0] !== \"authenticated\"");
+  expect(verifier).toContain("service_role_can_execute");
+});
