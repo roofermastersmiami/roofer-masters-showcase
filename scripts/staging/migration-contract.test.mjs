@@ -51,3 +51,30 @@ it("storage helper functions have fixed search paths and explicit anon revokes",
     expect(sql).toMatch(/REVOKE ALL ON FUNCTION[\s\S]*FROM PUBLIC, anon/);
   }
 });
+
+it("secondary operational tenant cutover drops legacy policies before rebuilding them", async () => {
+  const sql = await read("../../drizzle/migrations/0065_replace_secondary_operational_rls.sql");
+  expect(sql).toContain("DROP POLICY");
+  expect(sql).toContain("FROM pg_policy");
+  expect(sql).toContain("ALTER TABLE public.proposals ENABLE ROW LEVEL SECURITY");
+  expect(sql).toContain("Company sales manage proposals");
+  expect(sql).toContain("Company accounting manage expenses");
+});
+
+it("permit documents use a private bucket and company/application-bound object paths", async () => {
+  const sql = await read("../../drizzle/migrations/0049_company_scoped_permit_document_storage.sql");
+  expect(sql).toContain("'permit-documents'");
+  expect(sql).toContain("public = false");
+  expect(sql).toContain("a.id::text = (storage.foldername(name))[2]");
+  expect(sql).toContain("a.company_id::text = (storage.foldername(name))[1]");
+  expect(sql).toContain("public.is_crm_company_member(a.company_id)");
+  expect(sql).toContain("public.can_manage_permit_document(name)");
+});
+
+it("crew job-photo access requires an explicit assignment and cannot delete photos", async () => {
+  const sql = await read("../../drizzle/migrations/0067_enforce_core_company_role_matrix.sql");
+  expect(sql).toContain("m.role='crew'");
+  expect(sql).toContain("auth.uid() = ANY(coalesce(j.assigned_user_ids");
+  expect(sql).toContain("FOR DELETE TO authenticated");
+  expect(sql).toContain("m.role IN ('owner','admin')");
+});
