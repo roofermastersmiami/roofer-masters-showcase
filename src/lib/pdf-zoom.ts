@@ -31,11 +31,7 @@ export function zoomOut(value: number): number {
  * thrash the renderer). Degenerate distances (a finger barely down)
  * keep the starting zoom.
  */
-export function zoomForPinch(
-  startZoom: number,
-  startDistance: number,
-  distance: number,
-): number {
+export function zoomForPinch(startZoom: number, startDistance: number, distance: number): number {
   if (!(startDistance > 0) || !(distance > 0)) return clampZoom(startZoom);
   const raw = startZoom * (distance / startDistance);
   const snapped = Math.round(raw / PDF_ZOOM_STEP) * PDF_ZOOM_STEP;
