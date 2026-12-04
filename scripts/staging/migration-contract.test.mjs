@@ -312,3 +312,12 @@ it("read-only staging catalog verifier checks all permit table RLS policy comman
   expect(verifier).toContain("Company admins delete NOC tracking");
   expect(verifier).toContain("permitTablePoliciesVerified");
 });
+
+
+it("permit table verifier rejects unexpected permissive policies and non-authenticated roles", async () => {
+  const verifier = await read("./verify.mjs");
+  expect(verifier).toContain("permitPolicies.length !== expectedPermitPolicies.length");
+  expect(verifier).toContain("policy.roles.length !== 1 || policy.roles[0] !== \"authenticated\"");
+  expect(verifier).toContain("Extra permissive policies can bypass tenant restrictions");
+  expect(verifier).toContain("expectedPermitPolicies.length");
+});
