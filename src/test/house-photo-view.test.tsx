@@ -214,7 +214,125 @@ describe("HousePhotoView", () => {
     rerender(view(1, 1));
     expect(img.style.transform).toContain("scale(1)");
   });
+
+  it("pins zoom controls to the photo pane, driving the same scale as the toolbar", () => {
+    render(
+      <HousePhotoView
+        photo={{ status: "ready", url: "blob:photo", source: "Test source" }}
+        zoomDirection="in"
+        zoomKey={0}
+        fitKey={0}
+      />,
+    );
+    const img = screen.getByAltText("Aerial photo of this property");
+    const zoomOut = screen.getByRole("button", { name: "Zoom out on photo" }) as HTMLButtonElement;
+    const zoomIn = screen.getByRole("button", { name: "Zoom in on photo" });
+    // Fitted: nowhere to zoom out to; the controls sit on the pane.
+    expect(zoomOut.disabled).toBe(true);
+    expect(img.parentElement?.contains(zoomIn)).toBe(true);
+    fireEvent.click(zoomIn);
+    expect(img.style.transform).toContain("scale(1.3)");
+    expect(zoomOut.disabled).toBe(false);
+    fireEvent.click(zoomIn);
+    expect(img.style.transform).toContain("scale(1.69");
+    fireEvent.click(zoomOut);
+    expect(img.style.transform).toContain("scale(1.3)");
+    fireEvent.click(screen.getByRole("button", { name: "Fit photo" }));
+    expect(img.style.transform).toContain("scale(1)");
+    expect(img.style.transform).toContain("translate(0px, 0px)");
+  });
+
+  it("takes over the touch gesture at every scale, so a pinch never zooms the page", () => {
+    render(
+      <HousePhotoView
+        photo={{ status: "ready", url: "blob:photo", source: "Test source" }}
+        zoomDirection="in"
+        zoomKey={0}
+        fitKey={0}
+      />,
+    );
+    const img = screen.getByAltText("Aerial photo of this property");
+    expect(img.parentElement?.style.touchAction).toBe("none");
+  });
+
+  it("pans with one finger while zoomed, and does nothing at fit scale", () => {
+    render(
+      <HousePhotoView
+        photo={{ status: "ready", url: "blob:photo", source: "Test source" }}
+        zoomDirection="in"
+        zoomKey={0}
+        fitKey={0}
+      />,
+    );
+    const img = screen.getByAltText("Aerial photo of this property");
+    const pane = img.parentElement as HTMLElement;
+    photoPointer(pane, "pointerdown", 7, { clientX: 100, clientY: 100 });
+    photoPointer(pane, "pointermove", 7, { clientX: 140, clientY: 80 });
+    expect(img.style.transform).toContain("translate(0px, 0px)");
+    photoPointer(pane, "pointerup", 7, { clientX: 140, clientY: 80 });
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in on photo" }));
+    photoPointer(pane, "pointerdown", 7, { clientX: 100, clientY: 100 });
+    photoPointer(pane, "pointermove", 7, { clientX: 130, clientY: 80 });
+    expect(img.style.transform).toBe("translate(30px, -20px) scale(1.3)");
+    photoPointer(pane, "pointerup", 7, { clientX: 130, clientY: 80 });
+  });
+
+  it("zooms with a two-finger pinch, anchored at the fingers, then hands the pan to the remaining finger without a jump", () => {
+    render(
+      <HousePhotoView
+        photo={{ status: "ready", url: "blob:photo", source: "Test source" }}
+        zoomDirection="in"
+        zoomKey={0}
+        fitKey={0}
+      />,
+    );
+    const img = screen.getByAltText("Aerial photo of this property");
+    const pane = img.parentElement as HTMLElement;
+    photoPointer(pane, "pointerdown", 1, { clientX: 300, clientY: 300 });
+    photoPointer(pane, "pointerdown", 2, { clientX: 400, clientY: 300 });
+    // Fingers 100px apart spread to 200px: the scale doubles.
+    photoPointer(pane, "pointermove", 2, { clientX: 500, clientY: 300 });
+    expect(img.style.transform).toBe("translate(-300px, -300px) scale(2)");
+    // Closing to 150px eases back to 1.5, still anchored.
+    photoPointer(pane, "pointermove", 2, { clientX: 450, clientY: 300 });
+    expect(img.style.transform).toBe("translate(-150px, -150px) scale(1.5)");
+    // Lifting one finger hands the pan to the other where it rests:
+    // a (10, -5) drag moves the photo by exactly (10, -5).
+    photoPointer(pane, "pointerup", 2, { clientX: 450, clientY: 300 });
+    photoPointer(pane, "pointermove", 1, { clientX: 310, clientY: 295 });
+    expect(img.style.transform).toBe("translate(-140px, -155px) scale(1.5)");
+    photoPointer(pane, "pointerup", 1, { clientX: 310, clientY: 295 });
+  });
+
+  it("pinching back to fit scale recentres the photo", () => {
+    render(
+      <HousePhotoView
+        photo={{ status: "ready", url: "blob:photo", source: "Test source" }}
+        zoomDirection="in"
+        zoomKey={0}
+        fitKey={0}
+      />,
+    );
+    const img = screen.getByAltText("Aerial photo of this property");
+    const pane = img.parentElement as HTMLElement;
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in on photo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in on photo" }));
+    photoPointer(pane, "pointerdown", 1, { clientX: 300, clientY: 300 });
+    photoPointer(pane, "pointerdown", 2, { clientX: 500, clientY: 300 });
+    // Fingers close from 200px to 100px: 1.69 / 2 lands under fit.
+    photoPointer(pane, "pointermove", 2, { clientX: 400, clientY: 300 });
+    expect(img.style.transform).toBe("translate(0px, 0px) scale(1)");
+  });
 });
+
+/** jsdom has no PointerEvent constructor, so dispatch MouseEvents
+ * under the pointer type names (React keys off the type string) and
+ * pin the pointerId React reads off the native event. */
+function photoPointer(el: Element, type: string, pointerId: number, init: MouseEventInit) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+  Object.defineProperty(event, "pointerId", { value: pointerId });
+  fireEvent(el, event);
+}
 
 describe("RoofMeasurements workspace views", () => {
   it("opens on the House photo fetched like the report cover, and caches it with the report", async () => {
