@@ -193,7 +193,11 @@ function RootComponent() {
           <SiteFooter />
           <MobileActionBar />
           <ChatWidget />
-          <FreeAiReceptionist className="!bottom-5 !left-5 !right-auto" />
+          {/* Below md the sticky MobileActionBar owns the bottom edge
+              (~80px tall); the receptionist pill sits above it there
+              instead of covering the Call Now button, and drops back
+              to the corner once the bar hides at md. */}
+          <FreeAiReceptionist className="!bottom-24 !left-5 !right-auto md:!bottom-5" />
         </>
       )}
       <Toaster richColors position="top-center" />
