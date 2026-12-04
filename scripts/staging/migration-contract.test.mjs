@@ -138,3 +138,39 @@ it("customer deletion authorizes by target company and never mutates company mem
   expect(sql).toContain("GRANT EXECUTE ON FUNCTION public.delete_crm_customer(uuid) TO authenticated");
   expect(sql).toContain("FROM PUBLIC, anon, service_role");
 });
+
+
+it("permit applications and inspections are tenant-bound through composite parent keys", async () => {
+  const sql = await read("../../drizzle/migrations/0048_company_permit_applications_and_inspections.sql");
+  expect(sql).toContain("FOREIGN KEY (roof_job_id, company_id)");
+  expect(sql).toContain("REFERENCES public.roof_jobs(id, company_id)");
+  expect(sql).toContain("FOREIGN KEY (application_id, company_id)");
+  expect(sql).toContain("REFERENCES public.roof_permit_applications(id, company_id)");
+  expect(sql).toContain("ENABLE ROW LEVEL SECURITY");
+  expect(sql).toContain("FORCE ROW LEVEL SECURITY");
+  expect(sql).toContain("public.is_crm_company_member(company_id)");
+  expect(sql).toContain("public.is_crm_company_admin(company_id)");
+});
+
+it("product approvals cannot attach to another company's permit application", async () => {
+  const sql = await read("../../drizzle/migrations/0050_company_roof_product_approvals.sql");
+  expect(sql).toContain("FOREIGN KEY (permit_application_id, company_id)");
+  expect(sql).toContain("REFERENCES public.roof_permit_applications(id, company_id)");
+  expect(sql).toContain("FORCE ROW LEVEL SECURITY");
+  expect(sql).toContain("approval_status <> 'verified' OR (verified_at IS NOT NULL AND verified_by IS NOT NULL)");
+  expect(sql).toContain("approval_status <> 'expired' OR expires_on IS NOT NULL");
+  expect(sql).toContain("public.is_crm_company_admin(company_id)");
+});
+
+it("NOC records require same-company permits and evidence for assessed or recorded states", async () => {
+  const sql = await read("../../drizzle/migrations/0051_company_permit_noc_tracking.sql");
+  expect(sql).toContain("FOREIGN KEY (permit_application_id, company_id)");
+  expect(sql).toContain("REFERENCES public.roof_permit_applications(id, company_id)");
+  expect(sql).toContain("FORCE ROW LEVEL SECURITY");
+  expect(sql).toContain("assessment_basis) IS NOT NULL AND threshold_source_url IS NOT NULL");
+  expect(sql).toContain("contract_value_cents IS NOT NULL AND threshold_amount_cents IS NOT NULL");
+  expect(sql).toContain("recording_county");
+  expect(sql).toContain("instrument_number");
+  expect(sql).toContain("recorded_on IS NOT NULL");
+  expect(sql).toContain("public.is_crm_company_admin(company_id)");
+});
