@@ -52,7 +52,7 @@ try {
   }
 
   const storagePolicies = await sql`
-    select policyname, cmd
+    select policyname, cmd, roles, qual, with_check
     from pg_policies
     where schemaname = 'storage' and tablename = 'objects'
       and policyname in (
@@ -62,11 +62,46 @@ try {
         'Company admins delete permit documents'
       )
   `;
-  const expectedCommands = new Set(["SELECT", "INSERT", "UPDATE", "DELETE"]);
-  for (const command of expectedCommands) {
-    if (!storagePolicies.some(policy => policy.cmd === command)) {
-      throw new Error(`Permit Storage policy check failed: missing ${command} policy.`);
+  const expectedPolicies = [
+    ["Company members read permit documents", "SELECT"],
+    ["Company admins upload permit documents", "INSERT"],
+    ["Company admins update permit documents", "UPDATE"],
+    ["Company admins delete permit documents", "DELETE"],
+  ];
+  for (const [name, command] of expectedPolicies) {
+    const policy = storagePolicies.find(item => item.policyname === name && item.cmd === command);
+    if (!policy || !policy.roles.includes("authenticated")) {
+      throw new Error(`Permit Storage policy check failed: ${name} must be a ${command} policy for authenticated users.`);
     }
+    if (command === "UPDATE" && (!policy.qual || !policy.with_check)) {
+      throw new Error("Permit Storage UPDATE policy must enforce both USING and WITH CHECK.");
+    }
+    if (command === "INSERT" && !policy.with_check) {
+      throw new Error("Permit Storage INSERT policy must enforce WITH CHECK.");
+    }
+    if ((command === "SELECT" || command === "DELETE") && !policy.qual) {
+      throw new Error(`Permit Storage ${command} policy must enforce USING.`);
+    }
+  }
+  const permitManageHelper = await sql`
+    select
+      p.prosecdef as security_definer,
+      p.proconfig as function_settings,
+      has_function_privilege('authenticated', p.oid, 'EXECUTE') as authenticated_can_execute,
+      has_function_privilege('anon', p.oid, 'EXECUTE') as anon_can_execute
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.oid = 'public.can_manage_permit_document(text)'::regprocedure
+  `;
+  if (
+    permitManageHelper.length !== 1
+    || !permitManageHelper[0].security_definer
+    || !permitManageHelper[0].authenticated_can_execute
+    || permitManageHelper[0].anon_can_execute
+    || !permitManageHelper[0].function_settings?.some(setting => setting.startsWith("search_path="))
+  ) {
+    throw new Error("Permit document management helper is missing or has unsafe SECURITY DEFINER/EXECUTE/search_path settings.");
   }
 
   const triggerAcl = await sql`
