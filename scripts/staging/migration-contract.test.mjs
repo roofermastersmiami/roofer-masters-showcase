@@ -167,7 +167,7 @@ it("NOC records require same-company permits and evidence for assessed or record
   expect(sql).toContain("FOREIGN KEY (permit_application_id, company_id)");
   expect(sql).toContain("REFERENCES public.roof_permit_applications(id, company_id)");
   expect(sql).toContain("FORCE ROW LEVEL SECURITY");
-  expect(sql).toContain("assessment_basis) IS NOT NULL AND threshold_source_url IS NOT NULL");
+  expect(sql).toContain("nullif(trim(assessment_basis), '') IS NOT NULL AND threshold_source_url IS NOT NULL");
   expect(sql).toContain("contract_value_cents IS NOT NULL AND threshold_amount_cents IS NOT NULL");
   expect(sql).toContain("recording_county");
   expect(sql).toContain("instrument_number");
