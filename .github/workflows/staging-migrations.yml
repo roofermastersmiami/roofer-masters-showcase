@@ -75,6 +75,12 @@ jobs:
           SUPABASE_STAGING_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
         run: bun scripts/staging/migrate.mjs
 
+      - name: Verify staging migration and permit security catalog
+        env:
+          SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF || secrets.SUPABASE_STAGING_PROJECT_REF }}
+          SUPABASE_PRODUCTION_PROJECT_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF || secrets.SUPABASE_PRODUCTION_PROJECT_REF }}
+          SUPABASE_STAGING_DATABASE_URL: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
+        run: bun scripts/staging/verify.mjs
       - name: Run authenticated two-company isolation checks when fixtures are configured
         env:
           SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF || secrets.SUPABASE_STAGING_PROJECT_REF }}
@@ -114,10 +120,3 @@ jobs:
           else
             bun scripts/staging/tenant-isolation.mjs
           fi
-
-      - name: Verify staging migration and permit security catalog
-        env:
-          SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF || secrets.SUPABASE_STAGING_PROJECT_REF }}
-          SUPABASE_PRODUCTION_PROJECT_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF || secrets.SUPABASE_PRODUCTION_PROJECT_REF }}
-          SUPABASE_STAGING_DATABASE_URL: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
-        run: bun scripts/staging/verify.mjs
