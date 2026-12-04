@@ -1,0 +1,53 @@
+name: Apply reviewed Permitting migrations to production
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type APPLY_PRODUCTION_MIGRATIONS to authorize the guarded production migration
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: roofer-masters-production-permit-migrations
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    name: Guarded production database migration
+    if: ${{ inputs.confirm == 'APPLY_PRODUCTION_MIGRATIONS' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LOVABLE_DB_MIGRATION_URL: ${{ secrets.LOVABLE_DB_MIGRATION_URL }}
+    steps:
+      - name: Checkout reviewed main branch
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Require production database secret without printing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${LOVABLE_DB_MIGRATION_URL:-}" ]]; then
+            echo "::error::Repository secret LOVABLE_DB_MIGRATION_URL is missing or unavailable to this workflow."
+            exit 1
+          fi
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Validate migration journal and production runner
+        run: |
+          bun run check:migrations
+          node --check scripts/migrate-production.mjs
+
+      - name: Apply migrations using the guarded production checkpoint
+        run: bun run db:migrate:production

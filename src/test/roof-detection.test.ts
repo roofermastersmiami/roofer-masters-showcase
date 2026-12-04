@@ -638,7 +638,10 @@ describe("LiDAR drawing consolidation (step 8)", () => {
         type: "Polygon",
         coordinates: [
           [
-            ...outlineFt.map(([x, z]) => [origin.lon + x / lonScale, origin.lat - z / latScale]),
+            ...outlineFt.map(([x, z]): [number, number] => [
+              origin.lon + x / lonScale,
+              origin.lat - z / latScale,
+            ]),
             [origin.lon + outlineFt[0]![0] / lonScale, origin.lat - outlineFt[0]![1] / latScale],
           ],
         ],
@@ -700,7 +703,10 @@ describe("LiDAR drawing sliver folds (step 10)", () => {
       type: "Polygon",
       coordinates: [
         [
-          ...outlineFt.map(([x, z]) => [origin.lon + x / lonScale, origin.lat - z / latScale]),
+          ...outlineFt.map(([x, z]): [number, number] => [
+            origin.lon + x / lonScale,
+            origin.lat - z / latScale,
+          ]),
           [origin.lon + outlineFt[0]![0] / lonScale, origin.lat - outlineFt[0]![1] / latScale],
         ],
       ],

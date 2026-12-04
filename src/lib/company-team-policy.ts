@@ -50,7 +50,7 @@ export function canManageCompanyMember(
   if (actorRole === "owner") return true;
 
   if (targetRole === "admin") return false;
-  if (nextRole === "owner" || nextRole === "admin") return false;
+  if (nextRole === "admin") return false;
   return MANAGEABLE_ROLES_BY_ADMIN.includes(targetRole as CompanyTeamRole);
 }
 

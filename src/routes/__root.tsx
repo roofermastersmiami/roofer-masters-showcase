@@ -20,6 +20,7 @@ import { ChatWidget } from "@/components/site/ChatWidget";
 import { FreeAiReceptionist } from "@/components/FreeAiReceptionist";
 import { IntroLoader } from "@/components/site/IntroLoader";
 import { siteContentQuery } from "@/lib/content.functions";
+import { registerServiceWorker } from "@/lib/register-sw";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
@@ -99,6 +100,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { name: "theme-color", content: "#003F6A" },
+      // Installable-app metadata (PWA): the manifest + iOS standalone
+      // tags. iOS ignores the manifest, so the apple-* tags carry the
+      // Add to Home Screen experience there.
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-title", content: "RM CRM" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "default" },
       { title: "Roofer Masters | Roofing Company Miami-Dade & Broward" },
       {
         name: "description",
@@ -122,6 +130,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: appCss,
       },
       { rel: "icon", type: "image/png", href: "/favicon.png" },
+      { rel: "manifest", href: "/manifest.webmanifest" },
       { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
@@ -170,6 +179,10 @@ function RootComponent() {
   const appOnly = APP_ONLY.some((p) => pathname.startsWith(p));
 
   useEffect(() => {
+    registerServiceWorker();
+  }, []);
+
+  useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
       router.invalidate();
@@ -193,7 +206,11 @@ function RootComponent() {
           <SiteFooter />
           <MobileActionBar />
           <ChatWidget />
-          <FreeAiReceptionist className="!bottom-5 !left-5 !right-auto" />
+          {/* Below md the sticky MobileActionBar owns the bottom edge
+              (~80px tall); the receptionist pill sits above it there
+              instead of covering the Call Now button, and drops back
+              to the corner once the bar hides at md. */}
+          <FreeAiReceptionist className="!bottom-24 !left-5 !right-auto md:!bottom-5" />
         </>
       )}
       <Toaster richColors position="top-center" />

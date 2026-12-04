@@ -353,7 +353,7 @@ async function appendMeasuredRoofDiagram(pdf: PDFDocument, drawing: RoofDrawing)
         start,
         end,
         thickness: 2.2,
-        color: palette[edgeType] ?? palette.other!,
+        color: palette[edgeType] ?? palette["other"]!,
       });
       const sourceStart = plane.points[i]!;
       const sourceEnd = plane.points[(i + 1) % plane.points.length]!;

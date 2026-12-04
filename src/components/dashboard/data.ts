@@ -39,7 +39,7 @@ export const leadsQuery = queryOptions({
     return (legacy.data ?? []).map((lead) => ({
       ...lead,
       company_id: null,
-    })) as Lead[];
+    })) as unknown as Lead[];
   },
   refetchInterval: 30_000,
 });
@@ -101,17 +101,6 @@ export function useUpdateLead() {
       return { prev };
     },
     onError: (_e, _v, ctx) => ctx?.prev && qc.setQueryData(["leads"], ctx.prev),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["leads"] }),
-  });
-}
-
-export function useDeleteLead() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("leads").delete().eq("id", id);
-      if (error) throw error;
-    },
     onSettled: () => qc.invalidateQueries({ queryKey: ["leads"] }),
   });
 }

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { Search, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -16,11 +17,14 @@ import {
 } from "@/lib/lead-schema";
 import { formatWhen, type Lead } from "./data";
 import { SourceBadge, StatusBadge } from "./StatusBadge";
+import { SwipeToDelete } from "./SwipeToDelete";
+import { DeleteLeadDialog } from "./DeleteRecord";
 
 export function LeadsTable({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) => void }) {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("all");
   const [source, setSource] = useState("all");
+  const [pendingDelete, setPendingDelete] = useState<Lead | null>(null);
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();
@@ -82,29 +86,58 @@ export function LeadsTable({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead)
           <ul className="divide-y divide-border">
             {filtered.map((l) => (
               <li key={l.id}>
-                <button
-                  type="button"
-                  onClick={() => onOpen(l)}
-                  className="grid w-full gap-1 px-4 py-3 text-left transition hover:bg-muted/60 sm:grid-cols-[1.3fr_1fr_1fr_auto] sm:items-center sm:gap-4"
+                <SwipeToDelete
+                  action={
+                    <Button
+                      variant="destructive"
+                      size="icon"
+                      aria-label={`Delete lead ${l.name}`}
+                      title="Delete lead"
+                      onClick={() => setPendingDelete(l)}
+                    >
+                      <Trash2 />
+                    </Button>
+                  }
                 >
-                  <span>
-                    <span className="block font-bold text-foreground">{l.name}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {l.message || l.service || "—"}
-                    </span>
-                  </span>
-                  <span className="text-sm text-foreground">{l.phone || l.email || "—"}</span>
-                  <span className="flex flex-wrap gap-1.5">
-                    <StatusBadge status={l.status} />
-                    <SourceBadge source={l.source} />
-                  </span>
-                  <span className="text-xs text-muted-foreground">{formatWhen(l.created_at)}</span>
-                </button>
+                  <div className="flex items-center bg-card">
+                    <button
+                      type="button"
+                      onClick={() => onOpen(l)}
+                      className="grid min-w-0 flex-1 gap-1 px-4 py-3 text-left transition hover:bg-muted/60 sm:grid-cols-[1.3fr_1fr_1fr_auto] sm:items-center sm:gap-4"
+                    >
+                      <span>
+                        <span className="block font-bold text-foreground">{l.name}</span>
+                        <span className="block truncate text-xs text-muted-foreground">
+                          {l.message || l.service || "—"}
+                        </span>
+                      </span>
+                      <span className="text-sm text-foreground">{l.phone || l.email || "—"}</span>
+                      <span className="flex flex-wrap gap-1.5">
+                        <StatusBadge status={l.status} />
+                        <SourceBadge source={l.source} />
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {formatWhen(l.created_at)}
+                      </span>
+                    </button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="mr-2 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      aria-label={`Delete lead ${l.name}`}
+                      title="Delete lead"
+                      onClick={() => setPendingDelete(l)}
+                    >
+                      <Trash2 />
+                    </Button>
+                  </div>
+                </SwipeToDelete>
               </li>
             ))}
           </ul>
         )}
       </div>
+      <DeleteLeadDialog lead={pendingDelete} onClose={() => setPendingDelete(null)} />
     </div>
   );
 }

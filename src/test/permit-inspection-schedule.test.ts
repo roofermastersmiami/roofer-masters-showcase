@@ -20,7 +20,7 @@ describe("HVHZ inspection milestone scheduling", () => {
       "Final roof inspection",
     ]);
     expect(result.map((item) => item.businessDaysAfterApproval)).toEqual([2, 3, 5]);
-    expect(result[1].scheduledAt).toBe("2026-12-02T15:00:00.000Z");
+    expect(result[1]?.scheduledAt).toBe("2026-12-02T15:00:00.000Z");
   });
 
   it("rejects invalid business-day inputs", () => {

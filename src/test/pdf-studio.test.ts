@@ -60,8 +60,8 @@ import { describe, expect, it, vi } from "vitest";
   };
   const patchUint8 = (Uint8Ctor: typeof Uint8Array) => {
     const proto = Object.getPrototypeOf(Uint8Ctor.prototype) as Record<string, unknown>;
-    if (typeof new Uint8Ctor(0).toHex !== "function") {
-      proto.toHex = function (this: Uint8Array) {
+    if (typeof (new Uint8Ctor(0) as unknown as Record<string, unknown>)["toHex"] !== "function") {
+      proto["toHex"] = function (this: Uint8Array) {
         return [...this].map((b) => b.toString(16).padStart(2, "0")).join("");
       };
     }
@@ -132,9 +132,9 @@ import { describe, expect, it, vi } from "vitest";
     patchPromise(win.window.Promise);
     patchMath(win.window.Math);
   }
-  (globalThis as Record<string, unknown>).DOMMatrix ??= DOMMatrix;
-  (globalThis as Record<string, unknown>).ImageData ??= ImageData;
-  (globalThis as Record<string, unknown>).Path2D ??= Path2D;
+  (globalThis as Record<string, unknown>)["DOMMatrix"] ??= DOMMatrix;
+  (globalThis as Record<string, unknown>)["ImageData"] ??= ImageData;
+  (globalThis as Record<string, unknown>)["Path2D"] ??= Path2D;
 }
 
 // tesseract.js decides "browser vs node" from `typeof document` when its
@@ -147,10 +147,10 @@ vi.mock("tesseract.js", async () => {
     if (key.includes("tesseract")) delete req.cache[key];
   }
   const globals = globalThis as Record<string, unknown>;
-  const savedDocument = globals.document;
-  const savedWindow = globals.window;
-  globals.document = undefined;
-  globals.window = undefined;
+  const savedDocument = globals["document"];
+  const savedWindow = globals["window"];
+  globals["document"] = undefined;
+  globals["window"] = undefined;
   try {
     const fresh = req(entry) as typeof import("tesseract.js");
     const cachePath = mkdtempSync(join(tmpdir(), "tess-cache-"));
@@ -167,8 +167,8 @@ vi.mock("tesseract.js", async () => {
         )) as typeof fresh.createWorker,
     };
   } finally {
-    globals.document = savedDocument;
-    globals.window = savedWindow;
+    globals["document"] = savedDocument;
+    globals["window"] = savedWindow;
   }
 });
 

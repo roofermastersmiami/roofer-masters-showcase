@@ -326,7 +326,7 @@ export function CrmCalendar({
                         onClick={() => openAppointment(appointment)}
                         className={cn(
                           "block w-full truncate rounded border-l-2 px-1.5 py-1 text-left text-[10px] hover:ring-1 hover:ring-primary",
-                          serviceColors[appointment.service_type] ?? serviceColors.Other,
+                          serviceColors[appointment.service_type] ?? serviceColors["Other"],
                           appointment.status === "Cancelled" && "opacity-50 line-through",
                         )}
                       >
@@ -387,7 +387,7 @@ export function CrmCalendar({
                           key={appointment.id}
                           className={cn(
                             "mb-1 rounded-md border-l-4 p-2 text-xs",
-                            serviceColors[appointment.service_type] ?? serviceColors.Other,
+                            serviceColors[appointment.service_type] ?? serviceColors["Other"],
                             appointment.status === "Cancelled" && "opacity-50 line-through",
                           )}
                         >

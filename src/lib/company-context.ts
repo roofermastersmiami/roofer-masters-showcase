@@ -34,7 +34,7 @@ export function resolveCompanyContext(
   if (ownMemberships.length !== 1) return { ok: false, reason: "multiple_memberships" };
 
   const [membership] = ownMemberships;
-  if (!membership.company_id || !membership.role) {
+  if (!membership?.company_id || !membership.role) {
     return { ok: false, reason: "invalid_membership" };
   }
 

@@ -73,7 +73,8 @@ function canvasClick(container: HTMLElement, x: number, y: number) {
   pointer(svg, "pointerup", { clientX: x, clientY: y });
 }
 
-/** The visible green handle (not its invisible 22px touch twin). */
+/** The visible green handle (the 40px touch target is the canvas
+ * nearest-handle hit-test now, not a twin circle). */
 function greenHandles(container: HTMLElement) {
   return [...container.querySelectorAll("circle")].filter(
     (circle) => circle.getAttribute("fill") === "#22C55E" && circle.getAttribute("r") === "5.5",
@@ -216,35 +217,30 @@ describe("Step and Wall line types (RoofSnap labels)", () => {
 });
 
 describe("touch-sized handles and hover feedback", () => {
-  it("every corner handle has an invisible 22px touch target", () => {
-    const { container } = renderEditor();
-    // 4 corners in Edges mode; the midpoint handles only appear in
-    // Draw mode, so the count here is exactly the corners.
-    const touchTargets = [...container.querySelectorAll('circle[r="22"]')].filter(
-      (circle) => circle.getAttribute("fill") === "transparent",
-    );
-    expect(touchTargets).toHaveLength(4);
-    for (const target of touchTargets) {
-      const visible = greenHandles(container).find(
-        (circle) =>
-          circle.getAttribute("cx") === target.getAttribute("cx") &&
-          circle.getAttribute("cy") === target.getAttribute("cy"),
-      );
-      expect(visible).toBeTruthy();
-    }
+  it("a press near a corner handle starts its drag (40px touch target)", () => {
+    const { container, onDone } = renderEditor();
+    // Press on the canvas 15.4px from the (0,0) corner at
+    // (249.6,147.2): outside the 5.5px dot, inside the 20px
+    // canvas hit-test radius — the nearest handle's drag starts,
+    // and the corner lands exactly under the pointer on the move.
+    const svg = canvas(container);
+    pointer(svg, "pointerdown", { clientX: 265, clientY: 147 });
+    pointer(svg, "pointermove", { clientX: 300, clientY: 200 });
+    pointer(svg, "pointerup", { clientX: 300, clientY: 200 });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
+    expect(next.planes[0]?.points[0]?.x).toBeCloseTo(4.375, 1);
+    expect(next.planes[0]?.points[0]?.z).toBeCloseTo(4.583, 1);
+    expect(next.planes[0]?.points[0]?.y).toBe(10);
   });
 
   it("hovering a handle lights it up, and a drag grows it", () => {
     const { container } = renderEditor();
     const handle = handleAt(container, 249.6, 147.2);
-    const touchTarget = [...container.querySelectorAll('circle[r="22"]')].find(
-      (circle) =>
-        Number(circle.getAttribute("cx")) === Number(handle.getAttribute("cx")) &&
-        Number(circle.getAttribute("cy")) === Number(handle.getAttribute("cy")),
-    );
-    if (!touchTarget) throw new Error("touch target not found for the handle");
-    fireEvent.pointerEnter(touchTarget);
-    // The visible handle (same cx/cy) lights up: bigger, brighter.
+    // Hover lives on the visible handle itself now (the touch
+    // target is the canvas hit-test, not a twin circle).
+    fireEvent.pointerEnter(handle);
+    // The handle lights up: bigger, brighter.
     const lit = [...container.querySelectorAll("circle")].find(
       (circle) =>
         Number(circle.getAttribute("cx")) === Number(handle.getAttribute("cx")) &&
@@ -252,7 +248,18 @@ describe("touch-sized handles and hover feedback", () => {
         circle.getAttribute("fill") === "#4ADE80",
     );
     expect(lit?.getAttribute("r")).toBe("7.5");
-    fireEvent.pointerLeave(touchTarget);
+    fireEvent.pointerLeave(handle);
+    expect(handleAt(container, 249.6, 147.2).getAttribute("r")).toBe("5.5");
+    // Pressing the handle starts its drag: the active handle grows.
+    pointer(handle, "pointerdown", { clientX: 250, clientY: 147 });
+    const active = [...container.querySelectorAll("circle")].find(
+      (circle) =>
+        Number(circle.getAttribute("cx")) === Number(handle.getAttribute("cx")) &&
+        Number(circle.getAttribute("cy")) === Number(handle.getAttribute("cy")) &&
+        circle.getAttribute("fill") === "#16A34A",
+    );
+    expect(active?.getAttribute("r")).toBe("8.5");
+    pointer(canvas(container), "pointerup", { clientX: 250, clientY: 147 });
     expect(handleAt(container, 249.6, 147.2).getAttribute("r")).toBe("5.5");
   });
 });

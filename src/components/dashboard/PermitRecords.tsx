@@ -62,6 +62,7 @@ import {
   saveCompanyPermitSettings,
 } from "@/lib/permitting.functions";
 
+import { FolioLookup } from "./FolioLookup";
 const inputClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
 const labelClass = "mb-1 block text-xs font-medium text-muted-foreground";
 
@@ -194,21 +195,23 @@ export function PermitRecords() {
   const saveQualifierSettings = useMutation({
     mutationFn: () =>
       saveCompanyPermitSettings({
-        company_name: qualifierSettingsTouched.company_name
-          ? qualifierSettings.company_name
-          : workspace.data?.permitSettings?.company_name || "Roofer Masters",
-        qualifier_name: qualifierSettingsTouched.qualifier_name
-          ? qualifierSettings.qualifier_name
-          : workspace.data?.permitSettings?.qualifier_name || "",
-        ccc_license_number: qualifierSettingsTouched.ccc_license_number
-          ? qualifierSettings.ccc_license_number
-          : workspace.data?.permitSettings?.ccc_license_number || "",
-        qualifier_phone: qualifierSettingsTouched.qualifier_phone
-          ? qualifierSettings.qualifier_phone
-          : workspace.data?.permitSettings?.qualifier_phone || "",
-        qualifier_email: qualifierSettingsTouched.qualifier_email
-          ? qualifierSettings.qualifier_email
-          : workspace.data?.permitSettings?.qualifier_email || "",
+        data: {
+          company_name: qualifierSettingsTouched["company_name"]
+            ? qualifierSettings.company_name
+            : workspace.data?.permitSettings?.company_name || "Roofer Masters",
+          qualifier_name: qualifierSettingsTouched["qualifier_name"]
+            ? qualifierSettings.qualifier_name
+            : workspace.data?.permitSettings?.qualifier_name || "",
+          ccc_license_number: qualifierSettingsTouched["ccc_license_number"]
+            ? qualifierSettings.ccc_license_number
+            : workspace.data?.permitSettings?.ccc_license_number || "",
+          qualifier_phone: qualifierSettingsTouched["qualifier_phone"]
+            ? qualifierSettings.qualifier_phone
+            : workspace.data?.permitSettings?.qualifier_phone || "",
+          qualifier_email: qualifierSettingsTouched["qualifier_email"]
+            ? qualifierSettings.qualifier_email
+            : workspace.data?.permitSettings?.qualifier_email || "",
+        },
       }),
     onSuccess: async () => {
       setQualifierSettingsTouched({});
@@ -225,33 +228,35 @@ export function PermitRecords() {
     onError: (error) => toast.error(error.message || "Could not save company permit settings."),
   });
   const markNotificationRead = useMutation({
-    mutationFn: (id: string) => markPermitNotificationRead({ id }),
+    mutationFn: (id: string) => markPermitNotificationRead({ data: { id } }),
     onSuccess: refresh,
     onError: (error) => toast.error(error.message || "Could not mark notification as read."),
   });
   const createApplication = useMutation({
     mutationFn: () =>
       createPermitApplication({
-        roof_job_id: jobId,
-        jurisdiction_name: jurisdiction,
-        jurisdiction_code: jurisdictionProfileId,
-        permit_type: permitType,
-        application_status: "draft",
-        portal_url: portalUrl.trim() || null,
-        fee_cents: permitFee.trim() ? Math.round(Number(permitFee) * 100) : null,
-        notes: [
-          `Project type: ${projectKind}`,
-          `Roofing system: ${roofingSystem}`,
-          propertyFolio.trim() ? `Property folio: ${propertyFolio.trim()}` : "",
-          parcelAuthorityVerified
-            ? jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id
-              ? "User confirmed the folio and unincorporated Miami-Dade parcel authority against property records."
-              : `User attested that the property is within ${jurisdiction}. Verify against official parcel records; this is not municipal approval.`
-            : "",
-          applicationNotes.trim(),
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
+        data: {
+          roof_job_id: jobId,
+          jurisdiction_name: jurisdiction,
+          jurisdiction_code: jurisdictionProfileId,
+          permit_type: permitType,
+          application_status: "draft",
+          portal_url: portalUrl.trim() || null,
+          fee_cents: permitFee.trim() ? Math.round(Number(permitFee) * 100) : null,
+          notes: [
+            `Project type: ${projectKind}`,
+            `Roofing system: ${roofingSystem}`,
+            propertyFolio.trim() ? `Property folio: ${propertyFolio.trim()}` : "",
+            parcelAuthorityVerified
+              ? jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id
+                ? "User confirmed the folio and unincorporated Miami-Dade parcel authority against property records."
+                : `User attested that the property is within ${jurisdiction}. Verify against official parcel records; this is not municipal approval.`
+              : "",
+            applicationNotes.trim(),
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+        },
       }),
     onSuccess: async () => {
       toast.success("Permit application draft saved.");
@@ -266,17 +271,19 @@ export function PermitRecords() {
   const createProductApproval = useMutation({
     mutationFn: () =>
       createRoofProductApproval({
-        permit_application_id: approvalApplicationId,
-        approval_kind: approvalKind,
-        approval_number: approvalNumber,
-        manufacturer: approvalManufacturer,
-        product_name: approvalProductName,
-        expires_on: approvalExpiry || null,
-        hvhz_status: approvalHvhz,
-        source_url: approvalSourceUrl.trim() || null,
-        code_edition: approvalCodeEdition,
-        code_edition_source_url: approvalCodeEditionSource.trim() || null,
-        code_edition_notes: approvalCodeEditionNotes,
+        data: {
+          permit_application_id: approvalApplicationId,
+          approval_kind: approvalKind,
+          approval_number: approvalNumber,
+          manufacturer: approvalManufacturer,
+          product_name: approvalProductName,
+          expires_on: approvalExpiry || null,
+          hvhz_status: approvalHvhz,
+          source_url: approvalSourceUrl.trim() || null,
+          code_edition: approvalCodeEdition,
+          code_edition_source_url: approvalCodeEditionSource.trim() || null,
+          code_edition_notes: approvalCodeEditionNotes,
+        },
       }),
     onSuccess: async () => {
       setApprovalNumber("");
@@ -295,7 +302,7 @@ export function PermitRecords() {
     onError: (error) => toast.error(error.message || "Could not save product approval."),
   });
   const verifyProductApproval = useMutation({
-    mutationFn: (id: string) => verifyRoofProductApproval({ id }),
+    mutationFn: (id: string) => verifyRoofProductApproval({ data: { id } }),
     onSuccess: async () => {
       toast.success("Approval verification recorded.");
       await refresh();
@@ -305,20 +312,24 @@ export function PermitRecords() {
   const saveNoc = useMutation({
     mutationFn: () =>
       savePermitNocTracking({
-        permit_application_id: nocApplicationId,
-        assessment_status: nocAssessment,
-        recording_status: nocRecording,
-        contract_value_cents: nocContractValue.trim()
-          ? Math.round(Number(nocContractValue) * 100)
-          : null,
-        threshold_amount_cents: nocThreshold.trim() ? Math.round(Number(nocThreshold) * 100) : null,
-        assessment_basis: nocBasis,
-        threshold_source_url: nocSourceUrl.trim() || null,
-        recording_county: nocCounty,
-        instrument_number: nocInstrument.trim() || null,
-        recorded_on: nocRecordedOn || null,
-        clerk_receipt_url: nocClerkUrl.trim() || null,
-        notes: nocNotes,
+        data: {
+          permit_application_id: nocApplicationId,
+          assessment_status: nocAssessment,
+          recording_status: nocRecording,
+          contract_value_cents: nocContractValue.trim()
+            ? Math.round(Number(nocContractValue) * 100)
+            : null,
+          threshold_amount_cents: nocThreshold.trim()
+            ? Math.round(Number(nocThreshold) * 100)
+            : null,
+          assessment_basis: nocBasis,
+          threshold_source_url: nocSourceUrl.trim() || null,
+          recording_county: nocCounty,
+          instrument_number: nocInstrument.trim() || null,
+          recorded_on: nocRecordedOn || null,
+          clerk_receipt_url: nocClerkUrl.trim() || null,
+          notes: nocNotes,
+        },
       }),
     onSuccess: async () => {
       toast.success(
@@ -331,10 +342,12 @@ export function PermitRecords() {
   const createInspection = useMutation({
     mutationFn: () =>
       createPermitInspection({
-        application_id: applicationId,
-        inspection_type: inspectionType,
-        scheduling_status: "requested",
-        notes: inspectionNotes,
+        data: {
+          application_id: applicationId,
+          inspection_type: inspectionType,
+          scheduling_status: "requested",
+          notes: inspectionNotes,
+        },
       }),
     onSuccess: async () => {
       toast.success("Inspection request recorded. It is not marked municipality-confirmed.");
@@ -359,15 +372,17 @@ export function PermitRecords() {
 
   const markReady = useMutation({
     mutationFn: (id: string) =>
-      updatePermitApplication({ id, changes: { application_status: "ready_to_submit" } }),
+      updatePermitApplication({ data: { id, changes: { application_status: "ready_to_submit" } } }),
     onSuccess: refresh,
     onError: (error) => toast.error(error.message || "Could not update application."),
   });
   const markSubmitted = useMutation({
     mutationFn: (id: string) =>
       updatePermitApplication({
-        id,
-        changes: { application_status: "submitted", submitted_at: new Date().toISOString() },
+        data: {
+          id,
+          changes: { application_status: "submitted", submitted_at: new Date().toISOString() },
+        },
       }),
     onSuccess: async () => {
       toast.success("Submission recorded. Confirm this was submitted externally.");
@@ -386,8 +401,10 @@ export function PermitRecords() {
       expiresAt: string;
     }) =>
       updatePermitApplication({
-        id,
-        changes: { permit_number: permitNumber.trim() || null, expires_at: expiresAt || null },
+        data: {
+          id,
+          changes: { permit_number: permitNumber.trim() || null, expires_at: expiresAt || null },
+        },
       }),
     onSuccess: async (_saved, variables) => {
       setPermitNumbers((current) => {
@@ -407,7 +424,7 @@ export function PermitRecords() {
   });
   const recordRejection = useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) =>
-      recordPermitRejection({ id, reason }),
+      recordPermitRejection({ data: { id, reason } }),
     onSuccess: async (_saved, variables) => {
       setRejectionReasons((current) => {
         const next = { ...current };
@@ -427,10 +444,12 @@ export function PermitRecords() {
       if (!application.submitted_at)
         throw new Error("Record the actual submission date before recording issuance.");
       return updatePermitApplication({
-        id,
-        changes: {
-          application_status: "issued",
-          issued_at: new Date(issuedAt + "T12:00:00").toISOString(),
+        data: {
+          id,
+          changes: {
+            application_status: "issued",
+            issued_at: new Date(issuedAt + "T12:00:00").toISOString(),
+          },
         },
       });
     },
@@ -448,8 +467,10 @@ export function PermitRecords() {
   const saveInspectionConfirmation = useMutation({
     mutationFn: ({ id, confirmationNumber }: { id: string; confirmationNumber: string }) =>
       updatePermitInspection({
-        id,
-        changes: { confirmation_number: confirmationNumber.trim() || null },
+        data: {
+          id,
+          changes: { confirmation_number: confirmationNumber.trim() || null },
+        },
       }),
     onSuccess: async (_saved, variables) => {
       setInspectionConfirmations((current) => {
@@ -513,9 +534,11 @@ export function PermitRecords() {
       // Audit trail: record the upload server-side (best-effort; the file
       // is already stored, so a logging failure must not fail the upload).
       void recordPermitDocumentUpload({
-        application_id: application.id,
-        file_name: validation.safeName,
-        storage_path: path,
+        data: {
+          application_id: application.id,
+          file_name: validation.safeName,
+          storage_path: path,
+        },
       }).catch(() => undefined);
       await loadPermitFiles(application);
     } catch (error) {
@@ -566,8 +589,8 @@ export function PermitRecords() {
         try {
           jurisdictionChecklist = getPermitChecklist({
             profileId: application.jurisdiction_code,
-            roofingSystem: savedDetails.roofingSystem ?? undefined,
-            projectKind: savedDetails.projectKind ?? undefined,
+            ...(savedDetails.roofingSystem ? { roofingSystem: savedDetails.roofingSystem } : {}),
+            ...(savedDetails.projectKind ? { projectKind: savedDetails.projectKind } : {}),
             folio: savedDetails.propertyFolio,
             parcelAuthorityVerified: savedDetails.parcelAuthorityVerified,
           });
@@ -772,8 +795,8 @@ export function PermitRecords() {
         try {
           jurisdictionChecklist = getPermitChecklist({
             profileId: application.jurisdiction_code,
-            roofingSystem: savedDetails.roofingSystem ?? undefined,
-            projectKind: savedDetails.projectKind ?? undefined,
+            ...(savedDetails.roofingSystem ? { roofingSystem: savedDetails.roofingSystem } : {}),
+            ...(savedDetails.projectKind ? { projectKind: savedDetails.projectKind } : {}),
             folio: savedDetails.propertyFolio,
             parcelAuthorityVerified: savedDetails.parcelAuthorityVerified,
           });
@@ -839,15 +862,17 @@ export function PermitRecords() {
       scheduledAt?: string;
     }) =>
       updatePermitInspection({
-        id,
-        changes: {
-          scheduling_status: status,
-          ...(status === "scheduled" && scheduledAt
-            ? { scheduled_at: new Date(scheduledAt).toISOString() }
-            : {}),
-          ...(["passed", "failed"].includes(status)
-            ? { completed_at: new Date().toISOString() }
-            : {}),
+        data: {
+          id,
+          changes: {
+            scheduling_status: status,
+            ...(status === "scheduled" && scheduledAt
+              ? { scheduled_at: new Date(scheduledAt).toISOString() }
+              : {}),
+            ...(["passed", "failed"].includes(status)
+              ? { completed_at: new Date().toISOString() }
+              : {}),
+          },
         },
       }),
     onSuccess: refresh,
@@ -1202,6 +1227,14 @@ export function PermitRecords() {
                           placeholder="Required to confirm County jurisdiction"
                           maxLength={40}
                         />
+                        <FolioLookup
+                          address={jobs.find((job) => job.id === jobId)?.address ?? ""}
+                          onUse={(folio) => {
+                            setPropertyFolio(folio);
+                            // A looked-up folio is a suggestion: the confirmation must be given again.
+                            setParcelAuthorityVerified(false);
+                          }}
+                        />
                       </div>
                     )}
                   </div>
@@ -1477,8 +1510,12 @@ export function PermitRecords() {
                               try {
                                 return getPermitOfficialDocumentSources({
                                   profileId: item.jurisdiction_code,
-                                  roofingSystem: savedDetails.roofingSystem ?? undefined,
-                                  projectKind: savedDetails.projectKind ?? undefined,
+                                  ...(savedDetails.roofingSystem
+                                    ? { roofingSystem: savedDetails.roofingSystem }
+                                    : {}),
+                                  ...(savedDetails.projectKind
+                                    ? { projectKind: savedDetails.projectKind }
+                                    : {}),
                                   folio: savedDetails.propertyFolio,
                                   parcelAuthorityVerified: savedDetails.parcelAuthorityVerified,
                                 });
@@ -1677,7 +1714,7 @@ export function PermitRecords() {
                                     onClick={() =>
                                       recordIssuance.mutate({
                                         id: item.id,
-                                        issuedAt: issuanceDates[item.id],
+                                        issuedAt: issuanceDates[item.id] ?? "",
                                       })
                                     }
                                   >
@@ -1708,7 +1745,7 @@ export function PermitRecords() {
                                     onClick={() =>
                                       recordRejection.mutate({
                                         id: item.id,
-                                        reason: rejectionReasons[item.id],
+                                        reason: rejectionReasons[item.id] ?? "",
                                       })
                                     }
                                   >
@@ -2366,7 +2403,7 @@ export function PermitRecords() {
                                   updateInspectionStatus.mutate({
                                     id: item.id,
                                     status: "scheduled",
-                                    scheduledAt: scheduleDates[item.id],
+                                    scheduledAt: scheduleDates[item.id] ?? "",
                                   })
                                 }
                               >

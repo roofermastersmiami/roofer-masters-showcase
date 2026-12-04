@@ -70,7 +70,7 @@ export const sendCrmEmail = createServerFn({ method: "POST" })
       return {
         filename: attachment.filename,
         content,
-        contentType: attachment.contentType,
+        ...(attachment.contentType ? { contentType: attachment.contentType } : {}),
       };
     });
     if (totalBytes > 20 * 1024 * 1024)

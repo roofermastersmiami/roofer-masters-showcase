@@ -196,6 +196,36 @@ export function aerialOverlayPoint(
     y: frame.rect.y + frame.rect.height - py * frame.rect.height,
   };
 }
+
+/**
+ * The diagram pages' plan-view mapping (pitch, measurements, area
+ * diagrams, and the no-photo cover): drawing feet into a PDF box.
+ * North-up, matching the cover's sketch-over-aerial, the
+ * SketchEditor and the 3D plan view: drawing x grows east (page
+ * right) and drawing z grows south, so a south point maps to a
+ * lower page y than a north point. See the makeMapPoint comment in
+ * roofDrawingPdf for the 2026-12-01 sw139 finding this pins down.
+ */
+export function diagramPlanPoint(
+  point: { x: number; z: number },
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+  box: { x: number; y: number; width: number; height: number },
+): { x: number; y: number } {
+  const scale = Math.min(
+    box.width / Math.max(1, bounds.maxX - bounds.minX),
+    box.height / Math.max(1, bounds.maxZ - bounds.minZ),
+  );
+  return {
+    x:
+      box.x +
+      (point.x - bounds.minX) * scale +
+      (box.width - (bounds.maxX - bounds.minX) * scale) / 2,
+    y:
+      box.y +
+      (bounds.maxZ - point.z) * scale +
+      (box.height - (bounds.maxZ - bounds.minZ) * scale) / 2,
+  };
+}
 const formatPitch = (pitch: number) => {
   const rounded = Math.round(pitch * 10) / 10;
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}/12`;
@@ -266,7 +296,14 @@ export async function roofDrawingPdf(
   };
 
   // Shared plan-view mapping for every diagram so all pages draw the same
-  // house the same way.
+  // house the same way. North-up: the drawing's z axis grows southward
+  // (converter frame), while PDF page y grows upward, so a south point
+  // must map to a LOWER page y than a north point. The cover's
+  // sketch-over-aerial, the SketchEditor and the 3D plan view are all
+  // north-up; mapping z straight to page y here mirrored every diagram
+  // north-south, so the front wing's valley and its two hips read as
+  // missing on the front-left (Fredy, 2026-12-01, 18100 SW 139th Ct)
+  // while drawn on the mirrored side instead.
   const planPoints = d.planes.flatMap((plane) => plane.points);
   const planMinX = planPoints.length ? Math.min(...planPoints.map((point) => point.x)) : 0;
   const planMaxX = planPoints.length ? Math.max(...planPoints.map((point) => point.x)) : 1;
@@ -274,16 +311,12 @@ export async function roofDrawingPdf(
   const planMaxZ = planPoints.length ? Math.max(...planPoints.map((point) => point.z)) : 1;
   const makeMapPoint =
     (box: { x: number; y: number; width: number; height: number }) =>
-    (point: { x: number; z: number }) => {
-      const scale = Math.min(
-        box.width / Math.max(1, planMaxX - planMinX),
-        box.height / Math.max(1, planMaxZ - planMinZ),
+    (point: { x: number; z: number }) =>
+      diagramPlanPoint(
+        point,
+        { minX: planMinX, maxX: planMaxX, minZ: planMinZ, maxZ: planMaxZ },
+        box,
       );
-      return {
-        x: box.x + (point.x - planMinX) * scale + (box.width - (planMaxX - planMinX) * scale) / 2,
-        y: box.y + (point.z - planMinZ) * scale + (box.height - (planMaxZ - planMinZ) * scale) / 2,
-      };
-    };
   const facetPath = (pts: { x: number; y: number }[]) => {
     const center = pts.reduce(
       (acc, point) => ({ x: acc.x + point.x / pts.length, y: acc.y + point.y / pts.length }),
@@ -460,7 +493,7 @@ export async function roofDrawingPdf(
     year: "numeric",
   });
 
-  let page: PDFPage;
+  let page!: PDFPage;
   let pageNumber = 0;
   const addPage = () => {
     page = pdf.addPage([PAGE_W, PAGE_H]);
@@ -864,10 +897,14 @@ export async function roofDrawingPdf(
   // Placement-check flags (Fredy, 2026-11-30): a red ring + CHECK
   // at each seam that sits more than ~0.3 m off its real feature,
   // so a wrong line is visible on the diagram instead of printing
-  // as if correct.
+  // as if correct. The ring is centred on the worst segment's
+  // midpoint (flag.ringPoint), so it circles the offending line
+  // itself — the worst point is the segment's endpoint where the
+  // seam meets the eave, and a ring there reads as marking the
+  // eave instead of the hip/valley that is off.
   const flagColor = rgb(0.85, 0.1, 0.1);
   for (const flag of placement.flags) {
-    const at = diagramMap({ x: flag.worstPoint.x, z: flag.worstPoint.z });
+    const at = diagramMap({ x: flag.ringPoint.x, z: flag.ringPoint.z });
     measurePage.drawCircle({
       x: at.x,
       y: at.y,

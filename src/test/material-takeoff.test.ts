@@ -61,7 +61,8 @@ describe("South Florida material takeoff", () => {
   });
 
   it("uses the default penetration allowance only when a count is omitted", () => {
-    const inferred = calculateRoofTakeoff({ ...base, penetrationsCount: undefined }, "shingle");
+    const { penetrationsCount: _omitted, ...withoutCount } = base;
+    const inferred = calculateRoofTakeoff(withoutCount, "shingle");
     const explicitZero = calculateRoofTakeoff({ ...base, penetrationsCount: 0 }, "shingle");
     expect(inferred.lineItems.find((item) => item.code === "FLS-BOOT")?.quantity).toBe(3);
     expect(explicitZero.lineItems.find((item) => item.code === "FLS-BOOT")?.quantity).toBe(0);

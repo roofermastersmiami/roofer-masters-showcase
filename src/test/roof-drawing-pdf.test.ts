@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { detectedFacetsToDrawing, type RoofDetectionResponse } from "@/lib/roof-detection";
@@ -389,5 +391,73 @@ describe("PDF report sketch fixes (Fredy, 2026-11-30)", () => {
     expect(all).not.toContain("AUTOMATED REPORT QUALITY CHECK");
     // The synthetic gable drawing is clean: no lines flagged.
     expect(all).toContain("No lines flagged");
+  });
+});
+
+describe("diagram orientation is north-up (Fredy, 2026-12-01)", () => {
+  it("maps a north point above a south point and east right of west", async () => {
+    const { diagramPlanPoint } = await import("@/lib/roof-drawing-pdf");
+    const bounds = { minX: -30, maxX: 30, minZ: -30, maxZ: 20 };
+    const box = { x: 0, y: 100, width: 500, height: 400 };
+    const north = diagramPlanPoint({ x: 0, z: -30 }, bounds, box);
+    const south = diagramPlanPoint({ x: 0, z: 20 }, bounds, box);
+    // Drawing z grows southward while PDF page y grows upward, so
+    // the north point must print higher on the page (greater y).
+    expect(north.y).toBeGreaterThan(south.y);
+    const east = diagramPlanPoint({ x: 30, z: 0 }, bounds, box);
+    const west = diagramPlanPoint({ x: -30, z: 0 }, bounds, box);
+    expect(east.x).toBeGreaterThan(west.x);
+  });
+
+  it("draws sw139's front-wing valley and hips on the north side of the front", async () => {
+    // Live sw139 drawing (fixture: geometry real, geo-reference
+    // longitude shifted +2 like the w7 fixtures, fake address):
+    // the front (east) wing meets the main roof on its north side
+    // with one valley (f5~f6) and two hips (f3~f5, f4~f6). Before
+    // the fix the diagram pages mirrored the sketch north-south,
+    // so that cluster printed on the south side instead and Fredy
+    // reported it missing on the front-left (2026-12-01).
+    const drawing = JSON.parse(
+      readFileSync(resolve(process.cwd(), "src/test/fixtures/sw139-live-drawing.json"), "utf8"),
+    ) as import("@/lib/roof-geometry").RoofDrawing;
+    const bytes = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Test Customer",
+      "1 Test Street",
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false } as never).promise;
+    let diagramItems: { str: string; transform: number[] }[] | null = null;
+    for (let index = 1; index <= doc.numPages; index++) {
+      const page = await doc.getPage(index);
+      const content = await page.getTextContent();
+      const items = content.items as { str: string; transform: number[] }[];
+      if (
+        items
+          .map((item) => item.str)
+          .join(" ")
+          .includes("MEASUREMENTS DIAGRAM")
+      )
+        diagramItems = items;
+    }
+    expect(diagramItems).not.toBeNull();
+    const yOf = (label: string) => {
+      const item = diagramItems!.find((entry) => entry.str === label);
+      expect(item, `label ${label} on the measurements diagram`).toBeDefined();
+      return item!.transform[5]!;
+    };
+    const southEaveY = yOf("53'0\"");
+    // The valley labels (the shared seam is stored once per facet,
+    // so the diagram carries both sides' labels) sit north of the
+    // south eave, so they must print HIGHER on the page (greater
+    // PDF y). Before the fix they printed below it.
+    for (const valley of ["26'11\"", "27'0\""]) expect(yOf(valley)).toBeGreaterThan(southEaveY);
+    // The north eaves print above the south eave too.
+    expect(yOf("24'8\"")).toBeGreaterThan(southEaveY);
+    expect(yOf("16'11\"")).toBeGreaterThan(southEaveY);
   });
 });

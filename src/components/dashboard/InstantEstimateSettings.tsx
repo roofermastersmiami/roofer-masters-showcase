@@ -3,6 +3,8 @@ import { useState } from "react";
 import { Save, PhoneOff } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { ROOF_TYPES, rateSchema } from "@/lib/instant-estimate-schema";
+import { SUGGESTED_RATES } from "@/lib/pricing-templates";
+import { MaterialsTemplates } from "./MaterialsTemplates";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -19,10 +21,14 @@ export function InstantEstimateSettings() {
   });
   return (
     <div>
-      <SectionHeading title="Instant estimate pricing" />
+      <SectionHeading title="Roof pricing & materials templates" />
       <p className="mb-6 text-sm text-muted-foreground">
-        Installed USD price per roofing square (100 sq ft), inclusive of any applicable tax. Only
-        enabled rates appear in customer estimates. Final quotes require inspection.
+        Your price for every roof system, in one place. The installed USD price per roofing square
+        (100 sq ft) below feeds the website instant estimator automatically — change a number here
+        and the next estimate a customer gets uses it. Only enabled rates appear in customer
+        estimates; final quotes require inspection. The suggested starting numbers come from your
+        own past proposals and current Miami-Dade / Broward market rates — adjust them to your
+        numbers.
       </p>
       {query.error ? (
         <p className="text-destructive">Could not load pricing.</p>
@@ -44,6 +50,7 @@ export function InstantEstimateSettings() {
           })}
         </div>
       )}
+      <MaterialsTemplates />
       <section className="mt-10 border-t border-border pt-6">
         <h3 className="flex items-center gap-2 text-xl font-bold">
           <PhoneOff className="size-5" /> AI receptionist — not connected
@@ -101,7 +108,10 @@ function Rate({
         void save();
       }}
     >
-      <h3 className="mb-4 font-bold">{category}</h3>
+      <h3 className="font-bold">{category}</h3>
+      <p className="mb-4 mt-1 text-xs text-muted-foreground">
+        Suggested from: {SUGGESTED_RATES[category].basis}
+      </p>
       <div className="grid grid-cols-2 gap-4">
         <Field label="Minimum ($/square)">
           <Input

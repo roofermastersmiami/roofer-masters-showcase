@@ -21,7 +21,8 @@ import { PIPELINE_STAGES, PIPELINE_LABELS, stageOf } from "@/lib/crm-foundation"
 import { useMoveStage } from "./foundation-data";
 import { CustomerActivity } from "./CustomerActivity";
 import { WhatsAppIcon } from "@/components/site/SocialIcons";
-import { formatWhen, useDeleteLead, useUpdateLead, type Lead } from "./data";
+import { formatWhen, useUpdateLead, type Lead } from "./data";
+import { DeleteLeadDialog } from "./DeleteRecord";
 import { SourceBadge, StatusBadge } from "./StatusBadge";
 import { instantInputSchema, qualifyRoofLead } from "@/lib/instant-estimate-schema";
 import { ClientPortalShare } from "./ClientPortalShare";
@@ -45,7 +46,7 @@ export function LeadSheet({
 }) {
   const update = useUpdateLead();
   const move = useMoveStage();
-  const del = useDeleteLead();
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [notes, setNotes] = useState("");
   const qualification = instantInputSchema.safeParse(lead?.qualification);
 
@@ -189,18 +190,15 @@ export function LeadSheet({
             <Button
               variant="ghost"
               className="mt-8 w-full text-destructive hover:bg-destructive/10 hover:text-destructive"
-              onClick={() => {
-                if (!confirm(`Delete lead from ${lead.name}? This can't be undone.`)) return;
-                del.mutate(lead.id, {
-                  onSuccess: () => {
-                    toast.success("Lead deleted");
-                    onClose();
-                  },
-                });
-              }}
+              onClick={() => setConfirmDelete(true)}
             >
               <Trash2 /> Delete lead
             </Button>
+            <DeleteLeadDialog
+              lead={confirmDelete ? lead : null}
+              onClose={() => setConfirmDelete(false)}
+              onDeleted={onClose}
+            />
           </>
         )}
       </SheetContent>

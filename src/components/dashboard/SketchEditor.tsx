@@ -633,8 +633,19 @@ export function SketchEditor({
       let best: { hit: SnapHit; end: Point } | null = null;
       for (const end of [movedLine.a, movedLine.b]) {
         const projected = project(end);
-        const hit = computeSnap(projected.px, projected.py, moved, exclusions.skipPoint, exclusions.skipSegment);
-        if (hit && (!best || Math.hypot(hit.px - projected.px, hit.py - projected.py) < Math.hypot(best.hit.px - project(best.end).px, best.hit.py - project(best.end).py))) {
+        const hit = computeSnap(
+          projected.px,
+          projected.py,
+          moved,
+          exclusions.skipPoint,
+          exclusions.skipSegment,
+        );
+        if (
+          hit &&
+          (!best ||
+            Math.hypot(hit.px - projected.px, hit.py - projected.py) <
+              Math.hypot(best.hit.px - project(best.end).px, best.hit.py - project(best.end).py))
+        ) {
           best = { hit, end };
         }
       }
@@ -658,6 +669,121 @@ export function SketchEditor({
         pin.id === drag.pinId ? { ...pin, x: point.x, z: point.z } : pin,
       ),
     });
+  }
+
+  /* ----- drag starts, shared by the handle elements themselves and
+     the canvas-level touch hit-test (startHandleDragNear) ----- */
+
+  function startVertexDrag(planeId: string, vertexIndex: number, pointerId: number) {
+    setSelectedPlaneId(planeId);
+    dragRef.current = { kind: "vertex", planeId, vertexIndex };
+    svgRef.current?.setPointerCapture(pointerId);
+  }
+
+  function startInsertCornerDrag(planeId: string, edgeIndex: number, pointerId: number) {
+    const plane = drawing.planes.find((p) => p.id === planeId);
+    if (!plane) return;
+    const point = plane.points[edgeIndex];
+    const next = plane.points[(edgeIndex + 1) % plane.points.length];
+    if (!point || !next) return;
+    const inserted = insertVertexOnEdge(drawing, plane.id, edgeIndex, {
+      x: (point.x + next.x) / 2,
+      y: point.y,
+      z: (point.z + next.z) / 2,
+    });
+    commit(inserted);
+    dragRef.current = { kind: "vertex", planeId: plane.id, vertexIndex: edgeIndex + 1 };
+    svgRef.current?.setPointerCapture(pointerId);
+  }
+
+  function startLineEndpointDrag(lineId: string, which: "a" | "b", pointerId: number) {
+    setSelectedLineId(lineId);
+    setSelectedEdge(null);
+    dragRef.current = { kind: "line-endpoint", lineId, which };
+    svgRef.current?.setPointerCapture(pointerId);
+  }
+
+  function startPinDrag(pinId: string, pointerId: number) {
+    setSelectedPinId(pinId);
+    dragRef.current = { kind: "pin", pinId };
+    svgRef.current?.setPointerCapture(pointerId);
+  }
+
+  /**
+   * Touch hit area for the drag handles. The visible handles are
+   * 11-12px dots — too small for a finger — but enlarging them with
+   * invisible overlay circles broke the drags: an overlay painted
+   * over a neighbouring handle wins the press by paint order, not by
+   * proximity, so the press started the WRONG handle's drag (and the
+   * visible dot itself was left with no handler at all). Instead the
+   * canvas hit-tests here: a press that reaches the canvas within
+   * HANDLE_HIT_RADIUS of a handle starts the NEAREST handle's drag.
+   * The drag itself is driven by the pointer position (see the move
+   * handlers), never by the handle's centre, so a press anywhere in
+   * the target still lands the dragged point exactly under the
+   * pointer. Candidates mirror the rendered handles and their mode
+   * guards exactly; rotate mode keeps the whole canvas for rotating.
+   * Draw mode is the exception for corners and line ends: a press
+   * near one there is a draft-point click, which snaps onto the
+   * corner or end itself — claiming it as a vertex drag would eat
+   * the click and break draw snapping. Only the midpoint insert
+   * handles are drag candidates in Draw mode.
+   */
+  const HANDLE_HIT_RADIUS = 20;
+  function startHandleDragNear(event: ReactPointerEvent): boolean {
+    if (rotateMode) return false;
+    const { px, py } = pointerPosition(event);
+    const hits: { distance: number; start: () => void }[] = [];
+    const consider = (hx: number, hy: number, start: () => void) => {
+      const distance = Math.hypot(hx - px, hy - py);
+      if (distance <= HANDLE_HIT_RADIUS) hits.push({ distance, start });
+    };
+    if (mode === "draw") {
+      const plane = drawing.planes.find((p) => p.id === selectedPlaneId);
+      if (plane) {
+        const projected = plane.points.map((point) => project(point));
+        plane.points.forEach((_, edgeIndex) => {
+          const a = projected[edgeIndex]!;
+          const b = projected[(edgeIndex + 1) % projected.length]!;
+          consider((a.px + b.px) / 2, (a.py + b.py) / 2, () =>
+            startInsertCornerDrag(plane.id, edgeIndex, event.pointerId),
+          );
+        });
+      }
+    }
+    if (mode !== "pins" && mode !== "draw") {
+      for (const plane of drawing.planes) {
+        plane.points.forEach((point, vertexIndex) => {
+          const position = project(point);
+          consider(position.px, position.py, () =>
+            startVertexDrag(plane.id, vertexIndex, event.pointerId),
+          );
+        });
+      }
+      for (const line of sketchLines(drawing)) {
+        (["a", "b"] as const).forEach((which) => {
+          const position = project(line[which]);
+          consider(position.px, position.py, () =>
+            startLineEndpointDrag(line.id, which, event.pointerId),
+          );
+        });
+      }
+    }
+    if (mode === "pins") {
+      for (const pin of drawing.penetrations) {
+        const position = project(pin);
+        consider(position.px, position.py, () => startPinDrag(pin.id, event.pointerId));
+      }
+    }
+    // Nearest hit wins; hits are collected in paint order and <=
+    // lets the topmost handle win an exact tie.
+    let winner: { distance: number; start: () => void } | null = null;
+    for (const hit of hits) {
+      if (!winner || hit.distance <= winner.distance) winner = hit;
+    }
+    if (!winner) return false;
+    winner.start();
+    return true;
   }
 
   /** Save a 2-point draft as a labelled standalone line: draw →
@@ -748,6 +874,9 @@ export function SketchEditor({
 
   function onCanvasPointerDown(event: ReactPointerEvent<SVGSVGElement>) {
     if (view !== "sketch") return;
+    // A press near a drag handle (but not exactly on its dot) starts
+    // the nearest handle's drag — the handles' 40px touch target.
+    if (startHandleDragNear(event)) return;
     svgRef.current?.setPointerCapture(event.pointerId);
     panRef.current = {
       startX: event.clientX,
@@ -1274,7 +1403,10 @@ export function SketchEditor({
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      {/* Below lg (phones, portrait tablets) the panel stacks under the
+          canvas instead of squeezing it into a sliver beside a fixed
+          288px sidebar; desktop keeps the side-by-side layout. */}
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* ---------- canvas ---------- */}
         <div ref={canvasWrapRef} className="relative min-w-0 flex-1 overflow-hidden bg-neutral-900">
           {view === "sketch" ? (
@@ -1379,6 +1511,10 @@ export function SketchEditor({
                         onPointerDown={(event) => {
                           if (mode !== "facets") return;
                           event.stopPropagation();
+                          // The fill covers the facet body, so a press
+                          // near a corner lands here, not on the canvas:
+                          // give the corner's touch target first claim.
+                          if (startHandleDragNear(event)) return;
                           setSelectedPlaneId(plane.id);
                         }}
                         style={{ cursor: mode === "facets" ? "pointer" : undefined }}
@@ -1498,55 +1634,30 @@ export function SketchEditor({
                               </text>
                             )}
                             {mode === "draw" && plane.id === selectedPlaneId && (
-                              <g>
-                                <circle
-                                  cx={mid.px}
-                                  cy={mid.py}
-                                  r={hoverHandleKey === `mid:${plane.id}:${edgeIndex}` ? 8 : 6}
-                                  fill="#ffffff"
-                                  stroke="#111827"
-                                  strokeWidth="1.5"
-                                  onPointerEnter={() =>
-                                    setHoverHandleKey(`mid:${plane.id}:${edgeIndex}`)
-                                  }
-                                  onPointerLeave={() =>
-                                    setHoverHandleKey((current) =>
-                                      current === `mid:${plane.id}:${edgeIndex}` ? null : current,
-                                    )
-                                  }
-                                  onPointerDown={(event) => {
-                                    event.stopPropagation();
-                                    insertMidpointCorner(plane.id, edgeIndex);
-                                    svgRef.current?.setPointerCapture(event.pointerId);
-                                  }}
-                                  style={{ cursor: "copy" }}
-                                >
-                                  <title>Insert corner on this edge</title>
-                                </circle>
-                                {/* Touch target: a finger can grab the
-                                  6px handle via this invisible 22px
-                                  circle, same as the green corners. */}
-                                <circle
-                                  cx={mid.px}
-                                  cy={mid.py}
-                                  r="22"
-                                  fill="transparent"
-                                  onPointerEnter={() =>
-                                    setHoverHandleKey(`mid:${plane.id}:${edgeIndex}`)
-                                  }
-                                  onPointerLeave={() =>
-                                    setHoverHandleKey((current) =>
-                                      current === `mid:${plane.id}:${edgeIndex}` ? null : current,
-                                    )
-                                  }
-                                  onPointerDown={(event) => {
-                                    event.stopPropagation();
-                                    insertMidpointCorner(plane.id, edgeIndex);
-                                    svgRef.current?.setPointerCapture(event.pointerId);
-                                  }}
-                                  style={{ cursor: "copy" }}
-                                />
-                              </g>
+                              <circle
+                                cx={mid.px}
+                                cy={mid.py}
+                                r={hoverHandleKey === `mid:${plane.id}:${edgeIndex}` ? 8 : 6}
+                                fill="#ffffff"
+                                stroke="#111827"
+                                strokeWidth="1.5"
+                                onPointerEnter={() =>
+                                  setHoverHandleKey(`mid:${plane.id}:${edgeIndex}`)
+                                }
+                                onPointerLeave={() =>
+                                  setHoverHandleKey((current) =>
+                                    current === `mid:${plane.id}:${edgeIndex}` ? null : current,
+                                  )
+                                }
+                                onPointerDown={(event) => {
+                                  event.stopPropagation();
+                                  insertMidpointCorner(plane.id, edgeIndex);
+                                  svgRef.current?.setPointerCapture(event.pointerId);
+                                }}
+                                style={{ cursor: "copy" }}
+                              >
+                                <title>Insert corner on this edge</title>
+                              </circle>
                             )}
                           </g>
                         );
@@ -1555,7 +1666,7 @@ export function SketchEditor({
                         const handleKey = `v:${plane.id}:${vertexIndex}`;
                         const isActive = activeHandleKey === handleKey;
                         const isHot = !isActive && hoverHandleKey === handleKey;
-                        const startVertexDrag = (event: ReactPointerEvent) => {
+                        const onVertexPointerDown = (event: ReactPointerEvent) => {
                           if (mode === "pins") return;
                           event.stopPropagation();
                           setSelectedPlaneId(plane.id);
@@ -1564,38 +1675,23 @@ export function SketchEditor({
                           svgRef.current?.setPointerCapture(event.pointerId);
                         };
                         return (
-                          <g key={vertexIndex}>
-                            <circle
-                              cx={position.px}
-                              cy={position.py}
-                              r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
-                              fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
-                              stroke="#ffffff"
-                              strokeWidth={isActive ? 3 : 2}
-                              onPointerDown={startVertexDrag}
-                              style={{ cursor: "move" }}
-                            />
-                            {/* Touch target: the visible handle is
-                              5.5px, too small for a finger — this
-                              invisible 22px circle takes the grab
-                              instead, with the same drag. Hover
-                              feedback lives here too (the visible
-                              circle is underneath it). */}
-                            <circle
-                              cx={position.px}
-                              cy={position.py}
-                              r="22"
-                              fill="transparent"
-                              onPointerEnter={() => setHoverHandleKey(handleKey)}
-                              onPointerLeave={() =>
-                                setHoverHandleKey((current) =>
-                                  current === handleKey ? null : current,
-                                )
-                              }
-                              onPointerDown={startVertexDrag}
-                              style={{ cursor: "move" }}
-                            />
-                          </g>
+                          <circle
+                            key={vertexIndex}
+                            cx={position.px}
+                            cy={position.py}
+                            r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
+                            fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
+                            stroke="#ffffff"
+                            strokeWidth={isActive ? 3 : 2}
+                            onPointerEnter={() => setHoverHandleKey(handleKey)}
+                            onPointerLeave={() =>
+                              setHoverHandleKey((current) =>
+                                current === handleKey ? null : current,
+                              )
+                            }
+                            onPointerDown={onVertexPointerDown}
+                            style={{ cursor: "move" }}
+                          />
                         );
                       })}
                     </g>
@@ -1711,35 +1807,25 @@ export function SketchEditor({
                           svgRef.current?.setPointerCapture(event.pointerId);
                         };
                         return (
-                          <g key={which}>
-                            <circle
-                              cx={position.px}
-                              cy={position.py}
-                              r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
-                              fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
-                              stroke="#ffffff"
-                              strokeWidth={isActive ? 3 : 2}
-                              onPointerDown={startEndDrag}
-                              style={{ cursor: "move" }}
-                            >
-                              <title>Drag to move this end of the line</title>
-                            </circle>
-                            {/* Touch target, as for facet corners. */}
-                            <circle
-                              cx={position.px}
-                              cy={position.py}
-                              r="22"
-                              fill="transparent"
-                              onPointerEnter={() => setHoverHandleKey(handleKey)}
-                              onPointerLeave={() =>
-                                setHoverHandleKey((current) =>
-                                  current === handleKey ? null : current,
-                                )
-                              }
-                              onPointerDown={startEndDrag}
-                              style={{ cursor: "move" }}
-                            />
-                          </g>
+                          <circle
+                            key={which}
+                            cx={position.px}
+                            cy={position.py}
+                            r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
+                            fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
+                            stroke="#ffffff"
+                            strokeWidth={isActive ? 3 : 2}
+                            onPointerEnter={() => setHoverHandleKey(handleKey)}
+                            onPointerLeave={() =>
+                              setHoverHandleKey((current) =>
+                                current === handleKey ? null : current,
+                              )
+                            }
+                            onPointerDown={startEndDrag}
+                            style={{ cursor: "move" }}
+                          >
+                            <title>Drag to move this end of the line</title>
+                          </circle>
                         );
                       })}
                     </g>
@@ -1806,9 +1892,7 @@ export function SketchEditor({
                       onPointerDown={(event) => {
                         if (mode !== "pins") return;
                         event.stopPropagation();
-                        setSelectedPinId(pin.id);
-                        dragRef.current = { kind: "pin", pinId: pin.id };
-                        svgRef.current?.setPointerCapture(event.pointerId);
+                        startPinDrag(pin.id, event.pointerId);
                       }}
                       style={{ cursor: mode === "pins" ? "move" : undefined }}
                       pointerEvents={mode === "pins" ? "auto" : "none"}
@@ -1874,7 +1958,7 @@ export function SketchEditor({
         </div>
 
         {/* ---------- right panel ---------- */}
-        <aside className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l border-border bg-background p-3">
+        <aside className="flex max-h-[36%] w-full shrink-0 flex-col gap-4 overflow-y-auto border-t border-border bg-background p-3 lg:max-h-none lg:w-72 lg:border-l lg:border-t-0">
           <section>
             <h3 className="mb-2 text-sm font-semibold text-primary">Drawing Options</h3>
             {(

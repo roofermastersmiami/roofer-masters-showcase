@@ -1853,8 +1853,10 @@ export function detectedFacetsToDrawing(
       const q = points[(k + 1) % points.length] ?? p;
       const length = Math.hypot(q.x - p.x, q.z - p.z);
       const mark = (type: EdgeType) => {
-        if (edgesByFacet[i]) edgesByFacet[i][k] = type;
-        if (assigned[i]) assigned[i][k] = true;
+        const facetEdges = edgesByFacet[i];
+        if (facetEdges) facetEdges[k] = type;
+        const facetAssigned = assigned[i];
+        if (facetAssigned) facetAssigned[k] = true;
       };
       if (length < 0.5) {
         mark("other");
@@ -1896,9 +1898,11 @@ export function detectedFacetsToDrawing(
             bestSegment = m;
           }
         }
-        if (bestSegment >= 0 && edgesByFacet[bestFacet] && assigned[bestFacet]) {
-          edgesByFacet[bestFacet][bestSegment] = type;
-          assigned[bestFacet][bestSegment] = true;
+        const bestEdges = edgesByFacet[bestFacet];
+        const bestAssigned = assigned[bestFacet];
+        if (bestSegment >= 0 && bestEdges && bestAssigned) {
+          bestEdges[bestSegment] = type;
+          bestAssigned[bestSegment] = true;
         }
         continue;
       }

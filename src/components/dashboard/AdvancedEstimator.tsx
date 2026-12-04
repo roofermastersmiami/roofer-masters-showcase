@@ -87,12 +87,12 @@ export function AdvancedEstimator() {
     const data = {
       title,
       lead_id: customer.source_lead_id,
-      company_id: property?.company_id,
+      company_id: property.company_id,
       property_id: property?.id ?? null,
       drawing_id: drawing.id,
       category: options[0]?.system ?? "Roofing",
       inputs: { measurement: drawing.measurements },
-      options: options as unknown as Json,
+      options: options as unknown as NonNullable<Json>,
       total_cents: prices[0]?.total ?? 0,
     };
     const result = savedId
@@ -182,7 +182,7 @@ export function AdvancedEstimator() {
         .from("proposals")
         .insert({
           ...details,
-          company_id: property?.company_id,
+          company_id: property.company_id,
           property_id: property?.id ?? null,
           drawing_id: drawingId,
         })

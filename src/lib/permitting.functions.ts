@@ -81,6 +81,7 @@ async function permitContext(userId: string) {
       "Permitting requires an active company selection; multiple company memberships were found.",
     );
   const membership = memberships[0];
+  if (!membership) throw new Error("No company membership is available for permitting.");
   if (membership.role !== "owner" && membership.role !== "admin")
     throw new Error("Only company owners and administrators can manage permit records.");
   return { db, companyId: membership.company_id as string };
@@ -149,33 +150,61 @@ async function permitEmailTransport(): Promise<PermitEmailTransport> {
   };
 }
 
-/** Create CRM planning tasks once when the permit is issued/approved. */
+/** Create permit inspection records and CRM follow-up tasks once when issued. */
 async function scheduleHvhzInspectionMilestones(
   db: SupabaseClient,
   companyId: string,
-  applicationId: string,
+  application: PermitApplicationRow,
+  leadId: string | null,
 ): Promise<void> {
-  const { data: existing, error: readError } = await db
+  const milestones = getHvhzInspectionMilestones(new Date());
+  const { data: existingInspections, error: inspectionReadError } = await db
     .from("roof_permit_inspections")
     .select("inspection_type")
     .eq("company_id", companyId)
-    .eq("application_id", applicationId);
-  if (readError) throw readError;
-  const existingTypes = new Set((existing ?? []).map((item) => item.inspection_type));
-  const rows = getHvhzInspectionMilestones(new Date())
+    .eq("application_id", application.id);
+  if (inspectionReadError) throw inspectionReadError;
+
+  const existingTypes = new Set((existingInspections ?? []).map((item) => item.inspection_type));
+  const inspectionRows = milestones
     .filter((item) => !existingTypes.has(item.inspectionType))
     .map((item) => ({
       company_id: companyId,
-      application_id: applicationId,
+      application_id: application.id,
       inspection_type: item.inspectionType,
       scheduled_at: item.scheduledAt,
       scheduling_status: "scheduled",
       notes:
         "CRM planning target created after permit approval. This is not a municipality booking or confirmation; verify availability and enter the official confirmation number.",
     }));
-  if (!rows.length) return;
-  const { error } = await db.from("roof_permit_inspections").insert(rows);
-  if (error) throw error;
+
+  const permitReference =
+    application.permit_number?.trim() ||
+    `${application.permit_type ?? "Roofing permit"} · ${application.id.slice(0, 8)}`;
+  const taskRows = milestones.map((item) => ({
+    company_id: companyId,
+    lead_id: leadId,
+    title: `Permit inspection — ${item.inspectionType} — ${permitReference}`,
+    due_at: item.scheduledAt,
+  }));
+  const taskTitles = taskRows.map((item) => item.title);
+  const { data: existingTasks, error: taskReadError } = await db
+    .from("crm_tasks")
+    .select("title")
+    .filter("company_id", "eq", companyId)
+    .in("title", taskTitles);
+  if (taskReadError) throw taskReadError;
+  const existingTaskTitles = new Set((existingTasks ?? []).map((item) => item.title));
+
+  if (inspectionRows.length) {
+    const { error } = await db.from("roof_permit_inspections").insert(inspectionRows);
+    if (error) throw error;
+  }
+  const missingTasks = taskRows.filter((item) => !existingTaskTitles.has(item.title));
+  if (missingTasks.length) {
+    const { error } = await db.from("crm_tasks").insert(missingTasks as never);
+    if (error) throw error;
+  }
 }
 
 /**
@@ -190,12 +219,13 @@ async function onPermitStatusChanged(
   fromStatus: string,
   toStatus: string,
 ): Promise<void> {
+  const contact = await customerContactForJob(db, companyId, application.roof_job_id);
   if (
     toStatus === "issued" &&
     isHvhzJurisdiction(application.jurisdiction_name, application.jurisdiction_code)
   ) {
     try {
-      await scheduleHvhzInspectionMilestones(db, companyId, application.id);
+      await scheduleHvhzInspectionMilestones(db, companyId, application, contact.leadId);
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Unknown database error";
       await createPermitNotification(db, {
@@ -207,7 +237,6 @@ async function onPermitStatusChanged(
       });
     }
   }
-  const contact = await customerContactForJob(db, companyId, application.roof_job_id);
   await recordPermitActivity(db, {
     companyId,
     leadId: contact.leadId,
@@ -398,7 +427,13 @@ export const createPermitApplication = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((raw: unknown) => applicationInput.parse(raw))
   .handler(async ({ data, context }) => {
-    if (!canCreatePermitApplication(data.application_status, data)) {
+    if (
+      !canCreatePermitApplication(data.application_status, {
+        permit_number: data.permit_number ?? null,
+        submitted_at: data.submitted_at ?? null,
+        issued_at: data.issued_at ?? null,
+      })
+    ) {
       throw new Error(
         "New permit applications must start as drafts. Record submission and issuance through the permit workflow.",
       );
@@ -566,7 +601,12 @@ export const createPermitInspection = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((raw: unknown) => inspectionInput.parse(raw))
   .handler(async ({ data, context }) => {
-    if (!canCreatePermitInspection(data.scheduling_status, data)) {
+    if (
+      !canCreatePermitInspection(data.scheduling_status, {
+        scheduled_at: data.scheduled_at ?? null,
+        completed_at: data.completed_at ?? null,
+      })
+    ) {
       throw new Error(
         "New inspections must start as requested. Confirm an appointment before recording an outcome.",
       );

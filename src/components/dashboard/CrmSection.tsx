@@ -71,8 +71,12 @@ export function CrmSection({ section }: { section: string }) {
         <RoofMeasurementsTab
           selectedReportId={selectedRoofReportId}
           onSelectReport={openRoofMeasurements}
-          initialCustomer={roofReportRequest?.customerId}
-          initialPropertyId={roofReportRequest?.propertyId}
+          {...(roofReportRequest
+            ? {
+                initialCustomer: roofReportRequest.customerId,
+                initialPropertyId: roofReportRequest.propertyId,
+              }
+            : {})}
           initialAddress={roofReportRequest?.address ?? ""}
           onRequestHandled={clearRoofReportRequest}
         />

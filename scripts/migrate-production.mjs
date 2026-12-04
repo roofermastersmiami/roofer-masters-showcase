@@ -20,6 +20,18 @@ const expectedHash = createHash("sha256")
   .update(readFileSync(resolve("drizzle/migrations", `${baselineEntry.tag}.sql`)))
   .digest("hex");
 const expectedTimestamp = Number(baselineEntry.when);
+const triggerAclEntry = journal.entries.find(
+  (entry) => entry.tag === "0069_revoke_trigger_function_execute",
+);
+if (!triggerAclEntry || triggerAclEntry.idx !== 69) {
+  throw new Error(
+    "The reviewed 0069 trigger-function ACL migration is missing. Refusing production migration.",
+  );
+}
+const triggerAclHash = createHash("sha256")
+  .update(readFileSync(resolve("drizzle/migrations", `${triggerAclEntry.tag}.sql`)))
+  .digest("hex");
+const triggerAclTimestamp = Number(triggerAclEntry.when);
 
 const db = postgres(databaseUrl, { max: 1, prepare: false });
 try {
@@ -49,3 +61,23 @@ const result = spawnSync(
 );
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
+
+// Verify the latest security migration after Drizzle finishes. The 0068
+// checkpoint is the intentional baseline; 0069 must be applied or already
+// present before this runner reports success.
+const verifyDb = postgres(databaseUrl, { max: 1, prepare: false });
+try {
+  const [securityCheckpoint] = await verifyDb`
+    SELECT count(*) FILTER (
+      WHERE hash = ${triggerAclHash} AND created_at = ${triggerAclTimestamp}
+    )::int AS trigger_acl_rows
+    FROM drizzle.__drizzle_migrations_production
+  `;
+  if (Number(securityCheckpoint?.trigger_acl_rows) !== 1) {
+    throw new Error(
+      "Production migration runner finished, but the exact 0069 trigger-function ACL checkpoint is missing or duplicated.",
+    );
+  }
+} finally {
+  await verifyDb.end({ timeout: 5 });
+}

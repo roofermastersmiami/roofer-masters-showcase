@@ -60,7 +60,7 @@ const fakeAdmin = vi.hoisted(() => {
     }
 
     select(cols?: string) {
-      this.call.selectCols = cols;
+      if (cols !== undefined) this.call.selectCols = cols;
       return this;
     }
 
@@ -254,13 +254,13 @@ function leadsCalls(op: RecordedCall["op"]) {
 }
 
 beforeEach(() => {
-  process.env.CRM_PUBLIC_COMPANY_ID = COMPANY_ID;
+  process.env["CRM_PUBLIC_COMPANY_ID"] = COMPANY_ID;
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
 afterEach(() => {
-  delete process.env.CRM_PUBLIC_COMPANY_ID;
+  delete process.env["CRM_PUBLIC_COMPANY_ID"];
   vi.restoreAllMocks();
 });
 
@@ -271,9 +271,9 @@ describe("submitLead schema tolerance", () => {
 
     const inserts = leadsCalls("insert");
     expect(inserts).toHaveLength(2);
-    expect(inserts[0].payload).toMatchObject({ company_id: COMPANY_ID, name: LEAD_FORM.name });
-    expect(inserts[1].payload).not.toHaveProperty("company_id");
-    expect(inserts[1].payload).toMatchObject({
+    expect(inserts[0]?.payload).toMatchObject({ company_id: COMPANY_ID, name: LEAD_FORM.name });
+    expect(inserts[1]?.payload).not.toHaveProperty("company_id");
+    expect(inserts[1]?.payload).toMatchObject({
       name: LEAD_FORM.name,
       phone: LEAD_FORM.phone,
       email: LEAD_FORM.email,
@@ -287,14 +287,16 @@ describe("submitLead schema tolerance", () => {
 
     const counts = leadsCalls("select");
     expect(counts).toHaveLength(2);
-    expect(counts[0].filters).toContainEqual({
+    expect(counts[0]?.filters).toContainEqual({
       kind: "eq",
       column: "company_id",
       value: COMPANY_ID,
     });
-    expect(counts[1].filters.some((f) => f.column === "company_id")).toBe(false);
-    expect(counts[1].filters.some((f) => f.kind === "gte" && f.column === "created_at")).toBe(true);
-    expect(counts[1].filters.some((f) => f.kind === "or")).toBe(true);
+    expect(counts[1]?.filters.some((f) => f.column === "company_id")).toBe(false);
+    expect(counts[1]?.filters.some((f) => f.kind === "gte" && f.column === "created_at")).toBe(
+      true,
+    );
+    expect(counts[1]?.filters.some((f) => f.kind === "or")).toBe(true);
   });
 
   it("still enforces the rate limit on the fallback count", async () => {
@@ -309,14 +311,14 @@ describe("submitLead schema tolerance", () => {
 
     const counts = leadsCalls("select");
     expect(counts).toHaveLength(1);
-    expect(counts[0].filters).toContainEqual({
+    expect(counts[0]?.filters).toContainEqual({
       kind: "eq",
       column: "company_id",
       value: COMPANY_ID,
     });
     const inserts = leadsCalls("insert");
     expect(inserts).toHaveLength(1);
-    expect(inserts[0].payload).toMatchObject({ company_id: COMPANY_ID });
+    expect(inserts[0]?.payload).toMatchObject({ company_id: COMPANY_ID });
   });
 
   it("does not retry on unrelated insert errors", async () => {
@@ -379,15 +381,15 @@ describe("startChat schema tolerance", () => {
 
     const inserts = leadsCalls("insert");
     expect(inserts).toHaveLength(2);
-    expect(inserts[0].payload).toMatchObject({ company_id: COMPANY_ID, source: "chat" });
-    expect(inserts[0].selectCols).toBe("id, chat_token, company_id");
-    expect(inserts[1].payload).not.toHaveProperty("company_id");
-    expect(inserts[1].selectCols).toBe("id, chat_token");
+    expect(inserts[0]?.payload).toMatchObject({ company_id: COMPANY_ID, source: "chat" });
+    expect(inserts[0]?.selectCols).toBe("id, chat_token, company_id");
+    expect(inserts[1]?.payload).not.toHaveProperty("company_id");
+    expect(inserts[1]?.selectCols).toBe("id, chat_token");
 
     const messages = fakeAdmin.state.calls.filter((c) => c.table === "lead_messages");
     expect(messages).toHaveLength(1);
-    expect(messages[0].payload).toMatchObject({ lead_id: LEAD_ID, sender: "customer" });
-    expect(messages[0].payload).not.toHaveProperty("company_id");
+    expect(messages[0]?.payload).toMatchObject({ lead_id: LEAD_ID, sender: "customer" });
+    expect(messages[0]?.payload).not.toHaveProperty("company_id");
   });
 
   it("keeps company_id everywhere on the migrated schema", async () => {
@@ -399,12 +401,12 @@ describe("startChat schema tolerance", () => {
 
     const inserts = leadsCalls("insert");
     expect(inserts).toHaveLength(1);
-    expect(inserts[0].payload).toMatchObject({ company_id: COMPANY_ID });
-    expect(inserts[0].selectCols).toBe("id, chat_token, company_id");
+    expect(inserts[0]?.payload).toMatchObject({ company_id: COMPANY_ID });
+    expect(inserts[0]?.selectCols).toBe("id, chat_token, company_id");
 
     const messages = fakeAdmin.state.calls.filter((c) => c.table === "lead_messages");
     expect(messages).toHaveLength(1);
-    expect(messages[0].payload).toMatchObject({ lead_id: LEAD_ID, company_id: COMPANY_ID });
+    expect(messages[0]?.payload).toMatchObject({ lead_id: LEAD_ID, company_id: COMPANY_ID });
   });
 
   it("does not retry on unrelated insert errors", async () => {
@@ -434,12 +436,12 @@ describe("submitInstantEstimate schema tolerance", () => {
     // The rate-limit count fell back (two leads selects, second unscoped)…
     const counts = leadsCalls("select");
     expect(counts).toHaveLength(2);
-    expect(counts[1].filters.some((f) => f.column === "company_id")).toBe(false);
+    expect(counts[1]?.filters.some((f) => f.column === "company_id")).toBe(false);
     // …and the capture RPC still receives company_id in p_lead, which the
     // live RPC ignores — no leads insert is attempted on this path.
     const rpc = fakeAdmin.state.calls.find((c) => c.op === "rpc");
     expect(rpc?.rpcName).toBe("capture_instant_roof_lead");
-    expect((rpc?.rpcArgs?.p_lead as Record<string, unknown>)?.company_id).toBe(COMPANY_ID);
+    expect((rpc?.rpcArgs?.["p_lead"] as Record<string, unknown>)?.["company_id"]).toBe(COMPANY_ID);
     expect(leadsCalls("insert")).toHaveLength(0);
   });
 });
