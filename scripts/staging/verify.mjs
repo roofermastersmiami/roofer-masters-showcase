@@ -1,4 +1,5 @@
 import postgres from "postgres";
+import { readFile } from "node:fs/promises";
 import { validateStagingTarget } from "./guard.mjs";
 
 const { projectRef, databaseUrl } = validateStagingTarget();
@@ -21,12 +22,24 @@ try {
     throw new Error("Staging marker is missing or does not match the configured project; refusing verification.");
   }
 
+  const journal = JSON.parse(await readFile(new URL("../../drizzle/migrations/meta/_journal.json", import.meta.url), "utf8"));
+  const expectedMigrationCount = journal.entries.length;
+  const latestJournalTimestamp = Math.max(...journal.entries.map(entry => entry.when));
   const ledger = await sql`
-    select count(*)::int as applied
+    select
+      count(*)::int as applied,
+      count(distinct hash)::int as distinct_hashes,
+      max(created_at)::bigint as latest_created_at
     from drizzle.__drizzle_migrations_staging
   `;
-  if (ledger[0]?.applied !== 71) {
-    throw new Error(`Expected all 71 migrations in the staging ledger; found ${ledger[0]?.applied ?? "no ledger"}.`);
+  if (
+    ledger[0]?.applied !== expectedMigrationCount
+    || ledger[0]?.distinct_hashes !== expectedMigrationCount
+    || Number(ledger[0]?.latest_created_at) !== latestJournalTimestamp
+  ) {
+    throw new Error(
+      `Staging migration ledger mismatch: expected ${expectedMigrationCount} distinct migrations through journal timestamp ${latestJournalTimestamp}; found ${ledger[0]?.applied ?? 0} rows, ${ledger[0]?.distinct_hashes ?? 0} distinct hashes, latest timestamp ${ledger[0]?.latest_created_at ?? "none"}.`,
+    );
   }
 
   const tables = await sql`
@@ -133,6 +146,7 @@ try {
   console.log(JSON.stringify({
     projectRef,
     migrationCount: ledger[0].applied,
+    latestMigrationTimestamp: Number(ledger[0].latest_created_at),
     permitTablesWithForcedRls: requiredPermitTables,
     permitDocumentsPrivate: true,
     permitStoragePolicies: [...expectedCommands],
