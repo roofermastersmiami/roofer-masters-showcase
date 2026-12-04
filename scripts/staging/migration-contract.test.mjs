@@ -267,6 +267,10 @@ it("staging catalog verifier is read-only and checks applied migrations and perm
 it("authenticated tenant isolation harness uses two user sessions and performs read-only cross-tenant checks", async () => {
   const harness = await read("./tenant-isolation.mjs");
   expect(harness).toContain("signInWithPassword");
+  expect(harness).toContain("distinctAuthenticatedUsers");
+  expect(harness).toContain("distinctCompanyIds");
+  expect(harness).toContain("must belong to different companies");
+  expect(harness).toContain("must use {company_id}/{permit_application_id}/{filename}");
   expect(harness).toContain("SUPABASE_STAGING_ANON_KEY");
   expect(harness).toContain("roof_permit_applications");
   expect(harness).toContain("roof_permit_inspections");
