@@ -88,11 +88,14 @@ async function authenticate(tenant) {
 async function assertRecordVisibility(client, viewer, owner) {
   for (const [table, kind] of tables) {
     const id = fixtureId(owner, kind);
-    const { data, error } = await client.from(table).select("id").eq("id", id).maybeSingle();
+    const { data, error } = await client.from(table).select("id,company_id").eq("id", id).maybeSingle();
     if (error) throw new Error(`Tenant ${viewer} could not query ${table}: ${error.message}`);
     const shouldSee = viewer === owner;
     if (shouldSee !== Boolean(data?.id)) {
       throw new Error(`Tenant isolation failure: tenant ${viewer} ${shouldSee ? "cannot read its own" : "can read another company's"} ${kind} record.`);
+    }
+    if (shouldSee && data.company_id !== process.env[`STAGING_TENANT_${owner}_COMPANY_ID`]) {
+      throw new Error(`Tenant ${owner} ${kind} fixture is not owned by its declared company ID.`);
     }
   }
 }
@@ -129,6 +132,7 @@ console.log(JSON.stringify({
   authenticatedTenants: 2,
   distinctAuthenticatedUsers: true,
   distinctCompanyIds: true,
+  fixtureCompanyOwnershipVerified: true,
   tenantScopedTablesChecked: tables.map(([table]) => table),
   privatePermitStorageCrossTenantReadDenied: true,
   ownTenantReadsVerified: true,
