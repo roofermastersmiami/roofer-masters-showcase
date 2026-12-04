@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { PDFDocument, PDFName, PDFRawStream, StandardFonts } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PdfStudio } from "@/components/dashboard/PdfStudio";
+import { setTrimCanvasFactory, type TrimmableCanvas } from "@/lib/canvas-trim";
 import {
   exportPdfToText,
   setPdfCanvasFactory,
@@ -58,8 +59,45 @@ vi.mock("@/components/dashboard/CrmContext", () => ({
 // jsdom canvases have no 2d context, so the real signature pad cannot
 // mount here. The browser already verified the real pad draws fine —
 // this stand-in keeps the pad's contract (drawn state, isEmpty,
-// getTrimmedCanvas, clear) so the test exercises the placement flow.
+// getCanvas, clear) so the test exercises the placement flow. The panel
+// trims the raw canvas itself (src/lib/canvas-trim.ts) and must never
+// call getTrimmedCanvas() — that method's trim-canvas import throws in
+// the production bundle (live, 2026-12-04).
 const padState = vi.hoisted(() => ({ drawn: false }));
+const drawnCanvas = vi.hoisted(() => {
+  let canvas: Canvas | null = null;
+  return {
+    get: () => {
+      if (!canvas) {
+        canvas = createCanvas(340, 120);
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(60, 35, 180, 45);
+      }
+      return canvas;
+    },
+  };
+});
+function patchToBlob(canvas: Canvas): TrimmableCanvas {
+  const patched = canvas as unknown as TrimmableCanvas;
+  patched.toBlob = (callback) => {
+    try {
+      const buffer = canvas.toBuffer("image/png");
+      const blob = new NodeBlob([new Uint8Array(buffer)], {
+        type: "image/png",
+      }) as unknown as Blob;
+      (blob as unknown as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer = async () =>
+        buffer.buffer.slice(
+          buffer.byteOffset,
+          buffer.byteOffset + buffer.byteLength,
+        ) as ArrayBuffer;
+      callback(blob);
+    } catch {
+      callback(null);
+    }
+  };
+  return patched;
+}
 const PNG_1PX_BASE64 = vi.hoisted(
   () =>
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=",
@@ -84,6 +122,7 @@ vi.mock("react-signature-canvas", async () => {
         padState.drawn = false;
       },
       isEmpty: () => !padState.drawn,
+      getCanvas: () => drawnCanvas.get(),
       getTrimmedCanvas: () => fakeCanvas,
     }));
     return <canvas data-testid="signature-pad" onMouseDown={() => (padState.drawn = true)} />;
@@ -170,12 +209,14 @@ beforeEach(() => {
   padState.drawn = false;
   signPdfCalls.length = 0;
   crmState.pdfStudioRequest = null;
+  setTrimCanvasFactory((width, height) => patchToBlob(createCanvas(width, height)));
 });
 
 afterEach(() => {
   cleanup();
   scrollIntoView.mockClear();
   observerCallback = null;
+  setTrimCanvasFactory(null);
   vi.unstubAllGlobals();
 });
 
@@ -242,9 +283,9 @@ describe("PDF Studio click-to-place wiring (live defect 2026-12-04)", () => {
     const signedDoc = await PDFDocument.load(call.bytes);
     const xobjects = signedDoc.getPage(2).node.Resources()?.lookup(PDFName.of("XObject"));
     expect(xobjects).toBeDefined();
-    const entries = (xobjects as { keys: () => unknown[] }).keys();
+    const entries = (xobjects as unknown as { keys: () => unknown[] }).keys();
     expect(entries.length).toBeGreaterThan(0);
-    const first = (xobjects as { lookup: (key: unknown) => unknown }).lookup(entries[0]);
+    const first = (xobjects as unknown as { lookup: (key: unknown) => unknown }).lookup(entries[0]);
     expect(first).toBeInstanceOf(PDFRawStream);
   }, 180000);
 
