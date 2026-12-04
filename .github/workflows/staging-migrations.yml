@@ -46,8 +46,8 @@ jobs:
       - name: Require explicit staging protection and credentials
         env:
           PROTECTION_CONFIRMED: ${{ vars.STAGING_ENVIRONMENT_PROTECTION_CONFIRMED }}
-          STAGING_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
-          PRODUCTION_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF }}
+          STAGING_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF || secrets.SUPABASE_STAGING_PROJECT_REF }}
+          PRODUCTION_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF || secrets.SUPABASE_PRODUCTION_PROJECT_REF }}
           STAGING_DB: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
           STAGING_ANON: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
           STAGING_SERVICE: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
@@ -60,8 +60,8 @@ jobs:
           test -n "$STAGING_DB" && test -n "$STAGING_ANON" && test -n "$STAGING_SERVICE" || { echo "::error::Staging database URL and staging-only API keys are required."; exit 1; }
       - name: Verify staging target
         env:
-          SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
-          SUPABASE_PRODUCTION_PROJECT_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF }}
+          SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF || secrets.SUPABASE_STAGING_PROJECT_REF }}
+          SUPABASE_PRODUCTION_PROJECT_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF || secrets.SUPABASE_PRODUCTION_PROJECT_REF }}
           SUPABASE_STAGING_DATABASE_URL: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
           SUPABASE_STAGING_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
           SUPABASE_STAGING_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
