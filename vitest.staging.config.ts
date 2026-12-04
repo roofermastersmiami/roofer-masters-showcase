@@ -2,7 +2,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
-    include: ["scripts/staging/guard.test.mjs"],
+    include: ["scripts/staging/*.test.mjs"],
     environment: "node",
   },
 });
