@@ -262,3 +262,17 @@ it("staging catalog verifier is read-only and checks applied migrations and perm
   expect(verifier).toContain("readOnly: true");
   expect(verifier).not.toMatch(/\\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\\s+(?:INTO|TABLE|SCHEMA|POLICY|FUNCTION|BUCKET)/i);
 });
+
+
+it("authenticated tenant isolation harness uses two user sessions and performs read-only cross-tenant checks", async () => {
+  const harness = await read("./tenant-isolation.mjs");
+  expect(harness).toContain("signInWithPassword");
+  expect(harness).toContain("SUPABASE_STAGING_ANON_KEY");
+  expect(harness).toContain("roof_permit_applications");
+  expect(harness).toContain("roof_permit_inspections");
+  expect(harness).toContain("roof_product_approvals");
+  expect(harness).toContain("roof_permit_noc_tracking");
+  expect(harness).toContain(".storage.from(\"permit-documents\").download(path)");
+  expect(harness).toContain("mutationTests: \"not performed; this harness is read-only\"");
+  expect(harness).not.toMatch(/\\.insert\\(|\\.update\\(|\\.delete\\(/);
+});
