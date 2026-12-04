@@ -13,14 +13,23 @@ export function validateStagingTarget(env = process.env) {
  if(u.hostname===`db.${prod}.supabase.co`||user.endsWith(`.${prod}`)) throw new Error("Production database target is explicitly forbidden.");
  return {projectRef:ref,databaseUrl:db};
 }
-export function assertStagingApiKeys(env=process.env) {
+function assertJwtRole(env, name, expectedRole) {
  const ref=env.SUPABASE_STAGING_PROJECT_REF;
  const expectedIssuer=`https://${ref}.supabase.co/auth/v1`;
- for(const [name,expectedRole] of [["SUPABASE_STAGING_ANON_KEY","anon"],["SUPABASE_STAGING_SERVICE_ROLE_KEY","service_role"]]) {
-  const token=env[name]; if(!token) throw new Error(`${name} is required.`);
-  const parts=token.split("."); if(parts.length!==3) throw new Error(`${name} is not a JWT.`);
-  let payload; try{payload=JSON.parse(Buffer.from(parts[1],"base64url").toString("utf8"))}catch{throw new Error(`${name} has an unreadable JWT payload.`)}
-  if(payload.iss!==expectedIssuer) throw new Error(`${name} issuer does not exactly match the staging project.`);
-  if(payload.role!==expectedRole) throw new Error(`${name} must contain the ${expectedRole} role.`);
- }
+ const token=env[name];
+ if(!token) throw new Error(`${name} is required.`);
+ const parts=token.split(".");
+ if(parts.length!==3) throw new Error(`${name} is not a JWT.`);
+ let payload;
+ try{payload=JSON.parse(Buffer.from(parts[1],"base64url").toString("utf8"))}
+ catch{throw new Error(`${name} has an unreadable JWT payload.`)}
+ if(payload.iss!==expectedIssuer) throw new Error(`${name} issuer does not exactly match the staging project.`);
+ if(payload.role!==expectedRole) throw new Error(`${name} must contain the ${expectedRole} role.`);
+}
+export function assertStagingAnonKey(env=process.env) {
+ assertJwtRole(env,"SUPABASE_STAGING_ANON_KEY","anon");
+}
+export function assertStagingApiKeys(env=process.env) {
+ assertStagingAnonKey(env);
+ assertJwtRole(env,"SUPABASE_STAGING_SERVICE_ROLE_KEY","service_role");
 }
