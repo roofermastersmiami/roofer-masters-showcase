@@ -130,7 +130,7 @@ CREATE INDEX permit_audit_log_entity_idx
 ALTER TABLE public.permit_audit_log ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.permit_audit_log FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.permit_audit_log TO authenticated;
-GRANT ALL ON public.permit_audit_log TO service_role;
+REVOKE ALL ON public.permit_audit_log FROM service_role;
 CREATE POLICY "Company admins read permit audit log"
   ON public.permit_audit_log FOR SELECT TO authenticated
   USING (public.is_crm_company_admin(company_id));
