@@ -205,6 +205,54 @@ describe("two-point line labelling (Fredy's ridge line)", () => {
     expect(line?.b.z).toBeCloseTo(expectedB.z, 4);
   });
 
+  it("a press near a green end (inside the 40px touch target) drags it exactly", () => {
+    const { container, onDone } = renderEditor();
+    const map = drawTwoPointLine(container);
+    fireEvent.click(screen.getByRole("button", { name: "Ridge" }));
+    const svg = canvas(container);
+    // 15px from the a-end dot: a finger-sized miss that lands on no
+    // handle element, so the canvas hit-test must resolve it to the
+    // nearest handle — and the drag must still land the end exactly
+    // under the pointer, not on the dot's centre.
+    const near = { px: LINE_A.px + 15, py: LINE_A.py };
+    const dragTo = { px: LINE_A.px + 55, py: LINE_A.py };
+    pointer(svg, "pointerdown", { clientX: near.px, clientY: near.py });
+    pointer(svg, "pointermove", { clientX: dragTo.px, clientY: dragTo.py });
+    pointer(svg, "pointerup", { clientX: dragTo.px, clientY: dragTo.py });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
+    const line = next.sketch_lines?.[0];
+    const expectedA = map.fromScreen(dragTo.px, dragTo.py);
+    const expectedB = map.fromScreen(LINE_B.px, LINE_B.py);
+    expect(line?.a.x).toBeCloseTo(expectedA.x, 4);
+    expect(line?.a.z).toBeCloseTo(expectedA.z, 4);
+    expect(line?.b.x).toBeCloseTo(expectedB.x, 4);
+    expect(line?.b.z).toBeCloseTo(expectedB.z, 4);
+  });
+
+  it("a press far from every handle does not drag an end", () => {
+    const { container, onDone } = renderEditor();
+    const map = drawTwoPointLine(container);
+    fireEvent.click(screen.getByRole("button", { name: "Ridge" }));
+    const svg = canvas(container);
+    // The midpoint is over 100px from both ends: pressing there on
+    // the canvas (not on the line's own hit target) pans the view —
+    // it must not drag an end.
+    const mid = { px: (LINE_A.px + LINE_B.px) / 2, py: LINE_A.py };
+    pointer(svg, "pointerdown", { clientX: mid.px, clientY: mid.py });
+    pointer(svg, "pointermove", { clientX: mid.px + 40, clientY: mid.py });
+    pointer(svg, "pointerup", { clientX: mid.px + 40, clientY: mid.py });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
+    const line = next.sketch_lines?.[0];
+    const expectedA = map.fromScreen(LINE_A.px, LINE_A.py);
+    const expectedB = map.fromScreen(LINE_B.px, LINE_B.py);
+    expect(line?.a.x).toBeCloseTo(expectedA.x, 4);
+    expect(line?.a.z).toBeCloseTo(expectedA.z, 4);
+    expect(line?.b.x).toBeCloseTo(expectedB.x, 4);
+    expect(line?.b.z).toBeCloseTo(expectedB.z, 4);
+  });
+
   it("dragging the line body moves the whole line, length unchanged", () => {
     const { container, onDone } = renderEditor();
     const map = drawTwoPointLine(container);
