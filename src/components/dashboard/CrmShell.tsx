@@ -133,7 +133,7 @@ const groups = [
       { id: "team", label: "Team & access", icon: Users },
       { id: "chat", label: "Customer messages", icon: MessageSquare },
       { id: "submissions", label: "Website submissions", icon: Inbox },
-      { id: "instant", label: "Instant estimate rates", icon: Calculator },
+      { id: "instant", label: "Pricing & materials", icon: Calculator },
       { id: "content", label: "Website settings", icon: Settings },
     ],
   },

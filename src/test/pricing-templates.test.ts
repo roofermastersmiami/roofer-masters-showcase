@@ -1,0 +1,210 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { ROOF_TYPES, instantRange } from "@/lib/instant-estimate-schema";
+import { findCatalogPrice } from "@/lib/advanced-estimate";
+import { materialOrder, type RoofReport } from "@/lib/material-order";
+import {
+  MATERIAL_SEEDS,
+  SUGGESTED_RATES,
+  WASTE_SCENARIOS,
+  materialSeedsFor,
+  templatePhotoPath,
+} from "@/lib/pricing-templates";
+
+const migration = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0071_pricing_materials_templates.sql"),
+  "utf8",
+);
+const journal = JSON.parse(
+  readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
+);
+const sqlQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+
+const estimateInput = {
+  sqft: 2000,
+  county: "Miami-Dade",
+  timeline: "Planning",
+  owner: true,
+  language: "en",
+} as const;
+
+describe("pricing templates — suggested rates drive the instant estimator", () => {
+  it("reproduces the live 2026-11-29 estimator test for metal (2,000 sq ft)", () => {
+    const rate = { category: "Metal Roof", ...SUGGESTED_RATES["Metal Roof"], enabled: true };
+    expect(instantRange({ ...estimateInput, category: "Metal Roof" }, rate)).toEqual({
+      low: 2400000,
+      high: 2800000,
+    });
+  });
+
+  it("produces a positive range for every roof type", () => {
+    for (const category of ROOF_TYPES) {
+      const rate = { category, ...SUGGESTED_RATES[category], enabled: true };
+      const range = instantRange({ ...estimateInput, category }, rate);
+      expect(range, category).not.toBeNull();
+      expect(range!.low).toBeGreaterThan(0);
+      expect(range!.high).toBeGreaterThan(range!.low);
+    }
+  });
+
+  it("uses the edited template value, not a hard-coded one", () => {
+    const before = { category: "Metal Roof", ...SUGGESTED_RATES["Metal Roof"], enabled: true };
+    const edited = { ...before, low_cents: 100000, high_cents: 110000 };
+    expect(instantRange({ ...estimateInput, category: "Metal Roof" }, edited)).toEqual({
+      low: 2000000,
+      high: 2200000,
+    });
+    expect(
+      instantRange({ ...estimateInput, category: "Metal Roof" }, { ...edited, enabled: false }),
+    ).toBeNull();
+  });
+});
+
+describe("materials templates — measured import auto-prices from the seeds", () => {
+  const base = {
+    area_sqft: 2400,
+    ridge_lf: 60,
+    hips_lf: 40,
+    valleys_lf: 30,
+    eaves_lf: 120,
+    rakes_lf: 60,
+    pipes: 4,
+    dominant_pitch: 5,
+  } satisfies Partial<RoofReport>;
+  const reports: Record<(typeof ROOF_TYPES)[number], RoofReport> = {
+    "Metal Roof": {
+      ...base,
+      roof_type: "Metal Roof",
+      metal_plane_runs: [{ eaveLengthFt: 60, panelRunFt: 20 }],
+      metal_config: {
+        panelCoverageIn: 16,
+        underlaymentCoverageSqFtPerRoll: 200,
+        fastenersPerPanel: 20,
+        fastenersPerBox: 500,
+        trimStickLengthFt: 10,
+      },
+    },
+    "Tile Roof": { ...base, roof_type: "Tile Roof" },
+    "Shingle Roof": { ...base, roof_type: "Shingle Roof" },
+    TPO: { ...base, roof_type: "TPO" },
+    "Flat Roof": { ...base, roof_type: "Flat Roof", flat_installation_method: "torch" },
+  };
+
+  it("prices every measured material line for every roof type", () => {
+    for (const system of ROOF_TYPES) {
+      const lines = materialOrder(reports[system]).filter(
+        (line) => line.qty > 0 && !line.item.startsWith("Architectural metal panels — Plane"),
+      );
+      expect(lines.length, system).toBeGreaterThan(4);
+      for (const line of lines) {
+        const price = findCatalogPrice(MATERIAL_SEEDS, system, line.item);
+        expect(price, `${system}: ${line.item}`).toBeDefined();
+        expect(price!.unit_cents).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("seeds the XFR underlayment Fredy specified for metal roofs", () => {
+    const xfr = materialSeedsFor("Metal Roof").find(
+      (seed) => seed.item === "Metal-roof approved underlayment",
+    );
+    expect(xfr).toBeDefined();
+    expect(xfr!.description).toContain("Polystick XFR");
+    expect(xfr!.description).toContain("265°F");
+    expect(xfr!.photo).toBe("xfr-underlayment.jpg");
+  });
+});
+
+describe("materials templates — standard report line-item set", () => {
+  const text = (system: (typeof ROOF_TYPES)[number]) =>
+    materialSeedsFor(system)
+      .map((seed) => `${seed.item} ${seed.description} ${seed.category}`)
+      .join(" ")
+      .toLowerCase();
+
+  it("uses the 0% / 10% / 20% waste scenarios", () => {
+    expect(WASTE_SCENARIOS).toEqual([0, 10, 20]);
+  });
+
+  it("covers drip edge, ridge cap, starter, valley metal, ice & water and ridge vent for shingle", () => {
+    const shingle = text("Shingle Roof");
+    expect(shingle).toContain("drip edge");
+    expect(shingle).toContain("ridge cap");
+    expect(shingle).toContain("starter");
+    expect(shingle).toContain("valley");
+    expect(shingle).toContain("ice & water");
+    expect(shingle).toContain("ridge vent");
+  });
+
+  it("covers the metal set (XFR is the ice & water shield; trim carries the ridge)", () => {
+    const metal = text("Metal Roof");
+    expect(metal).toContain("drip edge");
+    expect(metal).toContain("valley");
+    expect(metal).toContain("secondary water barrier");
+    expect(metal).toContain("ridge");
+  });
+
+  it("gives every system a water-barrier layer and a drip edge", () => {
+    for (const system of ROOF_TYPES) {
+      const seeds = materialSeedsFor(system);
+      // TPO is single-ply: the membrane itself is the water barrier.
+      const hasBarrier =
+        system === "TPO"
+          ? seeds.some((seed) => seed.item.includes("TPO membrane"))
+          : seeds.some((seed) => seed.category === "underlayment");
+      expect(hasBarrier, `${system} water barrier`).toBe(true);
+      expect(
+        seeds.some((seed) => seed.category === "drip_edge"),
+        `${system} drip edge`,
+      ).toBe(true);
+    }
+  });
+});
+
+describe("materials templates — photos are bundled, never hotlinked", () => {
+  it("has a real photo file for every seeded material", () => {
+    for (const seed of MATERIAL_SEEDS) {
+      const path = resolve(process.cwd(), "public/materials", seed.photo);
+      expect(existsSync(path), `${seed.system}: ${seed.item} -> ${seed.photo}`).toBe(true);
+      expect(templatePhotoPath(seed.photo)).toBe(`/materials/${seed.photo}`);
+    }
+  });
+});
+
+describe("migration 0071 — templates are seeded as editable data", () => {
+  it("is registered at index 71 in the sequential migration journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0071_pricing_materials_templates",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 70);
+    expect(entry).toMatchObject({ idx: 71, tag: "0071_pricing_materials_templates" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("adds description and photo columns to the material catalog", () => {
+    expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT ''/i);
+    expect(migration).toMatch(/ADD COLUMN IF NOT EXISTS photo_url text/i);
+  });
+
+  it("seeds rates without ever overwriting an owner's live rate", () => {
+    expect(migration).toContain("ON CONFLICT (category) DO NOTHING");
+    for (const category of ROOF_TYPES) {
+      const rate = SUGGESTED_RATES[category];
+      expect(migration).toContain(
+        `VALUES (${sqlQuote(category)}, ${rate.low_cents}, ${rate.high_cents}, false)`,
+      );
+    }
+  });
+
+  it("seeds every material exactly once, guarded against duplicates", () => {
+    const guards =
+      migration.match(/WHERE NOT EXISTS \(SELECT 1 FROM public\.roof_cost_catalog/g) ?? [];
+    expect(guards.length).toBe(MATERIAL_SEEDS.length);
+    for (const seed of MATERIAL_SEEDS) {
+      expect(migration).toContain(sqlQuote(seed.item));
+      expect(migration).toContain(sqlQuote(templatePhotoPath(seed.photo)));
+      expect(migration).toContain(String(seed.unit_cents));
+    }
+  });
+});
