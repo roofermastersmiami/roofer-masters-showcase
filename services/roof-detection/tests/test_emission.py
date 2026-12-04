@@ -25,6 +25,8 @@ import math
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pyproj import CRS, Transformer
@@ -232,12 +234,20 @@ def test_converter_repair_guard_reverts_overlapping_rebuild():
     # spur from its NE corner (10, 0) out to the neighbour's far
     # corner (60, 60) and back; the spur's tip-to-next diagonal
     # crosses the ring's own east edge inside the neighbour, so the
-    # deduped ring is a figure-eight whose larger lobe (290 sq ft)
+    # deduped ring is a figure-eight whose larger lobe (~290 sq ft)
     # is a triangle entirely inside facet-1 while the true region
-    # is only 57 sq ft. The old repair kept the triangle (the trim
-    # finds no remainder outside facet-1) — a 289.5 sq ft overlap.
-    # The guard reverts facet-2 to the ring it arrived with, so no
-    # overlap is manufactured.
+    # is only ~90 sq ft. The old repair kept the triangle (the trim
+    # finds no remainder outside facet-1) — a ~289 sq ft overlap —
+    # and the fidelity guard below reverted facet-2 to the ring it
+    # arrived with, so no overlap was manufactured.
+    #
+    # Since the ring-simplification work, the sanitation dedup no
+    # longer drops a repeated vertex whose removal would move the
+    # ring (the spur return's triangle is 323 sq ft), so the spur
+    # collapse never happens: the repair ships the true region
+    # directly and the guard does not need to fire. The requirement
+    # is unchanged — no overlap manufactured, true region kept — and
+    # is asserted on the shipped ring instead of on the revert.
     origin_lat, origin_lon = 25.98, -80.40
     feet_per_degree_lon = (
         METERS_PER_LON_DEGREE * math.cos(math.radians(origin_lat))
@@ -278,9 +288,10 @@ def test_converter_repair_guard_reverts_overlapping_rebuild():
     original = [list(f["boundary_latlon"]) for f in facets]
     to_local = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
     _repair_boundaries_for_converter(facets, origin_lat, origin_lon, to_local)
-    # Facet-2 is reverted to the ring it arrived with (the guard),
-    # not rebuilt as a triangle inside facet-1.
-    assert facets[1]["boundary_latlon"] == original[1]
+    # Facet-2 ships its true region (a valid ring, ~90 sq ft) with the
+    # spur gone — not the ~290 sq ft triangle inside facet-1, and not
+    # the spurred original the guard used to fall back to.
+    assert facets[1]["boundary_latlon"] != original[1]
 
     def feet_polygon(facet):
         ring = [
@@ -296,5 +307,7 @@ def test_converter_repair_guard_reverts_overlapping_rebuild():
 
     facet_1 = feet_polygon(facets[0])
     facet_2 = feet_polygon(facets[1])
+    assert facet_2.is_valid
+    assert facet_2.area == pytest.approx(90.35, abs=0.5)
     facet_2 = make_valid(facet_2) if not facet_2.is_valid else facet_2
     assert facet_1.intersection(facet_2).area <= 0.1
