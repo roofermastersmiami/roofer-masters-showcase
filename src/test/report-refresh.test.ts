@@ -1,0 +1,439 @@
+import { describe, expect, it } from "vitest";
+import {
+  MEASUREMENT_PIPELINE_VERSION,
+  REPORT_PIPELINE_GENERATION,
+  drawingFacts,
+  drawingProvenance,
+  evaluateRemeasure,
+  isOwnerAuthoritative,
+  planReportRefresh,
+  refreshFieldsOf,
+} from "@/lib/report-refresh";
+import { drawingSchema, type RoofDrawing, type RoofPlane } from "@/lib/roof-geometry";
+
+type RefreshOrderFacts = Parameters<typeof planReportRefresh>[0]["order"];
+
+// ---------------------------------------------------------------------------
+// Fixtures. Drawing points are local feet with y up: a flat facet is
+// a rectangle in the x/z plan at a constant height y.
+// ---------------------------------------------------------------------------
+
+function flatPlane(id: string, x0: number, size = 20, z0 = 0): RoofPlane {
+  return {
+    id,
+    name: id,
+    points: [
+      { x: x0, y: 10, z: z0 },
+      { x: x0 + size, y: 10, z: z0 },
+      { x: x0 + size, y: 10, z: z0 + size },
+      { x: x0, y: 10, z: z0 + size },
+    ],
+    edges: ["eave", "rake", "eave", "rake"],
+  };
+}
+
+function makeDrawing(overrides: Partial<RoofDrawing> = {}): RoofDrawing {
+  return drawingSchema.parse({
+    roof_type: "Shingle Roof",
+    waste: 10,
+    condition: "good",
+    notes: "",
+    verified: false,
+    penetrations: [],
+    planes: [flatPlane("p1", 0)],
+    ...overrides,
+  });
+}
+
+const PIPELINE_DRAWING = makeDrawing({
+  pipeline: {
+    version: MEASUREMENT_PIPELINE_VERSION,
+    origin: "auto_measurement",
+    drawing_ready: true,
+  },
+});
+
+const LEGACY_PIPELINE_DRAWING = makeDrawing({
+  service_edge_lengths_lf: { ridge: 10, hip: 0, valley: 0, eave: 40, rake: 20, pitch_change: 0 },
+});
+
+function makeOrderFacts(overrides: Partial<RefreshOrderFacts> = {}): RefreshOrderFacts {
+  return {
+    provider: "manual",
+    status: "received",
+    file_path: "roof-report/order/drawing-abc.pdf",
+    drawing_id: "drawing-1",
+    refresh_generation: REPORT_PIPELINE_GENERATION,
+    refresh_measurement_version: MEASUREMENT_PIPELINE_VERSION,
+    refresh_state: "current",
+    refresh_note: null,
+    refresh_attempted_at: null,
+    ...overrides,
+  };
+}
+
+const NOW = Date.parse("2026-12-04T20:00:00.000Z");
+const HOUR = 3_600_000;
+
+// ---------------------------------------------------------------------------
+// refreshFieldsOf
+// ---------------------------------------------------------------------------
+
+describe("refreshFieldsOf", () => {
+  it("defaults a pre-migration row to the never-refreshed state", () => {
+    expect(refreshFieldsOf({})).toEqual({
+      refresh_generation: 0,
+      refresh_measurement_version: 0,
+      refresh_state: "current",
+      refresh_note: null,
+      refresh_attempted_at: null,
+    });
+  });
+
+  it("reads the recorded bookkeeping", () => {
+    expect(
+      refreshFieldsOf({
+        refresh_generation: 1,
+        refresh_measurement_version: 1,
+        refresh_state: "awaiting_pipeline",
+        refresh_note: "waiting",
+        refresh_attempted_at: "2026-12-04T10:00:00.000Z",
+      }),
+    ).toEqual({
+      refresh_generation: 1,
+      refresh_measurement_version: 1,
+      refresh_state: "awaiting_pipeline",
+      refresh_note: "waiting",
+      refresh_attempted_at: "2026-12-04T10:00:00.000Z",
+    });
+  });
+
+  it("falls back on malformed values instead of trusting them", () => {
+    const fields = refreshFieldsOf({
+      refresh_generation: "one",
+      refresh_state: "bogus",
+      refresh_attempted_at: 42,
+    });
+    expect(fields.refresh_generation).toBe(0);
+    expect(fields.refresh_state).toBe("current");
+    expect(fields.refresh_attempted_at).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Provenance + the owner guardrail
+// ---------------------------------------------------------------------------
+
+describe("drawingProvenance", () => {
+  it("reads the converter's stamp", () => {
+    expect(drawingProvenance(PIPELINE_DRAWING)).toEqual({
+      source: "pipeline",
+      version: MEASUREMENT_PIPELINE_VERSION,
+      drawingReady: true,
+    });
+  });
+
+  it("classifies a pre-stamp detection drawing as pipeline version 0", () => {
+    expect(drawingProvenance(LEGACY_PIPELINE_DRAWING)).toEqual({
+      source: "pipeline",
+      version: 0,
+      drawingReady: null,
+    });
+  });
+
+  it("classifies a drawing carrying the public-LiDAR accuracy marker as pipeline", () => {
+    const legacy = makeDrawing({ accuracy: "public_lidar_estimate" });
+    expect(drawingProvenance(legacy).source).toBe("pipeline");
+  });
+
+  it("classifies a drawing with no detection signature as owner work", () => {
+    expect(drawingProvenance(makeDrawing()).source).toBe("owner");
+  });
+
+  it("treats a verified drawing as owner work whatever its stamp says", () => {
+    const verified = makeDrawing({
+      verified: true,
+      pipeline: { version: 1, origin: "auto_measurement", drawing_ready: true },
+    });
+    expect(drawingProvenance(verified).source).toBe("owner");
+  });
+});
+
+describe("isOwnerAuthoritative", () => {
+  it("protects a reviewed report regardless of the drawing", () => {
+    expect(isOwnerAuthoritative({ status: "reviewed" }, PIPELINE_DRAWING)).toBe(true);
+  });
+
+  it("protects an owner-edited revision", () => {
+    const edited = makeDrawing({
+      pipeline: { version: 1, origin: "owner_edit", drawing_ready: true },
+    });
+    expect(isOwnerAuthoritative({ status: "received" }, edited)).toBe(true);
+  });
+
+  it("protects a hand-made drawing (no detection signature)", () => {
+    expect(isOwnerAuthoritative({ status: "received" }, makeDrawing())).toBe(true);
+  });
+
+  it("leaves a plain pipeline drawing refreshable", () => {
+    expect(isOwnerAuthoritative({ status: "received" }, PIPELINE_DRAWING)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// planReportRefresh
+// ---------------------------------------------------------------------------
+
+describe("planReportRefresh", () => {
+  it("ignores reports that are not finished manual reports", () => {
+    expect(
+      planReportRefresh({
+        order: makeOrderFacts({ file_path: null }),
+        drawing: PIPELINE_DRAWING,
+        now: NOW,
+      }).action,
+    ).toBe("none");
+    expect(
+      planReportRefresh({
+        order: makeOrderFacts({ provider: "eagleview" }),
+        drawing: PIPELINE_DRAWING,
+        now: NOW,
+      }).action,
+    ).toBe("none");
+    expect(
+      planReportRefresh({
+        order: makeOrderFacts({ status: "cancelled" }),
+        drawing: PIPELINE_DRAWING,
+        now: NOW,
+      }).action,
+    ).toBe("none");
+    expect(planReportRefresh({ order: makeOrderFacts(), drawing: null, now: NOW }).action).toBe(
+      "none",
+    );
+  });
+
+  it("plans nothing for a report already current under this pipeline", () => {
+    expect(
+      planReportRefresh({ order: makeOrderFacts(), drawing: PIPELINE_DRAWING, now: NOW }).action,
+    ).toBe("none");
+  });
+
+  it("redraws locally when only the report generation is stale", () => {
+    const plan = planReportRefresh({
+      order: makeOrderFacts({ refresh_generation: 0 }),
+      drawing: PIPELINE_DRAWING,
+      now: NOW,
+    });
+    expect(plan.action).toBe("redraw");
+  });
+
+  it("re-measures a pre-stamp pipeline drawing (legacy version 0)", () => {
+    const plan = planReportRefresh({
+      order: makeOrderFacts({ refresh_measurement_version: 0 }),
+      drawing: LEGACY_PIPELINE_DRAWING,
+      now: NOW,
+    });
+    expect(plan).toEqual({ action: "remeasure", reason: "stale-measurement" });
+  });
+
+  it("re-measures a drawing the pipeline itself marked not ready", () => {
+    const notReady = makeDrawing({
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: false,
+      },
+    });
+    const plan = planReportRefresh({ order: makeOrderFacts(), drawing: notReady, now: NOW });
+    expect(plan).toEqual({ action: "remeasure", reason: "deficient" });
+  });
+
+  it("backs off a deficient report between attempts", () => {
+    const notReady = makeDrawing({
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: false,
+      },
+    });
+    const recent = makeOrderFacts({
+      refresh_state: "awaiting_pipeline",
+      refresh_attempted_at: new Date(NOW - 1 * HOUR).toISOString(),
+    });
+    expect(planReportRefresh({ order: recent, drawing: notReady, now: NOW }).action).toBe("none");
+    const due = makeOrderFacts({
+      refresh_state: "awaiting_pipeline",
+      refresh_attempted_at: new Date(NOW - 7 * HOUR).toISOString(),
+    });
+    expect(planReportRefresh({ order: due, drawing: notReady, now: NOW }).action).toBe(
+      "remeasure",
+    );
+  });
+
+  it("retries a report parked as awaiting the pipeline once the backoff lapses", () => {
+    const waiting = makeOrderFacts({
+      refresh_state: "awaiting_pipeline",
+      refresh_attempted_at: new Date(NOW - 1 * HOUR).toISOString(),
+    });
+    expect(
+      planReportRefresh({ order: waiting, drawing: PIPELINE_DRAWING, now: NOW }).action,
+    ).toBe("none");
+    const due = makeOrderFacts({
+      refresh_state: "awaiting_pipeline",
+      refresh_attempted_at: new Date(NOW - 7 * HOUR).toISOString(),
+    });
+    expect(planReportRefresh({ order: due, drawing: PIPELINE_DRAWING, now: NOW })).toEqual({
+      action: "remeasure",
+      reason: "awaiting-retry",
+    });
+  });
+
+  it("backs off a failed refresh, then retries on the normal rules", () => {
+    const failed = makeOrderFacts({
+      refresh_state: "failed",
+      refresh_measurement_version: 0,
+      refresh_attempted_at: new Date(NOW - 1 * HOUR).toISOString(),
+    });
+    expect(
+      planReportRefresh({ order: failed, drawing: LEGACY_PIPELINE_DRAWING, now: NOW }).action,
+    ).toBe("none");
+    const due = makeOrderFacts({
+      refresh_state: "failed",
+      refresh_measurement_version: 0,
+      refresh_attempted_at: new Date(NOW - 7 * HOUR).toISOString(),
+    });
+    expect(
+      planReportRefresh({ order: due, drawing: LEGACY_PIPELINE_DRAWING, now: NOW }).action,
+    ).toBe("remeasure");
+  });
+
+  it("keeps a stale owner-edited drawing and asks for the note exactly once", () => {
+    const edited = makeDrawing({
+      pipeline: { version: 0, origin: "owner_edit", drawing_ready: true },
+    });
+    expect(
+      planReportRefresh({
+        order: makeOrderFacts({ refresh_state: "current", refresh_measurement_version: 0 }),
+        drawing: edited,
+        now: NOW,
+      }).action,
+    ).toBe("note-kept");
+    expect(
+      planReportRefresh({
+        order: makeOrderFacts({
+          refresh_state: "kept_owner_edited",
+          refresh_measurement_version: 0,
+        }),
+        drawing: edited,
+        now: NOW,
+      }).action,
+    ).toBe("none");
+  });
+
+  it("asks for no note while an owner drawing is still current", () => {
+    const edited = makeDrawing({
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "owner_edit",
+        drawing_ready: true,
+      },
+    });
+    expect(
+      planReportRefresh({ order: makeOrderFacts(), drawing: edited, now: NOW }).action,
+    ).toBe("none");
+  });
+
+  it("never plans measurement work for a reviewed report — the note instead", () => {
+    const plan = planReportRefresh({
+      order: makeOrderFacts({ status: "reviewed", refresh_measurement_version: 0 }),
+      drawing: LEGACY_PIPELINE_DRAWING,
+      now: NOW,
+    });
+    expect(plan.action).toBe("note-kept");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// evaluateRemeasure
+// ---------------------------------------------------------------------------
+
+describe("evaluateRemeasure", () => {
+  const storedNotReady = makeDrawing({
+    pipeline: { version: 0, origin: "auto_measurement", drawing_ready: false },
+  });
+  const candidateReady3 = makeDrawing({
+    planes: [flatPlane("p1", 0), flatPlane("p2", 20), flatPlane("p3", 40)],
+    pipeline: { version: 1, origin: "auto_measurement", drawing_ready: true },
+  });
+
+  it("accepts a ready, fuller fit over a not-ready stored fit", () => {
+    expect(evaluateRemeasure(drawingFacts(storedNotReady), drawingFacts(candidateReady3))).toBe(
+      "accept",
+    );
+  });
+
+  it("keeps the stored drawing when the fresh fit is still not ready and no fuller", () => {
+    const candidateNotReady = makeDrawing({
+      pipeline: { version: 1, origin: "auto_measurement", drawing_ready: false },
+    });
+    expect(
+      evaluateRemeasure(drawingFacts(storedNotReady), drawingFacts(candidateNotReady)),
+    ).toBe("keep");
+  });
+
+  it("accepts a still-not-ready fit that found more of the roof", () => {
+    const candidateFuller = makeDrawing({
+      planes: [flatPlane("p1", 0), flatPlane("p2", 20)],
+      pipeline: { version: 1, origin: "auto_measurement", drawing_ready: false },
+    });
+    expect(evaluateRemeasure(drawingFacts(storedNotReady), drawingFacts(candidateFuller))).toBe(
+      "accept",
+    );
+  });
+
+  it("accepts more planes only when the area roughly holds", () => {
+    const stored = makeDrawing({
+      planes: [flatPlane("p1", 0, 40)],
+      pipeline: { version: 0, origin: "auto_measurement", drawing_ready: true },
+    });
+    const fuller = makeDrawing({
+      planes: [flatPlane("p1", 0, 40), flatPlane("p2", 40, 20)],
+      pipeline: { version: 1, origin: "auto_measurement", drawing_ready: true },
+    });
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(fuller))).toBe("accept");
+    const shrunk = makeDrawing({
+      planes: [flatPlane("p1", 0, 20), flatPlane("p2", 20, 10)],
+      pipeline: { version: 1, origin: "auto_measurement", drawing_ready: true },
+    });
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(shrunk))).toBe("keep");
+  });
+
+  it("verifies instead of churning when the fresh fit matches the stored one", () => {
+    const stored = makeDrawing({
+      pipeline: { version: 0, origin: "auto_measurement", drawing_ready: true },
+    });
+    const same = makeDrawing({
+      pipeline: { version: 1, origin: "auto_measurement", drawing_ready: true },
+    });
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(same))).toBe("verified");
+  });
+
+  it("keeps a same-shape fit whose area moved materially", () => {
+    const stored = makeDrawing({
+      pipeline: { version: 0, origin: "auto_measurement", drawing_ready: true },
+    });
+    const bigger = makeDrawing({
+      planes: [flatPlane("p1", 0, 30)],
+      pipeline: { version: 1, origin: "auto_measurement", drawing_ready: true },
+    });
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(bigger))).toBe("keep");
+  });
+
+  it("never accepts a fit centred on a different building", () => {
+    const farAway = makeDrawing({
+      planes: [flatPlane("p1", 200), flatPlane("p2", 220), flatPlane("p3", 240)],
+      pipeline: { version: 1, origin: "auto_measurement", drawing_ready: true },
+    });
+    expect(evaluateRemeasure(drawingFacts(storedNotReady), drawingFacts(farAway))).toBe("keep");
+  });
+});

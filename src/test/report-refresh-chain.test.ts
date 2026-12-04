@@ -1,0 +1,395 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  refreshRoofReport,
+  type AutoFinishDeps,
+  type RoofDrawingRow,
+  type RoofReportOrderRow,
+} from "@/lib/auto-finish";
+import { detectedFacetsToDrawing, roofDetectionResponseSchema } from "@/lib/roof-detection";
+import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
+import {
+  AWAITING_PIPELINE_NOTE,
+  KEPT_OWNER_EDITED_NOTE,
+} from "@/lib/report-refresh";
+
+// ---------------------------------------------------------------------------
+// The refresh chain (refreshRoofReport) against the same seams the
+// finish-chain tests use: the Supabase client is mocked down to
+// storage plus the order-row re-read, the detection service is a
+// fetch stub, and the server functions arrive as injected deps.
+// ---------------------------------------------------------------------------
+
+const storageUpload = vi.fn(async () => ({ error: null }));
+const storageRemove = vi.fn(async () => ({ data: [], error: null }));
+const storageDownload = vi.fn(async () => ({
+  data: null,
+  error: new Error("photo not found in test"),
+}));
+
+type OrderRow = {
+  updated_at: string;
+  file_path: string | null;
+  status: string;
+  drawing_id?: string | null;
+  refresh_generation?: number;
+  refresh_measurement_version?: number;
+  refresh_state?: string;
+  refresh_note?: string | null;
+  refresh_attempted_at?: string | null;
+};
+const orderRowRead = vi.hoisted(() =>
+  vi.fn(async (): Promise<{ data: OrderRow; error: null }> => ({
+    data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
+    error: null,
+  })),
+);
+
+/** Queue the order rows successive state re-reads will observe;
+ * the last row sticks for any further reads. */
+function stubOrderRowReads(rows: OrderRow[]) {
+  orderRowRead.mockReset();
+  for (const row of rows) orderRowRead.mockResolvedValueOnce({ data: row, error: null });
+  orderRowRead.mockResolvedValue({ data: rows[rows.length - 1]!, error: null });
+}
+
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    storage: {
+      from: () => ({ upload: storageUpload, remove: storageRemove, download: storageDownload }),
+    },
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: () => orderRowRead(),
+        }),
+      }),
+    }),
+  },
+}));
+vi.mock("@/lib/roof-drawing-pdf", () => ({
+  roofDrawingPdf: vi.fn(async () => new Uint8Array([37, 80, 68, 70])),
+}));
+vi.mock("@/lib/aerial-photo", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/aerial-photo")>();
+  return { ...actual, fetchAerialPhoto: vi.fn(async () => null) };
+});
+
+const ORDER_ID = "11111111-1111-4111-8111-111111111111";
+const OLD_PDF = `roof-report/${ORDER_ID}/drawing-stored-00000000-0000-4000-8000-000000000000.pdf`;
+
+function makeOrder(overrides: Record<string, unknown> = {}): RoofReportOrderRow {
+  return {
+    id: ORDER_ID,
+    customer_id: "22222222-2222-4222-8222-222222222222",
+    property_id: "33333333-3333-4333-8333-333333333333",
+    address: "2602 W 71st Pl, Hialeah, FL 33016",
+    title: "2602 W 71st Pl, Hialeah, FL, 33016",
+    provider: "manual",
+    status: "received",
+    provider_reference: "",
+    file_path: OLD_PDF,
+    measurements: null,
+    notes: "",
+    customer_phone: "",
+    customer_email: "",
+    drawing_id: "drawing-stored",
+    reviewed_at: null,
+    created_at: "2026-12-04T10:00:00.000Z",
+    updated_at: "2026-12-04T10:00:00.000Z",
+    ...overrides,
+  } as RoofReportOrderRow;
+}
+
+// One house, two payloads: the deficient fit the pipeline used to
+// produce (2 facets, drawing not ready) and the complete fit it
+// produces after the fix (3 facets, ready). Same address point and
+// footprint, so the converted drawings share a frame.
+const LON_W = -80.4801;
+const LON_E = -80.4799;
+const LAT_S = 25.4699;
+const LAT_N = 25.4701;
+
+function facet(id: string, lonWest: number, lonEast: number, high: number) {
+  return {
+    id,
+    point_count: 200,
+    pitch_degrees: 14,
+    pitch_rise_per_12: 3,
+    azimuth_degrees: 180,
+    area_sqft: 1700,
+    squares: 17,
+    boundary_latlon: [
+      [LAT_S, lonWest, 10],
+      [LAT_S, lonEast, high],
+      [LAT_N, lonEast, high],
+      [LAT_N, lonWest, 10],
+    ],
+  };
+}
+
+function makePayload(facets: ReturnType<typeof facet>[], drawingReady: boolean) {
+  return {
+    status: "lidar_facets",
+    verification: "unverified_public_data",
+    matched_address: "2602 W 71st Pl, Hialeah, FL 33016",
+    location: { lat: 25.47, lon: -80.48 },
+    footprint: {
+      source: "Miami-Dade County",
+      area_sqft: 5200,
+      polygon_geojson: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [LON_W, LAT_S],
+            [LON_E, LAT_S],
+            [LON_E, LAT_N],
+            [LON_W, LAT_N],
+            [LON_W, LAT_S],
+          ],
+        ],
+      },
+    },
+    roof: {
+      facet_count: facets.length,
+      area_sqft: 5100,
+      total_squares: 51,
+      dominant_pitch_rise_per_12: 3,
+      drawing_ready: drawingReady,
+      edge_lengths_lf: { ridge: 20, hip: 30, valley: 10, eave: 90, rake: 40, pitch_change: 0 },
+      facets,
+    },
+    fallback: { available: false, mode: null, footprint_area_sqft: 5200, message: null },
+    disclaimer: "Preliminary public-data result.",
+  };
+}
+
+const DEFICIENT_PAYLOAD = makePayload(
+  [facet("facet-1", LON_W, -80.48, 13), facet("facet-2", -80.48, LON_E, 13)],
+  false,
+);
+const COMPLETE_PAYLOAD = makePayload(
+  [
+    facet("facet-1", LON_W, -80.480033, 13),
+    facet("facet-2", -80.480033, -80.479967, 14),
+    facet("facet-3", -80.479967, LON_E, 13),
+  ],
+  true,
+);
+
+function storedDrawingFrom(payload: unknown, restamp?: Partial<RoofDrawing>): RoofDrawing {
+  const parsed = roofDetectionResponseSchema.parse(payload);
+  const converted = detectedFacetsToDrawing(parsed, "Metal Roof");
+  return drawingSchema.parse({ ...converted, ...restamp });
+}
+
+function storedRow(drawing: RoofDrawing): RoofDrawingRow {
+  return { id: "drawing-stored", geometry: drawing, media: [] } as unknown as RoofDrawingRow;
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as Response;
+}
+
+function mockDetectionService(result: unknown) {
+  const calls = { submits: 0 };
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/v1/roof/analyze/jobs") && init?.method === "POST") {
+      calls.submits += 1;
+      return jsonResponse(202, { job_id: "job-1", status: "queued" });
+    }
+    if (/\/v1\/roof\/analyze\/jobs\/job-1$/.test(url)) {
+      return jsonResponse(200, { job_id: "job-1", status: "complete", result });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  });
+  return calls;
+}
+
+function makeDeps() {
+  return {
+    saveDrawing: vi.fn(async () => ({ id: "drawing-new" })),
+    attachPdf: vi.fn(async () => ({ id: ORDER_ID })),
+    loadAerial: vi.fn(async () => ({})),
+    recordRefresh: vi.fn(async () => ({ id: ORDER_ID })),
+  } as AutoFinishDeps & {
+    saveDrawing: ReturnType<typeof vi.fn>;
+    attachPdf: ReturnType<typeof vi.fn>;
+    loadAerial: ReturnType<typeof vi.fn>;
+    recordRefresh: ReturnType<typeof vi.fn>;
+  };
+}
+
+const REFRESH_ROW: OrderRow = {
+  updated_at: "2026-12-04T10:00:00.000Z",
+  file_path: OLD_PDF,
+  status: "received",
+  drawing_id: "drawing-stored",
+  refresh_generation: 0,
+  refresh_measurement_version: 0,
+  refresh_state: "current",
+  refresh_note: null,
+  refresh_attempted_at: null,
+};
+
+beforeEach(() => {
+  vi.stubEnv("VITE_ROOF_DETECTION_API_URL", "https://roof-detection.example.com");
+  vi.stubGlobal("fetch", vi.fn());
+  vi.clearAllMocks();
+  orderRowRead.mockReset();
+  orderRowRead.mockResolvedValue({
+    data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
+    error: null,
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("refreshRoofReport", () => {
+  it("replaces a deficient stored fit with the complete one and regenerates the PDF", async () => {
+    const calls = mockDetectionService(COMPLETE_PAYLOAD);
+    const deps = makeDeps();
+    stubOrderRowReads([
+      REFRESH_ROW,
+      // After the save lands, the attach reconciliation sees the new
+      // drawing current with the old PDF still on file.
+      { updated_at: "2026-12-04T12:05:00.000Z", file_path: OLD_PDF, status: "received", drawing_id: "drawing-new" },
+    ]);
+
+    const outcome = await refreshRoofReport(
+      deps,
+      {
+        order: makeOrder(),
+        drawingRow: storedRow(storedDrawingFrom(DEFICIENT_PAYLOAD)),
+        customerName: "Hialeah Owner",
+      },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("done");
+    expect(calls.submits).toBe(1);
+    // The new drawing is a revision OF the stored one, stamped as a
+    // pipeline refresh, and the PDF is regenerated + attached.
+    expect(deps.saveDrawing).toHaveBeenCalledTimes(1);
+    const saved = deps.saveDrawing.mock.calls[0]![0] as {
+      data: { parent_id: string; report_order_id: string; geometry: RoofDrawing };
+    };
+    expect(saved.data.parent_id).toBe("drawing-stored");
+    expect(saved.data.report_order_id).toBe(ORDER_ID);
+    expect(saved.data.geometry.pipeline?.origin).toBe("pipeline_refresh");
+    expect(saved.data.geometry.planes.length).toBe(3);
+    expect(storageUpload).toHaveBeenCalledTimes(1);
+    expect(deps.attachPdf).toHaveBeenCalledTimes(1);
+    // Bookkeeping lands current under the live pipeline versions.
+    const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
+      data: { refresh_state: string; refresh_generation: number; refresh_measurement_version: number };
+    };
+    expect(bookkeeping.data.refresh_state).toBe("current");
+    expect(bookkeeping.data.refresh_generation).toBe(1);
+    expect(bookkeeping.data.refresh_measurement_version).toBe(1);
+  });
+
+  it("leaves the report untouched and parks it as awaiting the pipeline when the fit is still not ready", async () => {
+    const calls = mockDetectionService(DEFICIENT_PAYLOAD);
+    const deps = makeDeps();
+    stubOrderRowReads([REFRESH_ROW]);
+
+    const outcome = await refreshRoofReport(
+      deps,
+      {
+        order: makeOrder(),
+        drawingRow: storedRow(storedDrawingFrom(DEFICIENT_PAYLOAD)),
+        customerName: "Hialeah Owner",
+      },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("kept");
+    expect(calls.submits).toBe(1);
+    expect(deps.saveDrawing).not.toHaveBeenCalled();
+    expect(storageUpload).not.toHaveBeenCalled();
+    expect(deps.attachPdf).not.toHaveBeenCalled();
+    const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
+      data: { refresh_state: string; refresh_note: string | null; refresh_attempted_at: string | null };
+    };
+    expect(bookkeeping.data.refresh_state).toBe("awaiting_pipeline");
+    expect(bookkeeping.data.refresh_note).toBe(AWAITING_PIPELINE_NOTE);
+    expect(bookkeeping.data.refresh_attempted_at).not.toBeNull();
+  });
+
+  it("marks the report verified without churning a revision when the fresh fit matches", async () => {
+    mockDetectionService(COMPLETE_PAYLOAD);
+    const deps = makeDeps();
+    stubOrderRowReads([REFRESH_ROW]);
+    // The stored drawing is the same complete fit, produced before
+    // the version stamp existed.
+    const stored = storedDrawingFrom(COMPLETE_PAYLOAD, {
+      pipeline: { version: 0, origin: "auto_measurement", drawing_ready: true },
+    });
+
+    const outcome = await refreshRoofReport(
+      deps,
+      { order: makeOrder(), drawingRow: storedRow(stored), customerName: "Hialeah Owner" },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("verified");
+    expect(deps.saveDrawing).not.toHaveBeenCalled();
+    expect(storageUpload).not.toHaveBeenCalled();
+    const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
+      data: { refresh_state: string; refresh_measurement_version: number };
+    };
+    expect(bookkeeping.data.refresh_state).toBe("current");
+    expect(bookkeeping.data.refresh_measurement_version).toBe(1);
+  });
+
+  it("never measures an owner-edited drawing — it keeps it and records the note", async () => {
+    const deps = makeDeps();
+    stubOrderRowReads([REFRESH_ROW]);
+    const edited = storedDrawingFrom(COMPLETE_PAYLOAD, {
+      pipeline: { version: 0, origin: "owner_edit", drawing_ready: true },
+    });
+
+    const outcome = await refreshRoofReport(
+      deps,
+      { order: makeOrder(), drawingRow: storedRow(edited), customerName: "Hialeah Owner" },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("kept-owner");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(deps.saveDrawing).not.toHaveBeenCalled();
+    const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
+      data: { refresh_state: string; refresh_note: string | null };
+    };
+    expect(bookkeeping.data.refresh_state).toBe("kept_owner_edited");
+    expect(bookkeeping.data.refresh_note).toBe(KEPT_OWNER_EDITED_NOTE);
+  });
+
+  it("never measures a reviewed report", async () => {
+    const deps = makeDeps();
+    stubOrderRowReads([{ ...REFRESH_ROW, status: "reviewed" }]);
+
+    const outcome = await refreshRoofReport(
+      deps,
+      {
+        order: makeOrder({ status: "reviewed" }),
+        drawingRow: storedRow(storedDrawingFrom(DEFICIENT_PAYLOAD)),
+        customerName: "Hialeah Owner",
+      },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("kept-owner");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(deps.saveDrawing).not.toHaveBeenCalled();
+  });
+});

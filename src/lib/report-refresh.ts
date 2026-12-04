@@ -1,0 +1,341 @@
+import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
+
+/**
+ * Automatic report refresh — the standing rule (Fredy, 2026-12-04):
+ * when the measurement/drawing pipeline is fixed or improved,
+ * existing reports update THEMSELVES. The owner never reruns a
+ * measurement by hand to get a corrected drawing/PDF, and an owner
+ * hand-edited or reviewed drawing is never overwritten by a
+ * refresh.
+ *
+ * How a report's freshness is known, from stored state alone:
+ *
+ *  - Every pipeline-produced drawing carries a `pipeline` stamp in
+ *    its geometry (see roof-geometry.ts): the MEASUREMENT_PIPELINE_
+ *    VERSION that produced it, its origin, and the payload's
+ *    drawing_ready flag. Drawings saved before the stamp existed
+ *    are legacy version 0; their origin is read from the detection
+ *    signature the converter has always written (service edge
+ *    totals / the public-LiDAR accuracy marker). A hand edit
+ *    through Edit Sketch strips the service edge totals, and a
+ *    hand trace never carries the LiDAR marker, so legacy owner
+ *    work still reads as owner work.
+ *  - The order row carries the refresh bookkeeping (migration
+ *    0072): the REPORT_PIPELINE_GENERATION the report was last
+ *    brought fully current under, the measurement version its
+ *    drawing was produced or probe-verified under, a state, a
+ *    plain-language note for the report card, and the last attempt
+ *    time (the sweep backs off between attempts, so a pipeline
+ *    that is not fixed yet is retried later — never in a hot loop,
+ *    and never as a silent failure).
+ *
+ * The sweep itself lives in the background engine
+ * (src/components/dashboard/use-auto-finish.ts), which plans each
+ * finished report through planReportRefresh below and runs the
+ * re-measure lane one report at a time through refreshRoofReport
+ * (src/lib/auto-finish.ts) — the detection service measures one
+ * roof at a time, so refreshes never blast it in parallel.
+ *
+ * Version bumps: bump MEASUREMENT_PIPELINE_VERSION whenever the
+ * fitting or the CRM converter changes what a measurement produces
+ * (a service-side drawing fix included — the service payload
+ * carries no version of its own, so the CRM constant is the
+ * signal), and bump REPORT_PIPELINE_GENERATION on any pipeline
+ * change at all, the PDF renderer included. A drawing-pipeline
+ * bump re-measures stale pipeline drawings in the background; a
+ * generation-only bump just regenerates their PDFs from the stored
+ * drawings.
+ */
+
+export const MEASUREMENT_PIPELINE_VERSION = 1;
+export const REPORT_PIPELINE_GENERATION = 1;
+
+/** How long the sweep waits before retrying a report whose last
+ * refresh attempt could not produce a better drawing. */
+export const REFRESH_RETRY_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/** A re-measured roof centred farther than this (plan feet) from
+ * the stored drawing's centre is treated as a different building:
+ * the refresh keeps the stored drawing rather than risk replacing
+ * a report with the neighbour's roof — the wrong-house failure the
+ * pin work exists to prevent. */
+export const REFRESH_MAX_CENTROID_SHIFT_FT = 30;
+
+export type RefreshState = "current" | "awaiting_pipeline" | "kept_owner_edited" | "failed";
+
+export type ReportRefreshFields = {
+  refresh_generation: number;
+  refresh_measurement_version: number;
+  refresh_state: RefreshState;
+  refresh_note: string | null;
+  refresh_attempted_at: string | null;
+};
+
+const REFRESH_STATES: readonly RefreshState[] = [
+  "current",
+  "awaiting_pipeline",
+  "kept_owner_edited",
+  "failed",
+];
+
+/**
+ * Read the refresh bookkeeping off an order row. The columns are
+ * added by migration 0072; the generated Supabase types lag behind
+ * (the same situation as 0071's catalog columns), and a row read
+ * before the migration lands simply carries none of them — every
+ * field then falls back to its legacy default (generation 0,
+ * state "current", never attempted), which is exactly how a
+ * pre-migration report should be treated.
+ */
+export function refreshFieldsOf(order: Record<string, unknown>): ReportRefreshFields {
+  const generation = order["refresh_generation"];
+  const measurementVersion = order["refresh_measurement_version"];
+  const state = order["refresh_state"];
+  const note = order["refresh_note"];
+  const attemptedAt = order["refresh_attempted_at"];
+  return {
+    refresh_generation:
+      typeof generation === "number" && Number.isFinite(generation) ? generation : 0,
+    refresh_measurement_version:
+      typeof measurementVersion === "number" && Number.isFinite(measurementVersion)
+        ? measurementVersion
+        : 0,
+    refresh_state:
+      typeof state === "string" && (REFRESH_STATES as readonly string[]).includes(state)
+        ? (state as RefreshState)
+        : "current",
+    refresh_note: typeof note === "string" && note.trim() ? note : null,
+    refresh_attempted_at: typeof attemptedAt === "string" && attemptedAt ? attemptedAt : null,
+  };
+}
+
+export type DrawingProvenance = {
+  source: "pipeline" | "owner";
+  /** MEASUREMENT_PIPELINE_VERSION the drawing was produced under (0 = legacy/unstamped). */
+  version: number;
+  /** The producing payload's drawing_ready flag; null when unknown (legacy or hand-made). */
+  drawingReady: boolean | null;
+};
+
+/**
+ * Where a stored drawing came from. A reviewed drawing (verified)
+ * is owner work whatever its stamp says; a stamped owner_edit /
+ * manual origin is owner work; a stamped pipeline origin is
+ * pipeline work. For legacy (unstamped) drawings the detection
+ * signature decides: service edge totals or the public-LiDAR
+ * accuracy marker mean the pipeline produced it, and their absence
+ * means a person drew or traced it.
+ */
+export function drawingProvenance(drawing: RoofDrawing): DrawingProvenance {
+  if (drawing.verified) return { source: "owner", version: 0, drawingReady: null };
+  const stamp = drawing.pipeline;
+  if (stamp) {
+    const drawingReady = stamp.drawing_ready ?? null;
+    if (stamp.origin === "owner_edit" || stamp.origin === "manual") {
+      return { source: "owner", version: stamp.version, drawingReady };
+    }
+    return { source: "pipeline", version: stamp.version, drawingReady };
+  }
+  if (drawing.service_edge_lengths_lf || drawing.accuracy === "public_lidar_estimate") {
+    return { source: "pipeline", version: 0, drawingReady: null };
+  }
+  return { source: "owner", version: 0, drawingReady: null };
+}
+
+/**
+ * A drawing the automatic refresh must never supersede: the report
+ * was owner-reviewed (the order carries the reviewed status — a
+ * drawing save with verified=true is what sets it), the drawing
+ * itself is marked reviewed, or the drawing is owner work (hand
+ * edited, hand drawn or traced). Pipeline revisions stay immutable
+ * in the parent chain either way; "never overwrite" here means the
+ * refresh never makes a different drawing the report's current one.
+ */
+export function isOwnerAuthoritative(
+  order: { status: string },
+  drawing: RoofDrawing,
+): boolean {
+  if (order.status === "reviewed") return true;
+  return drawingProvenance(drawing).source === "owner";
+}
+
+/** The note left on a report whose drawing was kept by the guardrail. */
+export const KEPT_OWNER_EDITED_NOTE =
+  "A newer measurement pipeline is available, but this drawing was kept because it was edited or reviewed by hand. It will not be updated automatically.";
+
+/** The note left on a report whose re-measure could not yet beat the stored drawing. */
+export const AWAITING_PIPELINE_NOTE =
+  "Automatic update pending: the measurement service cannot draw this whole roof yet. This report will update itself when it can — no action needed.";
+
+export type RefreshPlan =
+  | { action: "none" }
+  | { action: "note-kept" }
+  | { action: "redraw" }
+  | { action: "remeasure"; reason: "deficient" | "awaiting-retry" | "stale-measurement" };
+
+/**
+ * Decide what the sweep should do with one finished report, from
+ * stored state alone. Pure and total: every input the engine has
+ * (the order row, its parsed current drawing, the clock) goes in,
+ * one plan comes out, and plans are idempotent — running the same
+ * plan twice changes nothing the second time.
+ *
+ * Only finished reports are planned here: a report with no PDF or
+ * no drawing belongs to the normal auto-finish chain, and an
+ * external-provider report is fulfilled by its provider, never by
+ * the detection service.
+ */
+export function planReportRefresh(input: {
+  order: {
+    provider: string;
+    status: string;
+    file_path: string | null;
+    drawing_id: string | null;
+  } & ReportRefreshFields;
+  drawing: RoofDrawing | null;
+  now: number;
+}): RefreshPlan {
+  const { order, drawing, now } = input;
+  if (order.provider !== "manual") return { action: "none" };
+  if (order.status === "cancelled") return { action: "none" };
+  if (!order.file_path || !order.drawing_id || !drawing) return { action: "none" };
+
+  const provenance = drawingProvenance(drawing);
+  const measurementVersion = Math.max(provenance.version, order.refresh_measurement_version);
+  const staleMeasurement = measurementVersion < MEASUREMENT_PIPELINE_VERSION;
+  const staleGeneration = order.refresh_generation < REPORT_PIPELINE_GENERATION;
+  const deficient = provenance.drawingReady === false;
+  const attemptedAtMs = order.refresh_attempted_at ? Date.parse(order.refresh_attempted_at) : NaN;
+  const backoffActive =
+    Number.isFinite(attemptedAtMs) && now - attemptedAtMs < REFRESH_RETRY_INTERVAL_MS;
+
+  if (isOwnerAuthoritative(order, drawing)) {
+    // Nothing to do while the report is current; once the pipeline
+    // moves past it, leave the visible note exactly once (the
+    // durable state makes later sweeps plan "none").
+    if (!deficient && !staleMeasurement && !staleGeneration) return { action: "none" };
+    if (order.refresh_state === "kept_owner_edited") return { action: "none" };
+    return { action: "note-kept" };
+  }
+  if (provenance.source !== "pipeline") return { action: "none" };
+
+  if (deficient) {
+    // The fitted planes never covered the whole roof (2602's class):
+    // re-measure until the pipeline produces a complete drawing,
+    // backing off between attempts so an unfixed service is retried
+    // later instead of being hammered.
+    return backoffActive ? { action: "none" } : { action: "remeasure", reason: "deficient" };
+  }
+  if (order.refresh_state === "awaiting_pipeline") {
+    // A previous attempt (often the legacy probe) found this roof
+    // still not fully drawable; retry on the same backoff.
+    return backoffActive
+      ? { action: "none" }
+      : { action: "remeasure", reason: "awaiting-retry" };
+  }
+  if (staleMeasurement) {
+    // The drawing predates the current fitting/converter version:
+    // re-measure it in the background. A chain error parks the
+    // report as "failed" and the backoff gates the retry.
+    if (order.refresh_state === "failed" && backoffActive) return { action: "none" };
+    return { action: "remeasure", reason: "stale-measurement" };
+  }
+  if (staleGeneration) {
+    // Only the report generation moved (e.g. a PDF renderer fix):
+    // the stored drawing is still the pipeline's best, so the cheap
+    // local path suffices — regenerate the PDF from it.
+    return { action: "redraw" };
+  }
+  return { action: "none" };
+}
+
+export type DrawingFacts = {
+  planes: number;
+  areaSqFt: number;
+  drawingReady: boolean | null;
+  centroid: { x: number; z: number };
+};
+
+/** The comparison facts of one drawing, in its own local-feet frame. */
+export function drawingFacts(drawing: RoofDrawing): DrawingFacts {
+  const measured = measureDrawing(drawing);
+  let areaSqFt = 0;
+  for (const plane of measured.planes) areaSqFt += plane.area;
+  let x = 0;
+  let z = 0;
+  let count = 0;
+  for (const plane of drawing.planes) {
+    for (const point of plane.points) {
+      x += point.x;
+      z += point.z;
+      count += 1;
+    }
+  }
+  return {
+    planes: drawing.planes.length,
+    areaSqFt,
+    drawingReady: drawingProvenance(drawing).drawingReady,
+    centroid: count ? { x: x / count, z: z / count } : { x: 0, z: 0 },
+  };
+}
+
+export type RemeasureVerdict = "accept" | "verified" | "keep";
+
+/**
+ * Judge a fresh measurement against the drawing a report already
+ * carries. Conservative by design — a refresh may only replace a
+ * report with a drawing that is demonstrably at least as complete:
+ *
+ *  - "accept": the candidate is the same building and strictly
+ *    more complete (the payload now draws the whole roof when the
+ *    stored one was deficient or legacy, or it found more planes
+ *    without losing meaningful area).
+ *  - "verified": the candidate matches the stored drawing (same
+ *    plane count, area within tolerance) — the stored drawing
+ *    already is what the current pipeline produces, so the report
+ *    is marked current without churning a new revision into it.
+ *  - "keep": anything else — a different building (centroid
+ *    guard), a still-deficient fit with nothing new found, or a
+ *    smaller/worse result. The stored report stays exactly as it
+ *    was; the sweep records the attempt and retries later when the
+ *    stored drawing was the deficient kind.
+ */
+export function evaluateRemeasure(stored: DrawingFacts, candidate: DrawingFacts): RemeasureVerdict {
+  const shiftFt = Math.hypot(
+    candidate.centroid.x - stored.centroid.x,
+    candidate.centroid.z - stored.centroid.z,
+  );
+  if (shiftFt > REFRESH_MAX_CENTROID_SHIFT_FT) return "keep";
+  if (candidate.drawingReady === true) {
+    if (stored.drawingReady === false) return "accept";
+    if (
+      stored.drawingReady === null &&
+      candidate.planes >= stored.planes &&
+      candidate.areaSqFt >= stored.areaSqFt * 0.9
+    ) {
+      // A legacy drawing was produced by the not-ready conversion
+      // path (snap/trim surgery); a ready payload redraws the same
+      // roof cleanly, so the replacement is the improvement even
+      // when the plane count and area barely move.
+      return "accept";
+    }
+    if (candidate.planes > stored.planes && candidate.areaSqFt >= stored.areaSqFt * 0.85) {
+      return "accept";
+    }
+    if (
+      candidate.planes === stored.planes &&
+      Math.abs(candidate.areaSqFt - stored.areaSqFt) <= stored.areaSqFt * 0.05
+    ) {
+      return "verified";
+    }
+    return "keep";
+  }
+  // The pipeline still cannot draw this roof whole. More planes
+  // than the stored drawing is still real progress (2602's missing
+  // hip faces) — take it, and the sweep keeps watching the report
+  // because the new drawing is stamped not-ready too.
+  if (candidate.planes > stored.planes && candidate.areaSqFt >= stored.areaSqFt * 0.85) {
+    return "accept";
+  }
+  return "keep";
+}

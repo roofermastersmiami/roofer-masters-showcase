@@ -120,7 +120,23 @@ export function EditSketchButton({
         data: {
           property_id: report.property_id,
           title: report.title,
-          geometry: { ...editedGeometry, verified: false },
+          geometry: {
+            ...editedGeometry,
+            verified: false,
+            // The provenance stamp flips to the owner: this revision
+            // is hand work, so the automatic-refresh sweep must
+            // never supersede it with a re-measurement (see
+            // src/lib/report-refresh.ts). The pipeline version and
+            // drawing_ready of the drawing it came from ride along
+            // as history.
+            pipeline: {
+              version: next.pipeline?.version ?? 0,
+              origin: "owner_edit" as const,
+              ...(next.pipeline?.drawing_ready !== undefined
+                ? { drawing_ready: next.pipeline.drawing_ready }
+                : {}),
+            },
+          },
           parent_id: currentRow?.id ?? null,
           media: currentRow ? restoreRoofDrawingMedia(currentRow.media) : [],
           report_order_id: report.id,

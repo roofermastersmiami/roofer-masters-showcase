@@ -22,6 +22,18 @@ import {
   type RoofDrawing,
 } from "@/lib/roof-geometry";
 import { parseIncludeOutbuilding, parseMeasurementPin } from "@/lib/roof-order-notes";
+import {
+  AWAITING_PIPELINE_NOTE,
+  KEPT_OWNER_EDITED_NOTE,
+  MEASUREMENT_PIPELINE_VERSION,
+  REPORT_PIPELINE_GENERATION,
+  drawingFacts,
+  evaluateRemeasure,
+  isOwnerAuthoritative,
+  refreshFieldsOf,
+  type RefreshState,
+  type ReportRefreshFields,
+} from "@/lib/report-refresh";
 import { reportPdfFileName } from "@/lib/roof-report-pdf";
 
 /**
@@ -84,6 +96,24 @@ export type AutoFinishDeps = {
   loadAerial: (args: {
     data: { latitude: number; longitude: number; halfExtentMeters?: number };
   }) => Promise<unknown>;
+  /** Bound recordReportRefresh server function (auto-refresh
+   * bookkeeping on the order row). Optional: the finish chain never
+   * uses it, and the refresh chain treats a missing binding as
+   * "bookkeeping unavailable" — its writes are best-effort and the
+   * sweep re-derives every plan from stored state. */
+  recordRefresh?:
+    | ((args: {
+        data: {
+          id: string;
+          updated_at: string;
+          refresh_generation: number;
+          refresh_measurement_version: number;
+          refresh_state: RefreshState;
+          refresh_note: string | null;
+          refresh_attempted_at: string | null;
+        };
+      }) => Promise<unknown>)
+    | undefined;
   onProgress?: (update: AutoFinishProgress) => void;
 };
 
@@ -458,6 +488,156 @@ export async function finishRoofReport(
   }
 }
 
+export type MeasureOrderOutcome =
+  | { kind: "drawing"; drawing: RoofDrawing }
+  | { kind: "candidates"; candidates: BuildingCandidate[]; message: string }
+  | { kind: "unmeasurable"; message: string }
+  | { kind: "error"; message: string };
+
+/**
+ * Measure one report's address through the detection jobs API and
+ * convert the payload into a drawing: the shared front half of the
+ * finish chain (a report that was never measured) and the refresh
+ * chain (a finished report being re-measured by the automatic
+ * refresh sweep). Conversion is exactly the workspace's apply step,
+ * so a background measurement produces the drawing opening the
+ * report would have produced.
+ */
+export async function measureOrderDrawing(
+  order: RoofReportOrderRow,
+  signal: AbortSignal,
+  onProgress?: (update: AutoFinishProgress) => void,
+): Promise<MeasureOrderOutcome> {
+// Measure: run the detection jobs API with the same overall-progress
+// clock the workspace shows (stage bands + elapsed creep), so the
+// reports list can display the same honest percent.
+const clock = {
+  stage: "queued" as string | null,
+  stageSince: Date.now(),
+  percent: analysisProgressPercent({ status: "queued", stage: "queued" }),
+  downloadFraction: null as number | null,
+};
+const runStartedAt = Date.now();
+let lastDetail: string | null = null;
+const emitProgress = () => {
+  const next = analysisProgressPercent(
+    {
+      status: "running",
+      stage: clock.stage,
+      downloadFraction: clock.downloadFraction,
+      stageElapsedSeconds: (Date.now() - clock.stageSince) / 1000,
+    },
+    clock.percent,
+  );
+  clock.percent = next;
+  onProgress?.({
+    phase: "measuring",
+    stage: clock.stage,
+    detail: lastDetail,
+    percent: next,
+    elapsedSeconds: Math.max(0, (Date.now() - runStartedAt) / 1000),
+  });
+};
+const handleProgress = (next: AnalysisProgress) => {
+  if (next.stage === "resubmitting") {
+    clock.stage = "queued";
+    clock.stageSince = Date.now();
+    clock.percent = 0;
+    clock.downloadFraction = null;
+  } else if (next.stage !== clock.stage) {
+    clock.stage = next.stage;
+    clock.stageSince = Date.now();
+    clock.downloadFraction = next.downloadFraction;
+  } else if (next.downloadFraction != null) {
+    clock.downloadFraction = next.downloadFraction;
+  }
+  lastDetail = next.detail;
+  emitProgress();
+};
+emitProgress();
+const ticker = window.setInterval(emitProgress, 1000);
+let outcome;
+try {
+  const pin = parseMeasurementPin(order.notes);
+  // The pin steers footprint selection: a pin that is not on any
+  // building outline would silently measure the neighbour (2875
+  // NW 4th St's pin sat on 2831). Refuse before submitting when
+  // the service proves the pin is off-outline; an unverifiable
+  // pin still proceeds and the job itself fails loudly if nothing
+  // can be measured.
+  if (pin) {
+    const pinError = await verifyPinOnBuilding(roofDetectionApiBase(), pin, order.address.trim());
+    if (pinError) return { kind: "error", message: pinError };
+  }
+  outcome = await requestAnalysis(
+    roofDetectionApiBase(),
+    {
+      street_address: order.address.trim(),
+      ...(pin ? { pin_lat: pin.lat, pin_lon: pin.lon } : {}),
+      ...(parseIncludeOutbuilding(order.notes) ? { include_outbuilding: true } : {}),
+    },
+    signal,
+    handleProgress,
+  );
+} finally {
+  window.clearInterval(ticker);
+}
+if (outcome.kind === "candidates") {
+  // Picking the right building is a genuine human decision; the
+  // report stays put and the card says what is needed.
+  return { kind: "candidates", candidates: outcome.candidates, message: outcome.message };
+}
+if (outcome.kind === "error") return { kind: "error", message: outcome.message };
+
+const result = roofDetectionResponseSchema.parse(outcome.body);
+if (result.status !== "lidar_facets" || result.roof.facets.length === 0) {
+  return {
+    kind: "unmeasurable",
+    message:
+      result.fallback.message ??
+      "Public LiDAR data could not measure this roof, so there is nothing to save automatically.",
+  };
+}
+
+// Convert exactly like the workspace's apply step: detached
+// structures ride inside the main drawing, each converted through
+// the shared converter, failures skipped individually.
+const detachedStructures: DetachedStructure[] = [];
+for (const structure of result.structures ?? []) {
+  if (structure.role !== "detached" || structure.status !== "lidar_facets") continue;
+  try {
+    detachedStructures.push({
+      label: structure.label,
+      candidate_id: structure.candidate_id,
+      drawing: structureToDrawing(result, structure, FRESH_WORKSPACE_ROOF_TYPE),
+    });
+  } catch {
+    // Skip the unconvertible structure; the main drawing applies.
+  }
+}
+const detected = detectedFacetsToDrawing(result, FRESH_WORKSPACE_ROOF_TYPE);
+const drawing: RoofDrawing = {
+  ...detected,
+  ...(detachedStructures.length
+    ? {
+        detached_structures: detachedStructures.map((structure) => ({
+          ...structure,
+          drawing: {
+            ...structure.drawing,
+            roof_type: detected.roof_type,
+            waste: detected.waste,
+            condition: detected.condition,
+          },
+        })),
+      }
+    : {}),
+};
+// Validate externally sourced geometry before it is saved, exactly
+// as the workspace does before arming its automatic save.
+measureDrawing(drawing);
+  return { kind: "drawing", drawing };
+}
+
 async function runFinish(
   deps: AutoFinishDeps,
   input: {
@@ -554,133 +734,19 @@ async function runFinish(
     };
   }
 
-  // Measure: run the detection jobs API with the same overall-progress
-  // clock the workspace shows (stage bands + elapsed creep), so the
-  // reports list can display the same honest percent.
-  const clock = {
-    stage: "queued" as string | null,
-    stageSince: Date.now(),
-    percent: analysisProgressPercent({ status: "queued", stage: "queued" }),
-    downloadFraction: null as number | null,
-  };
-  const runStartedAt = Date.now();
-  let lastDetail: string | null = null;
-  const emitProgress = () => {
-    const next = analysisProgressPercent(
-      {
-        status: "running",
-        stage: clock.stage,
-        downloadFraction: clock.downloadFraction,
-        stageElapsedSeconds: (Date.now() - clock.stageSince) / 1000,
-      },
-      clock.percent,
-    );
-    clock.percent = next;
-    deps.onProgress?.({
-      phase: "measuring",
-      stage: clock.stage,
-      detail: lastDetail,
-      percent: next,
-      elapsedSeconds: Math.max(0, (Date.now() - runStartedAt) / 1000),
-    });
-  };
-  const handleProgress = (next: AnalysisProgress) => {
-    if (next.stage === "resubmitting") {
-      clock.stage = "queued";
-      clock.stageSince = Date.now();
-      clock.percent = 0;
-      clock.downloadFraction = null;
-    } else if (next.stage !== clock.stage) {
-      clock.stage = next.stage;
-      clock.stageSince = Date.now();
-      clock.downloadFraction = next.downloadFraction;
-    } else if (next.downloadFraction != null) {
-      clock.downloadFraction = next.downloadFraction;
-    }
-    lastDetail = next.detail;
-    emitProgress();
-  };
-  emitProgress();
-  const ticker = window.setInterval(emitProgress, 1000);
-  let outcome;
-  try {
-    const pin = parseMeasurementPin(order.notes);
-    // The pin steers footprint selection: a pin that is not on any
-    // building outline would silently measure the neighbour (2875
-    // NW 4th St's pin sat on 2831). Refuse before submitting when
-    // the service proves the pin is off-outline; an unverifiable
-    // pin still proceeds and the job itself fails loudly if nothing
-    // can be measured.
-    if (pin) {
-      const pinError = await verifyPinOnBuilding(roofDetectionApiBase(), pin, order.address.trim());
-      if (pinError) return { kind: "error", message: pinError };
-    }
-    outcome = await requestAnalysis(
-      roofDetectionApiBase(),
-      {
-        street_address: order.address.trim(),
-        ...(pin ? { pin_lat: pin.lat, pin_lon: pin.lon } : {}),
-        ...(parseIncludeOutbuilding(order.notes) ? { include_outbuilding: true } : {}),
-      },
-      signal,
-      handleProgress,
-    );
-  } finally {
-    window.clearInterval(ticker);
-  }
-  if (outcome.kind === "candidates") {
+  const measured = await measureOrderDrawing(order, signal, (update) =>
+    deps.onProgress?.(update),
+  );
+  if (measured.kind === "candidates") {
     // Picking the right building is a genuine human decision; the
     // report stays put and the card says what is needed.
-    return { kind: "candidates", candidates: outcome.candidates, message: outcome.message };
+    return { kind: "candidates", candidates: measured.candidates, message: measured.message };
   }
-  if (outcome.kind === "error") return { kind: "error", message: outcome.message };
-
-  const result = roofDetectionResponseSchema.parse(outcome.body);
-  if (result.status !== "lidar_facets" || result.roof.facets.length === 0) {
-    return {
-      kind: "unmeasurable",
-      message:
-        result.fallback.message ??
-        "Public LiDAR data could not measure this roof, so there is nothing to save automatically.",
-    };
+  if (measured.kind === "error") return { kind: "error", message: measured.message };
+  if (measured.kind === "unmeasurable") {
+    return { kind: "unmeasurable", message: measured.message };
   }
-
-  // Convert exactly like the workspace's apply step: detached
-  // structures ride inside the main drawing, each converted through
-  // the shared converter, failures skipped individually.
-  const detachedStructures: DetachedStructure[] = [];
-  for (const structure of result.structures ?? []) {
-    if (structure.role !== "detached" || structure.status !== "lidar_facets") continue;
-    try {
-      detachedStructures.push({
-        label: structure.label,
-        candidate_id: structure.candidate_id,
-        drawing: structureToDrawing(result, structure, FRESH_WORKSPACE_ROOF_TYPE),
-      });
-    } catch {
-      // Skip the unconvertible structure; the main drawing applies.
-    }
-  }
-  const detected = detectedFacetsToDrawing(result, FRESH_WORKSPACE_ROOF_TYPE);
-  const drawing: RoofDrawing = {
-    ...detected,
-    ...(detachedStructures.length
-      ? {
-          detached_structures: detachedStructures.map((structure) => ({
-            ...structure,
-            drawing: {
-              ...structure.drawing,
-              roof_type: detected.roof_type,
-              waste: detected.waste,
-              condition: detected.condition,
-            },
-          })),
-        }
-      : {}),
-  };
-  // Validate externally sourced geometry before it is saved, exactly
-  // as the workspace does before arming its automatic save.
-  measureDrawing(drawing);
+  const drawing = measured.drawing;
 
   // A hand-off (the workspace opened, a claim landed) aborts the
   // signal; honor it between phases, not just during the service
@@ -723,5 +789,328 @@ async function runFinish(
     signal,
   );
   if ("superseded" in attached) return { kind: "superseded" };
+  return { kind: "done", filePath: attached.filePath };
+}
+
+// ---------------------------------------------------------------------------
+// Automatic refresh of finished reports (see src/lib/report-refresh.ts
+// for the standing rule and the planning logic).
+//
+// The sweep in use-auto-finish plans every finished report; this
+// chain executes the re-measure plan: measure the address again
+// through the same jobs API the finish chain uses, judge the fresh
+// drawing against the stored one, and — only when the fresh drawing
+// is demonstrably at least as complete — save it as a new revision
+// and regenerate the PDF through the same attach machinery. Every
+// other verdict leaves the report byte-for-byte as it was and only
+// records the attempt in the order's refresh bookkeeping, so the
+// sweep retries later instead of failing silently.
+// ---------------------------------------------------------------------------
+
+type RefreshOrderState = OrderState & ReportRefreshFields;
+
+/** Re-read the order fields the refresh decisions and the
+ * bookkeeping writes need, refresh columns included. The columns
+ * postdate the generated Supabase types (migration 0072), so the
+ * row is read as a record and narrowed through refreshFieldsOf. */
+async function readRefreshOrderState(orderId: string): Promise<RefreshOrderState> {
+  const { data, error } = await supabase
+    .from("roof_report_orders")
+    .select(
+      "updated_at, file_path, status, drawing_id, refresh_generation, refresh_measurement_version, refresh_state, refresh_note, refresh_attempted_at",
+    )
+    .eq("id", orderId)
+    .maybeSingle();
+  if (error || !data) throw new Error("Could not refresh the roof report before recording its refresh state");
+  const row = data as unknown as Record<string, unknown>;
+  return {
+    updated_at: row["updated_at"] as string,
+    file_path: (row["file_path"] as string | null) ?? null,
+    status: row["status"] as string,
+    drawing_id: (row["drawing_id"] as string | null) ?? null,
+    ...refreshFieldsOf(row),
+  };
+}
+
+/**
+ * Record refresh bookkeeping on the order row, merged over a fresh
+ * read so the server function's version guard passes. Best-effort
+ * by design: a failed write never fails the refresh itself — the
+ * report is untouched either way, and the sweep re-derives its plan
+ * from the stored state on a later pass. Also used by the engine
+ * for the plans that never reach this chain (kept-owner notes and
+ * PDF-redraw generation marks).
+ */
+export async function writeReportRefreshBookkeeping(
+  recordRefresh: AutoFinishDeps["recordRefresh"],
+  orderId: string,
+  patch: Partial<ReportRefreshFields>,
+): Promise<void> {
+  if (!recordRefresh) return;
+  try {
+    const state = await readRefreshOrderState(orderId);
+    await recordRefresh({
+      data: {
+        id: orderId,
+        updated_at: state.updated_at,
+        refresh_generation: patch.refresh_generation ?? state.refresh_generation,
+        refresh_measurement_version:
+          patch.refresh_measurement_version ?? state.refresh_measurement_version,
+        refresh_state: patch.refresh_state ?? state.refresh_state,
+        refresh_note: patch.refresh_note !== undefined ? patch.refresh_note : state.refresh_note,
+        refresh_attempted_at:
+          patch.refresh_attempted_at !== undefined
+            ? patch.refresh_attempted_at
+            : state.refresh_attempted_at,
+      },
+    });
+  } catch {
+    // Bookkeeping is bookkeeping: the report itself is untouched
+    // and the sweep re-derives the plan from stored state.
+  }
+}
+
+export type ReportRefreshOutcome =
+  | { kind: "done"; filePath?: string }
+  | { kind: "verified" }
+  | { kind: "kept"; message: string }
+  | { kind: "kept-owner" }
+  | { kind: "superseded" }
+  | { kind: "error"; message: string };
+
+/**
+ * Refresh one finished report end to end. Like finishRoofReport,
+ * an abort rejects so the caller can quietly reset; every other
+ * failure is an outcome, never a throw, and no failure ever touches
+ * the stored report.
+ */
+export async function refreshRoofReport(
+  deps: AutoFinishDeps,
+  input: {
+    order: RoofReportOrderRow;
+    drawingRow: RoofDrawingRow | null;
+    customerName: string;
+  },
+  signal: AbortSignal,
+): Promise<ReportRefreshOutcome> {
+  try {
+    return await runRefresh(deps, input, signal);
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    return {
+      kind: "error",
+      message:
+        cause instanceof Error ? cause.message : "Automatic report update could not be completed.",
+    };
+  }
+}
+
+async function runRefresh(
+  deps: AutoFinishDeps,
+  input: {
+    order: RoofReportOrderRow;
+    drawingRow: RoofDrawingRow | null;
+    customerName: string;
+  },
+  signal: AbortSignal,
+): Promise<ReportRefreshOutcome> {
+  const { customerName } = input;
+  let order = input.order;
+  let drawingRow = input.drawingRow;
+  const title = order.title?.trim() ? order.title : "Roof measurement report";
+  const attemptedAt = new Date().toISOString();
+  const bookkeep = (patch: Partial<ReportRefreshFields>) =>
+    writeReportRefreshBookkeeping(deps.recordRefresh, order.id, patch);
+
+  // Fresh reads before any work, the finish chain's discipline: the
+  // caller's snapshot can predate a save that changed what this
+  // refresh is allowed to touch.
+  let fresh: RefreshOrderState | null = null;
+  try {
+    fresh = await readRefreshOrderState(order.id);
+  } catch {
+    fresh = null;
+  }
+  if (fresh) {
+    if (fresh.status === "cancelled") {
+      return { kind: "kept", message: "The report was cancelled, so it was left unchanged." };
+    }
+    if (!fresh.drawing_id) {
+      return { kind: "kept", message: "The report has no saved drawing to update yet." };
+    }
+    if (!drawingRow || drawingRow.id !== fresh.drawing_id) {
+      drawingRow = await readDrawingRow(fresh.drawing_id);
+    }
+    if (!drawingRow) {
+      return {
+        kind: "error",
+        message: "The saved roof drawing could not be read. Open the report to review it.",
+      };
+    }
+    order = { ...order, drawing_id: fresh.drawing_id, file_path: fresh.file_path, status: fresh.status };
+  }
+  if (!drawingRow || !order.drawing_id) {
+    return { kind: "kept", message: "The report has no saved drawing to update yet." };
+  }
+
+  const parsed = drawingSchema.safeParse(drawingRow.geometry);
+  if (!parsed.success) {
+    return {
+      kind: "error",
+      message: "The saved roof drawing could not be read. Open the report to review it.",
+    };
+  }
+  const storedDrawing = parsed.data;
+
+  // The guardrail, checked against the fresh state immediately
+  // before any measurement is submitted: an owner-edited or
+  // reviewed drawing is never superseded by a refresh. The report
+  // keeps its drawing; the note on the row says why, once.
+  if (isOwnerAuthoritative(order, storedDrawing)) {
+    await bookkeep({
+      refresh_state: "kept_owner_edited",
+      refresh_note: KEPT_OWNER_EDITED_NOTE,
+    });
+    return { kind: "kept-owner" };
+  }
+
+  const measured = await measureOrderDrawing(order, signal, (update) =>
+    deps.onProgress?.(update),
+  );
+  if (measured.kind === "candidates") {
+    // Picking the right building is a genuine human decision; the
+    // report stays put and the note says what is needed. The sweep
+    // retries on its backoff in case the pick happens elsewhere.
+    await bookkeep({
+      refresh_state: "awaiting_pipeline",
+      refresh_note:
+        "Automatic update is waiting: the measurement found more than one building at this address — open the report to pick the right one.",
+      refresh_attempted_at: attemptedAt,
+    });
+    return { kind: "kept", message: measured.message };
+  }
+  if (measured.kind === "unmeasurable") {
+    await bookkeep({
+      refresh_state: "awaiting_pipeline",
+      refresh_note: AWAITING_PIPELINE_NOTE,
+      refresh_attempted_at: attemptedAt,
+    });
+    return { kind: "kept", message: measured.message };
+  }
+  if (measured.kind === "error") {
+    await bookkeep({
+      refresh_state: "failed",
+      refresh_note: `Automatic update stopped: ${measured.message}`,
+      refresh_attempted_at: attemptedAt,
+    });
+    return { kind: "error", message: measured.message };
+  }
+
+  // The candidate is the converter's fresh output; the refresh
+  // chain re-stamps its origin so the revision chain records that
+  // this revision came from an automatic refresh, not a first
+  // measurement. Version and drawing_ready stay the payload's own.
+  const candidateDrawing: RoofDrawing = {
+    ...measured.drawing,
+    pipeline: measured.drawing.pipeline
+      ? { ...measured.drawing.pipeline, origin: "pipeline_refresh" as const }
+      : { version: MEASUREMENT_PIPELINE_VERSION, origin: "pipeline_refresh" as const },
+  };
+  const storedFacts = drawingFacts(storedDrawing);
+  const candidateFacts = drawingFacts(candidateDrawing);
+  const verdict = evaluateRemeasure(storedFacts, candidateFacts);
+
+  if (verdict === "verified") {
+    // The current pipeline produces what the report already
+    // carries: mark it current under this pipeline version without
+    // churning a new revision into the report.
+    await bookkeep({
+      refresh_state: "current",
+      refresh_note: null,
+      refresh_generation: REPORT_PIPELINE_GENERATION,
+      refresh_measurement_version: MEASUREMENT_PIPELINE_VERSION,
+      refresh_attempted_at: attemptedAt,
+    });
+    return { kind: "verified" };
+  }
+  if (verdict === "keep") {
+    if (storedFacts.drawingReady === false || candidateFacts.drawingReady === false) {
+      // The roof is still not fully drawable — by the stored fit,
+      // the fresh one, or both. Leave the report exactly as it
+      // was; the sweep retries after its backoff, so the report
+      // updates itself whenever the pipeline gets there.
+      await bookkeep({
+        refresh_state: "awaiting_pipeline",
+        refresh_note: AWAITING_PIPELINE_NOTE,
+        refresh_attempted_at: attemptedAt,
+      });
+    } else {
+      // A complete drawing was re-measured under the current
+      // pipeline and the fresh fit was not better: the stored
+      // drawing stands as this version's output.
+      await bookkeep({
+        refresh_state: "current",
+        refresh_note: null,
+        refresh_measurement_version: MEASUREMENT_PIPELINE_VERSION,
+        refresh_attempted_at: attemptedAt,
+      });
+    }
+    return {
+      kind: "kept",
+      message:
+        "The new measurement did not improve on the saved drawing, so the report was left unchanged.",
+    };
+  }
+
+  // Accept: save the candidate as a new revision whose parent is
+  // the stored drawing (the stored revision stays in the chain,
+  // untouched), carrying the report's job photos forward, then
+  // regenerate and attach the PDF through the finish machinery —
+  // the attach reconciliation protects the swap exactly as it does
+  // a first finish, and a failed attempt leaves the old PDF on
+  // file because the new one only replaces it by attaching.
+  throwIfAborted(signal);
+  deps.onProgress?.({ phase: "saving" });
+  const media = restoreRoofDrawingMedia(drawingRow.media);
+  const saved = (await deps.saveDrawing({
+    data: {
+      property_id: order.property_id,
+      title,
+      geometry: candidateDrawing,
+      parent_id: drawingRow.id,
+      media,
+      report_order_id: order.id,
+    },
+  })) as { id?: string } | null;
+  let savedDrawingId = saved?.id ?? null;
+  if (!savedDrawingId) {
+    try {
+      savedDrawingId = (await readOrderState(order.id)).drawing_id;
+    } catch {
+      savedDrawingId = null;
+    }
+  }
+
+  throwIfAborted(signal);
+  deps.onProgress?.({ phase: "building-pdf" });
+  const attached = await generateAndAttachReportPdf(
+    deps,
+    order,
+    candidateDrawing,
+    media,
+    title,
+    customerName,
+    savedDrawingId,
+    order.file_path,
+    signal,
+  );
+  if ("superseded" in attached) return { kind: "superseded" };
+  await bookkeep({
+    refresh_state: "current",
+    refresh_note: null,
+    refresh_generation: REPORT_PIPELINE_GENERATION,
+    refresh_measurement_version: MEASUREMENT_PIPELINE_VERSION,
+    refresh_attempted_at: attemptedAt,
+  });
   return { kind: "done", filePath: attached.filePath };
 }

@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { createRoofOrder } from "@/lib/roof-orders.functions";
+import { AWAITING_PIPELINE_NOTE, refreshFieldsOf } from "@/lib/report-refresh";
 import { lookupRoofAddress } from "@/lib/roof-address.functions";
 import { roofOrderSchema } from "@/lib/roof-order-schema";
 import { customersQuery } from "./foundation-data";
@@ -540,6 +541,33 @@ export function RoofMeasurementsTab({
                       {row.file_path ? "PDF generated" : "PDF not generated"}
                     </p>
                   )}
+                  {(() => {
+                    // The automatic-refresh sweep's durable verdict
+                    // for this report (see src/lib/report-refresh.ts)
+                    // — same note the reports list shows.
+                    if (autoState) return null;
+                    const refreshFields = refreshFieldsOf(
+                      row as unknown as Record<string, unknown>,
+                    );
+                    if (refreshFields.refresh_state === "current") return null;
+                    const note =
+                      refreshFields.refresh_note ??
+                      (refreshFields.refresh_state === "awaiting_pipeline"
+                        ? AWAITING_PIPELINE_NOTE
+                        : null);
+                    if (!note) return null;
+                    return (
+                      <p
+                        className={`mt-2 text-xs ${
+                          refreshFields.refresh_state === "kept_owner_edited"
+                            ? "font-medium text-amber-600 dark:text-amber-500"
+                            : "text-muted-foreground"
+                        }`}
+                      >
+                        {note}
+                      </p>
+                    );
+                  })()}
                   <div className="mt-5 flex flex-wrap gap-2">
                     <Button
                       variant="outline"

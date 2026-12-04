@@ -6,6 +6,7 @@ import {
   type RoofDrawing,
   type RoofPlane,
 } from "@/lib/roof-geometry";
+import { MEASUREMENT_PIPELINE_VERSION } from "@/lib/report-refresh";
 
 const facetSchema = z.object({
   id: z.string().min(1),
@@ -2030,6 +2031,17 @@ export function detectedFacetsToDrawing(
     condition: "",
     verified: false,
     accuracy: "public_lidar_estimate",
+    // Provenance for the automatic-refresh sweep: this drawing is
+    // the current measurement pipeline's output, and drawing_ready
+    // records whether the service's planes covered the whole roof.
+    // A not-ready drawing is deficient — the sweep re-measures the
+    // report in the background until the pipeline can draw it
+    // whole (see src/lib/report-refresh.ts).
+    pipeline: {
+      version: MEASUREMENT_PIPELINE_VERSION,
+      origin: "auto_measurement" as const,
+      drawing_ready: drawingReady,
+    },
     geo_reference: {
       addressLatitude: originLat,
       addressLongitude: originLon,

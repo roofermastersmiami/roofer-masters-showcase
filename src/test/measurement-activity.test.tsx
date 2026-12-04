@@ -58,6 +58,7 @@ vi.mock("@/lib/roof-drawing.functions", () => ({
 }));
 vi.mock("@/lib/roof-orders.functions", () => ({
   attachRoofOrderPdf: vi.fn(async () => ({ id: "order-1" })),
+  recordReportRefresh: vi.fn(async () => ({ id: "order-1" })),
 }));
 vi.mock("@/lib/report-aerial.functions", () => ({
   loadReportAerial: vi.fn(async () => ({})),
