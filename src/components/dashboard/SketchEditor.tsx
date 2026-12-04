@@ -76,12 +76,14 @@ import {
   SKETCH_LINE_TYPE_ORDER,
   sketchLineLengthFt,
   sketchLines,
+  snapScreenPoint,
   snapSegmentPoint,
   snapVertexPosition,
   validateSketchDrawing,
   worldPxToLatLon,
   type PitchDirection,
   type SketchMode,
+  type SnapHit,
 } from "@/lib/sketch-editor";
 import { DrawingErrorBoundary } from "./DrawingErrorBoundary";
 
@@ -431,6 +433,126 @@ export function SketchEditor({
     moved: boolean;
   } | null>(null);
 
+  /* Snap indicator: the yellow ring drawn where a drawn or dragged
+     point will land when it snaps to existing geometry (solid ring
+     = an existing corner, dashed ring = an existing edge). Touch:
+     handles also carry invisible 22px hit circles (below) so a
+     finger can grab a 5.5px handle, and the svg's touch-none class
+     keeps a finger drag from scrolling the page. */
+  const [snapIndicator, setSnapIndicator] = useState<SnapHit | null>(null);
+  /* Hot handle: hovered (mouse) or actively dragged — the visible
+     feedback that a corner or line end can be grabbed, the way
+     RoofSnap's cursor turns red → green → blue over a point. */
+  const [hoverHandleKey, setHoverHandleKey] = useState<string | null>(null);
+  const [activeHandleKey, setActiveHandleKey] = useState<string | null>(null);
+
+  function setSnapIndicatorIfChanged(next: SnapHit | null) {
+    setSnapIndicator((current) => {
+      if (!current && !next) return current;
+      if (
+        current &&
+        next &&
+        current.px === next.px &&
+        current.py === next.py &&
+        current.kind === next.kind
+      )
+        return current;
+      return next;
+    });
+  }
+
+  const samePlanPoint = (a: Point, b: Point) =>
+    Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.z - b.z) < 1e-6;
+
+  /**
+   * Snap candidates for a screen point, from the drawing's existing
+   * geometry: every facet corner and line end as points, every facet
+   * edge and line as segments. The caller excludes the geometry
+   * being moved, so a dragged corner can never snap to itself, to
+   * its own facet (landing on another corner of the same ring would
+   * collapse it), or to an edge starting at it — and a drawn point
+   * can never snap to a draft point placed a moment ago. The
+   * planeId is the facet a candidate belongs to (null for a
+   * standalone line) so exclusions can name a whole facet.
+   */
+  function computeSnap(
+    px: number,
+    py: number,
+    source: RoofDrawing,
+    skipPoint: (point: Point, planeId: string | null) => boolean,
+    skipSegment: (a: Point, b: Point, planeId: string | null) => boolean,
+  ): SnapHit | null {
+    const points: { px: number; py: number }[] = [];
+    const segments: { a: { px: number; py: number }; b: { px: number; py: number } }[] = [];
+    for (const plane of source.planes) {
+      for (const point of plane.points) {
+        if (!skipPoint(point, plane.id)) points.push(project(point));
+      }
+      for (let index = 0; index < plane.points.length; index++) {
+        const a = plane.points[index]!;
+        const b = plane.points[(index + 1) % plane.points.length]!;
+        if (!skipSegment(a, b, plane.id)) segments.push({ a: project(a), b: project(b) });
+      }
+    }
+    for (const line of sketchLines(source)) {
+      if (!skipPoint(line.a, null)) points.push(project(line.a));
+      if (!skipPoint(line.b, null)) points.push(project(line.b));
+      if (!skipSegment(line.a, line.b, null))
+        segments.push({ a: project(line.a), b: project(line.b) });
+    }
+    return snapScreenPoint(px, py, points, segments);
+  }
+
+  /** Exclusions for dragging one facet corner: the corner itself,
+   * its two ring neighbours, and any edge touching any of them —
+   * plus the whole facet it belongs to, since landing on another
+   * corner (or edge) of the same ring would collapse it. Positions
+   * come from the live (mid-drag) drawing, so the exclusion tracks
+   * the corner as it moves. Corners of other facets stay snap
+   * targets, so two facets can still be aligned exactly. */
+  function vertexDragExclusions(source: RoofDrawing, planeId: string, vertexIndex: number) {
+    const plane = source.planes.find((p) => p.id === planeId);
+    if (!plane) return { skipPoint: () => false, skipSegment: () => false };
+    const n = plane.points.length;
+    const near = [
+      plane.points[vertexIndex]!,
+      plane.points[(vertexIndex - 1 + n) % n]!,
+      plane.points[(vertexIndex + 1) % n]!,
+    ];
+    return {
+      skipPoint: (point: Point, candidatePlaneId: string | null) =>
+        candidatePlaneId === planeId || near.some((q) => samePlanPoint(point, q)),
+      skipSegment: (a: Point, b: Point, candidatePlaneId: string | null) =>
+        candidatePlaneId === planeId ||
+        near.some((q) => samePlanPoint(a, q) || samePlanPoint(b, q)),
+    };
+  }
+
+  /** Exclusions for dragging one end of a standalone line: both
+   * ends of that line, and any edge touching either end (an end
+   * snapping onto the other end would collapse the line). */
+  function lineEndDragExclusions(source: RoofDrawing, lineId: string) {
+    const line = sketchLines(source).find((entry) => entry.id === lineId);
+    if (!line) return { skipPoint: () => false, skipSegment: () => false };
+    const ends = [line.a, line.b];
+    return {
+      skipPoint: (point: Point) => ends.some((q) => samePlanPoint(point, q)),
+      skipSegment: (a: Point, b: Point) =>
+        ends.some((q) => samePlanPoint(a, q) || samePlanPoint(b, q)),
+    };
+  }
+
+  /** Exclusions for placing a draft point: the draft's own points —
+   * a new corner snapping to the one just placed would be a
+   * zero-length segment. (Closing a facet on the first corner is
+   * the separate 14px check in handleCanvasClick, which runs first.) */
+  function draftPointExclusions() {
+    return {
+      skipPoint: (point: Point) => draftPoints.some((draft) => samePlanPoint(point, draft)),
+      skipSegment: () => false,
+    };
+  }
+
   function pointerPosition(event: ReactPointerEvent): { px: number; py: number } {
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect) return { px: 0, py: 0 };
@@ -445,31 +567,44 @@ export function SketchEditor({
   function handleVertexDrag(event: ReactPointerEvent) {
     const drag = dragRef.current;
     if (!drag || drag.kind !== "vertex") return;
-    const plane = drawing.planes.find((p) => p.id === drag.planeId);
+    const source = drawingRef.current;
+    const plane = source.planes.find((p) => p.id === drag.planeId);
     if (!plane) return;
     const current = plane.points[drag.vertexIndex];
     if (!current) return;
     const { px, py } = pointerPosition(event);
-    const point = unproject(px, py, current.y);
-    const snapped = ninetyMode
-      ? snapVertexPosition(plane, drag.vertexIndex, point.x, point.z)
-      : { x: point.x, z: point.z };
-    transientSmooth(moveVertex(drawing, drag.planeId, drag.vertexIndex, snapped.x, snapped.z));
+    const exclusions = vertexDragExclusions(source, drag.planeId, drag.vertexIndex);
+    const hit = computeSnap(px, py, source, exclusions.skipPoint, exclusions.skipSegment);
+    setSnapIndicatorIfChanged(hit);
+    // Snap wins over 90 Mode: a corner landing exactly on existing
+    // geometry is the precise move; the angle snap is the fallback
+    // when nothing is near.
+    const point = hit ? unproject(hit.px, hit.py, current.y) : unproject(px, py, current.y);
+    const snapped =
+      !hit && ninetyMode
+        ? snapVertexPosition(plane, drag.vertexIndex, point.x, point.z)
+        : { x: point.x, z: point.z };
+    transientSmooth(moveVertex(source, drag.planeId, drag.vertexIndex, snapped.x, snapped.z));
   }
 
   function handleLineEndpointDrag(event: ReactPointerEvent) {
     const drag = dragRef.current;
     if (!drag || drag.kind !== "line-endpoint") return;
-    const line = sketchLines(drawing).find((entry) => entry.id === drag.lineId);
+    const source = drawingRef.current;
+    const line = sketchLines(source).find((entry) => entry.id === drag.lineId);
     if (!line) return;
     const current = line[drag.which];
     const other = drag.which === "a" ? line.b : line.a;
     const { px, py } = pointerPosition(event);
-    const point = unproject(px, py, current.y);
+    const exclusions = lineEndDragExclusions(source, drag.lineId);
+    const hit = computeSnap(px, py, source, exclusions.skipPoint, exclusions.skipSegment);
+    setSnapIndicatorIfChanged(hit);
+    const point = hit ? unproject(hit.px, hit.py, current.y) : unproject(px, py, current.y);
     // 90 Mode snaps the dragged end against the fixed end, so the
     // line lands on a 45°-family angle like a dragged facet corner.
-    const snapped = ninetyMode ? snapSegmentPoint(other, null, point) : { x: point.x, z: point.z };
-    transientSmooth(moveSketchLineEndpoint(drawing, drag.lineId, drag.which, snapped.x, snapped.z));
+    const snapped =
+      !hit && ninetyMode ? snapSegmentPoint(other, null, point) : { x: point.x, z: point.z };
+    transientSmooth(moveSketchLineEndpoint(source, drag.lineId, drag.which, snapped.x, snapped.z));
   }
 
   function handleLineSegmentDrag(event: ReactPointerEvent) {
@@ -486,7 +621,41 @@ export function SketchEditor({
     // when a previous move in this frame is still queued — otherwise
     // the earlier delta in the same frame is lost.
     const base = pendingTransientRef.current ?? drawing;
-    transientSmooth(moveSketchLine(base, drag.lineId, dx, dz));
+    let moved = moveSketchLine(base, drag.lineId, dx, dz);
+    // Snap the whole line: if either moved end lands near existing
+    // geometry, translate the line again so that end sits exactly on
+    // the snap target (length/direction preserved). The nearer end
+    // wins; the line itself is excluded, so it can never snap to
+    // itself.
+    const movedLine = sketchLines(moved).find((entry) => entry.id === drag.lineId);
+    if (movedLine) {
+      const exclusions = lineEndDragExclusions(moved, drag.lineId);
+      let best: { hit: SnapHit; end: Point } | null = null;
+      for (const end of [movedLine.a, movedLine.b]) {
+        const projected = project(end);
+        const hit = computeSnap(
+          projected.px,
+          projected.py,
+          moved,
+          exclusions.skipPoint,
+          exclusions.skipSegment,
+        );
+        if (
+          hit &&
+          (!best ||
+            Math.hypot(hit.px - projected.px, hit.py - projected.py) <
+              Math.hypot(best.hit.px - project(best.end).px, best.hit.py - project(best.end).py))
+        ) {
+          best = { hit, end };
+        }
+      }
+      setSnapIndicatorIfChanged(best?.hit ?? null);
+      if (best) {
+        const target = unproject(best.hit.px, best.hit.py, best.end.y);
+        moved = moveSketchLine(moved, drag.lineId, target.x - best.end.x, target.z - best.end.z);
+      }
+    }
+    transientSmooth(moved);
   }
 
   function handlePinDrag(event: ReactPointerEvent) {
@@ -554,6 +723,11 @@ export function SketchEditor({
    * the target still lands the dragged point exactly under the
    * pointer. Candidates mirror the rendered handles and their mode
    * guards exactly; rotate mode keeps the whole canvas for rotating.
+   * Draw mode is the exception for corners and line ends: a press
+   * near one there is a draft-point click, which snaps onto the
+   * corner or end itself — claiming it as a vertex drag would eat
+   * the click and break draw snapping. Only the midpoint insert
+   * handles are drag candidates in Draw mode.
    */
   const HANDLE_HIT_RADIUS = 20;
   function startHandleDragNear(event: ReactPointerEvent): boolean {
@@ -577,7 +751,7 @@ export function SketchEditor({
         });
       }
     }
-    if (mode !== "pins") {
+    if (mode !== "pins" && mode !== "draw") {
       for (const plane of drawing.planes) {
         plane.points.forEach((point, vertexIndex) => {
           const position = project(point);
@@ -638,6 +812,24 @@ export function SketchEditor({
     setMode("facets");
   }
 
+  /** Insert a corner at the midpoint of a facet edge (the white
+   * midpoint handle in Draw mode) and start dragging it at once,
+   * so one press both splits the edge and places the new corner. */
+  function insertMidpointCorner(planeId: string, edgeIndex: number) {
+    const plane = drawing.planes.find((p) => p.id === planeId);
+    if (!plane) return;
+    const point = plane.points[edgeIndex]!;
+    const next = plane.points[(edgeIndex + 1) % plane.points.length]!;
+    const inserted = insertVertexOnEdge(drawing, planeId, edgeIndex, {
+      x: (point.x + next.x) / 2,
+      y: point.y,
+      z: (point.z + next.z) / 2,
+    });
+    commit(inserted);
+    dragRef.current = { kind: "vertex", planeId, vertexIndex: edgeIndex + 1 };
+    setActiveHandleKey(`v:${planeId}:${edgeIndex + 1}`);
+  }
+
   function handleCanvasClick(event: ReactPointerEvent) {
     const { px, py } = pointerPosition(event);
     if (mode === "draw") {
@@ -650,8 +842,16 @@ export function SketchEditor({
         }
       }
       const point = unproject(px, py, baseElevation());
-      let snapped = { x: point.x, z: point.z };
-      if (ninetyMode && draftPoints.length >= 1) {
+      // A new corner snaps to existing geometry (a facet corner or
+      // an edge) when it lands close — the yellow ring previews the
+      // landing spot while hovering, so a line can start exactly on
+      // a ridge end or an eave corner instead of near it.
+      const exclusions = draftPointExclusions();
+      const hit = computeSnap(px, py, drawing, exclusions.skipPoint, exclusions.skipSegment);
+      setSnapIndicatorIfChanged(null);
+      const placed = hit ? unproject(hit.px, hit.py, baseElevation()) : point;
+      let snapped = { x: placed.x, z: placed.z };
+      if (!hit && ninetyMode && draftPoints.length >= 1) {
         const anchor = draftPoints[draftPoints.length - 1]!;
         const before = draftPoints.length >= 2 ? draftPoints[draftPoints.length - 2]! : null;
         snapped = snapSegmentPoint(anchor, before, point);
@@ -710,6 +910,18 @@ export function SketchEditor({
       if (panRef.current) panRef.current.moved = true;
       return;
     }
+    // Hover preview in Draw mode (no button held): show where the
+    // next click would snap, before the user commits to it. Only
+    // the indicator state changes, and only when the snap target
+    // itself changes, so hovering does not re-render per mousemove.
+    if (mode === "draw" && !dragRef.current && !panRef.current) {
+      const { px, py } = pointerPosition(event);
+      const exclusions = draftPointExclusions();
+      setSnapIndicatorIfChanged(
+        computeSnap(px, py, drawing, exclusions.skipPoint, exclusions.skipSegment),
+      );
+      return;
+    }
     const pan = panRef.current;
     if (!pan) return;
     const dx = event.clientX - pan.lastX;
@@ -737,9 +949,11 @@ export function SketchEditor({
   }
   function onCanvasPointerUp(event: ReactPointerEvent<SVGSVGElement>) {
     rotateDragRef.current = null;
+    setActiveHandleKey(null);
     if (dragRef.current) {
       dragRef.current = null;
       endTransient();
+      setSnapIndicatorIfChanged(null);
       panRef.current = null;
       return;
     }
@@ -999,9 +1213,9 @@ export function SketchEditor({
   }
 
   const hints: Record<SketchMode, string> = {
-    draw: "Click two points for a line — pick its type right away — or three or more corners for a facet, then click the first corner to close it. Drag the map to pan; scroll to zoom.",
+    draw: "Click two points for a line — pick its type right away — or three or more corners for a facet, then click the first corner to close it. Points snap to existing corners and edges: the yellow ring shows where the next click will land. Drag the map to pan; scroll to zoom.",
     edges:
-      "Click an edge or a line to select it, then assign its type or delete it in Edge Actions. Drag green corners to reshape; drag a line's body to move the whole line.",
+      "Click an edge or a line to select it, then assign its type or delete it in Edge Actions. Drag green corners to reshape — they snap to existing points and edges; drag a line's body to move the whole line. On a phone, drag with your finger: the handles have large touch targets.",
     facets:
       "Click a facet to select it. See its pitch and area, re-slope it, or delete it. Drag green corners to reshape.",
     pins: "Click the roof to drop a pin (saved with the drawing as a penetration). Drag pins to move them.",
@@ -1136,6 +1350,7 @@ export function SketchEditor({
             onClick={() => {
               setMode(buttonMode);
               setView("sketch");
+              setSnapIndicator(null);
             }}
             aria-pressed={mode === buttonMode && view === "sketch"}
           >
@@ -1249,7 +1464,15 @@ export function SketchEditor({
                   dragRef.current = null;
                   panRef.current = null;
                   rotateDragRef.current = null;
+                  setActiveHandleKey(null);
+                  setSnapIndicatorIfChanged(null);
                   endTransient();
+                }}
+                onPointerLeave={() => {
+                  // Hover preview only: leaving the canvas clears
+                  // the snap ring (a drag holds pointer capture, so
+                  // this cannot fire mid-drag).
+                  if (!dragRef.current) setSnapIndicatorIfChanged(null);
                 }}
                 role="img"
                 aria-label="Roof sketch over satellite imagery. Drag corners to reshape the roof."
@@ -1340,7 +1563,7 @@ export function SketchEditor({
                               x2={b.px}
                               y2={b.py}
                               stroke="transparent"
-                              strokeWidth="18"
+                              strokeWidth="24"
                               onPointerDown={(event) => {
                                 if (mode !== "edges") return;
                                 event.stopPropagation();
@@ -1414,13 +1637,22 @@ export function SketchEditor({
                               <circle
                                 cx={mid.px}
                                 cy={mid.py}
-                                r="6"
+                                r={hoverHandleKey === `mid:${plane.id}:${edgeIndex}` ? 8 : 6}
                                 fill="#ffffff"
                                 stroke="#111827"
                                 strokeWidth="1.5"
+                                onPointerEnter={() =>
+                                  setHoverHandleKey(`mid:${plane.id}:${edgeIndex}`)
+                                }
+                                onPointerLeave={() =>
+                                  setHoverHandleKey((current) =>
+                                    current === `mid:${plane.id}:${edgeIndex}` ? null : current,
+                                  )
+                                }
                                 onPointerDown={(event) => {
                                   event.stopPropagation();
-                                  startInsertCornerDrag(plane.id, edgeIndex, event.pointerId);
+                                  insertMidpointCorner(plane.id, edgeIndex);
+                                  svgRef.current?.setPointerCapture(event.pointerId);
                                 }}
                                 style={{ cursor: "copy" }}
                               >
@@ -1430,23 +1662,38 @@ export function SketchEditor({
                           </g>
                         );
                       })}
-                      {projected.map((position, vertexIndex) => (
-                        <circle
-                          key={vertexIndex}
-                          cx={position.px}
-                          cy={position.py}
-                          r="5.5"
-                          fill="#22C55E"
-                          stroke="#ffffff"
-                          strokeWidth="2"
-                          onPointerDown={(event) => {
-                            if (mode === "pins") return;
-                            event.stopPropagation();
-                            startVertexDrag(plane.id, vertexIndex, event.pointerId);
-                          }}
-                          style={{ cursor: "move" }}
-                        />
-                      ))}
+                      {projected.map((position, vertexIndex) => {
+                        const handleKey = `v:${plane.id}:${vertexIndex}`;
+                        const isActive = activeHandleKey === handleKey;
+                        const isHot = !isActive && hoverHandleKey === handleKey;
+                        const onVertexPointerDown = (event: ReactPointerEvent) => {
+                          if (mode === "pins") return;
+                          event.stopPropagation();
+                          setSelectedPlaneId(plane.id);
+                          setActiveHandleKey(handleKey);
+                          dragRef.current = { kind: "vertex", planeId: plane.id, vertexIndex };
+                          svgRef.current?.setPointerCapture(event.pointerId);
+                        };
+                        return (
+                          <circle
+                            key={vertexIndex}
+                            cx={position.px}
+                            cy={position.py}
+                            r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
+                            fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
+                            stroke="#ffffff"
+                            strokeWidth={isActive ? 3 : 2}
+                            onPointerEnter={() => setHoverHandleKey(handleKey)}
+                            onPointerLeave={() =>
+                              setHoverHandleKey((current) =>
+                                current === handleKey ? null : current,
+                              )
+                            }
+                            onPointerDown={onVertexPointerDown}
+                            style={{ cursor: "move" }}
+                          />
+                        );
+                      })}
                     </g>
                   );
                 })}
@@ -1471,12 +1718,13 @@ export function SketchEditor({
                         x2={b.px}
                         y2={b.py}
                         stroke="transparent"
-                        strokeWidth="18"
+                        strokeWidth="24"
                         onPointerDown={(event) => {
                           if (mode !== "edges") return;
                           event.stopPropagation();
                           setSelectedLineId(line.id);
                           setSelectedEdge(null);
+                          setActiveHandleKey(`ls:${line.id}`);
                           const { px, py } = pointerPosition(event);
                           const plan = unproject(px, py, 0);
                           dragRef.current = {
@@ -1546,20 +1794,34 @@ export function SketchEditor({
                       )}
                       {(["a", "b"] as const).map((which) => {
                         const position = which === "a" ? a : b;
+                        const handleKey = `le:${line.id}:${which}`;
+                        const isActive = activeHandleKey === handleKey;
+                        const isHot = !isActive && hoverHandleKey === handleKey;
+                        const startEndDrag = (event: ReactPointerEvent) => {
+                          if (mode === "pins") return;
+                          event.stopPropagation();
+                          setSelectedLineId(line.id);
+                          setSelectedEdge(null);
+                          setActiveHandleKey(handleKey);
+                          dragRef.current = { kind: "line-endpoint", lineId: line.id, which };
+                          svgRef.current?.setPointerCapture(event.pointerId);
+                        };
                         return (
                           <circle
                             key={which}
                             cx={position.px}
                             cy={position.py}
-                            r="5.5"
-                            fill="#22C55E"
+                            r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
+                            fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
                             stroke="#ffffff"
-                            strokeWidth="2"
-                            onPointerDown={(event) => {
-                              if (mode === "pins") return;
-                              event.stopPropagation();
-                              startLineEndpointDrag(line.id, which, event.pointerId);
-                            }}
+                            strokeWidth={isActive ? 3 : 2}
+                            onPointerEnter={() => setHoverHandleKey(handleKey)}
+                            onPointerLeave={() =>
+                              setHoverHandleKey((current) =>
+                                current === handleKey ? null : current,
+                              )
+                            }
+                            onPointerDown={startEndDrag}
                             style={{ cursor: "move" }}
                           >
                             <title>Drag to move this end of the line</title>
@@ -1601,6 +1863,25 @@ export function SketchEditor({
                     })}
                   </g>
                 )}
+                {/* Snap preview: solid ring = the point will land
+                  exactly on an existing corner; dashed ring = it
+                  will land on an existing edge. */}
+                {snapIndicator && (
+                  <g pointerEvents="none">
+                    <circle
+                      cx={snapIndicator.px}
+                      cy={snapIndicator.py}
+                      r={snapIndicator.kind === "point" ? 10 : 9}
+                      fill="none"
+                      stroke="#FACC15"
+                      strokeWidth="2.5"
+                      strokeDasharray={snapIndicator.kind === "edge" ? "3 3" : undefined}
+                    />
+                    {snapIndicator.kind === "point" && (
+                      <circle cx={snapIndicator.px} cy={snapIndicator.py} r={2.5} fill="#FACC15" />
+                    )}
+                  </g>
+                )}
                 {drawing.penetrations.map((pin) => {
                   const position = project(pin);
                   const isSelected = pin.id === selectedPinId;
@@ -1616,6 +1897,8 @@ export function SketchEditor({
                       style={{ cursor: mode === "pins" ? "move" : undefined }}
                       pointerEvents={mode === "pins" ? "auto" : "none"}
                     >
+                      {/* Touch target around the pin marker. */}
+                      <circle r={20} fill="transparent" />
                       <circle
                         r={isSelected ? 13 : 11}
                         fill={PENETRATION_COLORS[pin.kind]}
@@ -1813,8 +2096,11 @@ export function SketchEditor({
               <p className="mt-2 text-[11px] text-muted-foreground">
                 Deleting an edge removes the corner at its end and merges the two neighbouring edges
                 into one. A line is a standalone 2-point segment: it is saved with the drawing but
-                does not change facet areas or the measured edge totals. Step and wall
-                classifications are not stored in drawings, so they are not offered here.
+                does not change facet areas or the measured edge totals. Step marks where the roof
+                meets a wall at an angle, Wall where it meets a wall horizontally — the two labels
+                RoofSnap uses to account for the overhang strip between the wall and the eave.
+                Re-typing a facet edge moves its length between the classification totals, like any
+                re-type.
               </p>
             </section>
           )}
@@ -2177,15 +2463,20 @@ export function SketchEditor({
           <div className="space-y-2 text-sm">
             <p>
               <strong>Draw</strong> — click two points for a single line, then pick its type (Ridge,
-              Hip, Valley, Eave, Rake or Pitch Change) to save it; or click corners to outline a new
-              facet and click the first corner again to close it. Click a white midpoint handle on
-              the selected facet to insert a corner on that edge.
+              Hip, Valley, Eave, Rake, Step, Wall or Pitch Change) to save it; or click corners to
+              outline a new facet and click the first corner again to close it. New points snap to
+              existing corners and edges — the yellow ring shows where the click will land. Click a
+              white midpoint handle on the selected facet to insert a corner on that edge. Step
+              marks where the roof meets a wall at an angle, Wall where it meets a wall
+              horizontally, so the strip between the wall line and the eave is the overhang.
             </p>
             <p>
               <strong>Edges</strong> — click an edge or a line to select it, then colour-code it
-              (eave, rake, ridge, hip, valley, pitch change) or delete it. Lengths update live as
-              you drag corners. Drag a line's green ends to move one end, or drag the line itself to
-              move the whole line.
+              (eave, rake, ridge, hip, valley, step, wall, pitch change) or delete it. Lengths
+              update live as you drag corners, and dragged corners and line ends snap to existing
+              points and edges. Drag a line's green ends to move one end, or drag the line itself to
+              move the whole line. Hover a handle to see it light up; the handle grows while you
+              drag it.
             </p>
             <p>
               <strong>Facets</strong> — select a facet to see its pitch and area, re-slope it, or
@@ -2202,8 +2493,10 @@ export function SketchEditor({
             <p>
               Drag green corners to reshape. Drag a line by its body to move it, or by a green end
               to move just that end. Drag the map to pan and scroll to zoom — including with a Magic
-              Mouse. 90 Mode snaps segments to right-angle and 45° angles. Done saves a new revision
-              and marks the drawing unreviewed.
+              Mouse. On a phone, drag with your finger: the corner and line handles have large touch
+              targets and the canvas will not scroll while you drag. 90 Mode snaps segments to
+              right-angle and 45° angles; points also snap to existing corners and edges, shown by
+              the yellow ring. Done saves a new revision and marks the drawing unreviewed.
             </p>
             <p>
               <strong>Keyboard</strong> — Delete (⌫) removes the selected edge, line, facet or pin.

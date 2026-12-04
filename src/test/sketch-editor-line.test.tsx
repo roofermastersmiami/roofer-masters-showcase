@@ -125,7 +125,16 @@ describe("two-point line labelling (Fredy's ridge line)", () => {
     const { container, onDone } = renderEditor();
     const map = drawTwoPointLine(container);
     // Ridge leads the picker; every edge type is offered.
-    for (const label of ["Ridge", "Hip", "Valley", "Eave", "Rake", "Pitch Change"]) {
+    for (const label of [
+      "Ridge",
+      "Hip",
+      "Valley",
+      "Eave",
+      "Rake",
+      "Step",
+      "Wall",
+      "Pitch Change",
+    ]) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }
     fireEvent.click(screen.getByRole("button", { name: "Ridge" }));

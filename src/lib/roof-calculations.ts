@@ -49,13 +49,26 @@ const SQFT_PER_SQUARE = 100;
  * Adapt the canonical, already-deduplicated edge totals from measureDrawing
  * to the calculation helper. Do not rebuild edge identity from rounded points:
  * the geometry engine uses a 0.05 ft spatial tolerance for shared boundaries.
+ *
+ * The drawing model carries Step and Wall as their own classifications
+ * (RoofSnap labels), but this helper only knows the seven service
+ * buckets — and the service itself folds step/wall lengths into
+ * "other" (see roof-calculations.test.ts: the 46.2 ft "other" there
+ * is Step 37.9 + wall 6.7 + pitch change 1.6). Fold them the same
+ * way here, so no length is lost and no unknown type reaches
+ * calculateRoofSummary, which throws on one.
  */
 export function measuredEdgeTotalsToInputs(edges: Record<RoofEdgeType, number>): RoofEdgeInput[] {
-  return (Object.keys(edges) as RoofEdgeType[]).map((type) => ({
-    id: `measured-${type}`,
-    type,
-    lengthFt: edges[type],
-  }));
+  const extra = edges as Partial<Record<"step" | "wall", number>>;
+  const otherLength = (edges.other ?? 0) + (extra.step ?? 0) + (extra.wall ?? 0);
+  const nonTakeoffTypes = new Set(["step", "wall"]);
+  return (Object.keys(edges) as RoofEdgeType[])
+    .filter((type) => !nonTakeoffTypes.has(type))
+    .map((type) => ({
+      id: `measured-${type}`,
+      type,
+      lengthFt: type === "other" ? otherLength : edges[type],
+    }));
 }
 
 function nonNegative(n: number, label: string) {

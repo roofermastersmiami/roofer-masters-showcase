@@ -11,9 +11,10 @@
  * (x east, z south, y elevation) and each edge carries one of the
  * stored EdgeType classifications. "Pitch Change" is a stored edge
  * type (it already existed as a detection-service total); STEP and
- * WALL are not — the drawing model has no per-edge classification
- * for those, so they are deliberately not offered here — see the
- * editor PR description. "Unlabeled" is the stored "other" type.
+ * WALL became stored types with the RoofSnap-workspace rebuild
+ * (Dec 2026) so the editor offers every label RoofSnap offers — a
+ * step is where the roof meets a wall at an angle, a wall where it
+ * meets a wall horizontally. "Unlabeled" is the stored "other" type.
  *
  * A standalone line is different from a facet edge: it is a
  * 2-point segment (a ridge Fredy draws with two clicks) stored on
@@ -37,7 +38,9 @@ import {
 
 /** Edge metadata for the editor, in the reference's Edge Actions
  * order and colour scheme: Unlabeled yellow, Eave red, Rake gray,
- * Ridge purple, Hip brown, Valley magenta/pink. */
+ * Ridge purple, Hip brown, Valley magenta/pink, Step blue, Wall
+ * cyan (the same Step/Wall colours the report PDF legend already
+ * used). */
 export const SKETCH_EDGE_STYLES: Record<EdgeType, { label: string; color: string }> = {
   other: { label: "Unlabeled", color: "#EAB308" },
   eave: { label: "Eave", color: "#DC2626" },
@@ -45,6 +48,8 @@ export const SKETCH_EDGE_STYLES: Record<EdgeType, { label: string; color: string
   ridge: { label: "Ridge", color: "#9333EA" },
   hip: { label: "Hip", color: "#B45309" },
   valley: { label: "Valley", color: "#EC4899" },
+  step: { label: "Step", color: "#1A4DD9" },
+  wall: { label: "Wall", color: "#33BFD9" },
   pitch_change: { label: "Pitch Change", color: "#0F766E" },
 };
 
@@ -55,6 +60,8 @@ export const SKETCH_EDGE_ACTION_ORDER: EdgeType[] = [
   "ridge",
   "hip",
   "valley",
+  "step",
+  "wall",
   "pitch_change",
 ];
 
@@ -67,6 +74,8 @@ export const SKETCH_LINE_TYPE_ORDER: EdgeType[] = [
   "valley",
   "eave",
   "rake",
+  "step",
+  "wall",
   "pitch_change",
   "other",
 ];
@@ -327,6 +336,68 @@ export function snapVertexPosition(
   const anchor = plane.points[(vertexIndex - 1 + n) % n]!;
   const before = plane.points[(vertexIndex - 2 + n) % n]!;
   return snapSegmentPoint(anchor, before, { x, z }, stepDegrees);
+}
+
+/* ------------------------------------------------------------------ */
+/* Snapping to existing geometry (RoofSnap-workspace rebuild).        */
+/* RoofSnap's docs describe dragging points onto visible corners by  */
+/* eye — no snapping is documented there. Our editor snaps instead:  */
+/* a drawn or dragged point within SNAP_TOLERANCE_PX of an existing  */
+/* corner lands exactly on it, and within the same radius of an      */
+/* existing edge it lands on the edge. Points win over edges. The    */
+/* math is in screen pixels (the editor's project() space) so the    */
+/* tolerance feels the same at every zoom; the caller unprojects the */
+/* snapped screen point back to drawing feet. The caller assembles   */
+/* the candidates and excludes the geometry being moved — a dragged  */
+/* corner must not snap to itself, to its own facet (that would      */
+/* collapse the ring), or to an edge that starts at it.              */
+/* ------------------------------------------------------------------ */
+
+export type ScreenPoint = { px: number; py: number };
+export type ScreenSegment = { a: ScreenPoint; b: ScreenPoint };
+export type SnapHit = { px: number; py: number; kind: "point" | "edge" };
+
+/** Snap radius on screen, in pixels — about a fingertip at the
+ * editor's handle size. */
+export const SNAP_TOLERANCE_PX = 14;
+
+export function snapScreenPoint(
+  px: number,
+  py: number,
+  points: ScreenPoint[],
+  segments: ScreenSegment[],
+  tolerancePx: number = SNAP_TOLERANCE_PX,
+): SnapHit | null {
+  let bestPoint: ScreenPoint | null = null;
+  let bestPointDistance = Infinity;
+  for (const point of points) {
+    const distance = Math.hypot(point.px - px, point.py - py);
+    if (distance <= tolerancePx && distance < bestPointDistance) {
+      bestPoint = point;
+      bestPointDistance = distance;
+    }
+  }
+  if (bestPoint) return { px: bestPoint.px, py: bestPoint.py, kind: "point" };
+  let bestEdge: ScreenPoint | null = null;
+  let bestEdgeDistance = Infinity;
+  for (const segment of segments) {
+    const dx = segment.b.px - segment.a.px;
+    const dy = segment.b.py - segment.a.py;
+    const lengthSq = dx * dx + dy * dy;
+    if (lengthSq === 0) continue;
+    const t = Math.min(
+      1,
+      Math.max(0, ((px - segment.a.px) * dx + (py - segment.a.py) * dy) / lengthSq),
+    );
+    const projected = { px: segment.a.px + t * dx, py: segment.a.py + t * dy };
+    const distance = Math.hypot(projected.px - px, projected.py - py);
+    if (distance <= tolerancePx && distance < bestEdgeDistance) {
+      bestEdge = projected;
+      bestEdgeDistance = distance;
+    }
+  }
+  if (bestEdge) return { px: bestEdge.px, py: bestEdge.py, kind: "edge" };
+  return null;
 }
 
 /** Re-slope a facet to a pitch rising toward a compass direction,
