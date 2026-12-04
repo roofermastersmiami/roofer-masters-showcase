@@ -7,7 +7,12 @@ import {
 } from "@/lib/auto-finish";
 import { detectedFacetsToDrawing, roofDetectionResponseSchema } from "@/lib/roof-detection";
 import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
-import { AWAITING_PIPELINE_NOTE, KEPT_OWNER_EDITED_NOTE } from "@/lib/report-refresh";
+import {
+  AWAITING_PIPELINE_NOTE,
+  KEPT_OWNER_EDITED_NOTE,
+  MEASUREMENT_PIPELINE_VERSION,
+  REPORT_PIPELINE_GENERATION,
+} from "@/lib/report-refresh";
 
 // ---------------------------------------------------------------------------
 // The refresh chain (refreshRoofReport) against the same seams the
@@ -35,12 +40,10 @@ type OrderRow = {
   refresh_attempted_at?: string | null;
 };
 const orderRowRead = vi.hoisted(() =>
-  vi.fn(
-    async (): Promise<{ data: OrderRow; error: null }> => ({
-      data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
-      error: null,
-    }),
-  ),
+  vi.fn(async (): Promise<{ data: OrderRow; error: null }> => ({
+    data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
+    error: null,
+  })),
 );
 
 /** Queue the order rows successive state re-reads will observe;
@@ -301,8 +304,8 @@ describe("refreshRoofReport", () => {
       };
     };
     expect(bookkeeping.data.refresh_state).toBe("current");
-    expect(bookkeeping.data.refresh_generation).toBe(1);
-    expect(bookkeeping.data.refresh_measurement_version).toBe(1);
+    expect(bookkeeping.data.refresh_generation).toBe(REPORT_PIPELINE_GENERATION);
+    expect(bookkeeping.data.refresh_measurement_version).toBe(MEASUREMENT_PIPELINE_VERSION);
   });
 
   it("leaves the report untouched and parks it as awaiting the pipeline when the fit is still not ready", async () => {

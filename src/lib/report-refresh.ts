@@ -1,4 +1,5 @@
 import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
+import { BROWARD_AERIAL_EXTENT } from "@/lib/satellite-map";
 
 /**
  * Automatic report refresh — the standing rule (Fredy, 2026-12-04):
@@ -45,10 +46,33 @@ import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
  * bump re-measures stale pipeline drawings in the background; a
  * generation-only bump just regenerates their PDFs from the stored
  * drawings.
+ *
+ * Generation history:
+ *  - 1: the refresh engine itself (PR #323).
+ *  - 2: the report-aerial extent fix (PRs #327/#328). The ArcGIS
+ *    exportImage fetch silently expanded the latitude span of
+ *    every Miami-Dade (Woolpert2025) and FPAC NAIP cover photo
+ *    (~x1.10 at Miami latitude), so covers printed before the fix
+ *    show the sketch stretched ~10% vertically against the house.
+ *    The fetch now crops the raster back to the requested window,
+ *    and a regenerated PDF re-fetches its cover through the fixed
+ *    code whenever the drawing carries no stored aerial photo of
+ *    its own (the PDF photo assembly only reuses a photo the
+ *    drawing itself carries). A report stale on BOTH the
+ *    generation and the measurement version redraws first — the
+ *    cheap local regeneration lands the corrected cover at once —
+ *    and the sweep re-measures it on the next pass; a re-measure
+ *    verdict alone could otherwise mark the report current
+ *    ("verified") without ever regenerating its PDF. The engine
+ *    also drops the workspace's cached cover photo of an affected
+ *    report when it regenerates that report's PDF, so the House
+ *    photo view re-fetches the corrected photo instead of serving
+ *    the stretched cached copy forever (see
+ *    aerialCoverFromAffectedFetch).
  */
 
 export const MEASUREMENT_PIPELINE_VERSION = 1;
-export const REPORT_PIPELINE_GENERATION = 1;
+export const REPORT_PIPELINE_GENERATION = 2;
 
 /** How long the sweep waits before retrying a report whose last
  * refresh attempt could not produce a better drawing. */
@@ -160,6 +184,42 @@ export function isOwnerAuthoritative(order: { status: string }, drawing: RoofDra
 export const KEPT_OWNER_EDITED_NOTE =
   "A newer measurement pipeline is available, but this drawing was kept because it was edited or reviewed by hand. It will not be updated automatically.";
 
+/**
+ * Whether this drawing's report cover photo came from the aerial
+ * fetch path the extent fix (PRs #327/#328, generation 2) repaired:
+ * the ArcGIS exportImage chain — Miami-Dade's Woolpert2025 service
+ * and the FPAC NAIP fallback every non-Broward chain ends at. That
+ * is exactly the `aerialCountyFor` split in report-aerial.server.ts
+ * (a server-only module the browser bundle cannot import): inside
+ * the Broward tile service's extent the cover is the county tile
+ * stitch — square-Mercator tiles, never extent-expanded, NOT
+ * affected; everywhere else the chain is exportImage-only, so a
+ * photo fetched for the report before the fix carries the ~10%
+ * vertical stretch. A drawing with no geographic origin never had
+ * a server-fetched cover (the PDF assembly fetches only for a
+ * geo-referenced drawing), so it is not affected either.
+ *
+ * The engine uses this to decide whether regenerating a report's
+ * PDF must also drop the workspace's cached cover photo
+ * (roof-report/<orderId>/aerial-cover.jpg): that cache is written
+ * only from a successful server fetch, carries no source metadata,
+ * and is never invalidated by anything else, so without the drop
+ * the House photo view would serve the stretched copy forever.
+ * Dropping it is safe: the view falls back to a fresh fetch
+ * through the fixed code and re-caches the corrected photo.
+ */
+export function aerialCoverFromAffectedFetch(drawing: RoofDrawing): boolean {
+  const reference = drawing.geo_reference;
+  if (!reference) return false;
+  const { originLatitude: latitude, originLongitude: longitude } = reference;
+  const inBrowardExtent =
+    latitude >= BROWARD_AERIAL_EXTENT.minLat &&
+    latitude <= BROWARD_AERIAL_EXTENT.maxLat &&
+    longitude >= BROWARD_AERIAL_EXTENT.minLon &&
+    longitude <= BROWARD_AERIAL_EXTENT.maxLon;
+  return !inBrowardExtent;
+}
+
 /** The note left on a report whose re-measure could not yet beat the stored drawing. */
 export const AWAITING_PIPELINE_NOTE =
   "Automatic update pending: the measurement service cannot draw this whole roof yet. This report will update itself when it can — no action needed.";
@@ -231,8 +291,15 @@ export function planReportRefresh(input: {
   if (staleMeasurement) {
     // The drawing predates the current fitting/converter version:
     // re-measure it in the background. A chain error parks the
-    // report as "failed" and the backoff gates the retry.
+    // report as "failed" and the backoff gates the retry. When the
+    // report generation is stale too, the cheap local redraw goes
+    // first: it lands whatever the generation carries (generation
+    // 2: the corrected cover photo) immediately, and the sweep
+    // re-measures on the next pass — a re-measure verdict of
+    // "verified" would otherwise mark the report fully current
+    // without ever regenerating its PDF.
     if (order.refresh_state === "failed" && backoffActive) return { action: "none" };
+    if (staleGeneration) return { action: "redraw" };
     return { action: "remeasure", reason: "stale-measurement" };
   }
   if (staleGeneration) {
