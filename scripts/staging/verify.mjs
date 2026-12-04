@@ -52,6 +52,45 @@ try {
     }
   }
 
+  const permitPolicies = await sql`
+    select tablename, policyname, cmd, roles, qual, with_check
+    from pg_policies
+    where schemaname = 'public' and tablename = any(${requiredPermitTables})
+  `;
+  const expectedPermitPolicies = [
+    ["roof_permit_applications", "Company members read permit applications", "SELECT"],
+    ["roof_permit_applications", "Company admins create permit applications", "INSERT"],
+    ["roof_permit_applications", "Company admins update permit applications", "UPDATE"],
+    ["roof_permit_applications", "Company admins delete permit applications", "DELETE"],
+    ["roof_permit_inspections", "Company members read permit inspections", "SELECT"],
+    ["roof_permit_inspections", "Company admins create permit inspections", "INSERT"],
+    ["roof_permit_inspections", "Company admins update permit inspections", "UPDATE"],
+    ["roof_permit_inspections", "Company admins delete permit inspections", "DELETE"],
+    ["roof_product_approvals", "Company members read roof product approvals", "SELECT"],
+    ["roof_product_approvals", "Company admins create roof product approvals", "INSERT"],
+    ["roof_product_approvals", "Company admins update roof product approvals", "UPDATE"],
+    ["roof_product_approvals", "Company admins delete roof product approvals", "DELETE"],
+    ["roof_permit_noc_tracking", "Company members read NOC tracking", "SELECT"],
+    ["roof_permit_noc_tracking", "Company admins create NOC tracking", "INSERT"],
+    ["roof_permit_noc_tracking", "Company admins update NOC tracking", "UPDATE"],
+    ["roof_permit_noc_tracking", "Company admins delete NOC tracking", "DELETE"],
+  ];
+  for (const [table, name, command] of expectedPermitPolicies) {
+    const policy = permitPolicies.find(item => item.tablename === table && item.policyname === name && item.cmd === command);
+    if (!policy || !policy.roles.includes("authenticated")) {
+      throw new Error(`Permit table RLS policy missing or mis-scoped: ${table} / ${name}.`);
+    }
+    if (command === "INSERT" && !policy.with_check) {
+      throw new Error(`Permit INSERT policy lacks WITH CHECK: ${name}.`);
+    }
+    if (command === "UPDATE" && (!policy.qual || !policy.with_check)) {
+      throw new Error(`Permit UPDATE policy lacks USING or WITH CHECK: ${name}.`);
+    }
+    if ((command === "SELECT" || command === "DELETE") && !policy.qual) {
+      throw new Error(`Permit ${command} policy lacks USING: ${name}.`);
+    }
+  }
+
   const bucket = await sql`
     select id, public
     from storage.buckets
@@ -146,6 +185,7 @@ try {
     latestMigrationTimestamp: expectedMigrations.at(-1)?.createdAt ?? null,
     permitTablesWithForcedRls: requiredPermitTables,
     permitDocumentsPrivate: true,
+    permitTablePoliciesVerified: expectedPermitPolicies.length,
     permitStoragePolicies: expectedPolicies.map(([name, command]) => ({ name, command })),
     triggerOnlyFunctionsExposed: false,
     customerDeleteRpcAuthenticatedOnly: true,
