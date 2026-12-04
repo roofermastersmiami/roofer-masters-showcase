@@ -75,9 +75,14 @@ try {
     ["roof_permit_noc_tracking", "Company admins update NOC tracking", "UPDATE"],
     ["roof_permit_noc_tracking", "Company admins delete NOC tracking", "DELETE"],
   ];
+  if (permitPolicies.length !== expectedPermitPolicies.length) {
+    throw new Error(
+      `Permit table policy set is not exact: expected ${expectedPermitPolicies.length} policies across the four permit tables; found ${permitPolicies.length}. Extra permissive policies can bypass tenant restrictions.`,
+    );
+  }
   for (const [table, name, command] of expectedPermitPolicies) {
     const policy = permitPolicies.find(item => item.tablename === table && item.policyname === name && item.cmd === command);
-    if (!policy || !policy.roles.includes("authenticated")) {
+    if (!policy || policy.roles.length !== 1 || policy.roles[0] !== "authenticated") {
       throw new Error(`Permit table RLS policy missing or mis-scoped: ${table} / ${name}.`);
     }
     if (command === "INSERT" && !policy.with_check) {
