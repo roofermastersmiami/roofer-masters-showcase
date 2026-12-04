@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Expand, ZoomIn, ZoomOut } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Expand, MapPin, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   MAX_PHOTO_SCALE,
   MIN_PHOTO_SCALE,
   clampPhotoOffset,
+  initialPhotoFraming,
+  photoFractionForLatLon,
+  photoPointScreenPosition,
   pinchPhotoOffset,
   pinchPhotoScale,
   pointDistance,
   stepPhotoScale,
+  type PhotoFractionRect,
 } from "@/lib/photo-zoom";
 
 /**
@@ -35,9 +39,33 @@ export const WORKSPACE_VIEWS: { id: WorkspaceView; label: string }[] = [
  */
 export const NAIP_AERIAL_SOURCE_LABEL = "USDA National Agriculture Imagery Program (NAIP)";
 
+/**
+ * Geographic registration of the displayed photo, present when the
+ * workspace knows the window the photo was fetched for: the
+ * window's centre and half extent, the point the red pin marks
+ * (the order's confirmed measurement pin, else the measured
+ * footprint's centroid), and the house's own rectangle inside the
+ * window. The view uses it to open framed on the house and to draw
+ * the pin over it; without it the photo is the plain fitted image
+ * it always was (a stored aerial whose window size was never
+ * recorded carries no overlay).
+ */
+export type HousePhotoOverlay = {
+  centerLatitude: number;
+  centerLongitude: number;
+  halfExtentMeters: number;
+  pin: { latitude: number; longitude: number } | null;
+  house: {
+    centerLatitude: number;
+    centerLongitude: number;
+    widthMeters: number;
+    heightMeters: number;
+  } | null;
+};
+
 export type HousePhotoState =
   | { status: "loading" }
-  | { status: "ready"; url: string; source: string }
+  | { status: "ready"; url: string; source: string; overlay?: HousePhotoOverlay }
   | { status: "unavailable" };
 
 /**
@@ -92,6 +120,15 @@ type PhotoPinch = {
  * of zoom controls is pinned to the photo pane itself, so zooming
  * back out is always reachable — the toolbar buttons scroll away
  * with the page. No editing affordances.
+ *
+ * When the photo carries its geographic overlay, the view opens at
+ * a home framing centred on the house with the house filling the
+ * frame — the way Fredy leaves the locate map zoomed — instead of
+ * the fitted whole window, and the red pin marks the confirmed
+ * measurement point on the house. Fit returns to that home
+ * framing (without an overlay, home is the fitted whole photo, as
+ * before). The pin and the framing ride the same scale/offset
+ * state as every gesture, so they track pan and zoom exactly.
  */
 export function HousePhotoView({
   photo,
@@ -122,18 +159,81 @@ export function HousePhotoView({
   const pinchRef = useRef<PhotoPinch | null>(null);
   const lastZoomKey = useRef(zoomKey);
   const lastFitKey = useRef(fitKey);
+  // Whether Fredy has taken the view over himself (any gesture or
+  // zoom button): the home framing never reapplies over his input.
+  const interactedRef = useRef(false);
+  // The photo key the home framing was last applied for.
+  const framedKeyRef = useRef<string | null>(null);
+
+  const overlay = photo.status === "ready" ? photo.overlay : undefined;
+
+  // The pane's measured size: the photo content is a centred
+  // square (object-contain), so the framing and the pin placement
+  // need the real pane size. Zero until measured (the container
+  // only exists in the ready branch).
+  const [paneSize, setPaneSize] = useState({ width: 0, height: 0 });
+  const sizeRef = useRef(paneSize);
+  sizeRef.current = paneSize;
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element || photo.status !== "ready") return;
+    const read = () => {
+      const rect = element.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0)
+        setPaneSize({ width: rect.width, height: rect.height });
+    };
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(read);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [photo.status]);
+
+  // The house's rectangle inside the photo window, in fractions.
+  const houseFraction: PhotoFractionRect | null = useMemo(() => {
+    if (!overlay?.house || !(overlay.halfExtentMeters > 0)) return null;
+    const center = photoFractionForLatLon(
+      { latitude: overlay.centerLatitude, longitude: overlay.centerLongitude },
+      overlay.halfExtentMeters,
+      { latitude: overlay.house.centerLatitude, longitude: overlay.house.centerLongitude },
+    );
+    return {
+      centerX: center.x,
+      centerY: center.y,
+      width: overlay.house.widthMeters / (2 * overlay.halfExtentMeters),
+      height: overlay.house.heightMeters / (2 * overlay.halfExtentMeters),
+    };
+  }, [overlay]);
+
+  const homeFraming = useMemo(
+    () =>
+      initialPhotoFraming({
+        containerWidth: paneSize.width,
+        containerHeight: paneSize.height,
+        house: houseFraction,
+      }),
+    [paneSize, houseFraction],
+  );
+  const homeRef = useRef(homeFraming);
+  homeRef.current = homeFraming;
 
   /** One button step, shared by the toolbar signal and the pinned
    * on-photo controls so both drivers land on identical values. */
   const applyStepZoom = useCallback((direction: "in" | "out") => {
+    interactedRef.current = true;
     const next = stepPhotoScale(scaleRef.current, direction);
     setScale(next);
     if (next === MIN_PHOTO_SCALE) setOffset({ x: 0, y: 0 });
   }, []);
 
+  /** Fit = back to the home framing: the house filling the frame
+   * when the photo carries its framing, the fitted whole photo
+   * otherwise. */
   const applyFit = useCallback(() => {
-    setScale(MIN_PHOTO_SCALE);
-    setOffset({ x: 0, y: 0 });
+    interactedRef.current = true;
+    const home = homeRef.current;
+    setScale(home.scale);
+    setOffset(home.offset);
   }, []);
 
   useEffect(() => {
@@ -148,15 +248,32 @@ export function HousePhotoView({
     applyFit();
   }, [fitKey, applyFit]);
 
-  // A new photo starts fitted to the frame, with no gesture in flight.
+  // A new photo opens at its home framing, with no gesture in
+  // flight. When the pane size isn't known yet the home framing is
+  // the fitted fallback; the effect below applies the real home
+  // framing once the pane is measured.
   const photoUrlKey = photo.status === "ready" ? photo.url : photo.status;
   useEffect(() => {
-    setScale(1);
-    setOffset({ x: 0, y: 0 });
+    interactedRef.current = false;
     pointersRef.current.clear();
     panRef.current = null;
     pinchRef.current = null;
+    const home = homeRef.current;
+    setScale(home.scale);
+    setOffset(home.offset);
+    framedKeyRef.current = sizeRef.current.width > 0 ? photoUrlKey : null;
   }, [photoUrlKey]);
+
+  // The pane is usually measured after the photo lands (the
+  // container only exists in the ready branch): apply the home
+  // framing then, unless Fredy has already taken the view over.
+  useEffect(() => {
+    if (photo.status !== "ready" || paneSize.width <= 0) return;
+    if (framedKeyRef.current === photoUrlKey || interactedRef.current) return;
+    framedKeyRef.current = photoUrlKey;
+    setScale(homeFraming.scale);
+    setOffset(homeFraming.offset);
+  }, [photo.status, photoUrlKey, paneSize, homeFraming]);
 
   // iOS Safari reports pinch as a proprietary gesture event as well
   // as pointer events; stopping it keeps the page itself from
@@ -183,6 +300,7 @@ export function HousePhotoView({
   }
 
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    interactedRef.current = true;
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -291,6 +409,38 @@ export function HousePhotoView({
       </div>
     );
   }
+  // The red pin over the photo: the confirmed measurement point,
+  // projected through the same transform the photo itself rides,
+  // so it stays glued to its spot on the house through pan, pinch
+  // and button zooms. Only placed when the pin falls inside (or
+  // just at the edge of) the fetched window — a pin outside the
+  // photo has no honest place on it.
+  const pinFraction =
+    photo.overlay?.pin && photo.overlay.halfExtentMeters > 0
+      ? photoFractionForLatLon(
+          {
+            latitude: photo.overlay.centerLatitude,
+            longitude: photo.overlay.centerLongitude,
+          },
+          photo.overlay.halfExtentMeters,
+          photo.overlay.pin,
+        )
+      : null;
+  const pinScreen =
+    pinFraction &&
+    paneSize.width > 0 &&
+    pinFraction.x >= -0.1 &&
+    pinFraction.x <= 1.1 &&
+    pinFraction.y >= -0.1 &&
+    pinFraction.y <= 1.1
+      ? photoPointScreenPosition({
+          containerWidth: paneSize.width,
+          containerHeight: paneSize.height,
+          scale,
+          offset,
+          fraction: pinFraction,
+        })
+      : null;
   return (
     <figure className="flex h-full flex-col">
       <div
@@ -312,6 +462,20 @@ export function HousePhotoView({
             cursor: scale > 1 ? "grab" : undefined,
           }}
         />
+        {pinScreen && (
+          <div
+            data-testid="house-photo-pin"
+            aria-hidden="true"
+            className="pointer-events-none absolute z-10"
+            style={{
+              left: pinScreen.x,
+              top: pinScreen.y,
+              transform: "translate(-50%, -100%)",
+            }}
+          >
+            <MapPin className="h-9 w-9 fill-red-600 text-white drop-shadow-lg" />
+          </div>
+        )}
         {/* Pinned zoom controls: always on the photo, at any scale
             or scroll position — unlike the workspace toolbar, which
             scrolls off-screen while zoomed in. They drive the same

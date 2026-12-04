@@ -325,6 +325,105 @@ describe("HousePhotoView", () => {
   });
 });
 
+describe("HousePhotoView house framing and pin", () => {
+  // A photo window centred on the house: 42 m half extent, the
+  // house a 21 m square at its centre, the pin on the house. In an
+  // 800x600 pane the content square is 600px, so the house is
+  // 150px fitted — the home framing zooms to 600*0.85/150 = 3.4
+  // with the pin dead centre at (400, 300).
+  const overlay = {
+    centerLatitude: 25.98,
+    centerLongitude: -80.4,
+    halfExtentMeters: 42,
+    pin: { latitude: 25.98, longitude: -80.4 },
+    house: {
+      centerLatitude: 25.98,
+      centerLongitude: -80.4,
+      widthMeters: 21,
+      heightMeters: 21,
+    },
+  };
+  const realRect = HTMLElement.prototype.getBoundingClientRect;
+
+  beforeEach(() => {
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      return {
+        width: 800,
+        height: 600,
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+  });
+
+  afterEach(() => {
+    HTMLElement.prototype.getBoundingClientRect = realRect;
+  });
+
+  const scaleOf = (img: HTMLElement) => Number(/scale\(([\d.]+)\)/.exec(img.style.transform)?.[1]);
+
+  function renderFramed() {
+    render(
+      <HousePhotoView
+        photo={{ status: "ready", url: "blob:photo", source: "Test source", overlay }}
+        zoomDirection="in"
+        zoomKey={0}
+        fitKey={0}
+      />,
+    );
+    return screen.getByAltText("Aerial photo of this property");
+  }
+
+  it("opens framed on the house, not the whole window, with the pin on it", () => {
+    const img = renderFramed();
+    expect(scaleOf(img)).toBeCloseTo(3.4, 6);
+    expect(img.style.transform).toContain("translate(0px, 0px)");
+    const pin = screen.getByTestId("house-photo-pin");
+    expect(pin.style.left).toBe("400px");
+    expect(pin.style.top).toBe("300px");
+  });
+
+  it("Fit returns to the house framing after zooming further in", () => {
+    const img = renderFramed();
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in on photo" }));
+    expect(scaleOf(img)).toBeCloseTo(4.42, 6);
+    fireEvent.click(screen.getByRole("button", { name: "Fit photo" }));
+    expect(scaleOf(img)).toBeCloseTo(3.4, 6);
+    expect(img.style.transform).toContain("translate(0px, 0px)");
+  });
+
+  it("keeps the pin glued to its spot on the house while panning", () => {
+    const img = renderFramed();
+    const pane = img.parentElement as HTMLElement;
+    photoPointer(pane, "pointerdown", 7, { clientX: 300, clientY: 300 });
+    photoPointer(pane, "pointermove", 7, { clientX: 330, clientY: 280 });
+    expect(img.style.transform).toContain("translate(30px, -20px)");
+    const pin = screen.getByTestId("house-photo-pin");
+    expect(pin.style.left).toBe("430px");
+    expect(pin.style.top).toBe("280px");
+    photoPointer(pane, "pointerup", 7, { clientX: 330, clientY: 280 });
+  });
+
+  it("shows no pin when the photo carries no overlay", () => {
+    render(
+      <HousePhotoView
+        photo={{ status: "ready", url: "blob:photo", source: "Test source" }}
+        zoomDirection="in"
+        zoomKey={0}
+        fitKey={0}
+      />,
+    );
+    expect(screen.queryByTestId("house-photo-pin")).toBeNull();
+    const img = screen.getByAltText("Aerial photo of this property");
+    expect(img.style.transform).toContain("scale(1)");
+  });
+});
+
 /** jsdom has no PointerEvent constructor, so dispatch MouseEvents
  * under the pointer type names (React keys off the type string) and
  * pin the pointerId React reads off the native event. */
@@ -363,6 +462,53 @@ describe("RoofMeasurements workspace views", () => {
     expect(await screen.findByTestId("roof-scene")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "2D Plan" }));
     expect(screen.getByTestId("roof-scene").textContent).toBe("scene-plan");
+  });
+
+  it("opens framed on the house with the order's measurement pin marked on the photo", async () => {
+    const realRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      return {
+        width: 800,
+        height: 600,
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    try {
+      aerialFetchMock.mockResolvedValue({
+        imageBase64: btoa("fake-jpeg-bytes"),
+        mime: "image/jpeg",
+        source: NAIP_AERIAL_SOURCE_LABEL,
+        latitude: GEO.originLatitude,
+        longitude: GEO.originLongitude,
+      });
+      const pinReport = {
+        ...report,
+        notes: "Measurement pin: 25.980200, -80.399500",
+      } as typeof report;
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <RoofMeasurements report={pinReport} initialDrawing={drawingWithGeo()} />
+        </QueryClientProvider>,
+      );
+      const img = (await screen.findByAltText("Aerial photo of this property")) as HTMLImageElement;
+      expect(img.src).toContain("blob:aerial-photo");
+      // The pin recorded on the order is drawn on the photo…
+      expect(await screen.findByTestId("house-photo-pin")).toBeTruthy();
+      // …and the view opens framed on the house (the preset roof is
+      // ~12x9 m inside a 48 m window: fitted it would sit at
+      // scale 1; framed it fills the pane at ~4.5x).
+      const scale = Number(/scale\(([\d.]+)\)/.exec(img.style.transform)?.[1]);
+      expect(scale).toBeGreaterThan(4);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = realRect;
+    }
   });
 
   it("prefers a stored aerial saved with the drawing over a fresh fetch", async () => {

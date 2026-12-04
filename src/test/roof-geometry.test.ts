@@ -9,6 +9,7 @@ import {
   toMaterialReport,
   suggestSharedEdgeClassifications,
   addressPinPosition,
+  measurementPinPosition,
   rebaseRoofPlanes,
   planeInfo,
   drawingSchema,
@@ -388,6 +389,34 @@ describe("georeferenced address marker", () => {
         },
       }),
     ).toThrow();
+  });
+});
+
+describe("measurement pin position", () => {
+  const reference = {
+    addressLatitude: 25.47,
+    addressLongitude: -80.48,
+    originLatitude: 25.47,
+    originLongitude: -80.48,
+  };
+  const drawing = { ...roofPreset("gable"), geo_reference: reference };
+
+  it("projects the confirmed pin into the drawing frame, like the address point", () => {
+    // A pin dropped on the geocoded point lands at the origin.
+    expect(measurementPinPosition(drawing, { lat: 25.47, lon: -80.48 })).toEqual({ x: 0, z: 0 });
+    // East and north of it follow the address projection's axes.
+    const east = measurementPinPosition(drawing, { lat: 25.47, lon: -80.479 });
+    expect(east!.x).toBeGreaterThan(0);
+    expect(east!.z).toBe(0);
+    const north = measurementPinPosition(drawing, { lat: 25.471, lon: -80.48 });
+    expect(north!.x).toBe(0);
+    expect(north!.z).toBeLessThan(0);
+  });
+
+  it("is null without a pin or without a geographic frame", () => {
+    expect(measurementPinPosition(drawing, null)).toBeNull();
+    expect(measurementPinPosition(drawing, undefined)).toBeNull();
+    expect(measurementPinPosition(roofPreset("gable"), { lat: 25.47, lon: -80.48 })).toBeNull();
   });
 });
 
