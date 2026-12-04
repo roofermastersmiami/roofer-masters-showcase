@@ -26,7 +26,8 @@ function isStandalone(): boolean {
 function isIosSafari(): boolean {
   if (typeof window === "undefined") return false;
   const ua = window.navigator.userAgent;
-  const isIos = /iphone|ipad|ipod/i.test(ua) || (ua.includes("Macintosh") && "ontouchend" in document);
+  const isIos =
+    /iphone|ipad|ipod/i.test(ua) || (ua.includes("Macintosh") && "ontouchend" in document);
   // Chrome/Firefox on iOS cannot Add to Home Screen as a standalone app
   // the same way; only Safari gets the guidance.
   return isIos && /safari/i.test(ua) && !/crios|fxios|edgios/i.test(ua);

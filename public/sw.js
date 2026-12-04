@@ -92,9 +92,7 @@ self.addEventListener("fetch", (event) => {
           caches.open(PAGE_CACHE).then((cache) => cache.put(request, copy));
           return response;
         })
-        .catch(() =>
-          caches.match(request).then((hit) => hit || caches.match("/")),
-        ),
+        .catch(() => caches.match(request).then((hit) => hit || caches.match("/"))),
     );
   }
 });
