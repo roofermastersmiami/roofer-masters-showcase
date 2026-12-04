@@ -340,3 +340,22 @@ it("permit Storage verifier rejects policies without bucket scoping", async () =
   expect(verifier).toContain("with_check !~* '\\\\mbucket_id\\\\M'");
   expect(verifier).toContain("Unbucketed Storage policies can bypass bucket-specific tenant restrictions");
 });
+
+
+it("does not report runtime tenant isolation as passed when fixture secrets are absent", async () => {
+  const workflow = await read("../../.github/workflows/staging-migrations.yml");
+  const docs = await read("../../docs/staging-environment.md");
+  expect(workflow).toContain("Two-company runtime isolation checks skipped: staging fixture secrets are not fully configured.");
+  expect(workflow).toContain("else");
+  expect(workflow).toContain("bun scripts/staging/tenant-isolation.mjs");
+  expect(docs).toContain("A successful run is required before declaring runtime tenant isolation verified.");
+  expect(docs).toContain("This harness does not replace role-matrix, Storage write-denial, RPC, or trigger runtime tests.");
+});
+
+it("permit Storage catalog verifier rejects unbucketed permissive policy expressions", async () => {
+  const verifier = await read("./verify.mjs");
+  expect(verifier).toContain("unscopedStoragePolicies");
+  expect(verifier).toContain("qual !~* '\\\\mbucket_id\\\\M'");
+  expect(verifier).toContain("with_check !~* '\\\\mbucket_id\\\\M'");
+  expect(verifier).toContain("Unbucketed Storage policies can bypass bucket-specific tenant restrictions");
+});
