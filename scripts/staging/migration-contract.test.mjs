@@ -174,3 +174,36 @@ it("NOC records require same-company permits and evidence for assessed or record
   expect(sql).toContain("recorded_on IS NOT NULL");
   expect(sql).toContain("public.is_crm_company_admin(company_id)");
 });
+
+it("core tenant cutover blocks orphan rows and removes legacy global-role policies", async () => {
+  const sql = await read("../../drizzle/migrations/0054_replace_legacy_tenant_rls_and_storage.sql");
+  expect(sql).toContain("Tenant policy cutover blocked: operational rows without company_id exist");
+  expect(sql).toContain("to_regprocedure('public.is_crm_company_member(uuid)')");
+  expect(sql).toContain('DROP POLICY IF EXISTS "Owner can view leads" ON public.leads');
+  expect(sql).toContain('DROP POLICY IF EXISTS "Owner customers" ON public.crm_customers');
+  expect(sql).toContain('DROP POLICY IF EXISTS "Owner jobs" ON public.roof_jobs');
+  expect(sql).toContain('CREATE POLICY "Company members read leads"');
+  expect(sql).toContain("name NOT LIKE 'expense-%'");
+});
+
+it("company job-photo storage helper validates object paths and scopes assigned crew", async () => {
+  const sql = await read("../../drizzle/migrations/0067_enforce_core_company_role_matrix.sql");
+  expect(sql).toContain("public.can_access_company_job_photo(");
+  expect(sql).toContain("SET search_path = public, pg_temp");
+  expect(sql).toContain("split_part(object_name, '/', 3) <> ''");
+  expect(sql).toContain("m.user_id=auth.uid()");
+  expect(sql).toContain("m.role='crew'");
+  expect(sql).toContain("auth.uid() = ANY(coalesce(j.assigned_user_ids, ARRAY[]::uuid[]))");
+  expect(sql).toContain("REVOKE ALL ON FUNCTION public.can_access_company_job_photo(text,boolean) FROM PUBLIC, anon");
+  expect(sql).toContain("GRANT EXECUTE ON FUNCTION public.can_access_company_job_photo(text,boolean) TO authenticated");
+});
+
+it("proposal storage helper denies malformed object paths and limits writes by role", async () => {
+  const sql = await read("../../drizzle/migrations/0067_enforce_core_company_role_matrix.sql");
+  expect(sql).toContain("public.can_access_company_proposal_file(");
+  expect(sql).toContain("split_part(object_name, '/', 1) !~ '^[0-9a-fA-F-]{36}$'");
+  expect(sql).toContain("m.user_id = auth.uid()");
+  expect(sql).toContain("NOT write_access OR m.role IN ('owner','admin','office','sales')");
+  expect(sql).toContain("REVOKE ALL ON FUNCTION public.can_access_company_proposal_file(text,boolean) FROM PUBLIC, anon");
+  expect(sql).toContain("GRANT EXECUTE ON FUNCTION public.can_access_company_proposal_file(text,boolean) TO authenticated");
+});
