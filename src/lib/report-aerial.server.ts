@@ -126,11 +126,13 @@ function exportImageUrl(
     imageSR: "4326",
     size: `${sizePx},${sizePx}`,
     format: "jpg",
-    // pjson, not image: the JSON answer carries the href of the
-    // rendered image AND the extent it actually covers, which
-    // the caller must honour (see the module docstring — the
-    // service expands the requested window to square its
-    // pixels, and the photo is cropped back to the window).
+    // pjson, not image: the JSON answer carries the extent the
+    // render actually covers, which the caller must honour (see
+    // the module docstring — the service expands the requested
+    // window to square its pixels, and the photo is cropped
+    // back to the window). The raster itself is then fetched
+    // with f=image; the JSON's generated-file href is not
+    // fetchable on every deployment.
     f: "pjson",
   });
   return `${base}?${params}`;
@@ -316,25 +318,33 @@ async function fetchExportImage(
           : `Could not connect to ${sourceName} imagery or the request timed out.`,
       },
     };
-  let href: string | null = null;
   let extent: GeoWindow | null = null;
   try {
-    const meta = (await probe.json()) as { href?: unknown; extent?: unknown };
-    if (typeof meta.href === "string" && /^https?:\/\//.test(meta.href)) href = meta.href;
+    const meta = (await probe.json()) as { extent?: unknown };
     extent = geoWindowFromExtent(meta.extent);
   } catch {
-    href = null;
     extent = null;
   }
-  if (!href || !extent)
+  if (!extent)
     return {
       failure: {
         stage: "imagery_response",
         status: probe.status,
-        error: `${sourceName} returned no usable image reference or extent.`,
+        error: `${sourceName} returned no usable extent for its export.`,
       },
     };
-  const response = await fetchWithTimeout(fetcher, href, "image/jpeg, image/*;q=0.8");
+  // Fetch the raster through the same export with f=image rather
+  // than the probe's generated-file href: the render is identical,
+  // and the href is not fetchable on every deployment (the FPAC
+  // NAIP service answers it with HTTP 400 "Invalid URL" — verified
+  // live 2026-12-04 — while f=image works there).
+  const imageUrl = new URL(url);
+  imageUrl.searchParams.set("f", "image");
+  const response = await fetchWithTimeout(
+    fetcher,
+    imageUrl.toString(),
+    "image/jpeg, image/*;q=0.8",
+  );
   if (!response?.ok)
     return {
       failure: {

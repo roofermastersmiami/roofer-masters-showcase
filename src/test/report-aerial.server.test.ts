@@ -67,16 +67,15 @@ function routingFetcher(
   }) as typeof fetch;
 }
 
-const EXPORT_HREF = "https://arcgisoutput.invalid/exported-image.jpg";
-
 /** A pjson probe answer for an exportImage request: the JSON
- * body ArcGIS returns, carrying the rendered image's href and
- * the extent the service actually rendered. By default the
- * extent equals the requested bbox (no adjustment); `expandNs`
- * widens the latitude span around the centre, mimicking the
- * square-pixel expansion measured live on Woolpert2025 (the
- * returned north–south span is ~1.1037x the requested one at
- * Miami latitudes). */
+ * body ArcGIS returns, carrying the extent the service
+ * actually rendered (real answers also carry a generated-file
+ * href; the flow deliberately does not use it — see the
+ * module). By default the extent equals the requested bbox
+ * (no adjustment); `expandNs` widens the latitude span around
+ * the centre, mimicking the square-pixel expansion measured
+ * live on Woolpert2025 (the returned north–south span is
+ * ~1.1037x the requested one at Miami latitudes). */
 function exportProbeResponse(url: string, expandNs = 1) {
   const bbox = new URL(url).searchParams.get("bbox")!.split(",").map(Number);
   const [west, south, east, north] = bbox as [number, number, number, number];
@@ -84,20 +83,23 @@ function exportProbeResponse(url: string, expandNs = 1) {
   const halfNs = ((north - south) / 2) * expandNs;
   return new Response(
     JSON.stringify({
-      href: EXPORT_HREF,
+      href: "https://arcgisoutput.invalid/exported-image.jpg",
       extent: { xmin: west, ymin: midLat - halfNs, xmax: east, ymax: midLat + halfNs },
     }),
     { status: 200, headers: { "content-type": "application/json" } },
   );
 }
 
-/** Routes for one export source under the two-step flow: its
- * pjson probe plus the shared image href, whose handler
- * supplies the image response. */
+/** Routes for one export source under the two-step flow: the
+ * f=pjson probe is answered from the request's own bbox; the
+ * f=image fetch goes to the supplied image handler. */
 function exportRoutes(match: string, respond: (url: string) => Response | Error, expandNs = 1) {
   return [
-    { match, respond: (url: string) => exportProbeResponse(url, expandNs) },
-    { match: "arcgisoutput.invalid", respond },
+    {
+      match,
+      respond: (url: string) =>
+        url.includes("f=pjson") ? exportProbeResponse(url, expandNs) : respond(url),
+    },
   ];
 }
 
@@ -172,7 +174,8 @@ describe("report aerial source chain", () => {
     expect(calls).toHaveLength(2);
     expect(calls[0]).toContain("Woolpert2025");
     expect(calls[0]).toContain("f=pjson");
-    expect(calls[1]).toBe(EXPORT_HREF);
+    expect(calls[1]).toContain("Woolpert2025");
+    expect(calls[1]).toContain("f=image");
     if (!("imageBase64" in result))
       throw new Error(`expected success, got ${JSON.stringify(result)}`);
     expect(new Uint8Array(Buffer.from(result.imageBase64, "base64"))).toEqual(JPEG_BYTES);
@@ -213,7 +216,8 @@ describe("report aerial source chain", () => {
     );
     expect(calls).toHaveLength(2);
     expect(calls[0]).toContain("conus_naip");
-    expect(calls[1]).toBe(EXPORT_HREF);
+    expect(calls[1]).toContain("conus_naip");
+    expect(calls[1]).toContain("f=image");
     if (!("imageBase64" in result))
       throw new Error(`expected success, got ${JSON.stringify(result)}`);
     expect(result.source).toBe(REPORT_AERIAL_SOURCE);
@@ -520,12 +524,11 @@ describe("export extent honesty", () => {
           {
             match: "conus_naip",
             respond: () =>
-              new Response(JSON.stringify({ href: EXPORT_HREF }), {
+              new Response(JSON.stringify({}), {
                 status: 200,
                 headers: { "content-type": "application/json" },
               }),
           },
-          { match: "arcgisoutput.invalid", respond: () => jpegResponse() },
         ],
         [],
       ),
