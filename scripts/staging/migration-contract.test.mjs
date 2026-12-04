@@ -234,3 +234,19 @@ it("staging migration runner creates a project-bound marker before any migration
   expect(runner).toContain("await bootstrapStagingCompany");
   expect(runner).toContain('runDrizzle("drizzle.staging.config.ts")');
 });
+
+it("staging catalog verifier is read-only and checks applied migrations and permit security", async () => {
+  const verifier = await read("./verify.mjs");
+  expect(verifier).toContain("validateStagingTarget()");
+  expect(verifier).toContain("staging_guard.environment_marker");
+  expect(verifier).toContain("drizzle.__drizzle_migrations_staging");
+  expect(verifier).toContain("ledger[0]?.applied !== 71");
+  expect(verifier).toContain("relrowsecurity");
+  expect(verifier).toContain("relforcerowsecurity");
+  expect(verifier).toContain("storage.buckets");
+  expect(verifier).toContain("permit-documents");
+  expect(verifier).toContain("has_function_privilege");
+  expect(verifier).toContain("public.delete_crm_customer(uuid)");
+  expect(verifier).toContain("readOnly: true");
+  expect(verifier).not.toMatch(/\\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\\s+(?:INTO|TABLE|SCHEMA|POLICY|FUNCTION|BUCKET)/i);
+});
