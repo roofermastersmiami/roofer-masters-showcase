@@ -300,3 +300,15 @@ it("tenant runtime fixtures verify company ownership as well as cross-tenant vis
   expect(harness).toContain("fixture is not owned by its declared company ID");
   expect(harness).toContain("fixtureCompanyOwnershipVerified");
 });
+
+
+it("read-only staging catalog verifier checks all permit table RLS policy commands", async () => {
+  const verifier = await read("./verify.mjs");
+  expect(verifier).toContain("from pg_policies");
+  expect(verifier).toContain("expectedPermitPolicies");
+  expect(verifier).toContain("Company members read permit applications");
+  expect(verifier).toContain("Company admins create permit inspections");
+  expect(verifier).toContain("Company admins update roof product approvals");
+  expect(verifier).toContain("Company admins delete NOC tracking");
+  expect(verifier).toContain("permitTablePoliciesVerified");
+});
