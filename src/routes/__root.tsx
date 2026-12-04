@@ -21,6 +21,7 @@ import { FreeAiReceptionist } from "@/components/FreeAiReceptionist";
 import { IntroLoader } from "@/components/site/IntroLoader";
 import { siteContentQuery } from "@/lib/content.functions";
 import { registerServiceWorker } from "@/lib/register-sw";
+import { installAppUpdateChecker } from "@/lib/app-update";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
@@ -181,6 +182,10 @@ function RootComponent() {
   useEffect(() => {
     registerServiceWorker();
   }, []);
+
+  // Reloads the app on its own when a newer build is served, so an
+  // update never waits on a manual refresh or a sign-out/in cycle.
+  useEffect(() => installAppUpdateChecker(), []);
 
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event) => {

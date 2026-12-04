@@ -8,11 +8,14 @@
  *     service, Google, map tiles) — always straight to the network;
  *   - /api/ routes and server functions;
  *   - PDF documents (report files must never be served stale);
+ *   - /version.json — the build stamp the app's update checker polls
+ *     (src/lib/app-update.ts); it is never intercepted or cached, so
+ *     the checker always sees the currently served build;
  *   - anything that is not a GET.
  * Page navigations are network-first: online, Fredy always gets the
  * current app; the cache is only an offline fallback.
  */
-const VERSION = "rm-crm-v1";
+const VERSION = "rm-crm-v2";
 const STATIC_CACHE = `static-${VERSION}`;
 const PAGE_CACHE = `pages-${VERSION}`;
 const APP_SHELL = [
@@ -82,6 +85,8 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
   if (url.pathname.toLowerCase().endsWith(".pdf")) return;
+  // The build stamp must always come straight from the network.
+  if (url.pathname === "/version.json") return;
 
   if (isStaticAsset(url)) {
     event.respondWith(
