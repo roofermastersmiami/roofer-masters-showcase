@@ -1,7 +1,7 @@
 import postgres from "postgres";
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { validateStagingTarget } from "./guard.mjs";
+import { buildExpectedMigrationLedger, migrationLedgerMatches } from "./ledger.mjs";
 
 const { projectRef, databaseUrl } = validateStagingTarget();
 const sql = postgres(databaseUrl, { max: 1, prepare: false, connect_timeout: 10 });
@@ -24,24 +24,16 @@ try {
   }
 
   const journal = JSON.parse(await readFile(new URL("../../drizzle/migrations/meta/_journal.json", import.meta.url), "utf8"));
-  const expectedMigrations = await Promise.all(journal.entries.map(async entry => {
-    const source = await readFile(new URL(`../../drizzle/migrations/${entry.tag}.sql`, import.meta.url), "utf8");
-    return {
-      hash: createHash("sha256").update(source).digest("hex"),
-      createdAt: entry.when,
-    };
-  }));
+  const expectedMigrations = await buildExpectedMigrationLedger(
+    journal,
+    entry => readFile(new URL(`../../drizzle/migrations/${entry.tag}.sql`, import.meta.url), "utf8"),
+  );
   const ledger = await sql`
     select hash, created_at::bigint as created_at
     from drizzle.__drizzle_migrations_staging
     order by created_at
   `;
-  const ledgerMatchesJournal = ledger.length === expectedMigrations.length
-    && expectedMigrations.every((expected, index) =>
-      ledger[index]?.hash === expected.hash
-      && Number(ledger[index]?.created_at) === expected.createdAt
-    );
-  if (!ledgerMatchesJournal) {
+  if (!migrationLedgerMatches(ledger, expectedMigrations)) {
     throw new Error(
       `Staging migration ledger does not exactly match the repository journal: expected ${expectedMigrations.length} ordered migration hashes/timestamps; found ${ledger.length} rows.`,
     );
