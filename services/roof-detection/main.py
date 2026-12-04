@@ -9641,11 +9641,16 @@ def _drawing_partition(
     The extended facet set's
     planes/pitches/areas and the discovered facets' descriptors
     are then written into `extension_out` for the caller to
-    serialize. Houses the hull path cannot fully partition never
-    engage the labelling — the readiness gate is exactly the hull
-    path's, untouched — and any labelling failure keeps the hull
-    drawing, so the response can degrade to Phase 2 behaviour but
-    never below it.
+    serialize. Houses the hull path cannot fully partition still
+    engage the labelling: the direction-aware gate's veto now
+    routes to a labelled attempt against the base outline under
+    the same acceptance rules instead of returning early
+    (benchmark audit P6 — engagement is decoupled from hull-
+    partition success, since the vetoed houses are the ones whose
+    missing sections only discovery can recover). A labelling
+    failure on the normal path keeps the hull drawing, and on
+    the veto path keeps the veto, so the response can degrade to
+    Phase 2 behaviour but never below it.
 
     Phase 5h: when the caller supplies the fit pool, the outline
     itself is grown from the base outline to the roof edge the
@@ -9677,11 +9682,107 @@ def _drawing_partition(
             [p for p in fitted_polygons if not p.is_empty]
         )
         partition_union = unary_union([p for p in partition if not p.is_empty])
-        if (
-            fitted_union.area <= 0
-            or abs(partition_union.area - fitted_union.area)
-            > 0.10 * fitted_union.area
-        ):
+        if fitted_union.area <= 0:
+            return fitted_polygons, False
+        # The sanity gate is DIRECTION-AWARE. The symmetric 10% test
+        # it replaces vetoed the drawing whenever the partition and
+        # the fitted union differed by more than a tenth in EITHER
+        # direction — including the benign one: the fitter's hulls
+        # under-read the outline (an eave band whose returns thin
+        # out, a lower attached surface the fitter demoted), the
+        # fitted facets sit INSIDE the outline, and the partition
+        # tiles that outline exactly, assigning the band to the
+        # facets it borders. 2602 W 71st Pl failed exactly there:
+        # partition 196.65 m² vs fitted 174.56 m² (+12.7%) with the
+        # fitted spill outside the outline at 0.0% — a real roof
+        # (with hip faces the DSM labelling then recovers) shipped
+        # drawing_ready=False, the same failure class as West Park.
+        # The veto now fires only on the signatures that mean the
+        # partition cannot be trusted as a rendering of the fit:
+        # fitted geometry spilling materially OUTSIDE the outline
+        # it will be drawn on, or a partition that comes out much
+        # SMALLER than the fitted union (fitted area the tiling
+        # lost — the overshoot/mismatch direction). The under-read
+        # direction is tolerated: the partition's gap-fill owns the
+        # band, and the labelled attempt downstream still has to
+        # beat the hull drawing on the divergent-seam ruler before
+        # anything ships.
+        spill_outside = fitted_union.difference(base_outline).area
+        gate_vetoed = (
+            spill_outside > 0.10 * fitted_union.area
+            or partition_union.area < 0.90 * fitted_union.area
+        )
+        if gate_vetoed:
+            # Discovery engagement is decoupled from the hull gate
+            # (benchmark audit P6): a vetoed hull partition must not
+            # switch off the DSM labelling — the houses whose hulls
+            # fail the sanity gate are exactly the houses whose
+            # missing sections only the labelling can recover (West
+            # Park's absorbed low section was blocked this way, not
+            # by any discovery gate). The engagement is limited to
+            # the partition-smaller veto signature (the tiling lost
+            # fitted area to hull overlap while the fit itself sits
+            # inside the outline): a spill-driven veto means the fit
+            # and the outline do not describe the same building —
+            # the wrong-footprint signature — and stands untouched,
+            # so the gate's protection is unchanged there. The
+            # labelled attempt runs against the BASE outline and
+            # partition and must pass the same acceptance as on the
+            # normal path — divergent seam no worse than the hull
+            # baseline scored from that same base partition, shipped
+            # regions disjoint — plus the tiling's own refusal to
+            # let a production facet lose its territory. Any doubt
+            # returns the fitted polygons with drawing_ready=False,
+            # exactly as the gate alone did before the decoupling.
+            if (
+                spill_outside <= 0.10 * fitted_union.area
+                and points is not None
+                and facet_areas_sqft is not None
+            ):
+                if pitches is None:
+                    pitches = [
+                        math.degrees(math.atan(math.hypot(a, b)))
+                        for a, b, _c in plane_models
+                    ]
+                veto_surgeried, _veto_stats = _surgery_partition_boundaries(
+                    partition, plane_models, pitches, base_outline
+                )
+                if len(veto_surgeried) == len(fitted_polygons) and all(
+                    not region.is_empty for region in veto_surgeried
+                ):
+                    veto_hull_divergent = _divergent_seam_ft(
+                        veto_surgeried, plane_models, base_outline
+                    )
+                    veto_labelled = _labelled_drawing_attempt(
+                        fitted_polygons,
+                        plane_models,
+                        pitches,
+                        facet_areas_sqft,
+                        points,
+                        base_outline,
+                        partition,
+                        hull_divergent=veto_hull_divergent,
+                        strip=Polygon(),
+                    )
+                    if veto_labelled is not None:
+                        (
+                            lab_result,
+                            lab_totals,
+                            lab_extension,
+                            lab_divergent,
+                            lab_gutters,
+                        ) = veto_labelled
+                        if (
+                            lab_divergent <= veto_hull_divergent
+                            and _tiling_max_overlap_sqft(lab_result) <= 0.1
+                        ):
+                            if totals_out is not None:
+                                totals_out.update(lab_totals)
+                            if extension_out is not None:
+                                extension_out.update(lab_extension)
+                            if gutters_out is not None:
+                                gutters_out.update(lab_gutters)
+                            return lab_result, True
             return fitted_polygons, False
         # Phase 5h: grow the outline to the point cloud's measured
         # roof edge (see _point_cloud_outline). The legacy sanity
