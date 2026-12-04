@@ -62,6 +62,7 @@ import {
   saveCompanyPermitSettings,
 } from "@/lib/permitting.functions";
 
+import { FolioLookup } from "./FolioLookup";
 const inputClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
 const labelClass = "mb-1 block text-xs font-medium text-muted-foreground";
 
@@ -1225,6 +1226,14 @@ export function PermitRecords() {
                           onChange={(event) => setPropertyFolio(event.target.value)}
                           placeholder="Required to confirm County jurisdiction"
                           maxLength={40}
+                        />
+                        <FolioLookup
+                          address={jobs.find((job) => job.id === jobId)?.address ?? ""}
+                          onUse={(folio) => {
+                            setPropertyFolio(folio);
+                            // A looked-up folio is a suggestion: the confirmation must be given again.
+                            setParcelAuthorityVerified(false);
+                          }}
                         />
                       </div>
                     )}

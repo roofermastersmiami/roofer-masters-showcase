@@ -1,5 +1,7 @@
 # Roadmap
 
+- [x] Permitting: Miami-Dade folio lookup in the permit form, from the county's public property records; suggests, never assigns, and flags condo/multiple matches. Checked in preview with a real address; 12 tests
+- [ ] Permit pipeline stages, jurisdiction manager, form templates, packet queue and NOA library — blocked: the database's migration history (ends at entry 30, 41 repository migrations unrecorded) stops any new database change; needs the owner's choice, see docs/permit-pipeline-pending-schema.md
 - [x] CRM appearance: Default restores the original navy/blue brand (no palette, no accent), 15 palettes + 20 accents + 6 sidebars kept; account save failures show a lasting warning and a failed load never overwrites saved branding. Checked in an iPhone-sized preview and by tests
 - [x] Movable workspace: dashboard cards and sections reorder by grip handle with mouse, touch (press and hold) or arrows; layout saved per account in the browser, with reset. Touch drag checked in an iPhone-sized preview
 - [x] Delete controls: visible delete + left-swipe + named confirmation for leads, customers, properties, roof reports and roof measurements; leads/properties with linked work are kept and the reason is shown. Dialogs opened in preview; no real record was deleted
