@@ -191,6 +191,26 @@ const baseDrawingSchema = z.object({
       pitch_change: z.number().finite().nonnegative(),
     })
     .optional(),
+  /** Provenance stamp for the automatic-refresh sweep (see
+   * src/lib/report-refresh.ts): which drawing-pipeline version
+   * produced this geometry and how the revision came to be. Written
+   * by the detection converter (auto_measurement), by the refresh
+   * engine when it re-measures a report (pipeline_refresh) and by
+   * the sketch editor's save path (owner_edit); absent on every
+   * drawing saved before the stamp existed, which the sweep reads
+   * as legacy version 0. */
+  pipeline: z
+    .object({
+      version: z.number().int().nonnegative(),
+      origin: z.enum(["auto_measurement", "pipeline_refresh", "owner_edit", "manual"]),
+      /** The detection payload's drawing_ready flag when this
+       * revision came from the service; absent for hand-made
+       * drawings. False marks a deficient fit — the fitted planes
+       * did not cover the whole roof — which the refresh sweep
+       * keeps retrying until the pipeline can draw it whole. */
+      drawing_ready: z.boolean().optional(),
+    })
+    .optional(),
 });
 
 /** A detached structure (garage, shed, guest house) the detection
@@ -211,6 +231,7 @@ export const drawingSchema = baseDrawingSchema.extend({
   detached_structures: z.array(detachedStructureSchema).max(8).optional(),
 });
 export type RoofDrawing = z.infer<typeof drawingSchema>;
+export type DrawingPipelineStamp = NonNullable<RoofDrawing["pipeline"]>;
 export type RoofPlane = z.infer<typeof planeSchema>;
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const sub = (a: Point, b: Point) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });

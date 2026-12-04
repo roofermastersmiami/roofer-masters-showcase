@@ -3,7 +3,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
   finishRoofReport,
+  refreshRoofReport,
   reportNeedsAutoFinish,
+  writeReportRefreshBookkeeping,
   type AutoFinishProgress,
 } from "@/lib/auto-finish";
 import {
@@ -13,8 +15,15 @@ import {
   recordMeasurementTerminal,
 } from "@/lib/measurement-activity";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
-import { attachRoofOrderPdf } from "@/lib/roof-orders.functions";
+import { attachRoofOrderPdf, recordReportRefresh } from "@/lib/roof-orders.functions";
 import { isReportPdfStale } from "@/lib/roof-report-pdf";
+import {
+  KEPT_OWNER_EDITED_NOTE,
+  REPORT_PIPELINE_GENERATION,
+  planReportRefresh,
+  refreshFieldsOf,
+} from "@/lib/report-refresh";
+import { drawingSchema } from "@/lib/roof-geometry";
 import { loadReportAerial } from "@/lib/report-aerial.functions";
 import type { RoofOrder } from "./roof-orders-data";
 import type { Database } from "@/integrations/supabase/types";
@@ -76,6 +85,7 @@ type EngineRuntime = {
   saveDrawing: Parameters<typeof finishRoofReport>[0]["saveDrawing"];
   attachPdf: Parameters<typeof finishRoofReport>[0]["attachPdf"];
   loadAerial: Parameters<typeof finishRoofReport>[0]["loadAerial"];
+  recordRefresh: Parameters<typeof refreshRoofReport>[0]["recordRefresh"];
   invalidate: () => Promise<void>;
 };
 let engineRuntime: EngineRuntime | null = null;
@@ -181,6 +191,9 @@ function stopAllRuns() {
   for (const controller of controllers.values()) controller.abort();
   controllers.clear();
   queuedIds = [];
+  for (const controller of refreshControllers.values()) controller.abort();
+  refreshControllers.clear();
+  refreshQueue.length = 0;
 }
 
 function refreshSuppression() {
@@ -239,6 +252,11 @@ export function claimAutoFinishReport(reportId: string): () => void {
   tokens.add(token);
   queuedIds = queuedIds.filter((entry) => entry.id !== reportId);
   controllers.get(reportId)?.abort();
+  // The refresh lane hands off exactly like the finish lane: the
+  // workspace owns the report while it is open.
+  const refreshIndex = refreshQueue.indexOf(reportId);
+  if (refreshIndex >= 0) refreshQueue.splice(refreshIndex, 1);
+  refreshControllers.get(reportId)?.abort();
   let released = false;
   return () => {
     if (released) return;
@@ -274,6 +292,121 @@ export function useAutoFinishClaim(reportId: string | null): () => void {
     releaseRef.current?.();
     releaseRef.current = null;
   }, []);
+}
+
+// ---------------------------------------------------------------------------
+// Automatic-refresh lane (see src/lib/report-refresh.ts for the
+// standing rule and the planning logic).
+//
+// Finished reports whose stored drawings predate the current
+// pipeline — or whose fits never covered the whole roof —
+// re-measure themselves here so a pipeline fix reaches reports
+// that were already delivered, with no one re-running anything by
+// hand. The lane is strictly SERIAL: the detection service
+// measures one roof at a time, so a refresh never runs in parallel
+// with another refresh. (Normal finishes keep their own cap; a
+// refresh submitted while a finish is measuring simply waits in
+// the service's job queue like any other job.)
+//
+// A refresh runs under the same per-report UI state as a finish,
+// so the report card honestly shows "measuring / building PDF"
+// while the update is in flight instead of presenting the stale
+// drawing as current.
+// ---------------------------------------------------------------------------
+
+const refreshQueue: string[] = [];
+const refreshControllers = new Map<string, AbortController>();
+let activeRefreshCount = 0;
+/** Redraw plans waiting on their PDF regeneration: report id →
+ * the pipeline generation the redraw brings the report current
+ * under, recorded by pump() once the regenerated PDF attaches. */
+const pendingRedrawGenerations = new Map<string, number>();
+/** Kept-owner note writes attempted this session, keyed like the
+ * finish attempts, so the note is written once per report
+ * version; the durable refresh_state stops it repeating across
+ * sessions. */
+const keptNoteAttempts = new Set<string>();
+
+function pumpRefresh() {
+  if (engineSuppressed || !engineRuntime) return;
+  const runtime = engineRuntime;
+  while (activeRefreshCount < 1 && refreshQueue.length > 0) {
+    const id = refreshQueue.shift()!;
+    const order = latestInputs.orders?.find((item) => item.id === id);
+    if (!order) continue;
+    if (isAutoFinishClaimed(order.id)) continue;
+    if (refreshControllers.has(id) || controllers.has(id)) continue;
+    const drawingRow = latestInputs.drawings?.find((d) => d.id === order.drawing_id) ?? null;
+    const customerName =
+      latestInputs.customers?.find((customer) => customer.id === order.customer_id)?.name ?? "";
+    const controller = new AbortController();
+    refreshControllers.set(id, controller);
+    activeRefreshCount += 1;
+    applyState(order, { phase: "measuring", percent: 0, detail: null, elapsedSeconds: 0 });
+    void (async () => {
+      try {
+        const outcome = await refreshRoofReport(
+          {
+            saveDrawing: runtime.saveDrawing,
+            attachPdf: runtime.attachPdf,
+            loadAerial: runtime.loadAerial,
+            recordRefresh: runtime.recordRefresh,
+            onProgress: (update) => {
+              if (!controller.signal.aborted) applyState(order, progressToUiState(update));
+            },
+          },
+          { order, drawingRow, customerName },
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          setUiState(id, null);
+          forgetMeasurementActivity(id);
+        } else if (outcome.kind === "done") {
+          setUiState(id, null);
+          recordMeasurementReady(
+            order.id,
+            order.address,
+            outcome.filePath ? `${order.id}:${outcome.filePath}` : attemptKey(order),
+          );
+          await runtime.invalidate();
+        } else if (outcome.kind === "superseded") {
+          // A newer drawing replaced the one this refresh worked
+          // on mid-flight; the stored-state sweep re-plans the
+          // current version on the next sync.
+          setUiState(id, null);
+          forgetMeasurementActivity(id);
+          await runtime.invalidate();
+        } else if (outcome.kind === "error") {
+          applyState(order, { phase: "error", message: outcome.message });
+          await runtime.invalidate();
+        } else {
+          // verified / kept / kept-owner: the report is unchanged
+          // by design; the chain already recorded the durable
+          // bookkeeping the card renders next.
+          setUiState(id, null);
+          forgetMeasurementActivity(id);
+          await runtime.invalidate();
+        }
+      } catch (cause) {
+        if (controller.signal.aborted) {
+          setUiState(id, null);
+          forgetMeasurementActivity(id);
+        } else {
+          applyState(order, {
+            phase: "error",
+            message:
+              cause instanceof Error
+                ? cause.message
+                : "Automatic report update could not be completed.",
+          });
+        }
+      } finally {
+        refreshControllers.delete(id);
+        activeRefreshCount -= 1;
+        pumpRefresh();
+      }
+    })();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -366,6 +499,21 @@ function pump() {
             order.address,
             outcome.filePath ? `${order.id}:${outcome.filePath}` : attemptKey(order),
           );
+          // A sweep-planned redraw (a finished report whose PDF
+          // predates the current pipeline generation) records the
+          // generation it just brought the report current under, so
+          // the sweep stops re-planning it.
+          const redrawGeneration = refreshDrawingId
+            ? pendingRedrawGenerations.get(id)
+            : undefined;
+          if (redrawGeneration !== undefined) {
+            pendingRedrawGenerations.delete(id);
+            await writeReportRefreshBookkeeping(runtime.recordRefresh, id, {
+              refresh_generation: redrawGeneration,
+              refresh_state: "current",
+              refresh_note: null,
+            });
+          }
           await runtime.invalidate();
         } else if (outcome.kind === "superseded") {
           // A newer drawing replaced the one this chain worked on
@@ -466,7 +614,54 @@ function syncQueue() {
     if (startedAttempts.has(refreshAttemptKey(order.id, order.drawing_id))) continue;
     queuedIds.push({ id: order.id, refreshDrawingId: order.drawing_id });
   }
+  // Automatic-refresh sweep (see src/lib/report-refresh.ts): plan
+  // every finished report from its stored state, so a pipeline fix
+  // reaches reports that were already delivered with no one
+  // re-running anything by hand. Kept-owner notes are written once
+  // per report version; redraws ride the PDF-refresh path above
+  // (the existing refresh attempt key dedupes them); re-measures
+  // go to the serial refresh lane. Planning is derived from stored
+  // state on every sync, so a stranded plan re-forms after a
+  // refetch and a failed attempt never loops inside a session.
+  if (latestInputs.drawings) {
+    for (const order of latestInputs.orders) {
+      if (isAutoFinishClaimed(order.id)) continue;
+      const drawingRow = latestInputs.drawings.find((d) => d.id === order.drawing_id) ?? null;
+      const parsed = drawingRow ? drawingSchema.safeParse(drawingRow.geometry) : null;
+      const plan = planReportRefresh({
+        order: {
+          ...order,
+          ...refreshFieldsOf(order as unknown as Record<string, unknown>),
+        },
+        drawing: parsed?.success ? parsed.data : null,
+        now: Date.now(),
+      });
+      if (plan.action === "note-kept") {
+        const key = attemptKey(order);
+        if (!keptNoteAttempts.has(key) && engineRuntime) {
+          keptNoteAttempts.add(key);
+          const runtime = engineRuntime;
+          void writeReportRefreshBookkeeping(runtime.recordRefresh, order.id, {
+            refresh_state: "kept_owner_edited",
+            refresh_note: KEPT_OWNER_EDITED_NOTE,
+          }).then(() => runtime.invalidate());
+        }
+      } else if (plan.action === "redraw") {
+        if (!order.drawing_id) continue;
+        if (controllers.has(order.id) || refreshControllers.has(order.id)) continue;
+        if (queuedIds.some((entry) => entry.id === order.id)) continue;
+        if (startedAttempts.has(refreshAttemptKey(order.id, order.drawing_id))) continue;
+        pendingRedrawGenerations.set(order.id, REPORT_PIPELINE_GENERATION);
+        queuedIds.push({ id: order.id, refreshDrawingId: order.drawing_id });
+      } else if (plan.action === "remeasure") {
+        if (controllers.has(order.id) || refreshControllers.has(order.id)) continue;
+        if (refreshQueue.includes(order.id)) continue;
+        refreshQueue.push(order.id);
+      }
+    }
+  }
   pump();
+  pumpRefresh();
 }
 
 /**
@@ -496,6 +691,7 @@ export function useAutoFinishReports(
   const saveFn = useServerFn(saveRoofDrawing);
   const attachPdfFn = useServerFn(attachRoofOrderPdf);
   const aerialFn = useServerFn(loadReportAerial);
+  const recordRefreshFn = useServerFn(recordReportRefresh);
   const mountRef = useRef<EngineMount | null>(null);
   if (mountRef.current === null) mountRef.current = { enabled };
 
@@ -533,6 +729,7 @@ export function useAutoFinishReports(
       saveDrawing: (args) => saveFn(args),
       attachPdf: (args) => attachPdfFn(args),
       loadAerial: (args) => aerialFn(args),
+      recordRefresh: (args) => recordRefreshFn(args),
       invalidate: async () => {
         await Promise.all([
           qc.invalidateQueries({ queryKey: ["roof-report-orders"] }),
@@ -541,7 +738,7 @@ export function useAutoFinishReports(
       },
     };
     syncQueue();
-  }, [saveFn, attachPdfFn, aerialFn, qc]);
+  }, [saveFn, attachPdfFn, aerialFn, recordRefreshFn, qc]);
 
   // Feed this surface's view of the reports into the shared engine.
   useEffect(() => {

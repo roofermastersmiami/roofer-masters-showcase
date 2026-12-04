@@ -1,7 +1,8 @@
-// tenant-audit: reviewed — report mutations are authorized through the authenticated Supabase client and company membership; the service-role operations are (a) inside deleteRoofOrder, the delete of the exact report row proven visible by the preceding RLS-scoped read (the live database carries no DELETE RLS policy on roof_report_orders — verified 2026-11-27, only the legacy SELECT policies exist — so an authenticated delete can never match a row) plus the post-authorization cleanups, which touch solely the drawing revisions, drawing_id references, and storage files collected through the tenant-scoped reads of the report being deleted; (b) inside attachRoofOrderPdf, the version-guarded update of the exact report row proven visible by the preceding RLS-scoped proof read in roof-order-write.server.ts (the live database likewise carries no UPDATE policy on roof_report_orders, so an authenticated attach update silently matched zero rows and every automatic finish failed as a false stale-version error); and (c) inside updateRoofOrder, the version-guarded update of the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason.
+// tenant-audit: reviewed — report mutations are authorized through the authenticated Supabase client and company membership; the service-role operations are (a) inside deleteRoofOrder, the delete of the exact report row proven visible by the preceding RLS-scoped read (the live database carries no DELETE RLS policy on roof_report_orders — verified 2026-11-27, only the legacy SELECT policies exist — so an authenticated delete can never match a row) plus the post-authorization cleanups, which touch solely the drawing revisions, drawing_id references, and storage files collected through the tenant-scoped reads of the report being deleted; (b) inside attachRoofOrderPdf, the version-guarded update of the exact report row proven visible by the preceding RLS-scoped proof read in roof-order-write.server.ts (the live database likewise carries no UPDATE policy on roof_report_orders, so an authenticated attach update silently matched zero rows and every automatic finish failed as a false stale-version error); (c) inside updateRoofOrder, the version-guarded update of the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason; and (d) inside recordReportRefresh, the version-guarded update of ONLY the refresh bookkeeping columns (migration 0072) on the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason — it cannot touch status, files, drawings or any customer data.
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import type { Database } from "@/integrations/supabase/types";
 import {
   ownRoofReportSchema,
   updateRoofOrderSchema,
@@ -378,4 +379,77 @@ export const deleteRoofOrder = createServerFn({ method: "POST" })
       },
       { userId: context.userId, reportId: data.id },
     );
+  });
+
+/**
+ * Record the automatic-refresh bookkeeping for one report (the
+ * refresh_* columns, migration 0072): which pipeline generation the
+ * report was last brought current under, the sweep's state and note
+ * for the report card, and when the last attempt ran. Written only
+ * by the background refresh sweep — never by a user action — and
+ * guarded exactly like updateRoofOrder: membership/role gate, an
+ * RLS-scoped proof read of the exact row, then a service-role
+ * update that re-checks the caller's version and touches nothing
+ * but the refresh columns.
+ */
+export const recordReportRefresh = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        id: z.string().uuid(),
+        updated_at: z.string(),
+        refresh_generation: z.number().int().min(0).max(100000),
+        refresh_measurement_version: z.number().int().min(0).max(100000),
+        refresh_state: z.enum(["current", "awaiting_pipeline", "kept_owner_edited", "failed"]),
+        refresh_note: z.string().max(500).nullable(),
+        refresh_attempted_at: z.string().nullable(),
+      })
+      .parse(input),
+  )
+  .handler(async ({ data, context }) => {
+    const { data: membership, error: membershipError } = await context.supabase
+      .from("crm_company_memberships")
+      .select("company_id,role")
+      .eq("user_id", context.userId)
+      .maybeSingle();
+    if (membershipError || !membership) throw new Error("A single company membership is required");
+    if (!["owner", "admin", "office", "sales", "production_manager"].includes(membership.role))
+      throw new Error("You do not have access to this action");
+
+    const { data: current, error: currentError } = await context.supabase
+      .from("roof_report_orders")
+      .select("id")
+      .eq("id", data.id)
+      .maybeSingle();
+    if (currentError) throw new Error("Could not load report request");
+    if (!current) throw new Error("Report request not found");
+
+    // Service-role write on purpose: authorization is already proven
+    // by the membership/role gate and the RLS-scoped read of this
+    // exact report above — the live database has no UPDATE RLS
+    // policy on roof_report_orders (only the legacy SELECT
+    // policies), so an authenticated update silently matches zero
+    // rows. The update re-checks the caller's version in its WHERE
+    // clause and touches only the refresh bookkeeping columns.
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // The refresh_* columns are added by migration 0072; the
+    // generated client types predate them, so cast to the
+    // generated shape (the same pattern as 0071's catalog columns).
+    const patch = {
+      refresh_generation: data.refresh_generation,
+      refresh_measurement_version: data.refresh_measurement_version,
+      refresh_state: data.refresh_state,
+      refresh_note: data.refresh_note,
+      refresh_attempted_at: data.refresh_attempted_at,
+    } as unknown as Database["public"]["Tables"]["roof_report_orders"]["Update"];
+    const { data: saved, error } = await supabaseAdmin
+      .from("roof_report_orders")
+      .update(patch)
+      .eq("id", data.id)
+      .eq("updated_at", data.updated_at)
+      .select("id")
+      .maybeSingle();
+    if (error || !saved) throw new Error("This report changed. Reload it before saving again");
+    return saved;
   });

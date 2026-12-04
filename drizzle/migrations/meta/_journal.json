@@ -505,6 +505,13 @@
       "when": 1796236800000,
       "tag": "0071_pricing_materials_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796323200000,
+      "tag": "0072_report_auto_refresh",
+      "breakpoints": true
     }
   ]
 }

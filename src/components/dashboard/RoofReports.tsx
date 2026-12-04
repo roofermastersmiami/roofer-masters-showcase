@@ -14,6 +14,7 @@ import { roofOrdersQuery, type RoofOrder } from "./roof-orders-data";
 import { Empty, SectionHeading } from "./CrmControls";
 import { useCrm } from "./CrmContext";
 import { isReportPdfStale } from "@/lib/roof-report-pdf";
+import { AWAITING_PIPELINE_NOTE, refreshFieldsOf } from "@/lib/report-refresh";
 
 export function RoofReports({
   onOpenMeasurement,
@@ -94,6 +95,20 @@ export function RoofReports({
               "Customer property";
             const autoState = autoFinish.get(row.id);
             const reportDate = new Date(row.created_at).toLocaleDateString();
+            // The automatic-refresh sweep's durable verdict for
+            // this report (see src/lib/report-refresh.ts): shown
+            // when no live run is in flight, so a report kept
+            // because its drawing was hand-edited — or waiting on
+            // a fuller measurement — says so on the card instead of
+            // silently looking current.
+            const refreshFields = refreshFieldsOf(row as unknown as Record<string, unknown>);
+            const refreshNote =
+              !autoState && refreshFields.refresh_state !== "current"
+                ? (refreshFields.refresh_note ??
+                  (refreshFields.refresh_state === "awaiting_pipeline"
+                    ? AWAITING_PIPELINE_NOTE
+                    : null))
+                : null;
             // A PDF built from an older drawing revision is never
             // presented as the current report: the row says so
             // plainly, and the background engine regenerates it
@@ -161,6 +176,17 @@ export function RoofReports({
                             : "Awaiting roof measurements"}
                       {" · "}
                       {reportDate}
+                    </p>
+                  )}
+                  {refreshNote && (
+                    <p
+                      className={`mt-2 text-xs ${
+                        refreshFields.refresh_state === "kept_owner_edited"
+                          ? "font-medium text-amber-600 dark:text-amber-500"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      {refreshNote}
                     </p>
                   )}
                   <div className="mt-auto flex flex-wrap gap-2 pt-5">
