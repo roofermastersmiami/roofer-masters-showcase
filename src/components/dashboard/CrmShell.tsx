@@ -790,7 +790,7 @@ export function CrmShell({
             <div className="relative ml-auto w-full max-w-xs">
               <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
               <Input
-                className="h-9 border-0 bg-muted pl-9 text-xs"
+                className="h-9 border-0 bg-muted pl-9 text-base sm:text-xs"
                 aria-label="Search CRM customers"
                 placeholder="Search customers…"
                 value={query}

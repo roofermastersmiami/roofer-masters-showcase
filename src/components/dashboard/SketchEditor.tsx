@@ -1075,7 +1075,10 @@ export function SketchEditor({
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      {/* Below lg (phones, portrait tablets) the panel stacks under the
+          canvas instead of squeezing it into a sliver beside a fixed
+          288px sidebar; desktop keeps the side-by-side layout. */}
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* ---------- canvas ---------- */}
         <div ref={canvasWrapRef} className="relative min-w-0 flex-1 overflow-hidden bg-neutral-900">
           {view === "sketch" ? (
@@ -1291,66 +1294,95 @@ export function SketchEditor({
                               </text>
                             )}
                             {mode === "draw" && plane.id === selectedPlaneId && (
-                              <circle
-                                cx={mid.px}
-                                cy={mid.py}
-                                r="6"
-                                fill="#ffffff"
-                                stroke="#111827"
-                                strokeWidth="1.5"
-                                onPointerDown={(event) => {
-                                  event.stopPropagation();
-                                  const y = point.y;
-                                  const inserted = insertVertexOnEdge(
-                                    drawing,
-                                    plane.id,
-                                    edgeIndex,
-                                    {
-                                      x:
-                                        (point.x +
-                                          plane.points[(edgeIndex + 1) % plane.points.length]!.x) /
-                                        2,
-                                      y,
-                                      z:
-                                        (point.z +
-                                          plane.points[(edgeIndex + 1) % plane.points.length]!.z) /
-                                        2,
-                                    },
-                                  );
-                                  commit(inserted);
-                                  dragRef.current = {
-                                    kind: "vertex",
-                                    planeId: plane.id,
-                                    vertexIndex: edgeIndex + 1,
-                                  };
-                                  svgRef.current?.setPointerCapture(event.pointerId);
-                                }}
-                                style={{ cursor: "copy" }}
-                              >
-                                <title>Insert corner on this edge</title>
-                              </circle>
+                              <>
+                                <circle
+                                  cx={mid.px}
+                                  cy={mid.py}
+                                  r="6"
+                                  fill="#ffffff"
+                                  stroke="#111827"
+                                  strokeWidth="1.5"
+                                  style={{ cursor: "copy" }}
+                                >
+                                  <title>Insert corner on this edge</title>
+                                </circle>
+                                {/* Touch hit area: the visible handle is 12px
+                                    across — far too small for a finger. An
+                                    invisible 40px circle on top takes the
+                                    press; the drag itself is unchanged. */}
+                                <circle
+                                  cx={mid.px}
+                                  cy={mid.py}
+                                  r="20"
+                                  fill="#ffffff"
+                                  fillOpacity={0}
+                                  pointerEvents="all"
+                                  onPointerDown={(event) => {
+                                    event.stopPropagation();
+                                    const y = point.y;
+                                    const inserted = insertVertexOnEdge(
+                                      drawing,
+                                      plane.id,
+                                      edgeIndex,
+                                      {
+                                        x:
+                                          (point.x +
+                                            plane.points[(edgeIndex + 1) % plane.points.length]!
+                                              .x) /
+                                          2,
+                                        y,
+                                        z:
+                                          (point.z +
+                                            plane.points[(edgeIndex + 1) % plane.points.length]!
+                                              .z) /
+                                          2,
+                                      },
+                                    );
+                                    commit(inserted);
+                                    dragRef.current = {
+                                      kind: "vertex",
+                                      planeId: plane.id,
+                                      vertexIndex: edgeIndex + 1,
+                                    };
+                                    svgRef.current?.setPointerCapture(event.pointerId);
+                                  }}
+                                  style={{ cursor: "copy" }}
+                                />
+                              </>
                             )}
                           </g>
                         );
                       })}
                       {projected.map((position, vertexIndex) => (
-                        <circle
-                          key={vertexIndex}
-                          cx={position.px}
-                          cy={position.py}
-                          r="5.5"
-                          fill="#22C55E"
-                          stroke="#ffffff"
-                          strokeWidth="2"
-                          onPointerDown={(event) => {
-                            if (mode === "pins") return;
-                            event.stopPropagation();
-                            setSelectedPlaneId(plane.id);
-                            dragRef.current = { kind: "vertex", planeId: plane.id, vertexIndex };
-                            svgRef.current?.setPointerCapture(event.pointerId);
-                          }}
-                          style={{ cursor: "move" }}
-                        />
+                        <g key={vertexIndex}>
+                          <circle
+                            cx={position.px}
+                            cy={position.py}
+                            r="5.5"
+                            fill="#22C55E"
+                            stroke="#ffffff"
+                            strokeWidth="2"
+                            style={{ cursor: "move" }}
+                          />
+                          {/* Touch hit area (see the insert-corner handle):
+                              invisible 40px target over the 11px dot. */}
+                          <circle
+                            cx={position.px}
+                            cy={position.py}
+                            r="20"
+                            fill="#ffffff"
+                            fillOpacity={0}
+                            pointerEvents="all"
+                            onPointerDown={(event) => {
+                              if (mode === "pins") return;
+                              event.stopPropagation();
+                              setSelectedPlaneId(plane.id);
+                              dragRef.current = { kind: "vertex", planeId: plane.id, vertexIndex };
+                              svgRef.current?.setPointerCapture(event.pointerId);
+                            }}
+                            style={{ cursor: "move" }}
+                          />
+                        </g>
                       ))}
                     </g>
                   );
@@ -1452,26 +1484,38 @@ export function SketchEditor({
                       {(["a", "b"] as const).map((which) => {
                         const position = which === "a" ? a : b;
                         return (
-                          <circle
-                            key={which}
-                            cx={position.px}
-                            cy={position.py}
-                            r="5.5"
-                            fill="#22C55E"
-                            stroke="#ffffff"
-                            strokeWidth="2"
-                            onPointerDown={(event) => {
-                              if (mode === "pins") return;
-                              event.stopPropagation();
-                              setSelectedLineId(line.id);
-                              setSelectedEdge(null);
-                              dragRef.current = { kind: "line-endpoint", lineId: line.id, which };
-                              svgRef.current?.setPointerCapture(event.pointerId);
-                            }}
-                            style={{ cursor: "move" }}
-                          >
-                            <title>Drag to move this end of the line</title>
-                          </circle>
+                          <g key={which}>
+                            <circle
+                              cx={position.px}
+                              cy={position.py}
+                              r="5.5"
+                              fill="#22C55E"
+                              stroke="#ffffff"
+                              strokeWidth="2"
+                              style={{ cursor: "move" }}
+                            >
+                              <title>Drag to move this end of the line</title>
+                            </circle>
+                            {/* Touch hit area: invisible 40px target over
+                                the 11px dot, same drag as before. */}
+                            <circle
+                              cx={position.px}
+                              cy={position.py}
+                              r="20"
+                              fill="#ffffff"
+                              fillOpacity={0}
+                              pointerEvents="all"
+                              onPointerDown={(event) => {
+                                if (mode === "pins") return;
+                                event.stopPropagation();
+                                setSelectedLineId(line.id);
+                                setSelectedEdge(null);
+                                dragRef.current = { kind: "line-endpoint", lineId: line.id, which };
+                                svgRef.current?.setPointerCapture(event.pointerId);
+                              }}
+                              style={{ cursor: "move" }}
+                            />
+                          </g>
                         );
                       })}
                     </g>
@@ -1526,6 +1570,10 @@ export function SketchEditor({
                       style={{ cursor: mode === "pins" ? "move" : undefined }}
                       pointerEvents={mode === "pins" ? "auto" : "none"}
                     >
+                      {/* Touch hit area: invisible 40px target under the
+                          visible pin; presses bubble to the group's own
+                          pointer-down handler. */}
+                      <circle r="20" fill="#ffffff" fillOpacity={0} pointerEvents="all" />
                       <circle
                         r={isSelected ? 13 : 11}
                         fill={PENETRATION_COLORS[pin.kind]}
@@ -1585,7 +1633,7 @@ export function SketchEditor({
         </div>
 
         {/* ---------- right panel ---------- */}
-        <aside className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l border-border bg-background p-3">
+        <aside className="flex max-h-[36%] w-full shrink-0 flex-col gap-4 overflow-y-auto border-t border-border bg-background p-3 lg:max-h-none lg:w-72 lg:border-l lg:border-t-0">
           <section>
             <h3 className="mb-2 text-sm font-semibold text-primary">Drawing Options</h3>
             {(

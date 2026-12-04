@@ -70,7 +70,15 @@ import {
   type PdfPagePreview,
   type RedactionRect,
 } from "@/lib/pdf-tools-browser";
-import { PDF_ZOOM_FIT, PDF_ZOOM_MAX, PDF_ZOOM_MIN, zoomIn, zoomOut } from "@/lib/pdf-zoom";
+import {
+  PDF_ZOOM_FIT,
+  PDF_ZOOM_MAX,
+  PDF_ZOOM_MIN,
+  touchDistance,
+  zoomForPinch,
+  zoomIn,
+  zoomOut,
+} from "@/lib/pdf-zoom";
 import { useCrm } from "./CrmContext";
 import { PdfSignatureStudio } from "./PdfSignatureStudio";
 
@@ -355,7 +363,8 @@ function PanelShell({
  * report, and the only zoom was a small dropdown. Now all pages render
  * in one scrollable column — scroll (or a thumbnail, or Prev/Next) to
  * move through the document — and zoom is Zoom in / Zoom out buttons
- * plus Ctrl + scroll (trackpad pinch sends the same gesture), 50%–200%
+ * plus Ctrl + scroll (trackpad pinch sends the same gesture) and a
+ * two-finger touch pinch, 50%–200%
  * in 25% steps, with a Fit-width reset. Zooming re-renders the pages
  * at the new resolution, so zoomed-in pages stay sharp instead of
  * stretching the old raster.
@@ -440,6 +449,56 @@ export function StudioViewer({
     return () => container.removeEventListener("wheel", onWheel);
   }, [doc]);
 
+  // Two-finger pinch zooms on touchscreens — the gesture the hint
+  // under the toolbar promises. A trackpad pinch arrives as Ctrl +
+  // wheel (handled above), but a phone or tablet pinch is touch
+  // events, which nothing handled: the browser zoomed the whole page
+  // instead of the document. The handlers engage only with exactly
+  // two touches, so one finger still scrolls the pages and a tap
+  // still reaches the tools; the move listener is non-passive so the
+  // browser lets us stop the page zoom while pinching. Placement
+  // handlers (mouse events on the page images) are untouched.
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const pinchRef = useRef<{ startDistance: number; startZoom: number } | null>(null);
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || !doc) return;
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length === 2) {
+        pinchRef.current = {
+          startDistance: touchDistance(event.touches[0]!, event.touches[1]!),
+          startZoom: zoomRef.current,
+        };
+      }
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const pinch = pinchRef.current;
+      if (!pinch || event.touches.length !== 2) return;
+      event.preventDefault();
+      const distance = touchDistance(event.touches[0]!, event.touches[1]!);
+      setZoom(zoomForPinch(pinch.startZoom, pinch.startDistance, distance));
+    };
+    const onTouchEnd = (event: TouchEvent) => {
+      if (event.touches.length < 2) pinchRef.current = null;
+    };
+    // iOS Safari also reports pinch as a proprietary gesture event;
+    // stopping it keeps the page itself from zooming mid-pinch.
+    const onGestureStart = (event: Event) => event.preventDefault();
+    container.addEventListener("touchstart", onTouchStart, { passive: true });
+    container.addEventListener("touchmove", onTouchMove, { passive: false });
+    container.addEventListener("touchend", onTouchEnd);
+    container.addEventListener("touchcancel", onTouchEnd);
+    container.addEventListener("gesturestart", onGestureStart);
+    return () => {
+      container.removeEventListener("touchstart", onTouchStart);
+      container.removeEventListener("touchmove", onTouchMove);
+      container.removeEventListener("touchend", onTouchEnd);
+      container.removeEventListener("touchcancel", onTouchEnd);
+      container.removeEventListener("gesturestart", onGestureStart);
+    };
+  }, [doc]);
+
   // Follow the scroll: the page most visible in the column becomes the
   // current page, so the thumbnail rail, the "Page N of M" readout, and
   // the tools' "currently viewing page" all track where Fredy is.
@@ -506,6 +565,7 @@ export function StudioViewer({
           type="button"
           variant="outline"
           size="sm"
+          className="pointer-coarse:h-11 pointer-coarse:w-11"
           disabled={pageIndex === 0}
           onClick={() => scrollToPage(pageIndex - 1)}
           aria-label="Previous page"
@@ -519,6 +579,7 @@ export function StudioViewer({
           type="button"
           variant="outline"
           size="sm"
+          className="pointer-coarse:h-11 pointer-coarse:w-11"
           disabled={pageIndex >= pageCount - 1}
           onClick={() => scrollToPage(pageIndex + 1)}
           aria-label="Next page"
@@ -530,6 +591,7 @@ export function StudioViewer({
           type="button"
           variant="outline"
           size="sm"
+          className="pointer-coarse:h-11 pointer-coarse:w-11"
           disabled={zoom <= PDF_ZOOM_MIN}
           onClick={() => setZoom((current) => zoomOut(current))}
           aria-label="Zoom out"
@@ -543,6 +605,7 @@ export function StudioViewer({
           type="button"
           variant="outline"
           size="sm"
+          className="pointer-coarse:h-11 pointer-coarse:w-11"
           disabled={zoom >= PDF_ZOOM_MAX}
           onClick={() => setZoom((current) => zoomIn(current))}
           aria-label="Zoom in"
@@ -553,6 +616,7 @@ export function StudioViewer({
           type="button"
           variant="outline"
           size="sm"
+          className="pointer-coarse:h-11"
           disabled={zoom === PDF_ZOOM_FIT}
           onClick={() => setZoom(PDF_ZOOM_FIT)}
         >
@@ -562,6 +626,7 @@ export function StudioViewer({
           type="button"
           variant="outline"
           size="sm"
+          className="pointer-coarse:h-11"
           onClick={() => setRotation((current) => (current + 90) % 360)}
         >
           <RotateCw className="mr-1 size-4" /> Rotate view
@@ -570,6 +635,7 @@ export function StudioViewer({
           type="button"
           variant="outline"
           size="sm"
+          className="pointer-coarse:h-11"
           onClick={() => downloadBytes(doc.bytes, doc.name)}
         >
           <Download className="mr-1 size-4" /> Download
@@ -586,7 +652,7 @@ export function StudioViewer({
       </p>
       <div className="flex gap-2">
         {pageCount > 1 && (
-          <div className="grid max-h-[70vh] w-24 shrink-0 content-start gap-2 overflow-y-auto pr-1">
+          <div className="grid max-h-[70vh] w-16 shrink-0 content-start gap-2 overflow-y-auto pr-1 sm:w-24">
             {thumbs.map((thumb, index) => (
               <button
                 key={index}
