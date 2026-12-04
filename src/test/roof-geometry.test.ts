@@ -541,4 +541,62 @@ describe("sketch placement audit (Fredy, 2026-11-30)", () => {
     const audit = auditDrawingPlacement(roofPreset("flat", 40, 30, 0));
     expect(audit.flags).toEqual([]);
   });
+
+  it("centres the CHECK ring on the worst segment, not its endpoint", () => {
+    // The worst point is the flagged segment's endpoint — where the
+    // seam meets the eave — so a ring there reads as marking the
+    // eave. The ring centre must be the segment's midpoint, on the
+    // offending line itself (Fredy, 2026-12-04: rings sat on the
+    // wrong line).
+    const drawing = roofPreset("gable", 40, 30, 6);
+    const plane = drawing.planes[0]!;
+    const ridgeIndex = plane.edges.findIndex((edge) => edge === "ridge");
+    expect(ridgeIndex).toBeGreaterThanOrEqual(0);
+    const point = plane.points[ridgeIndex]!;
+    plane.points[ridgeIndex] = { ...point, y: point.y + 2 };
+    const audit = auditDrawingPlacement(drawing);
+    expect(audit.flags).toHaveLength(1);
+    const flag = audit.flags[0]!;
+    expect(flag.worstPoint.x).toBeCloseTo(point.x, 5);
+    expect(flag.worstPoint.z).toBeCloseTo(point.z, 5);
+    const other = plane.points[(ridgeIndex + 1) % plane.points.length]!;
+    expect(flag.ringPoint.x).toBeCloseTo((point.x + other.x) / 2, 5);
+    expect(flag.ringPoint.z).toBeCloseTo((point.z + other.z) / 2, 5);
+  });
+
+  it("skips a step border instead of flagging it as a seam", () => {
+    // Two near-parallel surfaces offset by 2 ft along their whole
+    // shared border never meet there: there is no intersection line
+    // to be off from. The service's placement audit excludes step
+    // borders (_pair_step_signature); without the same skip here,
+    // the distance to the far-away intersection line reads tens of
+    // metres and the pair is flagged (Miramar facet-5/facet-7 read
+    // 31.7 m before this fix).
+    const template = roofPreset("flat", 40, 30, 0).planes[0]!;
+    const lower = {
+      ...template,
+      id: "lower",
+      name: "Lower",
+      points: [
+        { x: -20, y: 10, z: -15 },
+        { x: 0, y: 10, z: -15 },
+        { x: 0, y: 10, z: 15 },
+        { x: -20, y: 10, z: 15 },
+      ],
+    };
+    const upper = {
+      ...template,
+      id: "upper",
+      name: "Upper",
+      points: [
+        { x: 0, y: 12, z: -15 },
+        { x: 20, y: 12.9, z: -15 },
+        { x: 20, y: 12.9, z: 15 },
+        { x: 0, y: 12, z: 15 },
+      ],
+    };
+    const drawing = { ...roofPreset("flat", 40, 30, 0), planes: [lower, upper] };
+    const audit = auditDrawingPlacement(drawing);
+    expect(audit.flags).toEqual([]);
+  });
 });

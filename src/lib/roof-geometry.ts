@@ -579,6 +579,12 @@ export type DrawingPlacementFlag = {
   totalLengthFt: number;
   /** The worst point, in drawing plan coordinates. */
   worstPoint: { x: number; z: number };
+  /** Midpoint of the worst shared segment, in drawing plan
+   * coordinates — the CHECK ring centre. The worst point is
+   * that segment's endpoint, which is where the seam meets
+   * the eave, so a ring there reads as marking the eave; the
+   * segment midpoint is on the offending line itself. */
+  ringPoint: { x: number; z: number };
 };
 export type DrawingPlacementAudit = {
   flags: DrawingPlacementFlag[];
@@ -588,6 +594,41 @@ export type DrawingPlacementAudit = {
 /** Flag threshold: Fredy's standard — a line more than ~0.3 m off
  * its real feature is wrong (0.3 m = 0.984 ft). */
 export const PLACEMENT_FLAG_THRESHOLD_FT = 0.3 / 0.3048;
+
+/** Step-border test, the service's `_pair_step_signature` (Phase 5e)
+ * in feet: near-parallel planes whose height difference stays
+ * material along the whole shared border — the surfaces never meet
+ * there, so the pair has no intersection line to be off from and
+ * is not a flaggable seam. */
+const STEP_GRAD_MAX = 0.05;
+const STEP_OFFSET_MIN_FT = 0.25 / 0.3048;
+const STEP_LINE_MIN_DIST_FT = 3.0 / 0.3048;
+const STEP_MIN_SEAM_FT = 0.5 / 0.3048;
+function isStepBorder(
+  da: number,
+  db: number,
+  dc: number,
+  shared: Array<{ p0: Point; p1: Point }>,
+): boolean {
+  const grad = Math.hypot(da, db);
+  if (grad > STEP_GRAD_MAX) return false;
+  let sharedLen = 0;
+  for (const { p0, p1 } of shared) sharedLen += distance(p0, p1);
+  if (sharedLen < STEP_MIN_SEAM_FT) return false;
+  for (const { p0, p1 } of shared) {
+    const segLen = distance(p0, p1);
+    const steps = Math.max(1, Math.round(segLen / (0.25 / 0.3048)));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const x = p0.x + t * (p1.x - p0.x);
+      const z = p0.z + t * (p1.z - p0.z);
+      const dz = Math.abs(da * x + db * z + dc);
+      if (dz < STEP_OFFSET_MIN_FT) return false;
+      if (grad > 1e-9 && dz / grad < STEP_LINE_MIN_DIST_FT) return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Double-verification for the sketch (Fredy, 2026-11-30): before a
@@ -682,9 +723,11 @@ export function auditDrawingPlacement(raw: RoofDrawing): DrawingPlacementAudit {
       if (dirLen < 1e-9) continue; // parallel planes: no line to check against
       // A point on the line: fix the coordinate with the larger
       // coefficient in (pa.a - pb.a) * x + (pa.b - pb.b) * z + (pa.c - pb.c) = 0.
-      let flag: DrawingPlacementFlag | null = null;
-      let pairLength = 0;
-      checkedPairs++;
+      const da = pa.a - pb.a;
+      const db = pa.b - pb.b;
+      const dc = pa.c - pb.c;
+      // Shared segments between the two facets, in plane a's edge order.
+      const shared: Array<{ p0: Point; p1: Point; edgeIndex: number }> = [];
       for (let k = 0; k < a.points.length; k++) {
         const p0 = a.points[k]!;
         const p1 = a.points[(k + 1) % a.points.length]!;
@@ -698,14 +741,19 @@ export function auditDrawingPlacement(raw: RoofDrawing): DrawingPlacementAudit {
             break;
           }
         }
-        if (!matched) continue;
+        if (matched) shared.push({ p0, p1, edgeIndex: k });
+      }
+      // A step border is not a seam: the surfaces never meet along
+      // it, so there is no intersection line to be off from.
+      if (isStepBorder(da, db, dc, shared)) continue;
+      let flag: DrawingPlacementFlag | null = null;
+      let pairLength = 0;
+      checkedPairs++;
+      for (const { p0, p1, edgeIndex } of shared) {
         const segLen = distance(p0, p1);
         pairLength += segLen;
         const midX = (p0.x + p1.x) / 2;
         const midZ = (p0.z + p1.z) / 2;
-        const da = pa.a - pb.a;
-        const db = pa.b - pb.b;
-        const dc = pa.c - pb.c;
         let linePoint: Point;
         if (Math.abs(da) >= Math.abs(db)) {
           const x = -((db * midZ + dc) / da);
@@ -729,17 +777,19 @@ export function auditDrawingPlacement(raw: RoofDrawing): DrawingPlacementAudit {
           flag = {
             planeA: a.name,
             planeB: b.name,
-            edgeType: a.edges[k] ?? "other",
+            edgeType: a.edges[edgeIndex] ?? "other",
             maxDevFt: dev,
             flaggedLengthFt: segLen,
             totalLengthFt: 0,
             worstPoint: { x: worst.x, z: worst.z },
+            ringPoint: { x: midX, z: midZ },
           };
         } else {
           flag.flaggedLengthFt += segLen;
           if (dev > flag.maxDevFt) {
             flag.maxDevFt = dev;
             flag.worstPoint = { x: worst.x, z: worst.z };
+            flag.ringPoint = { x: midX, z: midZ };
           }
         }
       }
