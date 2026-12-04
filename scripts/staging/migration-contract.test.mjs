@@ -292,3 +292,11 @@ it("read-only tenant isolation validates only the staging anon key", async () =>
   expect(guard).toContain('assertJwtRole(env,"SUPABASE_STAGING_ANON_KEY","anon")');
   expect(guard).toContain('assertJwtRole(env,"SUPABASE_STAGING_SERVICE_ROLE_KEY","service_role")');
 });
+
+
+it("tenant runtime fixtures verify company ownership as well as cross-tenant visibility", async () => {
+  const harness = await read("./tenant-isolation.mjs");
+  expect(harness).toContain('select("id,company_id")');
+  expect(harness).toContain("fixture is not owned by its declared company ID");
+  expect(harness).toContain("fixtureCompanyOwnershipVerified");
+});
