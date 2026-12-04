@@ -5,6 +5,7 @@ import {resolve,join} from "node:path";
 import postgres from "postgres";
 import {assertStagingApiKeys,validateStagingTarget} from "./guard.mjs";
 import {bootstrapStagingCompany} from "./bootstrap.mjs";
+import {getPrerequisiteJournal} from "./phases.mjs";
 
 const {projectRef,databaseUrl}=validateStagingTarget();
 assertStagingApiKeys();
@@ -29,11 +30,8 @@ async function runPrerequisitePhase() {
   // resume the original journal so production migration SQL remains unchanged.
   const repoRoot=process.cwd();
   const sourceDir=resolve(repoRoot,"drizzle/migrations");
-  const journal=JSON.parse(await readFile(join(sourceDir,"meta/_journal.json"),"utf8"));
-  const entries=journal.entries.filter(entry=>entry.idx<=41);
-  if(entries.length!==42||entries.at(-1)?.tag!=="0041_company_permit_qualifier_settings") {
-    throw new Error("Staging bootstrap migration boundary is unexpected; refusing partial replay.");
-  }
+  const journal=getPrerequisiteJournal(JSON.parse(await readFile(join(sourceDir,"meta/_journal.json"),"utf8")));
+  const entries=journal.entries;
 
   const tempRoot=await mkdtemp(join(tmpdir(),"roofer-staging-phase-"));
   const phaseDir=join(tempRoot,"migrations");
