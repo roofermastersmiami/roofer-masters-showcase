@@ -239,6 +239,7 @@ export default function RoofScene({
   edgeSuggestions = [],
   aerialImageUrl,
   aerialImageCenter,
+  pinPosition,
   selected,
   onSelect,
   view,
@@ -253,6 +254,11 @@ export default function RoofScene({
   edgeSuggestions?: SharedEdgeSuggestion[];
   aerialImageUrl?: string;
   aerialImageCenter?: [number, number, number];
+  /** The order's confirmed measurement pin in drawing-local feet
+   * (roof-geometry's measurementPinPosition), when the report
+   * recorded one. It supersedes the centroid address marker: the
+   * pin is where the operator confirmed the measurement belongs. */
+  pinPosition?: { x: number; z: number } | null;
   selected: string;
   onSelect: (id: string) => void;
   view: "3d" | "plan";
@@ -300,9 +306,13 @@ export default function RoofScene({
   // marker itself anchors to the measured building's footprint
   // centroid — the geocode alone lands on the street in front of
   // the lot. The marker only shows for geo-referenced drawings,
-  // as before.
+  // as before. When the order recorded a confirmed measurement
+  // pin, the marker sits on the pin instead (labelled PIN): the
+  // pin is the operator's own placement on the building, the same
+  // point the House photo view marks.
   const geocodedPin = drawing.geo_reference ? addressPinPosition(drawing.geo_reference) : null;
   const addressPin = drawing.geo_reference ? addressMarkerPosition(drawing) : null;
+  const markerPin = pinPosition ?? addressPin;
   const pinBaseHeight =
     Math.max(10, ...drawing.planes.flatMap((p) => p.points.map((v) => v.y))) + 0.8;
   // Frame the actual roof-and-address bounds; a half-pin camera target only
@@ -310,7 +320,7 @@ export default function RoofScene({
   const sceneBounds = drawing.planes.flatMap((plane) =>
     plane.points.map((point) => ({ x: point.x, y: point.y, z: point.z })),
   );
-  if (addressPin) sceneBounds.push({ x: addressPin.x, y: 0, z: addressPin.z });
+  if (markerPin) sceneBounds.push({ x: markerPin.x, y: 0, z: markerPin.z });
   const minX = Math.min(0, ...sceneBounds.map((point) => point.x));
   const maxX = Math.max(0, ...sceneBounds.map((point) => point.x));
   const minZ = Math.min(0, ...sceneBounds.map((point) => point.z));
@@ -378,10 +388,14 @@ export default function RoofScene({
               />
             )}
             <Walls drawing={drawing} color={colors.ground} />
-            {addressPin && (
+            {markerPin && (
               <group
-                position={[addressPin.x, pinBaseHeight, addressPin.z]}
-                name="Property address (anchored to the measured building)"
+                position={[markerPin.x, pinBaseHeight, markerPin.z]}
+                name={
+                  pinPosition
+                    ? "Measurement pin (confirmed on the order)"
+                    : "Property address (anchored to the measured building)"
+                }
               >
                 <mesh rotation-x={-Math.PI / 2} position={[0, 0.12, 0]}>
                   <ringGeometry args={[0.75, 1.05, 28]} />
@@ -399,7 +413,7 @@ export default function RoofScene({
                     emissiveIntensity={0.35}
                   />
                 </mesh>
-                <Dimension text="ADDRESS" position={[0, 5.5, 0]} />
+                <Dimension text={pinPosition ? "PIN" : "ADDRESS"} position={[0, 5.5, 0]} />
               </group>
             )}
             {drawing.planes.map((p) => (

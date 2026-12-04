@@ -90,3 +90,106 @@ export function pinchPhotoOffset(args: {
     nextScale,
   );
 }
+
+/** A ground point's position inside the square photo window, as
+ * fractions of the window's side (0..1 across, origin top-left,
+ * y growing south). Uses the same flat-earth constants as the
+ * imagery export itself (report-aerial.server exportBbox), so a
+ * point lands where the fetch centred it. */
+export function photoFractionForLatLon(
+  center: { latitude: number; longitude: number },
+  halfExtentMeters: number,
+  point: { latitude: number; longitude: number },
+): { x: number; y: number } {
+  const eastMeters =
+    (point.longitude - center.longitude) * 111320 * Math.cos((center.latitude * Math.PI) / 180);
+  const northMeters = (point.latitude - center.latitude) * 110540;
+  return {
+    x: 0.5 + eastMeters / (2 * halfExtentMeters),
+    y: 0.5 - northMeters / (2 * halfExtentMeters),
+  };
+}
+
+/** A rectangle inside the photo window, in the same fractions:
+ * centre point plus width/height as fractions of the window side. */
+export type PhotoFractionRect = {
+  centerX: number;
+  centerY: number;
+  width: number;
+  height: number;
+};
+
+/** How much of the frame the house should fill on open: Fredy
+ * zooms the locate map until only the house is on screen, so the
+ * workspace photo opens framed the same way — the house large in
+ * the frame with a small margin of context, not the whole
+ * cover-sized window. */
+export const PHOTO_HOUSE_FILL = 0.85;
+
+/**
+ * The photo's home framing: the scale/offset the view opens with
+ * (and Fit returns to) so the house fills the frame, centred on
+ * the house. The photo content is a square of side
+ * min(containerWidth, containerHeight) centred in the pane
+ * (object-contain), so a fraction-space point sits that fraction
+ * across the content square. Without a house rectangle or a
+ * measured container the framing is the fitted whole photo —
+ * exactly the view's original behaviour.
+ */
+export function initialPhotoFraming(args: {
+  containerWidth: number;
+  containerHeight: number;
+  house: PhotoFractionRect | null;
+}): { scale: number; offset: { x: number; y: number } } {
+  const fitted = { scale: MIN_PHOTO_SCALE, offset: { x: 0, y: 0 } };
+  const { containerWidth, containerHeight, house } = args;
+  if (!house || !(containerWidth > 0) || !(containerHeight > 0)) return fitted;
+  const content = Math.min(containerWidth, containerHeight);
+  const houseWidthPx = house.width * content;
+  const houseHeightPx = house.height * content;
+  if (!(houseWidthPx > 0) || !(houseHeightPx > 0)) return fitted;
+  const scale = clampPhotoScale(
+    Math.min(
+      (containerWidth * PHOTO_HOUSE_FILL) / houseWidthPx,
+      (containerHeight * PHOTO_HOUSE_FILL) / houseHeightPx,
+    ),
+  );
+  if (scale <= MIN_PHOTO_SCALE) return fitted;
+  // The house centre's layout position relative to the pane centre
+  // is (fraction - 0.5) * content on each axis; the offset that
+  // centres it under the transform is -scale * that distance. The
+  // +0 keeps a centred axis at +0 rather than the -0 the negation
+  // produces.
+  const offset = clampPhotoOffset(
+    {
+      x: -scale * (house.centerX - 0.5) * content + 0,
+      y: -scale * (house.centerY - 0.5) * content + 0,
+    },
+    scale,
+  );
+  return { scale, offset };
+}
+
+/**
+ * Where a photo point (in window fractions) lands on screen under
+ * the view's transform — the pin marker's placement. The layout
+ * position is inside the centred object-contain content square;
+ * the transform then scales about the pane centre and translates
+ * by the pan offset (the same formula pinchPhotoOffset inverts).
+ */
+export function photoPointScreenPosition(args: {
+  containerWidth: number;
+  containerHeight: number;
+  scale: number;
+  offset: { x: number; y: number };
+  fraction: { x: number; y: number };
+}): { x: number; y: number } {
+  const { containerWidth, containerHeight, scale, offset, fraction } = args;
+  const content = Math.min(containerWidth, containerHeight);
+  const layoutX = (containerWidth - content) / 2 + fraction.x * content;
+  const layoutY = (containerHeight - content) / 2 + fraction.y * content;
+  return {
+    x: containerWidth / 2 + scale * (layoutX - containerWidth / 2) + offset.x,
+    y: containerHeight / 2 + scale * (layoutY - containerHeight / 2) + offset.y,
+  };
+}

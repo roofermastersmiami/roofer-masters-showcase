@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { aerialTilePlan, housePhotoCenter, roofCoverFraming } from "@/lib/aerial-photo";
+import {
+  aerialTilePlan,
+  housePhotoCenter,
+  localPointToLatLon,
+  roofCoverFraming,
+} from "@/lib/aerial-photo";
 
 describe("aerialTilePlan", () => {
   it("plans a small tile grid whose crop window covers the property", () => {
@@ -75,6 +80,33 @@ describe("roofCoverFraming (step 10)", () => {
     expect(framing.halfExtentMeters).toBeCloseTo(27.3, 0);
     const huge = roofCoverFraming(drawing(0, 400, 0, 400))!;
     expect(huge.halfExtentMeters).toBe(42);
+  });
+
+  it("reports the roof's own size for the workspace photo framing", () => {
+    const framing = roofCoverFraming(drawing(0, 130, 0, 100))!;
+    expect(framing.roofWidthMeters).toBeCloseTo(130 * 0.3048, 6);
+    expect(framing.roofHeightMeters).toBeCloseTo(100 * 0.3048, 6);
+  });
+});
+
+describe("localPointToLatLon", () => {
+  const origin = { originLatitude: 25.98, originLongitude: -80.4 };
+
+  it("maps the origin to itself and inverts the framing centre conversion", () => {
+    expect(localPointToLatLon(origin, { x: 0, z: 0 })).toEqual({
+      latitude: 25.98,
+      longitude: -80.4,
+    });
+    // The step-10 framing case: roof centre 45 ft west and 67.5 ft
+    // north of the origin — the lat/lon must land where
+    // roofCoverFraming centres the same roof.
+    const point = localPointToLatLon(origin, { x: -45, z: -67.5 });
+    expect(point.latitude).toBeCloseTo(origin.originLatitude + (67.5 * 0.3048) / 110540, 6);
+    expect(point.longitude).toBeCloseTo(
+      origin.originLongitude -
+        (45 * 0.3048) / (111320 * Math.cos((origin.originLatitude * Math.PI) / 180)),
+      6,
+    );
   });
 });
 

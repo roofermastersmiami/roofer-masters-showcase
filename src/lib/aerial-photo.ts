@@ -89,7 +89,30 @@ export type RoofCoverFraming = {
   latitude: number;
   longitude: number;
   halfExtentMeters: number;
+  /** The roof bounding box itself, in ground metres (east–west ×
+   * north–south) — the workspace photo view frames its opening
+   * view on the house from these, tighter than the cover window. */
+  roofWidthMeters: number;
+  roofHeightMeters: number;
 };
+
+/** A drawing-local plan point (feet, x east / z south of the
+ * origin) as a lat/lon — the inverse of the conversion
+ * roofCoverFraming applies to the roof centre, with the same
+ * constants. Used to place the footprint centroid on the workspace
+ * photo as its fallback pin. */
+export function localPointToLatLon(
+  origin: { originLatitude: number; originLongitude: number },
+  point: { x: number; z: number },
+): { latitude: number; longitude: number } {
+  const feetToMeters = 0.3048;
+  return {
+    latitude: origin.originLatitude - (point.z * feetToMeters) / 110540,
+    longitude:
+      origin.originLongitude +
+      (point.x * feetToMeters) / (111320 * Math.cos((origin.originLatitude * Math.PI) / 180)),
+  };
+}
 
 /**
  * Cover framing for a drawing (pure, unit-tested): centre the
@@ -132,7 +155,13 @@ export function roofCoverFraming(drawing: {
     42,
     Math.max(24, eastWestM * 0.65, northSouthM * (0.65 / (444 / 612))),
   );
-  return { latitude, longitude, halfExtentMeters };
+  return {
+    latitude,
+    longitude,
+    halfExtentMeters,
+    roofWidthMeters: eastWestM,
+    roofHeightMeters: northSouthM,
+  };
 }
 
 export type HousePhotoCenter = {
