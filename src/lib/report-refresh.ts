@@ -151,10 +151,7 @@ export function drawingProvenance(drawing: RoofDrawing): DrawingProvenance {
  * in the parent chain either way; "never overwrite" here means the
  * refresh never makes a different drawing the report's current one.
  */
-export function isOwnerAuthoritative(
-  order: { status: string },
-  drawing: RoofDrawing,
-): boolean {
+export function isOwnerAuthoritative(order: { status: string }, drawing: RoofDrawing): boolean {
   if (order.status === "reviewed") return true;
   return drawingProvenance(drawing).source === "owner";
 }
@@ -229,9 +226,7 @@ export function planReportRefresh(input: {
   if (order.refresh_state === "awaiting_pipeline") {
     // A previous attempt (often the legacy probe) found this roof
     // still not fully drawable; retry on the same backoff.
-    return backoffActive
-      ? { action: "none" }
-      : { action: "remeasure", reason: "awaiting-retry" };
+    return backoffActive ? { action: "none" } : { action: "remeasure", reason: "awaiting-retry" };
   }
   if (staleMeasurement) {
     // The drawing predates the current fitting/converter version:

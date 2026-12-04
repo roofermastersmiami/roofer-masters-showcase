@@ -7,10 +7,7 @@ import {
 } from "@/lib/auto-finish";
 import { detectedFacetsToDrawing, roofDetectionResponseSchema } from "@/lib/roof-detection";
 import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
-import {
-  AWAITING_PIPELINE_NOTE,
-  KEPT_OWNER_EDITED_NOTE,
-} from "@/lib/report-refresh";
+import { AWAITING_PIPELINE_NOTE, KEPT_OWNER_EDITED_NOTE } from "@/lib/report-refresh";
 
 // ---------------------------------------------------------------------------
 // The refresh chain (refreshRoofReport) against the same seams the
@@ -38,10 +35,12 @@ type OrderRow = {
   refresh_attempted_at?: string | null;
 };
 const orderRowRead = vi.hoisted(() =>
-  vi.fn(async (): Promise<{ data: OrderRow; error: null }> => ({
-    data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
-    error: null,
-  })),
+  vi.fn(
+    async (): Promise<{ data: OrderRow; error: null }> => ({
+      data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
+      error: null,
+    }),
+  ),
 );
 
 /** Queue the order rows successive state re-reads will observe;
@@ -261,7 +260,12 @@ describe("refreshRoofReport", () => {
       REFRESH_ROW,
       // After the save lands, the attach reconciliation sees the new
       // drawing current with the old PDF still on file.
-      { updated_at: "2026-12-04T12:05:00.000Z", file_path: OLD_PDF, status: "received", drawing_id: "drawing-new" },
+      {
+        updated_at: "2026-12-04T12:05:00.000Z",
+        file_path: OLD_PDF,
+        status: "received",
+        drawing_id: "drawing-new",
+      },
     ]);
 
     const outcome = await refreshRoofReport(
@@ -290,7 +294,11 @@ describe("refreshRoofReport", () => {
     expect(deps.attachPdf).toHaveBeenCalledTimes(1);
     // Bookkeeping lands current under the live pipeline versions.
     const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
-      data: { refresh_state: string; refresh_generation: number; refresh_measurement_version: number };
+      data: {
+        refresh_state: string;
+        refresh_generation: number;
+        refresh_measurement_version: number;
+      };
     };
     expect(bookkeeping.data.refresh_state).toBe("current");
     expect(bookkeeping.data.refresh_generation).toBe(1);
@@ -318,7 +326,11 @@ describe("refreshRoofReport", () => {
     expect(storageUpload).not.toHaveBeenCalled();
     expect(deps.attachPdf).not.toHaveBeenCalled();
     const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
-      data: { refresh_state: string; refresh_note: string | null; refresh_attempted_at: string | null };
+      data: {
+        refresh_state: string;
+        refresh_note: string | null;
+        refresh_attempted_at: string | null;
+      };
     };
     expect(bookkeeping.data.refresh_state).toBe("awaiting_pipeline");
     expect(bookkeeping.data.refresh_note).toBe(AWAITING_PIPELINE_NOTE);

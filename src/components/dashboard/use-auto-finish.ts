@@ -503,9 +503,7 @@ function pump() {
           // predates the current pipeline generation) records the
           // generation it just brought the report current under, so
           // the sweep stops re-planning it.
-          const redrawGeneration = refreshDrawingId
-            ? pendingRedrawGenerations.get(id)
-            : undefined;
+          const redrawGeneration = refreshDrawingId ? pendingRedrawGenerations.get(id) : undefined;
           if (redrawGeneration !== undefined) {
             pendingRedrawGenerations.delete(id);
             await writeReportRefreshBookkeeping(runtime.recordRefresh, id, {

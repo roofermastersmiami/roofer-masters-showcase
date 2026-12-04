@@ -265,9 +265,7 @@ describe("planReportRefresh", () => {
       refresh_state: "awaiting_pipeline",
       refresh_attempted_at: new Date(NOW - 7 * HOUR).toISOString(),
     });
-    expect(planReportRefresh({ order: due, drawing: notReady, now: NOW }).action).toBe(
-      "remeasure",
-    );
+    expect(planReportRefresh({ order: due, drawing: notReady, now: NOW }).action).toBe("remeasure");
   });
 
   it("retries a report parked as awaiting the pipeline once the backoff lapses", () => {
@@ -275,9 +273,9 @@ describe("planReportRefresh", () => {
       refresh_state: "awaiting_pipeline",
       refresh_attempted_at: new Date(NOW - 1 * HOUR).toISOString(),
     });
-    expect(
-      planReportRefresh({ order: waiting, drawing: PIPELINE_DRAWING, now: NOW }).action,
-    ).toBe("none");
+    expect(planReportRefresh({ order: waiting, drawing: PIPELINE_DRAWING, now: NOW }).action).toBe(
+      "none",
+    );
     const due = makeOrderFacts({
       refresh_state: "awaiting_pipeline",
       refresh_attempted_at: new Date(NOW - 7 * HOUR).toISOString(),
@@ -338,9 +336,9 @@ describe("planReportRefresh", () => {
         drawing_ready: true,
       },
     });
-    expect(
-      planReportRefresh({ order: makeOrderFacts(), drawing: edited, now: NOW }).action,
-    ).toBe("none");
+    expect(planReportRefresh({ order: makeOrderFacts(), drawing: edited, now: NOW }).action).toBe(
+      "none",
+    );
   });
 
   it("never plans measurement work for a reviewed report — the note instead", () => {
@@ -376,9 +374,9 @@ describe("evaluateRemeasure", () => {
     const candidateNotReady = makeDrawing({
       pipeline: { version: 1, origin: "auto_measurement", drawing_ready: false },
     });
-    expect(
-      evaluateRemeasure(drawingFacts(storedNotReady), drawingFacts(candidateNotReady)),
-    ).toBe("keep");
+    expect(evaluateRemeasure(drawingFacts(storedNotReady), drawingFacts(candidateNotReady))).toBe(
+      "keep",
+    );
   });
 
   it("accepts a still-not-ready fit that found more of the roof", () => {

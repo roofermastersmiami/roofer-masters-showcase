@@ -508,133 +508,133 @@ export async function measureOrderDrawing(
   signal: AbortSignal,
   onProgress?: (update: AutoFinishProgress) => void,
 ): Promise<MeasureOrderOutcome> {
-// Measure: run the detection jobs API with the same overall-progress
-// clock the workspace shows (stage bands + elapsed creep), so the
-// reports list can display the same honest percent.
-const clock = {
-  stage: "queued" as string | null,
-  stageSince: Date.now(),
-  percent: analysisProgressPercent({ status: "queued", stage: "queued" }),
-  downloadFraction: null as number | null,
-};
-const runStartedAt = Date.now();
-let lastDetail: string | null = null;
-const emitProgress = () => {
-  const next = analysisProgressPercent(
-    {
-      status: "running",
-      stage: clock.stage,
-      downloadFraction: clock.downloadFraction,
-      stageElapsedSeconds: (Date.now() - clock.stageSince) / 1000,
-    },
-    clock.percent,
-  );
-  clock.percent = next;
-  onProgress?.({
-    phase: "measuring",
-    stage: clock.stage,
-    detail: lastDetail,
-    percent: next,
-    elapsedSeconds: Math.max(0, (Date.now() - runStartedAt) / 1000),
-  });
-};
-const handleProgress = (next: AnalysisProgress) => {
-  if (next.stage === "resubmitting") {
-    clock.stage = "queued";
-    clock.stageSince = Date.now();
-    clock.percent = 0;
-    clock.downloadFraction = null;
-  } else if (next.stage !== clock.stage) {
-    clock.stage = next.stage;
-    clock.stageSince = Date.now();
-    clock.downloadFraction = next.downloadFraction;
-  } else if (next.downloadFraction != null) {
-    clock.downloadFraction = next.downloadFraction;
-  }
-  lastDetail = next.detail;
-  emitProgress();
-};
-emitProgress();
-const ticker = window.setInterval(emitProgress, 1000);
-let outcome;
-try {
-  const pin = parseMeasurementPin(order.notes);
-  // The pin steers footprint selection: a pin that is not on any
-  // building outline would silently measure the neighbour (2875
-  // NW 4th St's pin sat on 2831). Refuse before submitting when
-  // the service proves the pin is off-outline; an unverifiable
-  // pin still proceeds and the job itself fails loudly if nothing
-  // can be measured.
-  if (pin) {
-    const pinError = await verifyPinOnBuilding(roofDetectionApiBase(), pin, order.address.trim());
-    if (pinError) return { kind: "error", message: pinError };
-  }
-  outcome = await requestAnalysis(
-    roofDetectionApiBase(),
-    {
-      street_address: order.address.trim(),
-      ...(pin ? { pin_lat: pin.lat, pin_lon: pin.lon } : {}),
-      ...(parseIncludeOutbuilding(order.notes) ? { include_outbuilding: true } : {}),
-    },
-    signal,
-    handleProgress,
-  );
-} finally {
-  window.clearInterval(ticker);
-}
-if (outcome.kind === "candidates") {
-  // Picking the right building is a genuine human decision; the
-  // report stays put and the card says what is needed.
-  return { kind: "candidates", candidates: outcome.candidates, message: outcome.message };
-}
-if (outcome.kind === "error") return { kind: "error", message: outcome.message };
-
-const result = roofDetectionResponseSchema.parse(outcome.body);
-if (result.status !== "lidar_facets" || result.roof.facets.length === 0) {
-  return {
-    kind: "unmeasurable",
-    message:
-      result.fallback.message ??
-      "Public LiDAR data could not measure this roof, so there is nothing to save automatically.",
+  // Measure: run the detection jobs API with the same overall-progress
+  // clock the workspace shows (stage bands + elapsed creep), so the
+  // reports list can display the same honest percent.
+  const clock = {
+    stage: "queued" as string | null,
+    stageSince: Date.now(),
+    percent: analysisProgressPercent({ status: "queued", stage: "queued" }),
+    downloadFraction: null as number | null,
   };
-}
-
-// Convert exactly like the workspace's apply step: detached
-// structures ride inside the main drawing, each converted through
-// the shared converter, failures skipped individually.
-const detachedStructures: DetachedStructure[] = [];
-for (const structure of result.structures ?? []) {
-  if (structure.role !== "detached" || structure.status !== "lidar_facets") continue;
-  try {
-    detachedStructures.push({
-      label: structure.label,
-      candidate_id: structure.candidate_id,
-      drawing: structureToDrawing(result, structure, FRESH_WORKSPACE_ROOF_TYPE),
+  const runStartedAt = Date.now();
+  let lastDetail: string | null = null;
+  const emitProgress = () => {
+    const next = analysisProgressPercent(
+      {
+        status: "running",
+        stage: clock.stage,
+        downloadFraction: clock.downloadFraction,
+        stageElapsedSeconds: (Date.now() - clock.stageSince) / 1000,
+      },
+      clock.percent,
+    );
+    clock.percent = next;
+    onProgress?.({
+      phase: "measuring",
+      stage: clock.stage,
+      detail: lastDetail,
+      percent: next,
+      elapsedSeconds: Math.max(0, (Date.now() - runStartedAt) / 1000),
     });
-  } catch {
-    // Skip the unconvertible structure; the main drawing applies.
+  };
+  const handleProgress = (next: AnalysisProgress) => {
+    if (next.stage === "resubmitting") {
+      clock.stage = "queued";
+      clock.stageSince = Date.now();
+      clock.percent = 0;
+      clock.downloadFraction = null;
+    } else if (next.stage !== clock.stage) {
+      clock.stage = next.stage;
+      clock.stageSince = Date.now();
+      clock.downloadFraction = next.downloadFraction;
+    } else if (next.downloadFraction != null) {
+      clock.downloadFraction = next.downloadFraction;
+    }
+    lastDetail = next.detail;
+    emitProgress();
+  };
+  emitProgress();
+  const ticker = window.setInterval(emitProgress, 1000);
+  let outcome;
+  try {
+    const pin = parseMeasurementPin(order.notes);
+    // The pin steers footprint selection: a pin that is not on any
+    // building outline would silently measure the neighbour (2875
+    // NW 4th St's pin sat on 2831). Refuse before submitting when
+    // the service proves the pin is off-outline; an unverifiable
+    // pin still proceeds and the job itself fails loudly if nothing
+    // can be measured.
+    if (pin) {
+      const pinError = await verifyPinOnBuilding(roofDetectionApiBase(), pin, order.address.trim());
+      if (pinError) return { kind: "error", message: pinError };
+    }
+    outcome = await requestAnalysis(
+      roofDetectionApiBase(),
+      {
+        street_address: order.address.trim(),
+        ...(pin ? { pin_lat: pin.lat, pin_lon: pin.lon } : {}),
+        ...(parseIncludeOutbuilding(order.notes) ? { include_outbuilding: true } : {}),
+      },
+      signal,
+      handleProgress,
+    );
+  } finally {
+    window.clearInterval(ticker);
   }
-}
-const detected = detectedFacetsToDrawing(result, FRESH_WORKSPACE_ROOF_TYPE);
-const drawing: RoofDrawing = {
-  ...detected,
-  ...(detachedStructures.length
-    ? {
-        detached_structures: detachedStructures.map((structure) => ({
-          ...structure,
-          drawing: {
-            ...structure.drawing,
-            roof_type: detected.roof_type,
-            waste: detected.waste,
-            condition: detected.condition,
-          },
-        })),
-      }
-    : {}),
-};
-// Validate externally sourced geometry before it is saved, exactly
-// as the workspace does before arming its automatic save.
-measureDrawing(drawing);
+  if (outcome.kind === "candidates") {
+    // Picking the right building is a genuine human decision; the
+    // report stays put and the card says what is needed.
+    return { kind: "candidates", candidates: outcome.candidates, message: outcome.message };
+  }
+  if (outcome.kind === "error") return { kind: "error", message: outcome.message };
+
+  const result = roofDetectionResponseSchema.parse(outcome.body);
+  if (result.status !== "lidar_facets" || result.roof.facets.length === 0) {
+    return {
+      kind: "unmeasurable",
+      message:
+        result.fallback.message ??
+        "Public LiDAR data could not measure this roof, so there is nothing to save automatically.",
+    };
+  }
+
+  // Convert exactly like the workspace's apply step: detached
+  // structures ride inside the main drawing, each converted through
+  // the shared converter, failures skipped individually.
+  const detachedStructures: DetachedStructure[] = [];
+  for (const structure of result.structures ?? []) {
+    if (structure.role !== "detached" || structure.status !== "lidar_facets") continue;
+    try {
+      detachedStructures.push({
+        label: structure.label,
+        candidate_id: structure.candidate_id,
+        drawing: structureToDrawing(result, structure, FRESH_WORKSPACE_ROOF_TYPE),
+      });
+    } catch {
+      // Skip the unconvertible structure; the main drawing applies.
+    }
+  }
+  const detected = detectedFacetsToDrawing(result, FRESH_WORKSPACE_ROOF_TYPE);
+  const drawing: RoofDrawing = {
+    ...detected,
+    ...(detachedStructures.length
+      ? {
+          detached_structures: detachedStructures.map((structure) => ({
+            ...structure,
+            drawing: {
+              ...structure.drawing,
+              roof_type: detected.roof_type,
+              waste: detected.waste,
+              condition: detected.condition,
+            },
+          })),
+        }
+      : {}),
+  };
+  // Validate externally sourced geometry before it is saved, exactly
+  // as the workspace does before arming its automatic save.
+  measureDrawing(drawing);
   return { kind: "drawing", drawing };
 }
 
@@ -734,9 +734,7 @@ async function runFinish(
     };
   }
 
-  const measured = await measureOrderDrawing(order, signal, (update) =>
-    deps.onProgress?.(update),
-  );
+  const measured = await measureOrderDrawing(order, signal, (update) => deps.onProgress?.(update));
   if (measured.kind === "candidates") {
     // Picking the right building is a genuine human decision; the
     // report stays put and the card says what is needed.
@@ -821,7 +819,8 @@ async function readRefreshOrderState(orderId: string): Promise<RefreshOrderState
     )
     .eq("id", orderId)
     .maybeSingle();
-  if (error || !data) throw new Error("Could not refresh the roof report before recording its refresh state");
+  if (error || !data)
+    throw new Error("Could not refresh the roof report before recording its refresh state");
   const row = data as unknown as Record<string, unknown>;
   return {
     updated_at: row["updated_at"] as string,
@@ -947,7 +946,12 @@ async function runRefresh(
         message: "The saved roof drawing could not be read. Open the report to review it.",
       };
     }
-    order = { ...order, drawing_id: fresh.drawing_id, file_path: fresh.file_path, status: fresh.status };
+    order = {
+      ...order,
+      drawing_id: fresh.drawing_id,
+      file_path: fresh.file_path,
+      status: fresh.status,
+    };
   }
   if (!drawingRow || !order.drawing_id) {
     return { kind: "kept", message: "The report has no saved drawing to update yet." };
@@ -974,9 +978,7 @@ async function runRefresh(
     return { kind: "kept-owner" };
   }
 
-  const measured = await measureOrderDrawing(order, signal, (update) =>
-    deps.onProgress?.(update),
-  );
+  const measured = await measureOrderDrawing(order, signal, (update) => deps.onProgress?.(update));
   if (measured.kind === "candidates") {
     // Picking the right building is a genuine human decision; the
     // report stays put and the note says what is needed. The sweep
