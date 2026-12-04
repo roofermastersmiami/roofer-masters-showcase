@@ -87,6 +87,37 @@ describe("Roof calculation helpers", () => {
     expect(result.totalUniqueEdgeFeet).toBe(100);
   });
 
+  it("folds step/wall totals into other instead of throwing on an unknown type", () => {
+    // measureDrawing's totals carry Step and Wall as their own keys
+    // since the RoofSnap-workspace rebuild; the takeoff helper only
+    // knows the seven service buckets, and the service folds
+    // step/wall into "other" — so must this adapter.
+    const measuredEdges = measuredEdgeTotalsToInputs({
+      eave: 80,
+      rake: 0,
+      ridge: 20,
+      hip: 0,
+      valley: 0,
+      pitch_change: 0,
+      other: 5,
+      step: 37.9,
+      wall: 6.7,
+    } as never);
+    expect(measuredEdges.map((edge) => edge.type)).not.toContain("step");
+    expect(measuredEdges.map((edge) => edge.type)).not.toContain("wall");
+    const result = calculateRoofSummary({
+      facets: [
+        { id: "west", surfaceAreaSqFt: 500 },
+        { id: "east", surfaceAreaSqFt: 500 },
+      ],
+      edges: measuredEdges,
+      wastePercent: 10,
+    });
+    expect(result.linearFeet.other).toBeCloseTo(49.6, 6);
+    expect(result.linearFeet.eave).toBe(80);
+    expect(result.totalUniqueEdgeFeet).toBeCloseTo(149.6, 6);
+  });
+
   it("counts shared edges only once", () => {
     const result = calculateRoofSummary({
       facets: [

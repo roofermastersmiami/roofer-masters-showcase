@@ -21,6 +21,7 @@ import {
   retypeSketchLine,
   sketchLineLengthFt,
   sketchLines,
+  snapScreenPoint,
   snapSegmentPoint,
   snapVertexPosition,
   validateSketchDrawing,
@@ -291,5 +292,102 @@ describe("geo anchoring", () => {
     const back = worldPxToLatLon(px.x, px.y, 19);
     expect(back.lat).toBeCloseTo(25.979306, 7);
     expect(back.lon).toBeCloseTo(-80.186822, 7);
+  });
+});
+
+describe("step and wall edge types (RoofSnap parity)", () => {
+  it("stores step and wall on facet edges and standalone lines", () => {
+    const retyped = retypeEdge(drawingWith([square]), "p1", 0, "step");
+    expect(retyped.planes[0]?.edges).toEqual(["step", "rake", "eave", "rake"]);
+    const walled = retypeEdge(drawingWith([square]), "p1", 1, "wall");
+    expect(walled.planes[0]?.edges).toEqual(["eave", "wall", "eave", "rake"]);
+    const d = drawingWith([square]);
+    const withLine = addSketchLine(
+      d,
+      createSketchLine({ x: 0, y: 10, z: 0 }, { x: 40, y: 10, z: 0 }, "wall", "line-wall"),
+    );
+    expect(sketchLines(withLine)[0]?.type).toBe("wall");
+    expect(retypeSketchLine(withLine, "line-wall", "step").sketch_lines?.[0]?.type).toBe("step");
+  });
+  it("round-trips step/wall through the drawing schema", () => {
+    const d = drawingWith([{ ...square, edges: ["step", "wall", "eave", "rake"] }]);
+    const withLine = addSketchLine(
+      d,
+      createSketchLine({ x: 0, y: 10, z: 0 }, { x: 40, y: 10, z: 0 }, "step", "line-step"),
+    );
+    expect(() => drawingSchema.parse(withLine)).not.toThrow();
+    expect(validateSketchDrawing(withLine)).toBeNull();
+  });
+  it("counts step/wall lengths in the measured totals without changing the area", () => {
+    const base = measureDrawing(drawingWith([square]));
+    expect(base.edges.step).toBe(0);
+    expect(base.edges.wall).toBe(0);
+    const retyped = retypeEdge(drawingWith([square]), "p1", 0, "step");
+    const measured = measureDrawing(retyped);
+    // Edge 0 is 40ft: re-typing moves its length from eave to step.
+    expect(measured.edges.step).toBeCloseTo(40);
+    expect(measured.edges.eave).toBeCloseTo(40);
+    expect(measured.area).toBeCloseTo(base.area);
+    expect(measured.edges.ridge).toBe(base.edges.ridge);
+  });
+  it("a step/wall line never changes measured areas or totals", () => {
+    const base = measureDrawing(drawingWith([square]));
+    const d = addSketchLine(
+      drawingWith([square]),
+      createSketchLine({ x: 0, y: 10, z: 0 }, { x: 40, y: 10, z: 0 }, "wall", "line-wall"),
+    );
+    const withLine = measureDrawing(d);
+    expect(withLine.edges).toEqual(base.edges);
+    expect(withLine.area).toBe(base.area);
+    expect(validateSketchDrawing(d)).toBeNull();
+  });
+});
+
+describe("snapScreenPoint", () => {
+  const points = [
+    { px: 100, py: 100 },
+    { px: 200, py: 100 },
+  ];
+  const segments = [{ a: { px: 100, py: 200 }, b: { px: 200, py: 200 } }];
+  it("snaps to the nearest point within tolerance", () => {
+    expect(snapScreenPoint(106, 104, points, segments)).toEqual({
+      px: 100,
+      py: 100,
+      kind: "point",
+    });
+  });
+  it("a point wins over a nearer edge", () => {
+    // 12.6px from the (100,100) point, 4px from the y=108 edge —
+    // the point still wins: corners are the precise target.
+    const nearEdge = [{ a: { px: 90, py: 108 }, b: { px: 110, py: 108 } }];
+    expect(snapScreenPoint(104, 112, points, nearEdge)).toEqual({
+      px: 100,
+      py: 100,
+      kind: "point",
+    });
+  });
+  it("projects onto an edge when no point is near", () => {
+    expect(snapScreenPoint(150, 208, points, segments)).toEqual({
+      px: 150,
+      py: 200,
+      kind: "edge",
+    });
+  });
+  it("clamps the edge projection to the segment ends", () => {
+    // Beyond the segment's right end: snaps to the end point of the
+    // edge, not past it.
+    expect(snapScreenPoint(208, 204, [], segments)).toEqual({
+      px: 200,
+      py: 200,
+      kind: "edge",
+    });
+  });
+  it("returns null beyond tolerance", () => {
+    expect(snapScreenPoint(150, 150, points, segments)).toBeNull();
+    expect(snapScreenPoint(100, 100 + 15, points, [])).toBeNull();
+  });
+  it("ignores zero-length segments", () => {
+    const degenerate = [{ a: { px: 150, py: 150 }, b: { px: 150, py: 150 } }];
+    expect(snapScreenPoint(152, 152, [], degenerate)).toBeNull();
   });
 });

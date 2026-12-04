@@ -28,20 +28,21 @@ const INK = rgb(0.13, 0.17, 0.21);
 const MUTED = rgb(0.4, 0.45, 0.5);
 const WHITE = rgb(1, 1, 1);
 
-/** RoofSnap-style edge colors, keyed by the drawing's edge types. */
+/** RoofSnap-style edge colors, keyed by the drawing's edge types.
+ * Step (blue) and Wall (cyan) are stored edge types since the
+ * RoofSnap-workspace rebuild, so they live here with the rest —
+ * the legend below reads them from this map. */
 const EDGE_COLORS: Record<EdgeType, ReturnType<typeof rgb>> = {
   eave: rgb(0.85, 0.15, 0.15),
   rake: rgb(0.45, 0.45, 0.45),
   ridge: rgb(0.5, 0.2, 0.55),
   hip: rgb(0.45, 0.35, 0.15),
   valley: rgb(0.9, 0.35, 0.65),
+  step: rgb(0.1, 0.3, 0.85),
+  wall: rgb(0.2, 0.75, 0.85),
   pitch_change: rgb(0.06, 0.46, 0.43),
   other: rgb(0.85, 0.7, 0.1),
 };
-const LEGEND_EXTRA: Array<{ label: string; color: ReturnType<typeof rgb> }> = [
-  { label: "Step", color: rgb(0.1, 0.3, 0.85) },
-  { label: "Wall", color: rgb(0.2, 0.75, 0.85) },
-];
 
 export type RoofReportThemeId = "roofsnap" | "navy" | "charcoal" | "emerald";
 
@@ -891,12 +892,12 @@ export async function roofDrawingPdf(
   const legendItems: Array<{ label: string; color: ReturnType<typeof rgb> }> = [
     { label: "Eave", color: EDGE_COLORS.eave },
     { label: "Hip", color: EDGE_COLORS.hip },
-    { label: "Wall", color: LEGEND_EXTRA[1]!.color },
+    { label: "Wall", color: EDGE_COLORS.wall },
     { label: "Rake", color: EDGE_COLORS.rake },
     { label: "Valley", color: EDGE_COLORS.valley },
     { label: "Pitch Change", color: EDGE_COLORS.pitch_change },
     { label: "Ridge", color: EDGE_COLORS.ridge },
-    { label: "Step", color: LEGEND_EXTRA[0]!.color },
+    { label: "Step", color: EDGE_COLORS.step },
     { label: "Unlabeled", color: EDGE_COLORS.other },
   ];
   legendItems.forEach((item, index) => {

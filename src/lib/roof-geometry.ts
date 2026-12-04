@@ -7,6 +7,8 @@ export const EDGE_TYPES = [
   "ridge",
   "hip",
   "valley",
+  "step",
+  "wall",
   "pitch_change",
   "other",
 ] as const;
@@ -445,6 +447,8 @@ export function measureDrawing(raw: RoofDrawing) {
     ridge: 0,
     hip: 0,
     valley: 0,
+    step: 0,
+    wall: 0,
     pitch_change: 0,
     other: 0,
   };
@@ -868,6 +872,8 @@ export function roofPlaneTakeoff(raw: RoofDrawing) {
       ridge: 0,
       hip: 0,
       valley: 0,
+      step: 0,
+      wall: 0,
       pitch_change: 0,
       other: 0,
     };
