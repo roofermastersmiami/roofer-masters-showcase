@@ -15,10 +15,12 @@ export function validateStagingTarget(env = process.env) {
 }
 export function assertStagingApiKeys(env=process.env) {
  const ref=env.SUPABASE_STAGING_PROJECT_REF;
- for(const name of ["SUPABASE_STAGING_ANON_KEY","SUPABASE_STAGING_SERVICE_ROLE_KEY"]) {
+ const expectedIssuer=`https://${ref}.supabase.co/auth/v1`;
+ for(const [name,expectedRole] of [["SUPABASE_STAGING_ANON_KEY","anon"],["SUPABASE_STAGING_SERVICE_ROLE_KEY","service_role"]]) {
   const token=env[name]; if(!token) throw new Error(`${name} is required.`);
   const parts=token.split("."); if(parts.length!==3) throw new Error(`${name} is not a JWT.`);
   let payload; try{payload=JSON.parse(Buffer.from(parts[1],"base64url").toString("utf8"))}catch{throw new Error(`${name} has an unreadable JWT payload.`)}
-  if(typeof payload.iss!=="string"||!payload.iss.includes(`//${ref}.supabase.co/`)) throw new Error(`${name} issuer does not match the staging project ref.`);
+  if(payload.iss!==expectedIssuer) throw new Error(`${name} issuer does not exactly match the staging project.`);
+  if(payload.role!==expectedRole) throw new Error(`${name} must contain the ${expectedRole} role.`);
  }
 }
