@@ -5,8 +5,6 @@ const { projectRef } = validateStagingTarget();
 assertStagingApiKeys();
 
 const required = [
-  "SUPABASE_STAGING_URL",
-  "SUPABASE_STAGING_ANON_KEY",
   "STAGING_TENANT_A_EMAIL",
   "STAGING_TENANT_A_PASSWORD",
   "STAGING_TENANT_B_EMAIL",
@@ -29,9 +27,6 @@ const missing = required.filter(name => !process.env[name]);
 if (missing.length) {
   throw new Error(`Tenant-isolation fixtures are incomplete: ${missing.join(", ")}`);
 }
-if (!process.env.SUPABASE_STAGING_URL.includes(projectRef)) {
-  throw new Error("Supabase URL does not match the validated staging project ref.");
-}
 
 const tables = [
   ["crm_customers", "customer"],
@@ -46,7 +41,7 @@ function fixtureId(tenant, kind) {
 }
 
 function clientForTenant(tenant) {
-  return createClient(process.env.SUPABASE_STAGING_URL, process.env.SUPABASE_STAGING_ANON_KEY, {
+  return createClient(`https://${projectRef}.supabase.co`, process.env.SUPABASE_STAGING_ANON_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 }
