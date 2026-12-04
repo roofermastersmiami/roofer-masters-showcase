@@ -241,9 +241,11 @@ it("staging catalog verifier is read-only and checks applied migrations and perm
   expect(verifier).toContain("validateStagingTarget()");
   expect(verifier).toContain("staging_guard.environment_marker");
   expect(verifier).toContain("drizzle.__drizzle_migrations_staging");
-  expect(verifier).toContain("journal.entries.map(async entry");
-  expect(verifier).toContain('createHash("sha256")');
-  expect(verifier).toContain("ledgerMatchesJournal");
+  expect(verifier).toContain("buildExpectedMigrationLedger");
+  expect(verifier).toContain("migrationLedgerMatches");
+  const ledger = await read("./ledger.mjs");
+  expect(ledger).toContain('createHash("sha256")');
+  expect(ledger).toContain("ledger.length === expected.length");
   expect(verifier).toContain("expectedPolicies.map(([name, command])");
   expect(verifier).toContain("readOnly: true");
   expect(verifier).toContain("relrowsecurity");
