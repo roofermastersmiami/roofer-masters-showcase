@@ -253,7 +253,7 @@ it("staging catalog verifier is read-only and checks applied migrations and perm
   expect(verifier).toContain("storage.buckets");
   expect(verifier).toContain("permit-documents");
   expect(verifier).toContain("expectedPolicies");
-  expect(verifier).toContain("policy.roles.includes(\"authenticated\")");
+  expect(verifier).toContain("policy.roles.length !== 1 || policy.roles[0] !== \"authenticated\"");
   expect(verifier).toContain("policy.with_check");
   expect(verifier).toContain("public.can_manage_permit_document(text)");
   expect(verifier).toContain("security_definer");
