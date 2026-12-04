@@ -73,7 +73,7 @@ function canvasClick(container: HTMLElement, x: number, y: number) {
   pointer(svg, "pointerup", { clientX: x, clientY: y });
 }
 
-/** The visible green handle (not its invisible 16px touch twin). */
+/** The visible green handle (not its invisible 22px touch twin). */
 function greenHandles(container: HTMLElement) {
   return [...container.querySelectorAll("circle")].filter(
     (circle) => circle.getAttribute("fill") === "#22C55E" && circle.getAttribute("r") === "5.5",
@@ -216,11 +216,11 @@ describe("Step and Wall line types (RoofSnap labels)", () => {
 });
 
 describe("touch-sized handles and hover feedback", () => {
-  it("every corner handle has an invisible 16px touch target", () => {
+  it("every corner handle has an invisible 22px touch target", () => {
     const { container } = renderEditor();
     // 4 corners in Edges mode; the midpoint handles only appear in
     // Draw mode, so the count here is exactly the corners.
-    const touchTargets = [...container.querySelectorAll('circle[r="16"]')].filter(
+    const touchTargets = [...container.querySelectorAll('circle[r="22"]')].filter(
       (circle) => circle.getAttribute("fill") === "transparent",
     );
     expect(touchTargets).toHaveLength(4);
@@ -237,7 +237,7 @@ describe("touch-sized handles and hover feedback", () => {
   it("hovering a handle lights it up, and a drag grows it", () => {
     const { container } = renderEditor();
     const handle = handleAt(container, 249.6, 147.2);
-    const touchTarget = [...container.querySelectorAll('circle[r="16"]')].find(
+    const touchTarget = [...container.querySelectorAll('circle[r="22"]')].find(
       (circle) =>
         Number(circle.getAttribute("cx")) === Number(handle.getAttribute("cx")) &&
         Number(circle.getAttribute("cy")) === Number(handle.getAttribute("cy")),

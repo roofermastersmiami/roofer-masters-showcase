@@ -436,7 +436,7 @@ export function SketchEditor({
   /* Snap indicator: the yellow ring drawn where a drawn or dragged
      point will land when it snaps to existing geometry (solid ring
      = an existing corner, dashed ring = an existing edge). Touch:
-     handles also carry invisible 16px hit circles (below) so a
+     handles also carry invisible 22px hit circles (below) so a
      finger can grab a 5.5px handle, and the svg's touch-none class
      keeps a finger drag from scrolling the page. */
   const [snapIndicator, setSnapIndicator] = useState<SnapHit | null>(null);
@@ -1524,12 +1524,12 @@ export function SketchEditor({
                                   <title>Insert corner on this edge</title>
                                 </circle>
                                 {/* Touch target: a finger can grab the
-                                  6px handle via this invisible 16px
+                                  6px handle via this invisible 22px
                                   circle, same as the green corners. */}
                                 <circle
                                   cx={mid.px}
                                   cy={mid.py}
-                                  r="16"
+                                  r="22"
                                   fill="transparent"
                                   onPointerEnter={() =>
                                     setHoverHandleKey(`mid:${plane.id}:${edgeIndex}`)
@@ -1577,14 +1577,14 @@ export function SketchEditor({
                             />
                             {/* Touch target: the visible handle is
                               5.5px, too small for a finger — this
-                              invisible 16px circle takes the grab
+                              invisible 22px circle takes the grab
                               instead, with the same drag. Hover
                               feedback lives here too (the visible
                               circle is underneath it). */}
                             <circle
                               cx={position.px}
                               cy={position.py}
-                              r="16"
+                              r="22"
                               fill="transparent"
                               onPointerEnter={() => setHoverHandleKey(handleKey)}
                               onPointerLeave={() =>
@@ -1728,7 +1728,7 @@ export function SketchEditor({
                             <circle
                               cx={position.px}
                               cy={position.py}
-                              r="16"
+                              r="22"
                               fill="transparent"
                               onPointerEnter={() => setHoverHandleKey(handleKey)}
                               onPointerLeave={() =>
