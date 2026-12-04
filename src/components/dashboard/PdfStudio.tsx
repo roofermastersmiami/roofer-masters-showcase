@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentType,
@@ -38,6 +39,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { trimCanvasCopy } from "@/lib/canvas-trim";
 import { sendCrmEmail } from "@/lib/crm-email.functions";
 import {
   addComments,
@@ -136,12 +138,33 @@ const TOOLS: Array<{ id: ToolId; label: string; blurb: string; icon: typeof File
 
 type StudioDoc = { bytes: Uint8Array; name: string };
 
+/**
+ * One queued annotation drawn over the viewer before it is applied to the
+ * document — the preview that was missing until 2026-12-04, when a live
+ * check found queued edits, redaction boxes, and the signature placement
+ * point were all recorded in panel state but invisible on every page.
+ * Coordinates are PDF points with y measured from the bottom of the page,
+ * the same convention as PdfTextEdit / RedactionRect / SignaturePlacement,
+ * so the preview sits exactly where the applied result will land.
+ */
+export type StudioOverlay = {
+  page: number; // 0-based
+  kind: "point" | "text" | "rect" | "signature" | "field" | "comment";
+  x: number;
+  y: number;
+  width?: number; // points
+  height?: number; // points
+  label?: string;
+  index?: number; // comment number
+};
+
 type Interaction = {
   onPoint?: (x: number, y: number, pageIndex: number) => void;
   onRect?: (
     rect: { x: number; y: number; width: number; height: number },
     pageIndex: number,
   ) => void;
+  overlays?: StudioOverlay[];
 };
 
 type PanelProps = {
@@ -364,6 +387,118 @@ function PanelShell({
  * Fill & Sign) works on every page in the column, in PDF points, the
  * same as before — only the page shown is no longer a single page.
  */
+/**
+ * Queued-annotation preview for one rendered page: absolutely-positioned
+ * markers over the page image, in percentages of the page size so they
+ * track zoom exactly. The layer is pointer-events-none — clicks pass
+ * through to the image underneath, which owns placement. Only rendered
+ * when the view is unrotated: placement is disabled while rotated, and
+ * the point math assumes the unrotated frame.
+ */
+function PageOverlays({
+  overlays,
+  preview,
+}: {
+  overlays: StudioOverlay[];
+  preview: PdfPagePreview;
+}) {
+  if (overlays.length === 0) return null;
+  const pctX = (x: number) => `${(x / preview.widthPt) * 100}%`;
+  const pctYFromBottom = (y: number) => `${(y / preview.heightPt) * 100}%`;
+  const pctW = (w: number) => `${(w / preview.widthPt) * 100}%`;
+  const pctH = (h: number) => `${(h / preview.heightPt) * 100}%`;
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+      {overlays.map((overlay, index) => {
+        if (overlay.kind === "point") {
+          return (
+            <span
+              key={index}
+              data-testid="studio-overlay-point"
+              className="absolute size-4 -translate-x-1/2 translate-y-1/2 rounded-full border-2 border-primary bg-primary/25"
+              style={{ left: pctX(overlay.x), bottom: pctYFromBottom(overlay.y) }}
+              title="Placement point"
+            />
+          );
+        }
+        if (overlay.kind === "comment") {
+          return (
+            <span
+              key={index}
+              data-testid="studio-overlay-comment"
+              className="absolute grid place-items-center border border-yellow-700 bg-yellow-300 text-[10px] font-bold text-yellow-950"
+              style={{
+                left: pctX(overlay.x),
+                bottom: pctYFromBottom(overlay.y),
+                width: pctW(16),
+                height: pctH(16),
+              }}
+            >
+              {overlay.index ?? ""}
+            </span>
+          );
+        }
+        if (overlay.kind === "text") {
+          const width = overlay.width ?? 100;
+          const height = overlay.height ?? 18;
+          return (
+            <span
+              key={index}
+              data-testid="studio-overlay-text"
+              className="absolute overflow-hidden border border-dashed border-primary bg-primary/10 px-0.5 text-[12px] leading-tight text-primary"
+              style={{
+                left: pctX(overlay.x - 2),
+                bottom: pctYFromBottom(overlay.y - 2),
+                width: pctW(width),
+                height: pctH(height),
+              }}
+            >
+              {overlay.label ?? ""}
+            </span>
+          );
+        }
+        if (overlay.kind === "signature") {
+          return (
+            <span
+              key={index}
+              data-testid="studio-overlay-signature"
+              className="absolute grid place-items-center border-2 border-dashed border-blue-600 bg-blue-500/10 text-[11px] font-medium text-blue-700"
+              style={{
+                left: pctX(overlay.x),
+                bottom: pctYFromBottom(overlay.y),
+                width: pctW(overlay.width ?? 170),
+                height: pctH(overlay.height ?? 60),
+              }}
+            >
+              Signature
+            </span>
+          );
+        }
+        // "rect" (redaction) and "field" (form field): dashed boxes.
+        return (
+          <span
+            key={index}
+            data-testid={`studio-overlay-${overlay.kind}`}
+            className={`absolute grid place-items-center overflow-hidden border-2 border-dashed text-[11px] font-medium ${
+              overlay.kind === "rect"
+                ? "border-red-600 bg-red-500/10 text-red-700"
+                : "border-emerald-600 bg-emerald-500/10 text-emerald-700"
+            }`}
+            style={{
+              left: pctX(overlay.x),
+              top: `${((preview.heightPt - overlay.y - (overlay.height ?? 0)) / preview.heightPt) * 100}%`,
+              width: pctW(overlay.width ?? 0),
+              height: pctH(overlay.height ?? 0),
+            }}
+          >
+            {overlay.label ?? ""}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 export function StudioViewer({
   doc,
   pageCount,
@@ -371,6 +506,7 @@ export function StudioViewer({
   onPageChange,
   thumbs,
   interaction,
+  overlays = [],
 }: {
   doc: StudioDoc | null;
   pageCount: number;
@@ -378,6 +514,7 @@ export function StudioViewer({
   onPageChange: (index: number) => void;
   thumbs: string[];
   interaction: Interaction | null;
+  overlays?: StudioOverlay[];
 }) {
   const [pages, setPages] = useState<PdfPagePreview[]>([]);
   const [renderError, setRenderError] = useState("");
@@ -627,49 +764,57 @@ export function StudioViewer({
                   <span className="text-xs text-muted-foreground">
                     Page {index + 1} of {pageCount}
                   </span>
-                  <img
-                    src={preview.dataUrl}
-                    alt={`Page ${index + 1} of ${doc.name}`}
-                    className={`w-full rounded bg-white shadow ${
-                      interactive && rotation === 0 ? "cursor-crosshair" : ""
-                    }`}
-                    style={{
-                      transform: rotation ? `rotate(${rotation}deg)` : undefined,
-                    }}
-                    draggable={false}
-                    onMouseDown={(event) => {
-                      if (!interactive || rotation !== 0) return;
-                      const point = toPdf(event, preview);
-                      dragStart.current = { fx: point.fx, fy: point.fy };
-                    }}
-                    onMouseUp={(event) => {
-                      if (!interactive || rotation !== 0) return;
-                      const end = toPdf(event, preview);
-                      const start = dragStart.current;
-                      dragStart.current = null;
-                      if (
-                        interaction?.onRect &&
-                        start &&
-                        (Math.abs(end.fx - start.fx) > 0.02 || Math.abs(end.fy - start.fy) > 0.02)
-                      ) {
-                        const x = Math.min(start.fx, end.fx) * preview.widthPt;
-                        const topFy = Math.min(start.fy, end.fy);
-                        const width = Math.abs(end.fx - start.fx) * preview.widthPt;
-                        const height = Math.abs(end.fy - start.fy) * preview.heightPt;
-                        interaction.onRect(
-                          {
-                            x,
-                            y: preview.heightPt - topFy * preview.heightPt - height,
-                            width,
-                            height,
-                          },
-                          index,
-                        );
-                      } else if (interaction?.onPoint) {
-                        interaction.onPoint(end.x, end.y, index);
-                      }
-                    }}
-                  />
+                  <div className="relative">
+                    <img
+                      src={preview.dataUrl}
+                      alt={`Page ${index + 1} of ${doc.name}`}
+                      className={`w-full rounded bg-white shadow ${
+                        interactive && rotation === 0 ? "cursor-crosshair" : ""
+                      }`}
+                      style={{
+                        transform: rotation ? `rotate(${rotation}deg)` : undefined,
+                      }}
+                      draggable={false}
+                      onMouseDown={(event) => {
+                        if (!interactive || rotation !== 0) return;
+                        const point = toPdf(event, preview);
+                        dragStart.current = { fx: point.fx, fy: point.fy };
+                      }}
+                      onMouseUp={(event) => {
+                        if (!interactive || rotation !== 0) return;
+                        const end = toPdf(event, preview);
+                        const start = dragStart.current;
+                        dragStart.current = null;
+                        if (
+                          interaction?.onRect &&
+                          start &&
+                          (Math.abs(end.fx - start.fx) > 0.02 || Math.abs(end.fy - start.fy) > 0.02)
+                        ) {
+                          const x = Math.min(start.fx, end.fx) * preview.widthPt;
+                          const topFy = Math.min(start.fy, end.fy);
+                          const width = Math.abs(end.fx - start.fx) * preview.widthPt;
+                          const height = Math.abs(end.fy - start.fy) * preview.heightPt;
+                          interaction.onRect(
+                            {
+                              x,
+                              y: preview.heightPt - topFy * preview.heightPt - height,
+                              width,
+                              height,
+                            },
+                            index,
+                          );
+                        } else if (interaction?.onPoint) {
+                          interaction.onPoint(end.x, end.y, index);
+                        }
+                      }}
+                    />
+                    {rotation === 0 && (
+                      <PageOverlays
+                        overlays={overlays.filter((overlay) => overlay.page === index)}
+                        preview={preview}
+                      />
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -768,12 +913,33 @@ function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps
   const [size, setSize] = useState("12");
   const [cover, setCover] = useState(false);
   const [pending, setPending] = useState<{ x: number; y: number; page: number } | null>(null);
+  const overlays = useMemo<StudioOverlay[]>(
+    () => [
+      ...edits.map((edit) => {
+        const size = edit.size ?? 12;
+        return {
+          page: edit.page,
+          kind: "text" as const,
+          x: edit.x,
+          y: edit.y,
+          width: edit.whiteout?.width ?? edit.text.length * size * 0.55 + 6,
+          height: edit.whiteout?.height ?? size * 1.5,
+          label: edit.text,
+        };
+      }),
+      ...(pending
+        ? [{ page: pending.page, kind: "point" as const, x: pending.x, y: pending.y }]
+        : []),
+    ],
+    [edits, pending],
+  );
   useEffect(() => {
     registerInteraction({
       onPoint: (x, y, page) => setPending({ x, y, page }),
+      overlays,
     });
     return () => registerInteraction(null);
-  }, [registerInteraction]);
+  }, [registerInteraction, overlays]);
   useEffect(() => {
     setEdits([]);
     setPending(null);
@@ -1137,10 +1303,31 @@ function CommentsPanel({ doc, onResult, registerInteraction }: PanelProps) {
   const [comments, setComments] = useState<PdfComment[]>([]);
   const [text, setText] = useState("");
   const [pending, setPending] = useState<{ x: number; y: number; page: number } | null>(null);
+  const overlays = useMemo<StudioOverlay[]>(
+    () => [
+      ...comments.map((comment, index) => ({
+        page: comment.page,
+        kind: "comment" as const,
+        x: comment.x,
+        y: comment.y,
+        width: 16,
+        height: 16,
+        label: comment.text,
+        index: index + 1,
+      })),
+      ...(pending
+        ? [{ page: pending.page, kind: "point" as const, x: pending.x, y: pending.y }]
+        : []),
+    ],
+    [comments, pending],
+  );
   useEffect(() => {
-    registerInteraction({ onPoint: (x, y, page) => setPending({ x, y, page }) });
+    registerInteraction({
+      onPoint: (x, y, page) => setPending({ x, y, page }),
+      overlays,
+    });
     return () => registerInteraction(null);
-  }, [registerInteraction]);
+  }, [registerInteraction, overlays]);
   useEffect(() => {
     setComments([]);
     setPending(null);
@@ -1330,12 +1517,26 @@ function ProtectPanel({ doc, onResult }: PanelProps) {
 function RedactPanel({ doc, onResult, registerInteraction }: PanelProps) {
   const { busy, error, run } = useRun();
   const [rects, setRects] = useState<RedactionRect[]>([]);
+  const overlays = useMemo<StudioOverlay[]>(
+    () =>
+      rects.map((rect) => ({
+        page: rect.page,
+        kind: "rect" as const,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        label: "Redact",
+      })),
+    [rects],
+  );
   useEffect(() => {
     registerInteraction({
       onRect: (rect, page) => setRects((current) => [...current, { page, ...rect }]),
+      overlays,
     });
     return () => registerInteraction(null);
-  }, [registerInteraction]);
+  }, [registerInteraction, overlays]);
   useEffect(() => {
     setRects([]);
   }, [doc]);
@@ -1443,10 +1644,30 @@ function FormPanel({ doc, onResult, registerInteraction }: PanelProps) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<FormFieldSpec["kind"]>("text");
   const [pending, setPending] = useState<{ x: number; y: number; page: number } | null>(null);
+  const overlays = useMemo<StudioOverlay[]>(
+    () => [
+      ...fields.map((field) => ({
+        page: field.page,
+        kind: "field" as const,
+        x: field.x,
+        y: field.y,
+        width: field.width,
+        height: field.height,
+        label: `${field.name} (${field.kind})`,
+      })),
+      ...(pending
+        ? [{ page: pending.page, kind: "point" as const, x: pending.x, y: pending.y }]
+        : []),
+    ],
+    [fields, pending],
+  );
   useEffect(() => {
-    registerInteraction({ onPoint: (x, y, page) => setPending({ x, y, page }) });
+    registerInteraction({
+      onPoint: (x, y, page) => setPending({ x, y, page }),
+      overlays,
+    });
     return () => registerInteraction(null);
-  }, [registerInteraction]);
+  }, [registerInteraction, overlays]);
   useEffect(() => {
     setFields([]);
     setPending(null);
@@ -1528,12 +1749,30 @@ function SignPanel({ doc, onResult, registerInteraction }: PanelProps) {
   const [printedName, setPrintedName] = useState("");
   const [signPoint, setSignPoint] = useState<{ x: number; y: number; page: number } | null>(null);
   const signaturePad = useRef<SignatureCanvas>(null);
+  const overlays = useMemo<StudioOverlay[]>(
+    () =>
+      signPoint
+        ? [
+            {
+              page: signPoint.page,
+              kind: "signature" as const,
+              x: signPoint.x,
+              y: signPoint.y,
+              width: 170,
+              height: 60,
+              label: "Signature",
+            },
+          ]
+        : [],
+    [signPoint],
+  );
   useEffect(() => {
     registerInteraction({
       onPoint: (x, y, page) => setSignPoint({ x, y, page }),
+      overlays,
     });
     return () => registerInteraction(null);
-  }, [registerInteraction]);
+  }, [registerInteraction, overlays]);
   useEffect(() => {
     if (!doc) {
       setFields([]);
@@ -1618,7 +1857,13 @@ function SignPanel({ doc, onResult, registerInteraction }: PanelProps) {
             }
             if (signPoint) {
               if (signaturePad.current?.isEmpty()) throw new Error("Draw your signature first.");
-              const canvas = signaturePad.current?.getTrimmedCanvas();
+              // Never call getTrimmedCanvas(): its trim-canvas default
+              // import throws "(0, Zw.default) is not a function" in the
+              // production bundle (live, 2026-12-04) — the import works in
+              // vitest and dev, so no unit test caught it. Trim the raw
+              // canvas here instead; see src/lib/canvas-trim.ts.
+              const rawCanvas = signaturePad.current?.getCanvas();
+              const canvas = rawCanvas ? trimCanvasCopy(rawCanvas) : null;
               if (!canvas) throw new Error("Draw your signature first.");
               const signatureBlob = await new Promise<Blob>((resolve, reject) =>
                 canvas.toBlob(
@@ -1811,6 +2056,7 @@ export function PdfStudio() {
               onPageChange={setPageIndex}
               thumbs={thumbs}
               interaction={interaction}
+              overlays={interaction?.overlays ?? []}
             />
           )}
           <div className="rounded border p-4">
