@@ -274,5 +274,7 @@ it("authenticated tenant isolation harness uses two user sessions and performs r
   expect(harness).toContain("roof_permit_noc_tracking");
   expect(harness).toContain(".storage.from(\"permit-documents\").download(path)");
   expect(harness).toContain("mutationTests: \"not performed; this harness is read-only\"");
-  expect(harness).not.toMatch(/\\.insert\\(|\\.update\\(|\\.delete\\(/);
+  expect(harness).not.toContain(".insert(");
+  expect(harness).not.toContain(".update(");
+  expect(harness).not.toContain(".delete(");
 });
