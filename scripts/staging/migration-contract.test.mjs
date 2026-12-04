@@ -78,3 +78,30 @@ it("crew job-photo access requires an explicit assignment and cannot delete phot
   expect(sql).toContain("FOR DELETE TO authenticated");
   expect(sql).toContain("m.role IN ('owner','admin')");
 });
+
+it("expense receipt storage rejects malformed paths and cross-company parent rows", async () => {
+  const sql = await read("../../drizzle/migrations/0062_company_scoped_expense_receipt_storage.sql");
+  expect(sql).toContain("split_part(object_name,'/',1) <> 'expense'");
+  expect(sql).toContain("split_part(object_name,'/',5) <> ''");
+  expect(sql).toContain("e.company_id::text=split_part(object_name,'/',2)");
+  expect(sql).toContain("e.id::text=split_part(object_name,'/',3)");
+  expect(sql).toContain("m.role IN ('owner','admin','accounting')");
+  expect(sql).toContain("REVOKE ALL ON FUNCTION public.can_access_company_expense_receipt(text,boolean) FROM PUBLIC, anon");
+});
+
+it("core read policies exclude crew and enforce the intended role matrix", async () => {
+  const sql = await read("../../drizzle/migrations/0067_enforce_core_company_role_matrix.sql");
+  expect(sql).toContain("m.role IN ('office','sales','production_manager','accounting')");
+  expect(sql).toContain("m.role IN ('office','accounting')");
+  expect(sql).toContain("m.role IN ('owner','admin','office','sales','production_manager')");
+  expect(sql).toContain("m.role IN ('owner','admin','office','sales','production_manager')");
+  expect(sql).toContain("DROP POLICY IF EXISTS \"Company members read customers\"");
+  expect(sql).toContain("DROP POLICY IF EXISTS \"Company members read jobs\"");
+});
+
+it("legacy expense object keys are not re-authorized by proposal storage policies", async () => {
+  const sql = await read("../../drizzle/migrations/0061_company_scoped_proposal_storage.sql");
+  expect(sql).toContain("split_part(name, '/', 1) NOT LIKE 'expense-%'");
+  expect(sql).toContain("public.can_access_company_proposal_file(name, false)");
+  expect(sql).toContain("public.can_access_company_proposal_file(name, true)");
+});
