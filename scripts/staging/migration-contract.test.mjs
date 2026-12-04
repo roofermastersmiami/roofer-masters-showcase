@@ -207,3 +207,30 @@ it("proposal storage helper denies malformed object paths and limits writes by r
   expect(sql).toContain("REVOKE ALL ON FUNCTION public.can_access_company_proposal_file(text,boolean) FROM PUBLIC, anon");
   expect(sql).toContain("GRANT EXECUTE ON FUNCTION public.can_access_company_proposal_file(text,boolean) TO authenticated");
 });
+
+it("database migration workflow is manual, staging-confirmed, and environment protected", async () => {
+  const workflow = await read("../../.github/workflows/staging-migrations.yml");
+  expect(workflow).toContain("workflow_dispatch:");
+  expect(workflow).toContain("confirm_staging_only:");
+  expect(workflow).toContain("inputs.confirm_staging_only == 'STAGING'");
+  expect(workflow).toContain("environment: roofer-masters-staging");
+  expect(workflow).toContain("STAGING_ENVIRONMENT_PROTECTION_CONFIRMED");
+  expect(workflow).toContain("SUPABASE_STAGING_DATABASE_URL");
+  expect(workflow).toContain("SUPABASE_STAGING_SERVICE_ROLE_KEY");
+  expect(workflow).toContain("SUPABASE_PRODUCTION_PROJECT_REF");
+  expect(workflow).toContain("migrate:");
+  expect(workflow).toContain("needs: guard-tests");
+  expect(workflow).not.toContain("SUPABASE_PRODUCTION_DATABASE_URL");
+});
+
+it("staging migration runner creates a project-bound marker before any migration replay", async () => {
+  const runner = await read("./migrate.mjs");
+  expect(runner).toContain("await sql`select pg_advisory_lock");
+  expect(runner).toContain("create schema if not exists staging_guard");
+  expect(runner).toContain("project_ref text not null");
+  expect(runner).toContain("environment_name text not null check(environment_name='staging')");
+  expect(runner).toContain("Staging marker mismatch; refusing to migrate this database.");
+  expect(runner).toContain("await runPrerequisitePhase()");
+  expect(runner).toContain("await bootstrapStagingCompany");
+  expect(runner).toContain('runDrizzle("drizzle.staging.config.ts")');
+});
