@@ -331,3 +331,12 @@ it("permit Storage verifier rejects extra policies and checks the full helper gr
   expect(verifier).toContain("policy.roles.length !== 1 || policy.roles[0] !== \"authenticated\"");
   expect(verifier).toContain("service_role_can_execute");
 });
+
+
+it("permit Storage verifier rejects policies without bucket scoping", async () => {
+  const verifier = await read("./verify.mjs");
+  expect(verifier).toContain("unscopedStoragePolicies");
+  expect(verifier).toContain("qual !~* '\\\\mbucket_id\\\\M'");
+  expect(verifier).toContain("with_check !~* '\\\\mbucket_id\\\\M'");
+  expect(verifier).toContain("Unbucketed Storage policies can bypass bucket-specific tenant restrictions");
+});
