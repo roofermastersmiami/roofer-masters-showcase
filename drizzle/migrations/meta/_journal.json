@@ -498,6 +498,13 @@
       "when": 1796150400000,
       "tag": "0070_customer_delete_target_company_membership",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796400000000,
+      "tag": "0071_permit_pipeline_jurisdictions_audit",
+      "breakpoints": true
     }
   ]
 }
