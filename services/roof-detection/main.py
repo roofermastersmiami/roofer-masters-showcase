@@ -230,12 +230,44 @@ EMISSION_SHORT_EDGE_DEVIATION_M = float(
     os.getenv("EMISSION_SHORT_EDGE_DEVIATION_M", "0.03")
 )
 EMISSION_SNAP_TOLERANCE_M = 0.3048  # the CRM converter's 1.0 ft vertex snap
+# Shared-graph ring simplification (see _simplify_tiling_chains):
+# raster (DSM-labelled) tilings arrive with a staircase vertex every
+# DSM cell (0.30-0.50 m, density-driven) along every seam, and the
+# rings ship that staircase to the sketch. A staircase vertex sits at
+# most cell/sqrt(2) off the true line, so this tolerance clears the
+# staircase at the densities these houses measure at while staying
+# under the converter's 1 ft (0.3048 m) vertex snap — no simplified
+# point moves farther than the converter would already snap, and
+# chain endpoints (junctions) never move at all.
+EMISSION_CHAIN_SIMPLIFY_TOL_M = float(
+    os.getenv("EMISSION_CHAIN_SIMPLIFY_TOL_M", "0.30")
+)
+# Raster-staircase signature (see _simplify_tiling_chains): a vertex
+# counts as staircase only when BOTH of its original neighbours sit
+# within this distance. A DSM cell is at most 0.50 m, so a staircase
+# step is at most ~0.71 m on the diagonal (a straight run along cell
+# edges can stretch to ~1.5 m); a vertex between longer segments is
+# a real feature — a jog in the outline, a corner — however small its
+# deviation from its chord, and it is never dropped.
+EMISSION_STAIRCASE_MAX_SEG_M = float(
+    os.getenv("EMISSION_STAIRCASE_MAX_SEG_M", "1.5")
+)
 # Final disjointness margin: the last conditioning operation subtracts
 # each facet against its neighbours' ground buffered by this much, so
 # the hairline gap absorbs the centimetre-scale displacement the
 # lat/lon round-trip (7 dp rounding, the converter's own projection
 # constants) can add along a seam before measureDrawing measures it.
 EMISSION_GAP_M = float(os.getenv("EMISSION_GAP_M", "0.02"))
+# Converter-repair dedup guard (see _repair_boundaries_for_converter):
+# dropping a repeated vertex moves the ring by the triangle the vertex
+# forms with its ring neighbours. A repeated vertex can carry real
+# geometry — a pinched ring visits one point twice — so a repeat is
+# dropped only when its triangle is at most this big (a consecutive
+# duplicate's triangle is ~0; a micro-spike's is smaller still).
+# Miramar facet-3's pinch triangle is 66.9 sq ft: dropping it un-pinched
+# the ring across the notch, grew the facet by 6.2 sq m, and let the
+# trim below amputate its neighbours.
+CONVERTER_DEDUP_MAX_TRIANGLE_SQFT = 0.5
 CACHE_TTL_SECONDS = max(60, int(os.getenv("CACHE_TTL_SECONDS", "86400")))
 MAX_RESPONSE_CACHE = 200
 CANDIDATE_SEARCH_RADIUS_M = 80.0
@@ -6796,6 +6828,142 @@ def _dedupe_ring_points(polygon: Polygon) -> Polygon:
     return rebuilt
 
 
+def _chain_is_smooth_arc(verts: list[tuple[float, float]]) -> bool:
+    """True when a chain bends smoothly in one direction — a curved
+    feature (a cone turret's rim arc), not a staircase or a straight
+    run. The emission step has no access to the fitter's curved-surface
+    info, so the arc is recognised geometrically: every non-trivial
+    turn has the same sign and none is sharp, and the chain turns at
+    least 25 degrees end to end. A raster staircase turns ~90 degrees
+    with alternating signs; a straight run turns ~0 end to end; a
+    real corner has one sharp turn. All three simplify; only the arc
+    is left exactly as drawn (its vertices sit on the fitted circle,
+    and chorded arc segments would visibly facet it)."""
+    if len(verts) < 4:
+        return False
+    turns: list[float] = []
+    for a, b, c in zip(verts, verts[1:], verts[2:]):
+        v1 = (b[0] - a[0], b[1] - a[1])
+        v2 = (c[0] - b[0], c[1] - b[1])
+        n1, n2 = math.hypot(*v1), math.hypot(*v2)
+        if n1 < 1e-9 or n2 < 1e-9:
+            continue
+        cosang = max(
+            -1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2))
+        )
+        cross = v1[0] * v2[1] - v1[1] * v2[0]
+        turns.append(
+            math.copysign(math.degrees(math.acos(cosang)), cross)
+            if cross != 0
+            else 0.0
+        )
+    nonzero = [t for t in turns if abs(t) > 1e-9]
+    if not nonzero:
+        return False
+    if any(t * nonzero[0] < 0 for t in nonzero):
+        return False  # turns alternate: a staircase, not an arc
+    if max(abs(t) for t in nonzero) > 25.0:
+        return False  # a sharp corner, not a smooth arc
+    return abs(sum(nonzero)) >= 25.0
+
+
+def _simplify_tiling_chains(
+    chains: list[dict[str, Any]], tol_m: float
+) -> bool:
+    """Douglas-Peucker simplification of boundary chains on the SHARED
+    graph, in place; True when any chain changed. A chain is one
+    object seen identically by both facets it separates, so dropping
+    its interior vertices can never pull the two sides of a seam
+    apart the way per-ring simplification provably does (Phase 1).
+    Chain endpoints (junctions) never move — Douglas-Peucker keeps
+    the first and last vertex — and closed island rings are left
+    untouched. Smooth arcs (cone rims, see _chain_is_smooth_arc)
+    ship exactly as drawn.
+
+    Only raster-staircase vertices may be dropped: a vertex whose
+    two original adjacent segments are both cell-scale (see
+    EMISSION_STAIRCASE_MAX_SEG_M). The length gate is what separates
+    a staircase step from a real feature: the DSM cell is at most
+    0.50 m, so a staircase step is short, while a jog in the outline
+    or a corner sits between long segments — Maria's eave jogs
+    deviate only ~0.2 m from their chord but sit between 4-7 m
+    segments, and dropping them would straighten a real edge. A
+    non-staircase vertex always forces a split (it is kept, however
+    small its deviation); a staircase-only stretch collapses to its
+    chord only when every vertex in it deviates within ``tol_m`` —
+    the Douglas-Peucker guarantee, so no shipped point moves farther
+    than ``tol_m`` from the drawn line it replaces."""
+    changed = False
+    for chain in chains:
+        verts = chain["verts"]
+        if len(verts) <= 2 or verts[0] == verts[-1]:
+            continue  # already a segment; closed island rings untouched
+        if _chain_is_smooth_arc(verts):
+            continue
+        stair = [False] * len(verts)
+        for idx in range(1, len(verts) - 1):
+            seg_in = math.hypot(
+                verts[idx][0] - verts[idx - 1][0],
+                verts[idx][1] - verts[idx - 1][1],
+            )
+            seg_out = math.hypot(
+                verts[idx + 1][0] - verts[idx][0],
+                verts[idx + 1][1] - verts[idx][1],
+            )
+            stair[idx] = (
+                seg_in <= EMISSION_STAIRCASE_MAX_SEG_M
+                and seg_out <= EMISSION_STAIRCASE_MAX_SEG_M
+            )
+        if not any(stair):
+            continue
+
+        def deviation(point, a, b):
+            chord = (b[0] - a[0], b[1] - a[1])
+            chord_len = math.hypot(*chord)
+            return (
+                abs(
+                    chord[0] * (point[1] - a[1])
+                    - chord[1] * (point[0] - a[0])
+                )
+                / chord_len
+                if chord_len > 1e-9
+                else 0.0
+            )
+
+        def simplify(span: list[int]) -> list[int]:
+            if len(span) <= 2:
+                return span
+            first, last = span[0], span[-1]
+            a, b = verts[first], verts[last]
+            protected = [
+                (deviation(verts[i], a, b), i)
+                for i in span[1:-1]
+                if not stair[i]
+            ]
+            if protected:
+                _, split = max(protected)
+                return (
+                    simplify(span[: span.index(split) + 1])
+                    + simplify(span[span.index(split):])[1:]
+                )
+            worst, split = max(
+                (deviation(verts[i], a, b), i) for i in span[1:-1]
+            )
+            if worst <= tol_m:
+                return [first, last]
+            return (
+                simplify(span[: span.index(split) + 1])
+                + simplify(span[span.index(split):])[1:]
+            )
+
+        kept_idx = simplify(list(range(len(verts))))
+        if len(kept_idx) == len(verts):
+            continue
+        chain["verts"] = [verts[i] for i in kept_idx]
+        changed = True
+    return changed
+
+
 def _condition_tiling_for_emission(
     polygons: list[Polygon],
 ) -> list[Polygon] | None:
@@ -6808,12 +6976,15 @@ def _condition_tiling_for_emission(
     would re-introduce the divergent traces the surgery removed.
     What remains is validity repair (a no-op on polygonized faces),
     the same per-facet destruction guard the legacy path applies,
-    and — only if a ring exceeds the vertex cap — near-collinear
-    thinning of whole CHAINS on the shared graph (a chain vertex is
-    dropped for both facets at once, and only when it barely deviates
-    from its neighbours' chord). Returns None when the tiling cannot
-    be conditioned without breaking coincidence; the caller then
-    falls back to the legacy conditioning, today's behaviour."""
+    and shared-graph ring simplification (see _simplify_tiling_chains):
+    raster tilings arrive with a staircase vertex every DSM cell
+    along every seam, and the rings ship that staircase to the sketch
+    — the simplification drops it on the shared graph, so both facets
+    see the same straightened line and the tiling stays exact. When
+    no chain changes, the tiling ships exactly as repaired. Returns
+    None when the tiling cannot be conditioned without breaking
+    coincidence; the caller then falls back to the legacy
+    conditioning, today's behaviour."""
     if not polygons:
         return list(polygons)
     originals = list(polygons)
@@ -6856,46 +7027,24 @@ def _condition_tiling_for_emission(
                     return False
         return True
 
-    if within_limits(repaired):
-        return repaired
-
+    # Ring simplification on the shared graph (see
+    # _simplify_tiling_chains). When no chain changes, the tiling
+    # ships exactly as repaired — the rebuild below is only attempted
+    # on a changed graph, and its guards (face coverage, owner
+    # assignment, per-facet area limits, final within_limits) decide
+    # whether the simplified tiling is trustworthy. The rebuild can
+    # also clear sub-centimetre junction pairs the graph's own
+    # micro-segment contraction merged while the chains were built —
+    # the pair's endpoints are junctions, not interior points, so
+    # vertex thinning alone cannot touch them.
     from shapely.ops import polygonize, unary_union
 
     outline = _largest_polygon_part(unary_union(repaired))
     if outline is None:
         return None
     graph = _boundary_chains(repaired, outline)
-    changed = False
-    for chain in graph["chains"]:
-        verts = chain["verts"]
-        if len(verts) <= 2 or verts[0] == verts[-1]:
-            continue
-        idx = 1
-        while len(verts) > 2 and idx < len(verts) - 1:
-            prev, point, nxt = verts[idx - 1], verts[idx], verts[idx + 1]
-            chord = (nxt[0] - prev[0], nxt[1] - prev[1])
-            chord_len = math.hypot(*chord)
-            deviation = (
-                abs(chord[0] * (point[1] - prev[1])
-                    - chord[1] * (point[0] - prev[0])) / chord_len
-                if chord_len > 1e-9
-                else 0.0
-            )
-            if deviation <= EMISSION_SHORT_EDGE_DEVIATION_M:
-                verts.pop(idx)
-                changed = True
-            else:
-                idx += 1
-    # Even when no interior vertex was thinned, the rebuild below is
-    # worth attempting: the graph's own micro-segment contraction
-    # (segments under 0.15 m merged while the chains were built) can
-    # clear sub-centimetre junction pairs that vertex thinning cannot
-    # touch — the pair's endpoints are junctions, not interior
-    # points. The rebuild's guards (face coverage, owner assignment,
-    # per-facet area limits, final within_limits) decide whether the
-    # result is trustworthy; if nothing actually changed, the final
-    # check rejects it exactly as before.
-    _ = changed
+    if not _simplify_tiling_chains(graph["chains"], EMISSION_CHAIN_SIMPLIFY_TOL_M):
+        return repaired
     linework = [
         LineString(chain["verts"])
         for chain in graph["chains"]
@@ -6935,7 +7084,21 @@ def _condition_tiling_for_emission(
         ):
             return None
         thinned.append(candidate)
-    return thinned if within_limits(thinned) else None
+    if not within_limits(thinned):
+        return None
+    # The rebuild re-nodes rings at every graph vertex and can ADD
+    # vertices a clean tiling never carried (a T-junction landing on
+    # a straight run, a micro-cluster at a junction pinch); accept
+    # the simplified tiling only when it actually ships fewer
+    # vertices than the repaired one. When it does not, the repaired
+    # tiling ships unchanged — provided it is within the vertex cap;
+    # otherwise the caller falls back to the legacy conditioning,
+    # today's behaviour for an over-cap tiling.
+    thinned_total = sum(len(_ring_coords(p)) for p in thinned)
+    repaired_total = sum(len(_ring_coords(p)) for p in repaired)
+    if thinned_total > repaired_total and within_limits(repaired):
+        return repaired
+    return thinned
 
 
 
@@ -10384,19 +10547,42 @@ def _repair_boundaries_for_converter(
         for vertex_index, point in enumerate(ring):
             centroid = centroids.get(ref_root[(facet_index, vertex_index)])
             rewritten.append(centroid if centroid is not None else point)
-        # Drop every vertex that repeats an earlier kept one within
+        # Drop a vertex that repeats an earlier kept one within
         # a centimetre — consecutive duplicates from the merge above,
         # and spikes (A -> B -> A'), which the converter's
-        # duplicate-point check rejects just the same. The validity
-        # check below keeps the original ring if dropping a repeat
-        # would break a genuinely pinched facet.
+        # duplicate-point check rejects just the same — but ONLY when
+        # dropping it cannot move the ring. The area change of
+        # dropping a vertex is the triangle it forms with its ring
+        # neighbours, and a repeated vertex can carry real geometry:
+        # a pinched ring visits one point twice, and dropping the
+        # second visit un-pinches the ring across the notch. (The
+        # validity check below does NOT catch that: the un-pinched
+        # ring is valid, just 66.9 sq ft bigger — on Miramar facet-3
+        # that grew the facet by 6.2 sq m and let the trim below
+        # amputate its neighbours.) A repeat whose triangle is at
+        # most CONVERTER_DEDUP_MAX_TRIANGLE_SQFT carries no geometry;
+        # anything bigger is kept, and the validity check below
+        # (make_valid largest part) handles the pinched ring it
+        # leaves behind.
         deduped: list[tuple[float, float]] = []
-        for point in rewritten:
-            if any(
+        for pos, point in enumerate(rewritten):
+            duplicate = any(
                 math.hypot(point[0] - kept[0], point[1] - kept[1]) <= 0.01
                 for kept in deduped
-            ):
-                continue
+            )
+            if duplicate:
+                prev_pt = rewritten[pos - 1]
+                next_pt = rewritten[(pos + 1) % len(rewritten)]
+                triangle = abs(
+                    (
+                        prev_pt[0] * (point[1] - next_pt[1])
+                        + point[0] * (next_pt[1] - prev_pt[1])
+                        + next_pt[0] * (prev_pt[1] - point[1])
+                    )
+                    / 2.0
+                )
+                if triangle <= CONVERTER_DEDUP_MAX_TRIANGLE_SQFT:
+                    continue
             deduped.append(point)
         if len(deduped) < 3:
             continue
