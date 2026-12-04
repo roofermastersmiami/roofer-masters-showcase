@@ -1,0 +1,110 @@
+import postgres from "postgres";
+import { validateStagingTarget } from "./guard.mjs";
+
+const { projectRef, databaseUrl } = validateStagingTarget();
+const sql = postgres(databaseUrl, { max: 1, prepare: false, connect_timeout: 10 });
+
+const requiredPermitTables = [
+  "roof_permit_applications",
+  "roof_permit_inspections",
+  "roof_product_approvals",
+  "roof_permit_noc_tracking",
+];
+
+try {
+  const marker = await sql`
+    select project_ref, environment_name
+    from staging_guard.environment_marker
+    where singleton = true
+  `;
+  if (marker.length !== 1 || marker[0].project_ref !== projectRef || marker[0].environment_name !== "staging") {
+    throw new Error("Staging marker is missing or does not match the configured project; refusing verification.");
+  }
+
+  const ledger = await sql`
+    select count(*)::int as applied
+    from drizzle.__drizzle_migrations_staging
+  `;
+  if (ledger[0]?.applied !== 71) {
+    throw new Error(`Expected all 71 migrations in the staging ledger; found ${ledger[0]?.applied ?? "no ledger"}.`);
+  }
+
+  const tables = await sql`
+    select c.relname as table_name, c.relrowsecurity as rls_enabled, c.relforcerowsecurity as rls_forced
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relname = any(${requiredPermitTables})
+  `;
+  for (const name of requiredPermitTables) {
+    const table = tables.find(row => row.table_name === name);
+    if (!table || !table.rls_enabled || !table.rls_forced) {
+      throw new Error(`Permit security check failed: ${name} is missing or does not have ENABLE and FORCE ROW LEVEL SECURITY.`);
+    }
+  }
+
+  const bucket = await sql`
+    select id, public
+    from storage.buckets
+    where id = 'permit-documents'
+  `;
+  if (bucket.length !== 1 || bucket[0].public !== false) {
+    throw new Error("permit-documents bucket is missing or public.");
+  }
+
+  const storagePolicies = await sql`
+    select policyname, cmd
+    from pg_policies
+    where schemaname = 'storage' and tablename = 'objects'
+      and policyname in (
+        'Company members read permit documents',
+        'Company admins upload permit documents',
+        'Company admins update permit documents',
+        'Company admins delete permit documents'
+      )
+  `;
+  const expectedCommands = new Set(["SELECT", "INSERT", "UPDATE", "DELETE"]);
+  for (const command of expectedCommands) {
+    if (!storagePolicies.some(policy => policy.cmd === command)) {
+      throw new Error(`Permit Storage policy check failed: missing ${command} policy.`);
+    }
+  }
+
+  const triggerAcl = await sql`
+    select p.oid::regprocedure::text as signature
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.prorettype = 'trigger'::regtype
+      and (
+        has_function_privilege('anon', p.oid, 'EXECUTE')
+        or has_function_privilege('authenticated', p.oid, 'EXECUTE')
+        or has_function_privilege('service_role', p.oid, 'EXECUTE')
+      )
+  `;
+  if (triggerAcl.length) {
+    throw new Error(`Trigger-only functions remain executable by API roles: ${triggerAcl.map(row => row.signature).join(", ")}`);
+  }
+
+  const rpc = await sql`
+    select
+      has_function_privilege('authenticated', 'public.delete_crm_customer(uuid)', 'EXECUTE') as authenticated_can_delete,
+      has_function_privilege('anon', 'public.delete_crm_customer(uuid)', 'EXECUTE') as anon_can_delete,
+      has_function_privilege('service_role', 'public.delete_crm_customer(uuid)', 'EXECUTE') as service_role_can_delete
+  `;
+  if (!rpc[0]?.authenticated_can_delete || rpc[0]?.anon_can_delete || rpc[0]?.service_role_can_delete) {
+    throw new Error("delete_crm_customer(uuid) has an unexpected execute grant.");
+  }
+
+  console.log(JSON.stringify({
+    projectRef,
+    migrationCount: ledger[0].applied,
+    permitTablesWithForcedRls: requiredPermitTables,
+    permitDocumentsPrivate: true,
+    permitStoragePolicies: [...expectedCommands],
+    triggerOnlyFunctionsExposed: false,
+    customerDeleteRpcAuthenticatedOnly: true,
+    readOnly: true,
+  }, null, 2));
+} finally {
+  await sql.end({ timeout: 5 });
+}
