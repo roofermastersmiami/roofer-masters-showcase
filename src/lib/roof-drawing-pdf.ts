@@ -896,10 +896,14 @@ export async function roofDrawingPdf(
   // Placement-check flags (Fredy, 2026-11-30): a red ring + CHECK
   // at each seam that sits more than ~0.3 m off its real feature,
   // so a wrong line is visible on the diagram instead of printing
-  // as if correct.
+  // as if correct. The ring is centred on the worst segment's
+  // midpoint (flag.ringPoint), so it circles the offending line
+  // itself — the worst point is the segment's endpoint where the
+  // seam meets the eave, and a ring there reads as marking the
+  // eave instead of the hip/valley that is off.
   const flagColor = rgb(0.85, 0.1, 0.1);
   for (const flag of placement.flags) {
-    const at = diagramMap({ x: flag.worstPoint.x, z: flag.worstPoint.z });
+    const at = diagramMap({ x: flag.ringPoint.x, z: flag.ringPoint.z });
     measurePage.drawCircle({
       x: at.x,
       y: at.y,
