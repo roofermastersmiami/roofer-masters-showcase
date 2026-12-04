@@ -1676,9 +1676,14 @@ export function PdfStudio() {
     clearPdfStudioRequest();
   }, [pdfStudioRequest, openDoc, clearPdfStudioRequest]);
 
-  useEffect(() => {
-    setInteraction(null);
-  }, [tool]);
+  // No parent-side clear of the interaction here: each panel that
+  // listens for clicks registers itself on mount and unregisters on
+  // unmount, which already leaves a clean state on every tool switch.
+  // A `useEffect(() => setInteraction(null), [tool])` looks harmless but
+  // is exactly what broke click-to-place (2026-12-04): React runs
+  // passive effects children-first, so the newly-mounted panel registers
+  // its handler and the parent's effect then wipes it in the same flush,
+  // leaving the viewer non-interactive for every placement tool.
 
   useEffect(() => {
     let cancelled = false;
