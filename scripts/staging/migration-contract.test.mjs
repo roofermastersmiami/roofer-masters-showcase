@@ -282,3 +282,13 @@ it("authenticated tenant isolation harness uses two user sessions and performs r
   expect(harness).not.toContain(".update(");
   expect(harness).not.toContain(".delete(");
 });
+
+
+it("read-only tenant isolation validates only the staging anon key", async () => {
+  const harness = await read("./tenant-isolation.mjs");
+  const guard = await read("./guard.mjs");
+  expect(harness).toContain("assertStagingAnonKey()");
+  expect(harness).not.toContain("assertStagingApiKeys()");
+  expect(guard).toContain('assertJwtRole(env,"SUPABASE_STAGING_ANON_KEY","anon")');
+  expect(guard).toContain('assertJwtRole(env,"SUPABASE_STAGING_SERVICE_ROLE_KEY","service_role")');
+});
