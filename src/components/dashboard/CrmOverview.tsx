@@ -1,4 +1,4 @@
-import { useEffect, useState, type DragEvent } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
@@ -10,7 +10,6 @@ import {
   Wallet,
   CalendarDays,
   SlidersHorizontal,
-  GripVertical,
   ArrowUp,
   ArrowDown,
   Eye,
@@ -35,6 +34,28 @@ import { Choice } from "./CrmControls";
 import { useCrm } from "./CrmContext";
 import { formatWhen } from "./data";
 import { CRM_ALL_THEME_COLORS } from "@/lib/crm-accent";
+import { supabase } from "@/integrations/supabase/client";
+import {
+  LEGACY_DASHBOARD_LAYOUT_KEY,
+  dashboardLayoutKey,
+  moveItem,
+  moveVisibleBy,
+  restoreOrder,
+} from "@/lib/dashboard-layout";
+import { ReorderGroup, ReorderHandle, ReorderItem } from "./Reorderable";
+const DASHBOARD_CARD_LABELS = [
+  "Payments received",
+  "Outstanding balance",
+  "Active projects",
+  "New leads",
+];
+const DASHBOARD_PANEL_LABELS: Record<string, string> = {
+  revenue: "Revenue chart",
+  sales: "Sales snapshot",
+  tasks: "Tasks",
+  inspections: "Inspections",
+  activity: "Customer activity",
+};
 const dateValue = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 type DashboardPanelId = "revenue" | "sales" | "tasks" | "inspections" | "activity";
@@ -67,12 +88,35 @@ export function CrmOverview() {
     [hiddenCards, setHiddenCards] = useState<string[]>([]),
     [hiddenPanels, setHiddenPanels] = useState<string[]>([]),
     [panelOrder, setPanelOrder] = useState<DashboardPanelId[]>(DASHBOARD_PANEL_IDS),
-    [draggedPanel, setDraggedPanel] = useState<DashboardPanelId | null>(null),
-    [draggedCard, setDraggedCard] = useState<string | null>(null),
+    [layoutKey, setLayoutKey] = useState(LEGACY_DASHBOARD_LAYOUT_KEY),
     [preferencesLoaded, setPreferencesLoaded] = useState(false);
   useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      // Each account keeps its own layout; a layout saved before accounts had
+      // separate layouts is used once as the starting point.
+      let key = LEGACY_DASHBOARD_LAYOUT_KEY;
+      try {
+        const { data } = await supabase.auth.getSession();
+        key = dashboardLayoutKey(data.session?.user.id);
+      } catch {
+        // Without a readable session the shared device layout is used.
+      }
+      if (cancelled) return;
+      restore(key);
+      setLayoutKey(key);
+      setPreferencesLoaded(true);
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  function restore(key: string) {
     try {
-      const saved = JSON.parse(localStorage.getItem("crm-dashboard-layout") ?? "{}");
+      const saved = JSON.parse(
+        localStorage.getItem(key) ?? localStorage.getItem(LEGACY_DASHBOARD_LAYOUT_KEY) ?? "{}",
+      );
       if (typeof saved.accent === "string" && /^#[0-9a-f]{6}$/i.test(saved.accent))
         setAccent(saved.accent);
       if (saved.density === "compact" || saved.density === "comfortable") setDensity(saved.density);
@@ -82,33 +126,10 @@ export function CrmOverview() {
         saved.cardStyle === "elevated"
       )
         setCardStyle(saved.cardStyle);
-      const allowedCards = [
-        "Payments received",
-        "Outstanding balance",
-        "Active projects",
-        "New leads",
-      ];
-      if (Array.isArray(saved.cardOrder)) {
-        const restored = saved.cardOrder.filter(
-          (item: unknown): item is string =>
-            typeof item === "string" && allowedCards.includes(item),
-        );
-        const unique = restored.filter(
-          (item: string, index: number) => restored.indexOf(item) === index,
-        );
-        setCardOrder([...unique, ...allowedCards.filter((item) => !unique.includes(item))]);
-      }
+      const allowedCards = DASHBOARD_CARD_LABELS;
       const allowedPanels = DASHBOARD_PANEL_IDS;
-      if (Array.isArray(saved.panelOrder)) {
-        const restored = saved.panelOrder.filter(
-          (item: unknown): item is DashboardPanelId =>
-            typeof item === "string" && allowedPanels.includes(item as DashboardPanelId),
-        );
-        const unique = restored.filter(
-          (item: DashboardPanelId, index: number) => restored.indexOf(item) === index,
-        );
-        setPanelOrder([...unique, ...allowedPanels.filter((item) => !unique.includes(item))]);
-      }
+      setCardOrder(restoreOrder(saved.cardOrder, allowedCards));
+      setPanelOrder(restoreOrder(saved.panelOrder, allowedPanels));
       if (Array.isArray(saved.hiddenPanels)) {
         setHiddenPanels(
           saved.hiddenPanels.filter(
@@ -128,13 +149,12 @@ export function CrmOverview() {
     } catch {
       /* Keep defaults if saved preferences are unavailable. */
     }
-    setPreferencesLoaded(true);
-  }, []);
+  }
   useEffect(() => {
     if (preferencesLoaded) {
       try {
         localStorage.setItem(
-          "crm-dashboard-layout",
+          layoutKey,
           JSON.stringify({
             accent,
             density,
@@ -157,6 +177,7 @@ export function CrmOverview() {
     hiddenCards,
     hiddenPanels,
     panelOrder,
+    layoutKey,
     preferencesLoaded,
   ]);
   const [period, setPeriod] = useState("month"),
@@ -273,25 +294,12 @@ export function CrmOverview() {
       bi = cardOrder.indexOf(b.label);
     return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
   });
-  const movePanel = (from: DashboardPanelId, to: DashboardPanelId) => {
-    setPanelOrder((current) => {
-      const next = [...current];
-      const fromIndex = next.indexOf(from);
-      const toIndex = next.indexOf(to);
-      if (fromIndex < 0 || toIndex < 0) return current;
-      next.splice(fromIndex, 1);
-      next.splice(toIndex, 0, from);
-      return next;
-    });
-  };
-  const movePanelBy = (id: DashboardPanelId, offset: number) => {
-    const visible = DASHBOARD_PANEL_IDS.filter((item) => !hiddenPanels.includes(item));
-    const index = visible.indexOf(id);
-    const target = visible[index + offset];
-    if (index >= 0 && target) movePanel(id, target);
-  };
+  const movePanelBy = (id: DashboardPanelId, offset: -1 | 1) =>
+    setPanelOrder((current) =>
+      moveVisibleBy(current, hiddenPanels as DashboardPanelId[], id, offset),
+    );
   const panelControls = (id: DashboardPanelId) => {
-    const visible = DASHBOARD_PANEL_IDS.filter((item) => !hiddenPanels.includes(item));
+    const visible = panelOrder.filter((item) => !hiddenPanels.includes(item));
     const index = visible.indexOf(id);
     return (
       <span
@@ -320,51 +328,12 @@ export function CrmOverview() {
         >
           <ArrowDown className="size-3.5" />
         </Button>
-        <GripVertical className="size-4 text-muted-foreground" aria-hidden="true" />
+        <ReorderHandle />
       </span>
     );
   };
-  const panelDragProps = (id: DashboardPanelId) => ({
-    draggable: true,
-    onDragStart: (event: DragEvent<HTMLElement>) => {
-      event.dataTransfer.effectAllowed = "move";
-      setDraggedPanel(id);
-    },
-    onDragOver: (event: DragEvent<HTMLElement>) => {
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
-    },
-    onDrop: (event: DragEvent<HTMLElement>) => {
-      event.preventDefault();
-      if (draggedPanel && draggedPanel !== id) movePanel(draggedPanel, id);
-      setDraggedPanel(null);
-    },
-    onDragEnd: () => setDraggedPanel(null),
-  });
-  const moveCard = (from: string, to: string) => {
-    const next = [...cardOrder],
-      i = next.indexOf(from),
-      j = next.indexOf(to);
-    if (i < 0 || j < 0) return;
-    next.splice(i, 1);
-    next.splice(j, 0, from);
-    setCardOrder(next);
-  };
-  const moveCardBy = (label: string, offset: number) => {
-    const current = metricCards
-      .map((card) => card.label)
-      .filter((name) => !hiddenCards.includes(name));
-    const index = current.indexOf(label),
-      target = index + offset;
-    if (index < 0 || target < 0 || target >= current.length) return;
-    const next = [...current];
-    const from = next[index],
-      to = next[target];
-    if (from === undefined || to === undefined) return;
-    next[index] = to;
-    next[target] = from;
-    setCardOrder(next);
-  };
+  const moveCardBy = (label: string, offset: -1 | 1) =>
+    setCardOrder((current) => moveVisibleBy(current, hiddenCards, label, offset));
   return (
     <div>
       <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
@@ -388,7 +357,7 @@ export function CrmOverview() {
             onClick={() => setCustomize((open) => !open)}
             aria-expanded={customize}
           >
-            <SlidersHorizontal className="mr-2 size-4" /> Customize dashboard
+            <SlidersHorizontal className="mr-2 size-4" /> Customize workspace
           </Button>
           <div className="w-44">
             <Choice
@@ -415,23 +384,19 @@ export function CrmOverview() {
             <div>
               <h2 className="font-semibold">Your workspace, your way</h2>
               <p className="text-sm text-muted-foreground">
-                Drag cards or dashboard sections to reorder them on desktop, or use the up/down
-                controls on touchscreens and keyboards. Preferences are saved on this device.
+                Drag a card or section by its grip handle — with a mouse, or press and hold it with
+                your finger on iPhone and iPad — or use the up/down arrows. Your layout is saved for
+                your account in this browser.
               </p>
             </div>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => {
-                setAccent("#b21e63");
+                setAccent("#2563eb");
                 setDensity("comfortable");
                 setCardStyle("outlined");
-                setCardOrder([
-                  "Payments received",
-                  "Outstanding balance",
-                  "Active projects",
-                  "New leads",
-                ]);
+                setCardOrder(DASHBOARD_CARD_LABELS);
                 setHiddenCards([]);
                 setHiddenPanels([]);
                 setPanelOrder(DASHBOARD_PANEL_IDS);
@@ -597,313 +562,324 @@ export function CrmOverview() {
             : "Some records could not load. Totals are unavailable until records load."}
         </p>
       )}
-      <div
-        className={`grid ${density === "compact" ? "gap-2" : "gap-4"} sm:grid-cols-2 xl:grid-cols-4`}
+      <ReorderGroup
+        id="crm-dashboard-cards"
+        onMove={(from, to) => setCardOrder((current) => moveItem(current, from, to))}
       >
-        {metricCards.filter((card) => !hiddenCards.includes(card.label)).length === 0 ? (
-          <div className="col-span-full rounded-lg border border-dashed border-border p-8 text-center">
-            <p className="font-semibold text-foreground">Your summary cards are hidden</p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Restore the cards to bring your business metrics back to the dashboard.
-            </p>
-            <Button className="mt-4" variant="outline" onClick={() => setHiddenCards([])}>
-              <Eye className="mr-2 size-4" /> Show all summary cards
-            </Button>
-          </div>
-        ) : (
-          metricCards
-            .filter((card) => !hiddenCards.includes(card.label))
-            .map((card) => (
-              <article
-                key={card.label}
-                role="group"
-                aria-label={`Dashboard card: ${card.label}. Use the move earlier and move later buttons to reorder.`}
-                aria-roledescription="reorderable dashboard card"
-                draggable
-                onDragStart={() => setDraggedCard(card.label)}
-                onDragOver={(event) => event.preventDefault()}
-                onDrop={() => {
-                  if (draggedCard && draggedCard !== card.label) moveCard(draggedCard, card.label);
-                  setDraggedCard(null);
-                }}
-                onDragEnd={() => setDraggedCard(null)}
-                className={`cursor-grab rounded-lg ${cardStyle === "outlined" ? "border border-border bg-card" : cardStyle === "soft" ? "border border-transparent bg-muted/70" : "border border-border bg-card shadow-lg"} ${density === "compact" ? "p-3" : "p-5"} ${draggedCard === card.label ? "opacity-50" : ""}`}
-                style={{ borderTop: `3px solid ${accent}` }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-muted-foreground">{card.label}</span>
-                  <span className="flex items-center gap-1">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="size-7"
-                      aria-label={`Move ${card.label} earlier`}
-                      title={`Move ${card.label} earlier`}
-                      disabled={
-                        metricCards
-                          .filter((item) => !hiddenCards.includes(item.label))
-                          .findIndex((item) => item.label === card.label) === 0
-                      }
-                      onClick={() => moveCardBy(card.label, -1)}
-                    >
-                      <ArrowUp className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="size-7"
-                      aria-label={`Move ${card.label} later`}
-                      title={`Move ${card.label} later`}
-                      disabled={
-                        metricCards
-                          .filter((item) => !hiddenCards.includes(item.label))
-                          .findIndex((item) => item.label === card.label) ===
-                        metricCards.filter((item) => !hiddenCards.includes(item.label)).length - 1
-                      }
-                      onClick={() => moveCardBy(card.label, 1)}
-                    >
-                      <ArrowDown className="size-3.5" />
-                    </Button>
-                    <GripVertical className="size-4 text-muted-foreground" aria-hidden="true" />
-                    <card.icon className="size-5" style={{ color: accent }} />
-                  </span>
-                </div>
-                <p className="mt-4 break-words text-3xl font-bold">{card.value}</p>
-                <div className="mt-4 flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">{card.note}</span>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    title={`View ${card.label.toLowerCase()}`}
-                    aria-label={`View ${card.label.toLowerCase()}`}
-                    onClick={() => go(card.section)}
-                  >
-                    <ArrowUpRight className="size-4" />
-                  </Button>
-                </div>
-              </article>
-            ))
-        )}
-      </div>
-      {DASHBOARD_PANEL_IDS.some((id) => !hiddenPanels.includes(id)) && (
-        <div className="mt-8 grid grid-cols-1 gap-8 border-b border-border pb-8 md:grid-cols-2 xl:grid-cols-6">
-          {!hiddenPanels.includes("revenue") && (
-            <div
-              {...panelDragProps("revenue")}
-              style={{ order: panelOrder.indexOf("revenue") }}
-              className={
-                "min-w-0 cursor-grab xl:col-span-4 " +
-                (draggedPanel === "revenue" ? "opacity-50" : "")
-              }
-            >
-              <div className="mb-6 flex items-center justify-between">
-                <div>
-                  <h2 className="text-xl font-bold">Revenue collected</h2>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    {year} · {env === "sandbox" ? "Test payments" : "Recorded payments"}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <p className="text-xl font-bold">{value(yearLedger.collected)}</p>
-                  {panelControls("revenue")}
-                </div>
-              </div>
-              <div className="h-64 w-full min-w-0">
-                {!unavailable ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={chart} margin={{ top: 10, right: 5, left: 0, bottom: 0 }}>
-                      <CartesianGrid vertical={false} stroke="var(--border)" />
-                      <XAxis
-                        dataKey="month"
-                        axisLine={false}
-                        tickLine={false}
-                        tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
-                      />
-                      <YAxis
-                        axisLine={false}
-                        tickLine={false}
-                        tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
-                        tickFormatter={(n) => `$${n >= 1000 ? `${n / 1000}k` : n}`}
-                      />
-                      <Tooltip
-                        formatter={(v) => money(Number(v) * 100)}
-                        contentStyle={{
-                          background: "var(--popover)",
-                          borderColor: "var(--border)",
-                          color: "var(--foreground)",
-                          borderRadius: 8,
-                        }}
-                        cursor={{ fill: "var(--muted)" }}
-                      />
-                      <Bar
-                        dataKey="revenue"
-                        name="Collected"
-                        fill="var(--primary)"
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={28}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <p className="py-20 text-center text-muted-foreground">
-                    Revenue records unavailable.
-                  </p>
-                )}
-              </div>
-              <p className="mt-3 text-xs text-muted-foreground">
-                {ledger.received.length
-                  ? "Confirmed and manually recorded receipts only."
-                  : "No payments recorded in the selected period."}
+        <div
+          className={`grid ${density === "compact" ? "gap-2" : "gap-4"} sm:grid-cols-2 xl:grid-cols-4`}
+        >
+          {metricCards.filter((card) => !hiddenCards.includes(card.label)).length === 0 ? (
+            <div className="col-span-full rounded-lg border border-dashed border-border p-8 text-center">
+              <p className="font-semibold text-foreground">Your summary cards are hidden</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Restore the cards to bring your business metrics back to the dashboard.
               </p>
-            </div>
-          )}
-          {!hiddenPanels.includes("sales") && (
-            <div
-              {...panelDragProps("sales")}
-              style={{ order: panelOrder.indexOf("sales") }}
-              className={
-                "cursor-grab border-t border-border pt-6 xl:col-span-2 xl:border-l xl:border-t-0 xl:pl-8 xl:pt-0 " +
-                (draggedPanel === "sales" ? "opacity-50" : "")
-              }
-            >
-              <div className="mb-5 flex items-center justify-between">
-                <h2 className="text-xl font-bold">Sales snapshot</h2>
-                {panelControls("sales")}
-              </div>
-              <dl className="grid gap-5">
-                {[
-                  ["This month collected", value(monthLedger.collected)],
-                  ["Issued sales in period", value(ledger.sales)],
-                  ["Signed proposals", String(signed.size)],
-                  ["Saved estimates", String(estimates.data?.length ?? 0)],
-                  ["Unfinished follow-ups", String(due.length)],
-                ].map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="flex justify-between gap-3 border-b border-border pb-3 text-sm"
-                  >
-                    <dt className="text-muted-foreground">{k}</dt>
-                    <dd className="font-bold">{v}</dd>
-                  </div>
-                ))}
-              </dl>
-              <Button variant="outline" className="mt-5 w-full" onClick={() => go("sales")}>
-                Sales report <ArrowRight />
+              <Button className="mt-4" variant="outline" onClick={() => setHiddenCards([])}>
+                <Eye className="mr-2 size-4" /> Show all summary cards
               </Button>
             </div>
-          )}
-
-          {!hiddenPanels.includes("tasks") && (
-            <section
-              {...panelDragProps("tasks")}
-              style={{ order: panelOrder.indexOf("tasks") }}
-              className={
-                "cursor-grab xl:col-span-2 " + (draggedPanel === "tasks" ? "opacity-50" : "")
-              }
-            >
-              <div className="mb-5 flex items-center justify-between">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="flex items-center gap-2 text-lg font-bold">
-                    <Clock className="size-4 text-primary" /> Tasks requiring attention
-                  </h2>
-                  {panelControls("tasks")}
-                </div>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  title="View follow-ups"
-                  aria-label="View follow-ups"
-                  onClick={() => go("followups")}
+          ) : (
+            metricCards
+              .filter((card) => !hiddenCards.includes(card.label))
+              .map((card) => (
+                <ReorderItem
+                  as="article"
+                  id={card.label}
+                  label={`${card.label} card`}
+                  key={card.label}
+                  role="group"
+                  aria-label={`Dashboard card: ${card.label}. Drag the grip handle or use the move earlier and move later buttons to reorder.`}
+                  aria-roledescription="reorderable dashboard card"
+                  className={`rounded-lg ${cardStyle === "outlined" ? "border border-border bg-card" : cardStyle === "soft" ? "border border-transparent bg-muted/70" : "border border-border bg-card shadow-lg"} ${density === "compact" ? "p-3" : "p-5"}`}
+                  style={{ borderTop: `3px solid ${accent}` }}
                 >
-                  <ArrowRight className="size-4" />
-                </Button>
-              </div>
-              {due.slice(0, 5).map((t) => (
-                <div key={t.id} className="border-b border-border py-3">
-                  <p className="text-sm font-semibold">{t.title}</p>
-                  <p
-                    className={`mt-1 text-xs ${Date.parse(t.due_at) < Date.now() ? "text-destructive" : "text-muted-foreground"}`}
-                  >
-                    {formatWhen(t.due_at)}
-                  </p>
-                </div>
-              ))}
-              {!due.length && <p className="text-sm text-muted-foreground">No pending tasks.</p>}
-            </section>
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-muted-foreground">
+                      {card.label}
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-7"
+                        aria-label={`Move ${card.label} earlier`}
+                        title={`Move ${card.label} earlier`}
+                        disabled={
+                          metricCards
+                            .filter((item) => !hiddenCards.includes(item.label))
+                            .findIndex((item) => item.label === card.label) === 0
+                        }
+                        onClick={() => moveCardBy(card.label, -1)}
+                      >
+                        <ArrowUp className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-7"
+                        aria-label={`Move ${card.label} later`}
+                        title={`Move ${card.label} later`}
+                        disabled={
+                          metricCards
+                            .filter((item) => !hiddenCards.includes(item.label))
+                            .findIndex((item) => item.label === card.label) ===
+                          metricCards.filter((item) => !hiddenCards.includes(item.label)).length - 1
+                        }
+                        onClick={() => moveCardBy(card.label, 1)}
+                      >
+                        <ArrowDown className="size-3.5" />
+                      </Button>
+                      <ReorderHandle />
+                      <card.icon className="size-5" style={{ color: accent }} />
+                    </span>
+                  </div>
+                  <p className="mt-4 break-words text-3xl font-bold">{card.value}</p>
+                  <div className="mt-4 flex items-center justify-between">
+                    <span className="text-xs text-muted-foreground">{card.note}</span>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title={`View ${card.label.toLowerCase()}`}
+                      aria-label={`View ${card.label.toLowerCase()}`}
+                      onClick={() => go(card.section)}
+                    >
+                      <ArrowUpRight className="size-4" />
+                    </Button>
+                  </div>
+                </ReorderItem>
+              ))
           )}
-          {!hiddenPanels.includes("inspections") && (
-            <section
-              {...panelDragProps("inspections")}
-              style={{ order: panelOrder.indexOf("inspections") }}
-              className={
-                "cursor-grab xl:col-span-2 " + (draggedPanel === "inspections" ? "opacity-50" : "")
-              }
-            >
-              <div className="mb-5 flex items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 text-lg font-bold">
-                  <CalendarDays className="size-4 text-primary" /> Upcoming inspections
-                </h2>
-                {panelControls("inspections")}
-              </div>
-              {upcoming.slice(0, 5).map((j) => (
-                <Button
-                  key={j.id}
-                  variant="ghost"
-                  className="h-auto w-full items-start justify-start border-b border-border py-3 text-left"
-                  onClick={() => go("jobs")}
-                >
+        </div>
+      </ReorderGroup>
+      {DASHBOARD_PANEL_IDS.some((id) => !hiddenPanels.includes(id)) && (
+        <ReorderGroup
+          id="crm-dashboard-panels"
+          onMove={(from, to) =>
+            setPanelOrder((current) =>
+              moveItem(current, from as DashboardPanelId, to as DashboardPanelId),
+            )
+          }
+        >
+          <div className="mt-8 grid grid-cols-1 gap-8 border-b border-border pb-8 md:grid-cols-2 xl:grid-cols-6">
+            {!hiddenPanels.includes("revenue") && (
+              <ReorderItem
+                as="div"
+                id="revenue"
+                label={`${DASHBOARD_PANEL_LABELS["revenue"]} section`}
+                style={{ order: panelOrder.indexOf("revenue") }}
+                className={"min-w-0 xl:col-span-4"}
+              >
+                <div className="mb-6 flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-semibold">{j.title}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {formatWhen(j.inspection_at ?? "")}
+                    <h2 className="text-xl font-bold">Revenue collected</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      {year} · {env === "sandbox" ? "Test payments" : "Recorded payments"}
                     </p>
                   </div>
+                  <div className="flex items-center gap-2">
+                    <p className="text-xl font-bold">{value(yearLedger.collected)}</p>
+                    {panelControls("revenue")}
+                  </div>
+                </div>
+                <div className="h-64 w-full min-w-0">
+                  {!unavailable ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={chart} margin={{ top: 10, right: 5, left: 0, bottom: 0 }}>
+                        <CartesianGrid vertical={false} stroke="var(--border)" />
+                        <XAxis
+                          dataKey="month"
+                          axisLine={false}
+                          tickLine={false}
+                          tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+                        />
+                        <YAxis
+                          axisLine={false}
+                          tickLine={false}
+                          tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+                          tickFormatter={(n) => `$${n >= 1000 ? `${n / 1000}k` : n}`}
+                        />
+                        <Tooltip
+                          formatter={(v) => money(Number(v) * 100)}
+                          contentStyle={{
+                            background: "var(--popover)",
+                            borderColor: "var(--border)",
+                            color: "var(--foreground)",
+                            borderRadius: 8,
+                          }}
+                          cursor={{ fill: "var(--muted)" }}
+                        />
+                        <Bar
+                          dataKey="revenue"
+                          name="Collected"
+                          fill="var(--primary)"
+                          radius={[4, 4, 0, 0]}
+                          maxBarSize={28}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <p className="py-20 text-center text-muted-foreground">
+                      Revenue records unavailable.
+                    </p>
+                  )}
+                </div>
+                <p className="mt-3 text-xs text-muted-foreground">
+                  {ledger.received.length
+                    ? "Confirmed and manually recorded receipts only."
+                    : "No payments recorded in the selected period."}
+                </p>
+              </ReorderItem>
+            )}
+            {!hiddenPanels.includes("sales") && (
+              <ReorderItem
+                as="div"
+                id="sales"
+                label={`${DASHBOARD_PANEL_LABELS["sales"]} section`}
+                style={{ order: panelOrder.indexOf("sales") }}
+                className={
+                  "border-t border-border pt-6 xl:col-span-2 xl:border-l xl:border-t-0 xl:pl-8 xl:pt-0 "
+                }
+              >
+                <div className="mb-5 flex items-center justify-between">
+                  <h2 className="text-xl font-bold">Sales snapshot</h2>
+                  {panelControls("sales")}
+                </div>
+                <dl className="grid gap-5">
+                  {[
+                    ["This month collected", value(monthLedger.collected)],
+                    ["Issued sales in period", value(ledger.sales)],
+                    ["Signed proposals", String(signed.size)],
+                    ["Saved estimates", String(estimates.data?.length ?? 0)],
+                    ["Unfinished follow-ups", String(due.length)],
+                  ].map(([k, v]) => (
+                    <div
+                      key={k}
+                      className="flex justify-between gap-3 border-b border-border pb-3 text-sm"
+                    >
+                      <dt className="text-muted-foreground">{k}</dt>
+                      <dd className="font-bold">{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <Button variant="outline" className="mt-5 w-full" onClick={() => go("sales")}>
+                  Sales report <ArrowRight />
                 </Button>
-              ))}
-              {!upcoming.length && (
-                <p className="text-sm text-muted-foreground">No inspections scheduled.</p>
-              )}
-            </section>
-          )}
-          {!hiddenPanels.includes("activity") && (
-            <section
-              {...panelDragProps("activity")}
-              style={{ order: panelOrder.indexOf("activity") }}
-              className={
-                "cursor-grab xl:col-span-2 " + (draggedPanel === "activity" ? "opacity-50" : "")
-              }
-            >
-              <div className="mb-5 flex items-center justify-between gap-2">
-                <h2 className="text-lg font-bold">Recent customer activity</h2>
-                {panelControls("activity")}
-              </div>
-              {activity.data?.slice(0, 5).map((a) => {
-                const lead = leads.find((l) => l.id === a.lead_id);
-                return (
+              </ReorderItem>
+            )}
+
+            {!hiddenPanels.includes("tasks") && (
+              <ReorderItem
+                as="section"
+                id="tasks"
+                label={`${DASHBOARD_PANEL_LABELS["tasks"]} section`}
+                style={{ order: panelOrder.indexOf("tasks") }}
+                className={"xl:col-span-2"}
+              >
+                <div className="mb-5 flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 text-lg font-bold">
+                      <Clock className="size-4 text-primary" /> Tasks requiring attention
+                    </h2>
+                    {panelControls("tasks")}
+                  </div>
                   <Button
-                    key={a.id}
                     variant="ghost"
-                    className="h-auto w-full justify-start border-b border-border py-3 text-left"
-                    disabled={!lead}
-                    onClick={() => {
-                      if (lead) onOpen(lead);
-                    }}
+                    size="icon"
+                    title="View follow-ups"
+                    aria-label="View follow-ups"
+                    onClick={() => go("followups")}
                   >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold">{a.body}</p>
+                    <ArrowRight className="size-4" />
+                  </Button>
+                </div>
+                {due.slice(0, 5).map((t) => (
+                  <div key={t.id} className="border-b border-border py-3">
+                    <p className="text-sm font-semibold">{t.title}</p>
+                    <p
+                      className={`mt-1 text-xs ${Date.parse(t.due_at) < Date.now() ? "text-destructive" : "text-muted-foreground"}`}
+                    >
+                      {formatWhen(t.due_at)}
+                    </p>
+                  </div>
+                ))}
+                {!due.length && <p className="text-sm text-muted-foreground">No pending tasks.</p>}
+              </ReorderItem>
+            )}
+            {!hiddenPanels.includes("inspections") && (
+              <ReorderItem
+                as="section"
+                id="inspections"
+                label={`${DASHBOARD_PANEL_LABELS["inspections"]} section`}
+                style={{ order: panelOrder.indexOf("inspections") }}
+                className={"xl:col-span-2"}
+              >
+                <div className="mb-5 flex items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-2 text-lg font-bold">
+                    <CalendarDays className="size-4 text-primary" /> Upcoming inspections
+                  </h2>
+                  {panelControls("inspections")}
+                </div>
+                {upcoming.slice(0, 5).map((j) => (
+                  <Button
+                    key={j.id}
+                    variant="ghost"
+                    className="h-auto w-full items-start justify-start border-b border-border py-3 text-left"
+                    onClick={() => go("jobs")}
+                  >
+                    <div>
+                      <p className="text-sm font-semibold">{j.title}</p>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {formatWhen(a.created_at)}
+                        {formatWhen(j.inspection_at ?? "")}
                       </p>
                     </div>
                   </Button>
-                );
-              })}
-              {!activity.data?.length && (
-                <p className="text-sm text-muted-foreground">No recent activity recorded.</p>
-              )}
-            </section>
-          )}
-        </div>
+                ))}
+                {!upcoming.length && (
+                  <p className="text-sm text-muted-foreground">No inspections scheduled.</p>
+                )}
+              </ReorderItem>
+            )}
+            {!hiddenPanels.includes("activity") && (
+              <ReorderItem
+                as="section"
+                id="activity"
+                label={`${DASHBOARD_PANEL_LABELS["activity"]} section`}
+                style={{ order: panelOrder.indexOf("activity") }}
+                className={"xl:col-span-2"}
+              >
+                <div className="mb-5 flex items-center justify-between gap-2">
+                  <h2 className="text-lg font-bold">Recent customer activity</h2>
+                  {panelControls("activity")}
+                </div>
+                {activity.data?.slice(0, 5).map((a) => {
+                  const lead = leads.find((l) => l.id === a.lead_id);
+                  return (
+                    <Button
+                      key={a.id}
+                      variant="ghost"
+                      className="h-auto w-full justify-start border-b border-border py-3 text-left"
+                      disabled={!lead}
+                      onClick={() => {
+                        if (lead) onOpen(lead);
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold">{a.body}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {formatWhen(a.created_at)}
+                        </p>
+                      </div>
+                    </Button>
+                  );
+                })}
+                {!activity.data?.length && (
+                  <p className="text-sm text-muted-foreground">No recent activity recorded.</p>
+                )}
+              </ReorderItem>
+            )}
+          </div>
+        </ReorderGroup>
       )}
     </div>
   );

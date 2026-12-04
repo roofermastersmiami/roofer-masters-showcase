@@ -25,6 +25,7 @@ import { LocateProgressIndicator, useLocateProgress } from "./LocateProgress";
 import { useAutoFinishReports } from "./use-auto-finish";
 import { AutoFinishStatus } from "./AutoFinishStatus";
 import { DeleteRoofReportButton } from "./DeleteRoofReport";
+import { SwipeToDelete } from "./SwipeToDelete";
 import { EditSketchButton } from "./EditSketchButton";
 import {
   SATELLITE_DEFAULT_ZOOM,
@@ -512,45 +513,48 @@ export function RoofMeasurementsTab({
             const savedDrawing = drawings.data?.find((item) => item.id === row.drawing_id);
             const autoState = autoFinish.get(row.id);
             return (
-              <article
+              <SwipeToDelete
                 key={row.id}
-                className="flex min-w-0 flex-col rounded-lg border border-border bg-card p-5"
+                className="rounded-lg"
+                action={<DeleteRoofReportButton reportId={row.id} address={row.address} iconOnly />}
               >
-                <div className="flex items-center gap-2 text-primary">
-                  <Ruler className="size-5" />
-                  <span className="text-xs font-semibold uppercase tracking-wide">
-                    Measurement workspace
-                  </span>
-                </div>
-                <h2 className="mt-3 break-words font-bold">{row.address}</h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {customer?.name ?? "Customer property"}
-                </p>
-                {autoState ? (
-                  <AutoFinishStatus
-                    state={autoState}
-                    date={new Date(row.created_at).toLocaleDateString()}
-                  />
-                ) : (
-                  <p className="mt-3 text-xs text-muted-foreground">
-                    {savedDrawing ? "Saved drawing available" : "No drawing saved yet"} ·{" "}
-                    {row.file_path ? "PDF generated" : "PDF not generated"}
+                <article className="flex h-full min-w-0 flex-col rounded-lg border border-border bg-card p-5">
+                  <div className="flex items-center gap-2 text-primary">
+                    <Ruler className="size-5" />
+                    <span className="text-xs font-semibold uppercase tracking-wide">
+                      Measurement workspace
+                    </span>
+                  </div>
+                  <h2 className="mt-3 break-words font-bold">{row.address}</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {customer?.name ?? "Customer property"}
                   </p>
-                )}
-                <div className="mt-5 flex flex-wrap gap-2">
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setActiveId(row.id);
-                      onSelectReport(row.id);
-                    }}
-                  >
-                    <MapPin /> Workspace
-                  </Button>
-                  <EditSketchButton report={row} drawingRow={savedDrawing ?? null} />
-                  <DeleteRoofReportButton reportId={row.id} address={row.address} />
-                </div>
-              </article>
+                  {autoState ? (
+                    <AutoFinishStatus
+                      state={autoState}
+                      date={new Date(row.created_at).toLocaleDateString()}
+                    />
+                  ) : (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      {savedDrawing ? "Saved drawing available" : "No drawing saved yet"} ·{" "}
+                      {row.file_path ? "PDF generated" : "PDF not generated"}
+                    </p>
+                  )}
+                  <div className="mt-5 flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setActiveId(row.id);
+                        onSelectReport(row.id);
+                      }}
+                    >
+                      <MapPin /> Workspace
+                    </Button>
+                    <EditSketchButton report={row} drawingRow={savedDrawing ?? null} />
+                    <DeleteRoofReportButton reportId={row.id} address={row.address} />
+                  </div>
+                </article>
+              </SwipeToDelete>
             );
           })}
         </div>

@@ -1,5 +1,12 @@
 # Roadmap
 
+- [x] CRM appearance: Default restores the original navy/blue brand (no palette, no accent), 15 palettes + 20 accents + 6 sidebars kept; account save failures show a lasting warning and a failed load never overwrites saved branding. Checked in an iPhone-sized preview and by tests
+- [x] Movable workspace: dashboard cards and sections reorder by grip handle with mouse, touch (press and hold) or arrows; layout saved per account in the browser, with reset. Touch drag checked in an iPhone-sized preview
+- [x] Delete controls: visible delete + left-swipe + named confirmation for leads, customers, properties, roof reports and roof measurements; leads/properties with linked work are kept and the reason is shown. Dialogs opened in preview; no real record was deleted
+- [x] Company logo storage: private bucket confirmed with company-scoped rules, now limited to 2 MB PNG/JPG/WebP; logo shown through short-lived signed links. Cross-company denial read from the rules, not exercised with a second account
+- [x] Tenant-security audit test: fails on new privileged server code without a review note
+- [ ] Review the 8 privileged server files listed in `src/test/tenant-security-repo-audit.test.ts` and add their review notes
+- [ ] Reversible archive for records that have linked work, and syncing the workspace layout across devices — both need a database change, which waits on reconciling the migration history
 - [x] Cleared all project type errors (162 → 0); permit save actions now send their details, new jobs and properties carry their customer's company; 944 tests pass. Not checked in a browser: permit saves, creating a job or property
 - [x] Agent access: sign-in-protected read-only CRM tools (leads, customers, roof reports, invoices), approval page, sign-in return handling and in-page navigation tools; 18 tests pass, signed-out and copied-session calls refused. Not checked: approval click-through and tool reads with a real assistant (approval only works from the site address, after publishing)
 - [x] Verify early download recovery and Safari route-import recovery without preload events; 9 focused tests and automatic build pass, mobile blocked-script test restores sign-in after one reload, persistent failure shows retry without looping

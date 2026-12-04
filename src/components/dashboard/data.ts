@@ -105,17 +105,6 @@ export function useUpdateLead() {
   });
 }
 
-export function useDeleteLead() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("leads").delete().eq("id", id);
-      if (error) throw error;
-    },
-    onSettled: () => qc.invalidateQueries({ queryKey: ["leads"] }),
-  });
-}
-
 export function formatWhen(iso: string) {
   const d = new Date(iso);
   return d.toLocaleString("en-US", {

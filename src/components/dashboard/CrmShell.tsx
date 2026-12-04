@@ -1,5 +1,14 @@
 import { useRoles } from "./RolesContext";
-import { isCrmThemeId } from "@/lib/crm-theme";
+import {
+  CRM_BRAND_ACCENT,
+  CRM_THEME_CLASSNAMES,
+  appearanceFromChoice,
+  brandingSyncNotice,
+  hasAccentOverride,
+  isCrmSidebarAppearance,
+  resolveAppearance,
+  type BrandingSync,
+} from "@/lib/crm-theme";
 import { CRM_ACCENT_COLORS, getCrmAccent, isCrmAccentId } from "@/lib/crm-accent";
 import { canOpen } from "@/lib/team-roles";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -154,13 +163,15 @@ export function CrmShell({
     [mobile, setMobile] = useState(false),
     [dark, setDark] = useState(false),
     [theme, setTheme] = useState("default"),
-    [accent, setAccent] = useState("magenta"),
+    [accent, setAccent] = useState<string>(CRM_BRAND_ACCENT),
     [themeChoice, setThemeChoice] = useState("theme:default"),
-    [sidebarAppearance, setSidebarAppearance] = useState("navy"),
+    [sidebarAppearance, setSidebarAppearance] = useState<string>("navy"),
     [sidebarPreferencesLoaded, setSidebarPreferencesLoaded] = useState(false),
     [brandingCompanyId, setBrandingCompanyId] = useState<string | null>(null),
     [brandingRole, setBrandingRole] = useState<string | null>(null),
-    [brandingLoaded, setBrandingLoaded] = useState(false),
+    [brandingSync, setBrandingSync] = useState<BrandingSync>("loading"),
+    [brandingEdits, setBrandingEdits] = useState(0),
+    [appearanceRestored, setAppearanceRestored] = useState(false),
     [logoPath, setLogoPath] = useState<string | null>(null),
     [logoUrl, setLogoUrl] = useState(""),
     [logoUploading, setLogoUploading] = useState(false),
@@ -195,25 +206,25 @@ export function CrmShell({
         const savedLogoSize = Number(localStorage.getItem("crm-logo-size"));
         if (Number.isFinite(savedLogoSize) && savedLogoSize >= 48 && savedLogoSize <= 220)
           setLogoSize(savedLogoSize);
-        const fallbackTheme = localStorage.getItem("crm-theme-preset");
-        const fallbackAccent = localStorage.getItem("crm-accent-color");
-        if (fallbackAccent && isCrmAccentId(fallbackAccent)) {
-          setAccent(fallbackAccent);
-          if (fallbackAccent !== "magenta") setThemeChoice(`color:${fallbackAccent}`);
-        }
         const savedSidebarVisibility = localStorage.getItem("crm-sidebar-visible");
         if (savedSidebarVisibility !== null) setSidebarVisible(savedSidebarVisibility !== "false");
+        const storedAccent = localStorage.getItem("crm-accent-color");
+        // Before appearance version 2, "magenta" was stored for everyone and never
+        // meant a deliberate choice, so it maps to the original brand.
+        const local = resolveAppearance(
+          localStorage.getItem("crm-theme-preset"),
+          localStorage.getItem("crm-appearance-version") === "2" || storedAccent !== "magenta"
+            ? storedAccent
+            : CRM_BRAND_ACCENT,
+          isCrmAccentId,
+        );
+        setTheme(local.theme);
+        setAccent(local.accent);
+        setThemeChoice(local.choice);
+        // Nothing is written back to this browser until its saved appearance was read.
+        setAppearanceRestored(true);
         const fallbackSidebar = localStorage.getItem("crm-sidebar-appearance");
-        if (fallbackTheme && isCrmThemeId(fallbackTheme)) {
-          setTheme(fallbackTheme);
-          if (!fallbackAccent || fallbackAccent === "magenta")
-            setThemeChoice(`theme:${fallbackTheme}`);
-        }
-        if (
-          fallbackSidebar &&
-          ["navy", "light", "accent", "charcoal", "gradient", "steel"].includes(fallbackSidebar)
-        )
-          setSidebarAppearance(fallbackSidebar);
+        if (isCrmSidebarAppearance(fallbackSidebar)) setSidebarAppearance(fallbackSidebar);
       } catch {
         // Browser storage may be disabled; use the in-memory defaults.
       }
@@ -252,22 +263,11 @@ export function CrmShell({
             .maybeSingle();
           if (loadError) throw loadError;
           if (data) {
-            if (isCrmThemeId(data.theme_palette)) {
-              setTheme(data.theme_palette);
-              if (isCrmAccentId(data.theme_accent)) setAccent(data.theme_accent);
-              setThemeChoice(
-                data.theme_palette === "default" &&
-                  isCrmAccentId(data.theme_accent) &&
-                  data.theme_accent !== "magenta"
-                  ? `color:${data.theme_accent}`
-                  : `theme:${data.theme_palette}`,
-              );
-            }
-            if (
-              ["navy", "light", "accent", "charcoal", "gradient", "steel"].includes(
-                data.sidebar_appearance,
-              )
-            )
+            const saved = resolveAppearance(data.theme_palette, data.theme_accent, isCrmAccentId);
+            setTheme(saved.theme);
+            setAccent(saved.accent);
+            setThemeChoice(saved.choice);
+            if (isCrmSidebarAppearance(data.sidebar_appearance))
               setSidebarAppearance(data.sidebar_appearance);
             setLogoPath(data.logo_path);
             if (data.logo_path) {
@@ -275,24 +275,23 @@ export function CrmShell({
               const { data: signedLogo, error: signedUrlError } = await supabase.storage
                 .from("crm-company-branding")
                 .createSignedUrl(data.logo_path, 60 * 60);
-              if (signedUrlError) throw signedUrlError;
-              if (!cancelled) setLogoUrl(signedLogo.signedUrl);
+              if (signedUrlError) {
+                console.error("[CRM branding] Company logo could not be opened.", signedUrlError);
+                if (!cancelled)
+                  setBrandingError("Your company logo could not be loaded. Reload to try again.");
+              } else if (!cancelled) setLogoUrl(signedLogo.signedUrl);
             } else {
               setLogoUrl("");
             }
           }
+          if (!cancelled) setBrandingSync("synced");
         }
       } catch (error) {
         console.error(`[CRM branding] Failed during ${brandingStage}.`, error);
-        if (!cancelled)
-          setBrandingError(
-            "Company branding could not be loaded. Your current appearance remains available.",
-          );
+        // The account copy is unknown, so nothing is written to it until a reload succeeds.
+        if (!cancelled) setBrandingSync("load-failed");
       } finally {
-        if (!cancelled) {
-          setSidebarPreferencesLoaded(true);
-          setBrandingLoaded(true);
-        }
+        if (!cancelled) setSidebarPreferencesLoaded(true);
       }
     };
     void loadBranding();
@@ -340,39 +339,18 @@ export function CrmShell({
   }, [logoPath]);
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.remove(
-      "crm-theme-ocean",
-      "crm-theme-slate",
-      "crm-theme-emerald",
-      "crm-theme-sunset",
-      "crm-theme-violet",
-      "crm-theme-executive-berry",
-      "crm-theme-modern-enterprise",
-      "crm-theme-canyon-corporate",
-      "crm-theme-midnight-teal",
-      "crm-theme-ocean-slate",
-      "crm-theme-royal-indigo",
-      "crm-theme-emerald-ledger",
-      "crm-theme-copperstone",
-      "crm-theme-arctic-blue",
-      "crm-theme-graphite-gold",
-      "crm-theme-crimson-executive",
-      "crm-theme-sage-stone",
-      "crm-theme-cobalt-professional",
-      "crm-theme-plum-luxe",
-      "crm-theme-monochrome-pro",
-    );
+    root.classList.remove(...CRM_THEME_CLASSNAMES);
     if (theme !== "default") root.classList.add(`crm-theme-${theme}`);
     try {
-      localStorage.setItem("crm-theme-preset", theme);
+      if (appearanceRestored) localStorage.setItem("crm-theme-preset", theme);
     } catch {
       // The active theme remains applied to the current session.
     }
-  }, [theme]);
+  }, [theme, appearanceRestored]);
   useEffect(() => {
     const selected = getCrmAccent(accent);
     const root = document.documentElement;
-    if (theme === "default" && selected) {
+    if (selected && hasAccentOverride(theme, accent)) {
       root.style.setProperty("--primary", selected.value);
       root.style.setProperty("--primary-glow", selected.value);
       root.style.setProperty("--ring", selected.value);
@@ -380,7 +358,10 @@ export function CrmShell({
       root.style.setProperty("--accent-foreground", selected.value);
     }
     try {
-      localStorage.setItem("crm-accent-color", accent);
+      if (appearanceRestored) {
+        localStorage.setItem("crm-accent-color", accent);
+        localStorage.setItem("crm-appearance-version", "2");
+      }
     } catch {
       // The accent remains active for this session when storage is unavailable.
     }
@@ -391,10 +372,19 @@ export function CrmShell({
       root.style.removeProperty("--accent");
       root.style.removeProperty("--accent-foreground");
     };
-  }, [accent, theme]);
+  }, [accent, theme, appearanceRestored]);
   useEffect(() => {
-    if (!brandingLoaded || !brandingCompanyId || !["owner", "admin"].includes(brandingRole ?? ""))
+    // Only a change made here is written, and only once the account copy was read:
+    // a failed load must never be overwritten with this browser's local appearance.
+    if (
+      !brandingEdits ||
+      brandingSync === "loading" ||
+      brandingSync === "load-failed" ||
+      !brandingCompanyId ||
+      !["owner", "admin"].includes(brandingRole ?? "")
+    )
       return;
+    let cancelled = false;
     void supabase
       .from("crm_company_branding")
       .upsert(
@@ -408,11 +398,15 @@ export function CrmShell({
         { onConflict: "company_id" },
       )
       .then(({ error: saveError }) => {
-        if (saveError)
-          setBrandingError("Your branding preference could not be saved to your account.");
-        else setBrandingError("");
+        if (saveError) console.error("[CRM branding] Account save failed.", saveError);
+        if (!cancelled) setBrandingSync(saveError ? "save-failed" : "synced");
       });
-  }, [brandingLoaded, brandingCompanyId, brandingRole, logoPath, theme, accent, sidebarAppearance]);
+    return () => {
+      cancelled = true;
+    };
+    // The write is driven by brandingEdits; the values are read as they are at that edit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [brandingEdits]);
   async function uploadCompanyLogo(file: File) {
     setBrandingError("");
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
@@ -440,12 +434,13 @@ export function CrmShell({
         .upload(path, file, { upsert: true, contentType: file.type, cacheControl: "3600" });
       if (uploadError) throw uploadError;
       setLogoPath(path);
+      setBrandingEdits((count) => count + 1);
       const { data: signedLogo, error: signedUrlError } = await supabase.storage
         .from("crm-company-branding")
         .createSignedUrl(path, 60 * 60);
       if (signedUrlError) throw signedUrlError;
+      // The signed address changes on every upload, so a replaced logo shows at once.
       setLogoUrl(signedLogo.signedUrl);
-      setBrandingLoaded(true);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "The company logo could not be uploaded.";
@@ -846,21 +841,12 @@ export function CrmShell({
                 aria-label="CRM appearance"
                 value={themeChoice}
                 onChange={(event) => {
-                  const value = event.target.value;
-                  if (value.startsWith("color:")) {
-                    const accentId = value.slice("color:".length);
-                    if (isCrmAccentId(accentId)) {
-                      setTheme("default");
-                      setAccent(accentId);
-                      setThemeChoice(value);
-                    }
-                    return;
-                  }
-                  const themeId = value.slice("theme:".length);
-                  if (isCrmThemeId(themeId)) {
-                    setTheme(themeId);
-                    setThemeChoice(value);
-                  }
+                  const next = appearanceFromChoice(event.target.value, accent, isCrmAccentId);
+                  if (!next) return;
+                  setTheme(next.theme);
+                  setAccent(next.accent);
+                  setThemeChoice(next.choice);
+                  setBrandingEdits((count) => count + 1);
                 }}
                 className="h-8 max-w-28 bg-transparent text-[11px] outline-none sm:max-w-40 sm:text-xs"
               >
@@ -895,7 +881,11 @@ export function CrmShell({
               <select
                 aria-label="Sidebar appearance"
                 value={sidebarAppearance}
-                onChange={(event) => setSidebarAppearance(event.target.value)}
+                onChange={(event) => {
+                  if (!isCrmSidebarAppearance(event.target.value)) return;
+                  setSidebarAppearance(event.target.value);
+                  setBrandingEdits((count) => count + 1);
+                }}
                 className="h-8 max-w-20 bg-transparent text-xs outline-none"
               >
                 <option value="navy">Navy</option>
@@ -959,6 +949,14 @@ export function CrmShell({
               <LogOut className="size-4" />
             </Button>
           </header>
+          {brandingSyncNotice(brandingSync) && (
+            <p
+              role="alert"
+              className="border-b border-border bg-muted px-4 py-2 text-xs font-semibold text-destructive"
+            >
+              {brandingSyncNotice(brandingSync)}
+            </p>
+          )}
           {brandingError && (
             <p
               role="status"
