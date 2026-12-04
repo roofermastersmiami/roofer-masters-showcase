@@ -1,8 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
-import { validateStagingTarget, assertStagingApiKeys } from "./guard.mjs";
+import { validateStagingTarget, assertStagingAnonKey } from "./guard.mjs";
 
 const { projectRef } = validateStagingTarget();
-assertStagingApiKeys();
+assertStagingAnonKey();
 
 const required = [
   "STAGING_TENANT_A_COMPANY_ID",
