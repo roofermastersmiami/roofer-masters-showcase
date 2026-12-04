@@ -64,3 +64,21 @@ it("refuses ambiguous multiple-company staging data",async()=>{
   const fetchImpl=async()=>authResponse(201,{id:userId,user_metadata:{staging_bootstrap:true,staging_project_ref:projectRef}});
   await expect(bootstrapStagingCompany({sql,projectRef,serviceRoleKey:serviceKey,fetchImpl})).rejects.toThrow(/clean database/i);
 });
+
+it("reuses only the marked Auth user and existing owner company after a retry",async()=>{
+  const company={id:"c1",name:`Roofer Masters Staging ${projectRef.slice(0,6)}`,created_by:userId};
+  const sql=fakeSql({existingCompany:company,existingMembership:{role:"owner"}});
+  const fetchImpl=async(url,options)=>{
+    if(options.method==="POST") return authResponse(422,{});
+    expect(url).toContain("/auth/v1/admin/users?page=1&per_page=1000");
+    return authResponse(200,{users:[{
+      id:userId,
+      email:`crm-staging-bootstrap-${projectRef}@example.com`,
+      user_metadata:{staging_bootstrap:true,staging_project_ref:projectRef},
+    }]});
+  };
+  const result=await bootstrapStagingCompany({sql,projectRef,serviceRoleKey:serviceKey,fetchImpl});
+  expect(result.userId).toBe(userId);
+  expect(sql.state.companyInserts).toBe(0);
+  expect(sql.state.membershipInserts).toBe(0);
+});
