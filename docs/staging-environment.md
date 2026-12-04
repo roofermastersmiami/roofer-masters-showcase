@@ -12,3 +12,17 @@ The runner checks project ref, DB hostname or project-qualified pooler username,
 4. Run the manual staging workflow only after confirming its target; type STAGING at the workflow prompt. The phased bootstrap is safe to retry after a partial run and will reuse only its marker Auth user/company.
 5. Verify schema, tenant isolation, RPCs, triggers, Storage buckets and Storage RLS. A successful Drizzle replay alone is not proof that the production database matches the migrations or that tenant and Storage policies behave correctly.
 Production migration, cutover, merge and deploy remain separate actions requiring explicit approval. Do not use supabase db reset --remote against a shared database; it is destructive.
+## Authenticated two-company tenant isolation test
+After staging migrations and the catalog verifier pass, provision two dedicated staging-only Auth users that are members of separate companies. Each company must have one known CRM customer, permit application, inspection, product approval, NOC tracking row, and one uploaded private permit document. Use only disposable staging fixtures; never use production customer data or credentials.
+
+The read-only API harness uses the public anon key plus each user's email/password session (not the service-role key for data requests). Configure these GitHub Environment secrets for a later manually approved test run:
+- STAGING_TENANT_A_EMAIL, STAGING_TENANT_A_PASSWORD
+- STAGING_TENANT_B_EMAIL, STAGING_TENANT_B_PASSWORD
+- STAGING_TENANT_A_CUSTOMER_ID, STAGING_TENANT_B_CUSTOMER_ID
+- STAGING_TENANT_A_PERMIT_ID, STAGING_TENANT_B_PERMIT_ID
+- STAGING_TENANT_A_INSPECTION_ID, STAGING_TENANT_B_INSPECTION_ID
+- STAGING_TENANT_A_PRODUCT_APPROVAL_ID, STAGING_TENANT_B_PRODUCT_APPROVAL_ID
+- STAGING_TENANT_A_NOC_ID, STAGING_TENANT_B_NOC_ID
+- STAGING_TENANT_A_PERMIT_FILE, STAGING_TENANT_B_PERMIT_FILE
+
+The permit file values are exact object paths in `permit-documents`, shaped as `{company_id}/{permit_application_id}/{filename}`. Run `bun scripts/staging/tenant-isolation.mjs` in the protected staging environment with the existing staging ref, database URL, anon key, and service-role key secrets also available for the target guard. The harness verifies each authenticated tenant can read its own fixtures and cannot read the other company's fixtures or download its permit file. It deliberately performs no inserts, updates, or deletes. A successful run is required before declaring runtime tenant isolation verified. This harness does not replace role-matrix, Storage write-denial, RPC, or trigger runtime tests.
