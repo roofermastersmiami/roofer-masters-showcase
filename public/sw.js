@@ -29,7 +29,21 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(STATIC_CACHE)
-      .then((cache) => cache.addAll(APP_SHELL))
+      // Cache each shell URL independently: cache.addAll is atomic, so
+      // one missing file (e.g. a publish built before an asset landed)
+      // would reject the whole install and the worker would never
+      // activate. A missing asset simply stays uncached; the fetch
+      // handler still serves it from the network when it exists.
+      .then((cache) =>
+        Promise.all(
+          APP_SHELL.map((url) =>
+            cache.add(url).catch(() => {
+              // Intentionally silent: installability must never depend
+              // on every shell asset being present at install time.
+            }),
+          ),
+        ),
+      )
       .then(() => self.skipWaiting()),
   );
 });
