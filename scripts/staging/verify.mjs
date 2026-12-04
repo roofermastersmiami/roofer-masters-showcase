@@ -109,11 +109,15 @@ try {
     select policyname, cmd, roles, qual, with_check
     from pg_policies
     where schemaname = 'storage' and tablename = 'objects'
-      and policyname in (
-        'Company members read permit documents',
-        'Company admins upload permit documents',
-        'Company admins update permit documents',
-        'Company admins delete permit documents'
+      and (
+        coalesce(qual, '') ilike '%permit-documents%'
+        or coalesce(with_check, '') ilike '%permit-documents%'
+        or policyname in (
+          'Company members read permit documents',
+          'Company admins upload permit documents',
+          'Company admins update permit documents',
+          'Company admins delete permit documents'
+        )
       )
   `;
   const expectedPolicies = [
@@ -122,9 +126,14 @@ try {
     ["Company admins update permit documents", "UPDATE"],
     ["Company admins delete permit documents", "DELETE"],
   ];
+  if (storagePolicies.length !== expectedPolicies.length) {
+    throw new Error(
+      `Permit Storage policy set is not exact: expected ${expectedPolicies.length} policies referencing permit-documents; found ${storagePolicies.length}. Extra policies can broaden object access.`,
+    );
+  }
   for (const [name, command] of expectedPolicies) {
     const policy = storagePolicies.find(item => item.policyname === name && item.cmd === command);
-    if (!policy || !policy.roles.includes("authenticated")) {
+    if (!policy || policy.roles.length !== 1 || policy.roles[0] !== "authenticated") {
       throw new Error(`Permit Storage policy check failed: ${name} must be a ${command} policy for authenticated users.`);
     }
     if (command === "UPDATE" && (!policy.qual || !policy.with_check)) {
@@ -142,7 +151,8 @@ try {
       p.prosecdef as security_definer,
       p.proconfig as function_settings,
       has_function_privilege('authenticated', p.oid, 'EXECUTE') as authenticated_can_execute,
-      has_function_privilege('anon', p.oid, 'EXECUTE') as anon_can_execute
+      has_function_privilege('anon', p.oid, 'EXECUTE') as anon_can_execute,
+      has_function_privilege('service_role', p.oid, 'EXECUTE') as service_role_can_execute
     from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public'
@@ -153,6 +163,7 @@ try {
     || !permitManageHelper[0].security_definer
     || !permitManageHelper[0].authenticated_can_execute
     || permitManageHelper[0].anon_can_execute
+    || !permitManageHelper[0].service_role_can_execute
     || !permitManageHelper[0].function_settings?.some(setting => setting.startsWith("search_path="))
   ) {
     throw new Error("Permit document management helper is missing or has unsafe SECURITY DEFINER/EXECUTE/search_path settings.");
