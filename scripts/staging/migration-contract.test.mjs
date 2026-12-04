@@ -219,6 +219,7 @@ it("database migration workflow is manual, staging-confirmed, and environment pr
   expect(workflow).toContain("SUPABASE_STAGING_SERVICE_ROLE_KEY");
   expect(workflow).toContain("SUPABASE_PRODUCTION_PROJECT_REF");
   expect(workflow).toContain("migrate:");
+  expect(workflow).toContain("bun scripts/staging/verify.mjs");
   expect(workflow).toContain("needs: guard-tests");
   expect(workflow).not.toContain("SUPABASE_PRODUCTION_DATABASE_URL");
 });
