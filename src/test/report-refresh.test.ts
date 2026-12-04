@@ -8,16 +8,17 @@ import {
   isOwnerAuthoritative,
   planReportRefresh,
   refreshFieldsOf,
-  type RefreshOrderFacts,
 } from "@/lib/report-refresh";
-import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
+import { drawingSchema, type RoofDrawing, type RoofPlane } from "@/lib/roof-geometry";
+
+type RefreshOrderFacts = Parameters<typeof planReportRefresh>[0]["order"];
 
 // ---------------------------------------------------------------------------
 // Fixtures. Drawing points are local feet with y up: a flat facet is
 // a rectangle in the x/z plan at a constant height y.
 // ---------------------------------------------------------------------------
 
-function flatPlane(id: string, x0: number, size = 20, z0 = 0) {
+function flatPlane(id: string, x0: number, size = 20, z0 = 0): RoofPlane {
   return {
     id,
     name: id,
@@ -27,7 +28,7 @@ function flatPlane(id: string, x0: number, size = 20, z0 = 0) {
       { x: x0 + size, y: 10, z: z0 + size },
       { x: x0, y: 10, z: z0 + size },
     ],
-    edges: ["eave", "rake", "eave", "rake"] as const,
+    edges: ["eave", "rake", "eave", "rake"],
   };
 }
 
