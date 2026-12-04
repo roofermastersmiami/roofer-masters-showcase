@@ -74,6 +74,47 @@ jobs:
           SUPABASE_STAGING_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
           SUPABASE_STAGING_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
         run: bun scripts/staging/migrate.mjs
+
+      - name: Run authenticated two-company isolation checks when fixtures are configured
+        env:
+          SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF || secrets.SUPABASE_STAGING_PROJECT_REF }}
+          SUPABASE_PRODUCTION_PROJECT_REF: ${{ vars.SUPABASE_PRODUCTION_PROJECT_REF || secrets.SUPABASE_PRODUCTION_PROJECT_REF }}
+          SUPABASE_STAGING_DATABASE_URL: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
+          SUPABASE_STAGING_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+          STAGING_TENANT_A_COMPANY_ID: ${{ secrets.STAGING_TENANT_A_COMPANY_ID }}
+          STAGING_TENANT_B_COMPANY_ID: ${{ secrets.STAGING_TENANT_B_COMPANY_ID }}
+          STAGING_TENANT_A_EMAIL: ${{ secrets.STAGING_TENANT_A_EMAIL }}
+          STAGING_TENANT_A_PASSWORD: ${{ secrets.STAGING_TENANT_A_PASSWORD }}
+          STAGING_TENANT_B_EMAIL: ${{ secrets.STAGING_TENANT_B_EMAIL }}
+          STAGING_TENANT_B_PASSWORD: ${{ secrets.STAGING_TENANT_B_PASSWORD }}
+          STAGING_TENANT_A_CUSTOMER_ID: ${{ secrets.STAGING_TENANT_A_CUSTOMER_ID }}
+          STAGING_TENANT_B_CUSTOMER_ID: ${{ secrets.STAGING_TENANT_B_CUSTOMER_ID }}
+          STAGING_TENANT_A_PERMIT_ID: ${{ secrets.STAGING_TENANT_A_PERMIT_ID }}
+          STAGING_TENANT_B_PERMIT_ID: ${{ secrets.STAGING_TENANT_B_PERMIT_ID }}
+          STAGING_TENANT_A_INSPECTION_ID: ${{ secrets.STAGING_TENANT_A_INSPECTION_ID }}
+          STAGING_TENANT_B_INSPECTION_ID: ${{ secrets.STAGING_TENANT_B_INSPECTION_ID }}
+          STAGING_TENANT_A_PRODUCT_APPROVAL_ID: ${{ secrets.STAGING_TENANT_A_PRODUCT_APPROVAL_ID }}
+          STAGING_TENANT_B_PRODUCT_APPROVAL_ID: ${{ secrets.STAGING_TENANT_B_PRODUCT_APPROVAL_ID }}
+          STAGING_TENANT_A_NOC_ID: ${{ secrets.STAGING_TENANT_A_NOC_ID }}
+          STAGING_TENANT_B_NOC_ID: ${{ secrets.STAGING_TENANT_B_NOC_ID }}
+          STAGING_TENANT_A_PERMIT_FILE: ${{ secrets.STAGING_TENANT_A_PERMIT_FILE }}
+          STAGING_TENANT_B_PERMIT_FILE: ${{ secrets.STAGING_TENANT_B_PERMIT_FILE }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$STAGING_TENANT_A_EMAIL" || -z "$STAGING_TENANT_A_PASSWORD" ||
+                -z "$STAGING_TENANT_B_EMAIL" || -z "$STAGING_TENANT_B_PASSWORD" ||
+                -z "$STAGING_TENANT_A_COMPANY_ID" || -z "$STAGING_TENANT_B_COMPANY_ID" ||
+                -z "$STAGING_TENANT_A_CUSTOMER_ID" || -z "$STAGING_TENANT_B_CUSTOMER_ID" ||
+                -z "$STAGING_TENANT_A_PERMIT_ID" || -z "$STAGING_TENANT_B_PERMIT_ID" ||
+                -z "$STAGING_TENANT_A_INSPECTION_ID" || -z "$STAGING_TENANT_B_INSPECTION_ID" ||
+                -z "$STAGING_TENANT_A_PRODUCT_APPROVAL_ID" || -z "$STAGING_TENANT_B_PRODUCT_APPROVAL_ID" ||
+                -z "$STAGING_TENANT_A_NOC_ID" || -z "$STAGING_TENANT_B_NOC_ID" ||
+                -z "$STAGING_TENANT_A_PERMIT_FILE" || -z "$STAGING_TENANT_B_PERMIT_FILE" ]]; then
+            echo "::warning::Two-company runtime isolation checks skipped: staging fixture secrets are not fully configured."
+          else
+            bun scripts/staging/tenant-isolation.mjs
+          fi
+
       - name: Verify staging migration and permit security catalog
         env:
           SUPABASE_STAGING_PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF || secrets.SUPABASE_STAGING_PROJECT_REF }}
