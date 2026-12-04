@@ -63,6 +63,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { CrmContext } from "./CrmContext";
 import { LeadSheet } from "./LeadSheet";
+import { InstallAppButton } from "./InstallAppButton";
 import { MeasurementActivityButton } from "./MeasurementActivity";
 import { useMeasurementRunner } from "./use-measurement-runner";
 import { setMeasurementReadyAction } from "@/lib/measurement-activity";
@@ -694,6 +695,10 @@ export function CrmShell({
               {!compact && "View website"}
             </Link>
           </Button>
+          <InstallAppButton
+            buttonClassName={cn("w-full justify-start", sidebarMutedText, sidebarHover)}
+            compact={compact}
+          />
           {!compact && (
             <p
               className={cn(
