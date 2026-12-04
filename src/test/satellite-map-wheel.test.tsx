@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SatelliteMap, type SatelliteMapPin } from "@/components/dashboard/SatelliteMap";
-import { latLonAtViewportOffset } from "@/lib/satellite-map";
+import { latLonAtViewportOffset, projectToViewport } from "@/lib/satellite-map";
 
 // 4311 SW 32nd Dr, West Park, FL 33023 (the bug-report address).
 const LAT = 25.979306;
@@ -181,6 +181,82 @@ describe("SatelliteMap pan, click-to-drop and pins", () => {
     const { onPinDoubleClick } = renderMap({ pins });
     fireEvent.doubleClick(screen.getByRole("button", { name: /Building pin 1/ }));
     expect(onPinDoubleClick).toHaveBeenCalledWith(0);
+  });
+});
+
+/** Pointer dispatch with a real pointerId pinned on, for the
+ * two-finger gestures the plain helper cannot tell apart. */
+function pointerWithId(el: Element, type: string, pointerId: number, init: MouseEventInit) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+  Object.defineProperty(event, "pointerId", { value: pointerId });
+  fireEvent(el, event);
+}
+
+describe("SatelliteMap pinch zoom", () => {
+  it("zooms in a level when the fingers spread to double, anchored at the pinch midpoint", () => {
+    const { map, onZoomChange, onCenterChange, onMapClick } = renderMap();
+    pointerWithId(map, "pointerdown", 1, { clientX: 400, clientY: 300, button: 0 });
+    pointerWithId(map, "pointerdown", 2, { clientX: 500, clientY: 300, button: 0 });
+    // Fingers 100px apart spread to 200px around midpoint (500, 300).
+    pointerWithId(map, "pointermove", 2, { clientX: 600, clientY: 300, button: 0 });
+    expect(onZoomChange).toHaveBeenCalledTimes(1);
+    expect(onZoomChange).toHaveBeenCalledWith(20);
+    // The lat/lon that sat under the midpoint at z19 still sits
+    // under it at z20: the centre moved to keep it there.
+    expect(onCenterChange).toHaveBeenCalledTimes(1);
+    const nextCenter = onCenterChange.mock.calls[0]?.[0] as { lat: number; lon: number };
+    const anchor = latLonAtViewportOffset(CENTER, 19, 100, 0);
+    const projected = projectToViewport(anchor, nextCenter, 20);
+    expect(projected.x).toBeCloseTo(100, 6);
+    expect(projected.y).toBeCloseTo(0, 6);
+    // Lifting the fingers commits nothing — no pin drop, no pan.
+    pointerWithId(map, "pointerup", 2, { clientX: 600, clientY: 300, button: 0 });
+    pointerWithId(map, "pointerup", 1, { clientX: 400, clientY: 300, button: 0 });
+    expect(onMapClick).not.toHaveBeenCalled();
+    expect(onCenterChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("zooms out a level when the fingers close to half", () => {
+    const { map, onZoomChange } = renderMap();
+    pointerWithId(map, "pointerdown", 1, { clientX: 300, clientY: 300, button: 0 });
+    pointerWithId(map, "pointerdown", 2, { clientX: 500, clientY: 300, button: 0 });
+    pointerWithId(map, "pointermove", 2, { clientX: 400, clientY: 300, button: 0 });
+    expect(onZoomChange).toHaveBeenCalledTimes(1);
+    expect(onZoomChange).toHaveBeenCalledWith(18);
+  });
+
+  it("respects the same zoom bounds as the wheel", () => {
+    const atMax = renderMap({ zoom: 24 });
+    pointerWithId(atMax.map, "pointerdown", 1, { clientX: 400, clientY: 300, button: 0 });
+    pointerWithId(atMax.map, "pointerdown", 2, { clientX: 500, clientY: 300, button: 0 });
+    pointerWithId(atMax.map, "pointermove", 2, { clientX: 700, clientY: 300, button: 0 });
+    expect(atMax.onZoomChange).not.toHaveBeenCalled();
+    cleanup();
+    const atMin = renderMap({ zoom: 17 });
+    pointerWithId(atMin.map, "pointerdown", 1, { clientX: 300, clientY: 300, button: 0 });
+    pointerWithId(atMin.map, "pointerdown", 2, { clientX: 500, clientY: 300, button: 0 });
+    pointerWithId(atMin.map, "pointermove", 2, { clientX: 400, clientY: 300, button: 0 });
+    expect(atMin.onZoomChange).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pin drag when the second finger lands, and drops nothing on release", () => {
+    const pins: SatelliteMapPin[] = [{ id: 0, lat: LAT, lon: LON }];
+    const { map, onPinMove, onMapClick, onCenterChange } = renderMap({ pins });
+    const pin = screen.getByRole("button", { name: /Building pin 1/ });
+    pointerWithId(pin, "pointerdown", 1, { clientX: 400, clientY: 300, button: 0 });
+    pointerWithId(pin, "pointermove", 1, { clientX: 450, clientY: 300, button: 0 });
+    expect(onPinMove).toHaveBeenCalled();
+    const movesBeforePinch = onPinMove.mock.calls.length;
+    pointerWithId(map, "pointerdown", 2, { clientX: 500, clientY: 300, button: 0 });
+    // Both fingers drift together (distance unchanged, so no zoom
+    // step either): the pin stays exactly where the pinch found it.
+    pointerWithId(pin, "pointermove", 1, { clientX: 460, clientY: 300, button: 0 });
+    pointerWithId(map, "pointermove", 2, { clientX: 510, clientY: 300, button: 0 });
+    expect(onPinMove.mock.calls.length).toBe(movesBeforePinch);
+    pointerWithId(map, "pointerup", 2, { clientX: 510, clientY: 300, button: 0 });
+    pointerWithId(pin, "pointerup", 1, { clientX: 460, clientY: 300, button: 0 });
+    expect(onMapClick).not.toHaveBeenCalled();
+    expect(onCenterChange).not.toHaveBeenCalled();
   });
 });
 

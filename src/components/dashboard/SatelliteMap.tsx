@@ -5,6 +5,7 @@ import {
   SATELLITE_MIN_ZOOM,
   SATELLITE_TILE_PX,
   latLonAtViewportOffset,
+  latLonToWorldPixels,
   projectToViewport,
   satelliteLabelTiles,
   satelliteLabelUpscale,
@@ -12,8 +13,10 @@ import {
   satelliteMapTiles,
   satelliteTileZoom,
   satelliteUpscale,
+  worldPixelsToLatLon,
   type LatLon,
 } from "@/lib/satellite-map";
+import { pointDistance } from "@/lib/photo-zoom";
 
 export type SatelliteMapPin = LatLon & { id: number };
 
@@ -73,6 +76,12 @@ export function SatelliteMap({
   callbacksRef.current = { onCenterChange, onPinMove, onMapClick };
   const dragRef = useRef<DragState | null>(null);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  // Two-finger pinch state: every live pointer is tracked so the
+  // second finger can take the gesture over from the one-finger
+  // pan/pin drag. The pinch steps the same integer zoom the wheel
+  // drives — one level per doubling of the finger distance.
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ startDistance: number; startZoom: number } | null>(null);
 
   // The tile layer overscans the visible frame by two tiles on
   // every side so a pan drag never exposes an unpainted edge before
@@ -169,6 +178,43 @@ export function SatelliteMap({
     return () => element.removeEventListener("wheel", handleWheel);
   }, []);
 
+  // iOS Safari also reports pinch as a proprietary gesture event;
+  // stopping it keeps the page itself from zooming mid-pinch (the
+  // container is touch-none, but older iOS still gesture-zooms).
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return;
+    const onGestureStart = (event: Event) => event.preventDefault();
+    element.addEventListener("gesturestart", onGestureStart);
+    return () => element.removeEventListener("gesturestart", onGestureStart);
+  }, []);
+
+  /**
+   * Step the pinch zoom to `nextZoom`, keeping the lat/lon under
+   * the pinch midpoint on that same screen point: the anchor's
+   * world pixel at the new zoom, minus the midpoint's viewport
+   * offset, is the new centre's world pixel.
+   */
+  function applyPinchZoom(nextZoom: number, midClientX: number, midClientY: number) {
+    const element = containerRef.current;
+    const rect = element?.getBoundingClientRect();
+    const width = rect && rect.width > 0 ? rect.width : sizeRef.current.width;
+    const height = rect && rect.height > 0 ? rect.height : sizeRef.current.height;
+    const offsetX = midClientX - (rect?.left ?? 0) - width / 2;
+    const offsetY = midClientY - (rect?.top ?? 0) - height / 2;
+    const anchor = latLonAtViewportOffset(centerRef.current, zoomRef.current, offsetX, offsetY);
+    const anchorWorld = latLonToWorldPixels(anchor.lat, anchor.lon, nextZoom);
+    const nextCenter = worldPixelsToLatLon(
+      anchorWorld.x - offsetX,
+      anchorWorld.y - offsetY,
+      nextZoom,
+    );
+    zoomRef.current = nextZoom;
+    centerRef.current = nextCenter;
+    onZoomChangeRef.current?.(nextZoom);
+    callbacksRef.current.onCenterChange?.(nextCenter);
+  }
+
   /** Lat/lon under a pointer event, via the viewport-centre frame. */
   function pointAtPointer(event: React.PointerEvent): LatLon {
     const element = containerRef.current;
@@ -182,6 +228,30 @@ export function SatelliteMap({
 
   function handlePointerDown(event: React.PointerEvent) {
     if (event.button !== 0) return;
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    try {
+      containerRef.current?.setPointerCapture(event.pointerId);
+    } catch {
+      // Capture only smooths fast drags; the handlers still work
+      // without it (and some test DOMs do not implement it).
+    }
+    if (pointersRef.current.size === 2) {
+      // The second finger takes the gesture over as a pinch:
+      // cancel the one-finger pan/pin drag so it can neither move
+      // a pin nor commit a pan or a click when the fingers lift.
+      dragRef.current = null;
+      setPanOffset({ x: 0, y: 0 });
+      const [a, b] = [...pointersRef.current.values()] as [
+        { x: number; y: number },
+        { x: number; y: number },
+      ];
+      pinchRef.current = {
+        startDistance: pointDistance(a, b),
+        startZoom: zoomRef.current,
+      };
+      return;
+    }
+    if (pointersRef.current.size > 2) return;
     const pinElement = (event.target as HTMLElement).closest<HTMLElement>("[data-pin-id]");
     const pinId = pinElement ? Number(pinElement.dataset["pinId"]) : null;
     dragRef.current = {
@@ -193,15 +263,37 @@ export function SatelliteMap({
       dy: 0,
       moved: false,
     };
-    try {
-      containerRef.current?.setPointerCapture(event.pointerId);
-    } catch {
-      // Capture only smooths fast drags; the handlers still work
-      // without it (and some test DOMs do not implement it).
-    }
   }
 
   function handlePointerMove(event: React.PointerEvent) {
+    if (pointersRef.current.has(event.pointerId)) {
+      pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    const pinch = pinchRef.current;
+    if (pinch && pointersRef.current.size === 2) {
+      if (!onZoomChangeRef.current) return;
+      const [a, b] = [...pointersRef.current.values()] as [
+        { x: number; y: number },
+        { x: number; y: number },
+      ];
+      const distance = pointDistance(a, b);
+      if (pinch.startDistance > 0 && distance > 0) {
+        // One zoom level per doubling/halving of the finger
+        // distance from where the pinch started — the same integer
+        // levels the wheel steps through, clamped to its bounds.
+        const target = Math.min(
+          SATELLITE_MAX_VIEW_ZOOM,
+          Math.max(
+            SATELLITE_MIN_ZOOM,
+            Math.round(pinch.startZoom + Math.log2(distance / pinch.startDistance)),
+          ),
+        );
+        if (target !== zoomRef.current) {
+          applyPinchZoom(target, (a.x + b.x) / 2, (a.y + b.y) / 2);
+        }
+      }
+      return;
+    }
     const drag = dragRef.current;
     if (!drag) return;
     drag.dx = event.clientX - drag.startX;
@@ -215,6 +307,12 @@ export function SatelliteMap({
   }
 
   function handlePointerUp(event: React.PointerEvent) {
+    const wasPinching = pinchRef.current !== null;
+    pointersRef.current.delete(event.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    // A pinch never drops a pin, moves one, or commits a pan when
+    // its fingers lift — the gesture is over, nothing to commit.
+    if (wasPinching) return;
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) return;
@@ -233,7 +331,9 @@ export function SatelliteMap({
     }
   }
 
-  function handlePointerCancel() {
+  function handlePointerCancel(event: React.PointerEvent) {
+    pointersRef.current.delete(event.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
     dragRef.current = null;
     setPanOffset({ x: 0, y: 0 });
   }
