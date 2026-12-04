@@ -4,6 +4,9 @@ import {
   MIN_PHOTO_SCALE,
   clampPhotoOffset,
   clampPhotoScale,
+  initialPhotoFraming,
+  photoFractionForLatLon,
+  photoPointScreenPosition,
   pinchPhotoOffset,
   pinchPhotoScale,
   pointDistance,
@@ -151,5 +154,127 @@ describe("pinchPhotoOffset", () => {
         origin,
       }),
     ).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe("photoFractionForLatLon", () => {
+  const center = { latitude: 25.98, longitude: -80.4 };
+
+  it("places the window centre at the middle of the photo", () => {
+    expect(photoFractionForLatLon(center, 42, center)).toEqual({ x: 0.5, y: 0.5 });
+  });
+
+  it("moves north up and east right, in ground metres", () => {
+    const north = photoFractionForLatLon(center, 42, {
+      latitude: center.latitude + 42 / 110540,
+      longitude: center.longitude,
+    });
+    expect(north.x).toBeCloseTo(0.5, 6);
+    expect(north.y).toBeCloseTo(0, 6);
+    const east = photoFractionForLatLon(center, 42, {
+      latitude: center.latitude,
+      longitude: center.longitude + 42 / (111320 * Math.cos((center.latitude * Math.PI) / 180)),
+    });
+    expect(east.x).toBeCloseTo(1, 6);
+    expect(east.y).toBeCloseTo(0.5, 6);
+  });
+});
+
+describe("initialPhotoFraming", () => {
+  it("falls back to the fitted whole photo without a house or a measured pane", () => {
+    expect(initialPhotoFraming({ containerWidth: 800, containerHeight: 600, house: null })).toEqual(
+      { scale: 1, offset: { x: 0, y: 0 } },
+    );
+    expect(
+      initialPhotoFraming({
+        containerWidth: 0,
+        containerHeight: 0,
+        house: { centerX: 0.5, centerY: 0.5, width: 0.25, height: 0.25 },
+      }),
+    ).toEqual({ scale: 1, offset: { x: 0, y: 0 } });
+  });
+
+  it("frames a centred house to fill the pane", () => {
+    // The house is a quarter of the 600px content square (150px);
+    // the tighter axis (pane height) sets the scale: 600*0.85/150.
+    const framing = initialPhotoFraming({
+      containerWidth: 800,
+      containerHeight: 600,
+      house: { centerX: 0.5, centerY: 0.5, width: 0.25, height: 0.25 },
+    });
+    expect(framing.scale).toBeCloseTo(3.4, 6);
+    expect(framing.offset).toEqual({ x: 0, y: 0 });
+  });
+
+  it("centres an off-centre house", () => {
+    const framing = initialPhotoFraming({
+      containerWidth: 800,
+      containerHeight: 600,
+      house: { centerX: 0.7, centerY: 0.5, width: 0.25, height: 0.25 },
+    });
+    expect(framing.scale).toBeCloseTo(3.4, 6);
+    expect(framing.offset.x).toBeCloseTo(-408, 6);
+    expect(framing.offset.y).toBe(0);
+  });
+
+  it("never zooms past the photo's own maximum scale", () => {
+    const framing = initialPhotoFraming({
+      containerWidth: 800,
+      containerHeight: 600,
+      house: { centerX: 0.5, centerY: 0.5, width: 0.02, height: 0.02 },
+    });
+    expect(framing.scale).toBe(MAX_PHOTO_SCALE);
+  });
+
+  it("leaves a house that already fills the window fitted", () => {
+    const framing = initialPhotoFraming({
+      containerWidth: 800,
+      containerHeight: 600,
+      house: { centerX: 0.5, centerY: 0.5, width: 0.95, height: 0.95 },
+    });
+    expect(framing).toEqual({ scale: 1, offset: { x: 0, y: 0 } });
+  });
+});
+
+describe("photoPointScreenPosition", () => {
+  const base = { containerWidth: 800, containerHeight: 600 };
+
+  it("maps window fractions through the view transform", () => {
+    expect(
+      photoPointScreenPosition({
+        ...base,
+        scale: 1,
+        offset: { x: 0, y: 0 },
+        fraction: { x: 0.5, y: 0.5 },
+      }),
+    ).toEqual({ x: 400, y: 300 });
+    // The content square is 600px, letterboxed 100px on each side:
+    // the photo's top-right corner sits at (700, 0) when fitted.
+    expect(
+      photoPointScreenPosition({
+        ...base,
+        scale: 1,
+        offset: { x: 0, y: 0 },
+        fraction: { x: 1, y: 0 },
+      }),
+    ).toEqual({ x: 700, y: 0 });
+    // Zoomed 2x with a pan, the centre point rides the offset; the
+    // corner runs off the pane — the pin tracks the photo exactly.
+    expect(
+      photoPointScreenPosition({
+        ...base,
+        scale: 2,
+        offset: { x: 30, y: -20 },
+        fraction: { x: 0.5, y: 0.5 },
+      }),
+    ).toEqual({ x: 430, y: 280 });
+    expect(
+      photoPointScreenPosition({
+        ...base,
+        scale: 2,
+        offset: { x: 0, y: 0 },
+        fraction: { x: 1, y: 0 },
+      }),
+    ).toEqual({ x: 1000, y: -300 });
   });
 });

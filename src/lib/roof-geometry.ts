@@ -89,6 +89,27 @@ export function addressMarkerPosition(drawing: RoofDrawing): { x: number; z: num
   return drawing.geo_reference ? addressPinPosition(drawing.geo_reference) : null;
 }
 /**
+ * The confirmed measurement pin from the order form (the operator's
+ * own placement on the building, recorded in the report's notes) in
+ * drawing-local feet — the same projection addressPinPosition
+ * applies to the geocoded address point, run for the pin's lat/lon
+ * instead. Null when the order recorded no pin or the drawing has
+ * no geographic frame to project into: without a geo reference the
+ * scene's local coordinates are unanchored, so no honest pin
+ * position exists. View-layer only, like the address marker.
+ */
+export function measurementPinPosition(
+  drawing: RoofDrawing,
+  pin: { lat: number; lon: number } | null | undefined,
+): { x: number; z: number } | null {
+  if (!pin || !drawing.geo_reference) return null;
+  return addressPinPosition({
+    ...drawing.geo_reference,
+    addressLatitude: pin.lat,
+    addressLongitude: pin.lon,
+  });
+}
+/**
  * Rebase satellite-traced roof facets into an existing drawing's local feet
  * coordinate frame. The geocoded address anchors must identify the same
  * property; otherwise combining the coordinate systems would corrupt geometry.

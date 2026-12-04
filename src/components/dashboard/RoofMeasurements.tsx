@@ -19,11 +19,13 @@ import {
   drawingSchema,
   roofPreset,
   measureDrawing,
+  addressMarkerPosition,
   addressPinPosition,
+  measurementPinPosition,
   type RoofDrawing,
 } from "@/lib/roof-geometry";
 import { calculateRoofSummary, measuredEdgeTotalsToInputs } from "@/lib/roof-calculations";
-import { housePhotoCenter, roofCoverFraming } from "@/lib/aerial-photo";
+import { housePhotoCenter, localPointToLatLon, roofCoverFraming } from "@/lib/aerial-photo";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
 import { restoreRoofDrawingMedia, type RoofDrawingMedia } from "@/lib/roof-drawing-media";
 import { propertiesQuery, customersQuery } from "./foundation-data";
@@ -57,6 +59,7 @@ import {
   HousePhotoView,
   NAIP_AERIAL_SOURCE_LABEL,
   WorkspaceViewTabs,
+  type HousePhotoOverlay,
   type HousePhotoState,
   type WorkspaceView,
 } from "./HousePhotoView";
@@ -201,6 +204,51 @@ export function RoofMeasurements({
   const photoCenter = housePhotoCenter(d, measurementPin);
   const coverLatitude = photoCenter?.latitude;
   const coverLongitude = photoCenter?.longitude;
+  // Geographic registration for the house-photo view: the window
+  // the fetch below centres on (the cached cover was fetched for
+  // the same window — report generation centres it with the same
+  // framing function), the pin to mark on the photo, and the
+  // house's own rectangle inside the window, so the view can open
+  // framed on the house with the pin on it. The pin is the order's
+  // confirmed measurement pin when the report recorded one, else
+  // the measured footprint's centroid. With no measured roof yet
+  // the pin still gets a framing box of its own, so the photo
+  // opens on the property instead of the whole window. A stored
+  // aerial item records no window size, so the effect attaches
+  // this overlay only to the cached-cover and fresh-fetch
+  // resolutions, never to the stored item.
+  const photoPinLatLon = measurementPin
+    ? { latitude: measurementPin.lat, longitude: measurementPin.lon }
+    : d.geo_reference
+      ? localPointToLatLon(
+          d.geo_reference,
+          addressMarkerPosition(d) ?? addressPinPosition(d.geo_reference),
+        )
+      : null;
+  const photoOverlay: HousePhotoOverlay | undefined =
+    coverLatitude !== undefined && coverLongitude !== undefined
+      ? {
+          centerLatitude: coverLatitude,
+          centerLongitude: coverLongitude,
+          halfExtentMeters: coverFraming?.halfExtentMeters ?? 42,
+          pin: photoPinLatLon,
+          house: coverFraming
+            ? {
+                centerLatitude: coverFraming.latitude,
+                centerLongitude: coverFraming.longitude,
+                widthMeters: coverFraming.roofWidthMeters,
+                heightMeters: coverFraming.roofHeightMeters,
+              }
+            : photoPinLatLon
+              ? {
+                  centerLatitude: photoPinLatLon.latitude,
+                  centerLongitude: photoPinLatLon.longitude,
+                  widthMeters: 30,
+                  heightMeters: 30,
+                }
+              : null,
+        }
+      : undefined;
   const photoKey = [
     storedAerialItem?.path ?? "",
     report?.id ?? "",
@@ -211,9 +259,15 @@ export function RoofMeasurements({
   useEffect(() => {
     let active = true;
     let objectUrl = "";
-    const showObjectUrl = (blob: Blob, source: string) => {
+    const showObjectUrl = (blob: Blob, source: string, overlay?: HousePhotoOverlay) => {
       objectUrl = URL.createObjectURL(blob);
-      if (active) setPhoto({ status: "ready", url: objectUrl, source });
+      if (active)
+        setPhoto({
+          status: "ready",
+          url: objectUrl,
+          source,
+          ...(overlay ? { overlay } : {}),
+        });
     };
     setPhoto({ status: "loading" });
     void (async () => {
@@ -236,7 +290,7 @@ export function RoofMeasurements({
           .from("roofing-proposals")
           .download(cachePath);
         if (active && !error && cached) {
-          showObjectUrl(cached, NAIP_AERIAL_SOURCE_LABEL);
+          showObjectUrl(cached, NAIP_AERIAL_SOURCE_LABEL, photoOverlay);
           return;
         }
       }
@@ -284,7 +338,7 @@ export function RoofMeasurements({
         }
         if (bytes) {
           const blob = new Blob([Uint8Array.from(bytes)], { type: "image/jpeg" });
-          showObjectUrl(blob, source);
+          showObjectUrl(blob, source, photoOverlay);
           if (cacheable && cachePath) {
             void supabase.storage
               .from("roofing-proposals")
@@ -351,6 +405,12 @@ export function RoofMeasurements({
   const entries = structureEntries(d);
   const picked = pickedStructureDrawing(entries, pickedStructureKey);
   const displayDrawing = picked?.drawing ?? d;
+  // The order's confirmed measurement pin for the 3D/2D scene, in
+  // drawing coordinates — the scene marks it instead of the
+  // footprint centroid. Only for the main drawing: a picked
+  // structure's view keeps the centroid marker, since the recorded
+  // pin belongs to the main building's report.
+  const scenePin = picked ? null : measurementPinPosition(d, measurementPin);
   let displayMeasurement: ReturnType<typeof measureDrawing> | null = measurement;
   if (picked) {
     try {
@@ -716,6 +776,7 @@ export function RoofMeasurements({
                         ],
                       }
                     : {})}
+                  {...(scenePin ? { pinPosition: scenePin } : {})}
                   selected={selected}
                   onSelect={setSelected}
                   view={view}
