@@ -896,11 +896,26 @@ export async function refreshRoofReport(
     return await runRefresh(deps, input, signal);
   } catch (cause) {
     if (signal.aborted) throw cause;
-    return {
-      kind: "error",
-      message:
-        cause instanceof Error ? cause.message : "Automatic report update could not be completed.",
-    };
+    const message =
+      cause instanceof Error ? cause.message : "Automatic report update could not be completed.";
+    // A failure that escapes the chain (a conversion the geometry
+    // validator rejects, a save that throws) must still land in the
+    // order's refresh bookkeeping before it is surfaced: without the
+    // failed state and attempt time, the sweep's plan re-forms
+    // identically on every later pass, the backoff never engages,
+    // and the same red "measurement failed" toast greets the owner
+    // at every login forever (2875 NW 4th St, 2026-12-04: the
+    // converter's triple-shared-edge throw bypassed the bookkeeping
+    // the returned-error path writes). With it recorded, the plan
+    // backs off for the retry interval and the report card carries
+    // the note; a genuinely new attempt after the backoff still
+    // surfaces its own failure.
+    await writeReportRefreshBookkeeping(deps.recordRefresh, input.order.id, {
+      refresh_state: "failed",
+      refresh_note: `Automatic update stopped: ${message}`,
+      refresh_attempted_at: new Date().toISOString(),
+    });
+    return { kind: "error", message };
   }
 }
 

@@ -11,6 +11,7 @@ import {
   AWAITING_PIPELINE_NOTE,
   KEPT_OWNER_EDITED_NOTE,
   MEASUREMENT_PIPELINE_VERSION,
+  planReportRefresh,
   REPORT_PIPELINE_GENERATION,
 } from "@/lib/report-refresh";
 
@@ -40,12 +41,10 @@ type OrderRow = {
   refresh_attempted_at?: string | null;
 };
 const orderRowRead = vi.hoisted(() =>
-  vi.fn(
-    async (): Promise<{ data: OrderRow; error: null }> => ({
-      data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
-      error: null,
-    }),
-  ),
+  vi.fn(async (): Promise<{ data: OrderRow; error: null }> => ({
+    data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
+    error: null,
+  })),
 );
 
 /** Queue the order rows successive state re-reads will observe;
@@ -332,6 +331,7 @@ describe("refreshRoofReport", () => {
     expect(deps.attachPdf).not.toHaveBeenCalled();
     const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
       data: {
+        refresh_generation: number;
         refresh_state: string;
         refresh_note: string | null;
         refresh_attempted_at: string | null;
@@ -408,5 +408,55 @@ describe("refreshRoofReport", () => {
     expect(outcome.kind).toBe("kept-owner");
     expect(fetch).not.toHaveBeenCalled();
     expect(deps.saveDrawing).not.toHaveBeenCalled();
+  });
+
+  it("records failed bookkeeping when the chain throws, so the sweep backs off instead of replaying the failure at every login", async () => {
+    mockDetectionService(COMPLETE_PAYLOAD);
+    const deps = makeDeps();
+    deps.saveDrawing.mockRejectedValue(new Error("save exploded"));
+    stubOrderRowReads([REFRESH_ROW]);
+    const stored = storedDrawingFrom(DEFICIENT_PAYLOAD);
+
+    const outcome = await refreshRoofReport(
+      deps,
+      {
+        order: makeOrder(),
+        drawingRow: storedRow(stored),
+        customerName: "Hialeah Owner",
+      },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("error");
+    if (outcome.kind === "error") expect(outcome.message).toBe("save exploded");
+    // The throw escaped runRefresh, but the failure is durable: the
+    // order now carries the failed state, the plain-language note and
+    // the attempt time the planner's backoff reads.
+    const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
+      data: {
+        refresh_generation: number;
+        refresh_state: string;
+        refresh_note: string | null;
+        refresh_attempted_at: string | null;
+      };
+    };
+    expect(bookkeeping.data.refresh_state).toBe("failed");
+    expect(bookkeeping.data.refresh_note).toBe("Automatic update stopped: save exploded");
+    expect(bookkeeping.data.refresh_attempted_at).not.toBeNull();
+    // And with that state stored, the planner plans nothing inside
+    // the retry interval — no fresh red toast at the next login.
+    const plan = planReportRefresh({
+      order: {
+        ...makeOrder(),
+        refresh_generation: bookkeeping.data.refresh_generation ?? 0,
+        refresh_measurement_version: 0,
+        refresh_state: "failed",
+        refresh_note: bookkeeping.data.refresh_note,
+        refresh_attempted_at: bookkeeping.data.refresh_attempted_at,
+      },
+      drawing: stored,
+      now: Date.now(),
+    });
+    expect(plan.action).toBe("none");
   });
 });
