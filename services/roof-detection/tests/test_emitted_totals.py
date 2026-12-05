@@ -39,6 +39,7 @@ from main import (
     _classify_emitted_pair,
     _emitted_edge_classes,
     _emitted_edge_totals,
+    _emitted_totals_and_classes,
     _largest_polygon_part,
 )
 
@@ -208,3 +209,49 @@ def test_pitch_break_is_pitch_change_not_valley():
     assert totals["valley"] == 0.0
     assert totals["cover_junction"] == 0.0
     assert totals["pitch_change"] == pytest.approx(10.0 * _FT_PER_M, abs=0.35)
+
+
+def test_union_pinhole_does_not_void_the_emitted_totals():
+    """Regression (found on Annel's live payload, 2026-12-05): the
+    union of the emitted rings can carry a pinhole interior ring
+    where the tiling leaves a gap notch. The perimeter engine
+    iterates the outline boundary as one line, so a MultiLineString
+    boundary raised inside it and the whole emitted measurement
+    silently fell back to the pre-emission totals. The engine must
+    fill the pinhole and produce totals + classes."""
+    from pyproj import CRS, Transformer
+
+    lat0, lon0 = 25.47, -80.48
+    crs = CRS.from_proj4(
+        f"+proj=aeqd +lat_0={lat0} +lon_0={lon0} +datum=WGS84 +units=m +no_defs"
+    )
+    to_local = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    from_local = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+
+    # Four flat facets around a 1x1 m central gap: their union has
+    # exactly one interior ring.
+    rects = [
+        [(0, 0), (10, 0), (10, 4.5), (0, 4.5)],
+        [(0, 5.5), (10, 5.5), (10, 10), (0, 10)],
+        [(0, 4.5), (4.5, 4.5), (4.5, 5.5), (0, 5.5)],
+        [(5.5, 4.5), (10, 4.5), (10, 5.5), (5.5, 5.5)],
+    ]
+    facets = []
+    for rect in rects:
+        ring_ll = []
+        for x, y in rect:
+            lon, lat = from_local.transform(x, y)
+            ring_ll.append([lat, lon, 10.0])
+        ring_ll.append(ring_ll[0])
+        facets.append(
+            {
+                "boundary_latlon": ring_ll,
+                "plane_model": {"z_equals_ax_plus_by_plus_c": [0.0, 0.0, 10.0]},
+                "pitch_degrees": 0.0,
+            }
+        )
+    result = _emitted_totals_and_classes(facets, to_local, [None] * 4, step_from_index=4)
+    assert result is not None
+    totals, classes = result
+    assert totals["eave"] + totals["rake"] > 0
+    assert all(len(c) == len(f["boundary_latlon"]) - 1 for c, f in zip(classes, facets))

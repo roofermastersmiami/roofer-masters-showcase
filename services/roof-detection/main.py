@@ -6062,6 +6062,14 @@ def _emitted_edge_totals(
     classifier. Returns (totals, pair classes): the pair classes
     keyed by frozenset({i, j}) are what _emitted_edge_classes
     stamps onto each facet's ring segments."""
+    if outline.interiors:
+        # The perimeter engine measures the outer survey line and
+        # iterates the outline boundary as one line; the
+        # pre-emission outline it has always consumed is hole-free
+        # by construction. A union interior ring here is a
+        # tiling-gap pinhole (Annel's notch), not a courtyard —
+        # fill it so the boundary is a single ring.
+        outline = Polygon(outline.exterior)
     totals = {
         "ridge": 0.0, "hip": 0.0, "valley": 0.0,
         "eave": 0.0, "rake": 0.0, "pitch_change": 0.0,
