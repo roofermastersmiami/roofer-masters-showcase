@@ -87,6 +87,21 @@ reference them as `/materials/<file>`.
 | gutter-coil.jpg              | Aluminum gutter coil roll, 15 in                           | City Sheet Metal product image     |
 | gutter-half-round.jpg        | Amerimax 6 in. half-round aluminum gutter (L10HG6)         | Home Depot product image           |
 | gutter-copper.jpg            | 6 in. K-style copper gutter section                        | Old World Distributors image       |
+| gaf-everguard-tpo-80.jpg     | GAF EverGuard TPO membrane roll                            | GAF product image via Ecomedes     |
+| gaf-everguard-tpo-fleeceback.jpg | GAF EverGuard TPO fleece-back membrane roll            | GAF fleece-back product image      |
+| elevate-rubbergard-epdm.jpg  | Elevate RubberGard EPDM factory-wrapped roll               | Elevate distributor product image  |
+| epdm-membrane.jpg            | EPDM membrane sheet roll                                   | EPDM supplier product image        |
+| gaf-pourable-sealant.jpg     | GAF EverGuard One-Part Pourable Sealant 2 L pouch          | GAF product image via Ecomedes     |
+| gaf-pourable-pocket.jpg      | GAF EverGuard split pourable sealer pocket halves          | Lakefront Supply product image     |
+| karnak-karna-flex.jpg        | Karnak Karna-Flex 502MS pails and 502 seam-sealer tube     | Karnak product family image        |
+| karnak-resat-mat.jpg         | Karnak 5540 Resat-Mat polyester fabric roll                | Karnak product image               |
+| karnak-bond-n-shield.jpg     | Karnak 405 Bond-N-Shield 5 gal pail                        | Tools Fasten product image         |
+| henry-wet-patch.jpg          | Henry 208R Rubberized Wet Patch 0.90 gal can               | Home Depot product image           |
+| gacodeck-kit.jpg             | GacoDeck Kit 3.5 gal pail                                  | Gaco (gaco.com) product image      |
+| bituthene-3000.jpg           | GCP Grace Bituthene 3000 roll                              | Metro Sealant product image        |
+| gravel-stop.jpg              | Gibraltar gravel stop flashing stick                       | Home Depot product image           |
+| gaf-ridge-runner.jpg         | GAF Cobra RidgeRunner ridge vent roll with coil nails      | Home Depot product image           |
+| geocel-2300.jpg              | Geocel 2300 Construction tripolymer sealant tube           | Conspec Materials product image    |
 
 Photos are illustrative product references for the CRM's internal
 templates. Owners can replace any photo URL per material in the
