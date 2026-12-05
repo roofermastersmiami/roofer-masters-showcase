@@ -1000,6 +1000,66 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   },
   {
     system: "TPO",
+    item: "PVC Membrane 60-mil (10x100 ft roll)",
+    description:
+      "GAF EverGuard PVC smooth single-ply membrane, 60 mil, white — a PVC membrane, not TPO: filed on the single-ply tab with PVC named plainly. Meets or exceeds ASTM D4434 Type III. Full roll 10 x 100 ft = 1,000 sq ft gross; GAF does not publish a lap-adjusted installed figure, so calculate laps per project before ordering. Heat-welded seams.",
+    category: "materials",
+    unit: "roll",
+    unit_cents: 72500,
+    photo: "gaf-everguard-pvc.jpg",
+  },
+  {
+    system: "TPO",
+    item: "EPDM Membrane 60-mil (10x100 ft roll)",
+    description:
+      "Elevate RubberGard MAX EPDM single-ply membrane, 60 mil, black — an EPDM rubber membrane, not TPO: filed on the single-ply tab with EPDM named plainly. Internally reinforced polyester scrim; meets ASTM D4637 Type II. Sheet 10 x 100 ft = 1,000 sq ft gross; Elevate does not publish a lap-adjusted installed figure, so calculate laps per project before ordering.",
+    category: "materials",
+    unit: "roll",
+    unit_cents: 121500,
+    photo: "rubbergard-epdm.jpg",
+  },
+  {
+    system: "TPO",
+    item: "EPDM Seam Tape — QuickSeam 3 in x 100 ft",
+    description:
+      "Elevate QuickSeam Splice Tape, 3 in x 100 ft roll (item W56RAC1603) — cured rubber-polymer seam tape for field splicing RubberGard EPDM panels and flashings. 0.025 in thick, 100% solids; always used over QuickPrime Plus with a QuickScrubber pad. EPDM only — not for TPO or PVC.",
+    category: "accessories",
+    unit: "roll",
+    unit_cents: 14099,
+    photo: "quickseam-splice-tape.jpg",
+  },
+  {
+    system: "TPO",
+    item: "EPDM Seam Primer — QuickPrime Plus (1 Gal)",
+    description:
+      "Elevate QuickPrime Plus (item W563587041), 1-gallon pail — cleans and primes RubberGard EPDM before QuickSeam tape and accessories. Elevate coverage: 200-250 sq ft per gallon applied to one side, 100-125 sq ft per gallon applied to both sides. Apply with a QuickScrubber pad and handle. EPDM only — not for TPO or PVC.",
+    category: "accessories",
+    unit: "pail",
+    unit_cents: 11999,
+    photo: "quickprime-plus.jpg",
+  },
+  {
+    system: "TPO",
+    item: "PVC Conical Pipe Boot (1-6 in)",
+    description:
+      "GAF EverGuard PVC KEE conical pipe boot — molded PVC boot for PVC single-ply roofs, flashes pipes and vents 1-6 in diameter, nominal 60 mil, stainless clamping rings included. PVC-specific: do not substitute a TPO boot on a PVC roof.",
+    category: "flashing",
+    unit: "each",
+    unit_cents: 4827,
+    photo: "pvc-conical-pipe-boot.jpg",
+  },
+  {
+    system: "TPO",
+    item: "Tapered Polyiso Panel — X Profile 1/4 in Slope (4x4 ft)",
+    description:
+      "GAF EnergyGuard Tapered Polyiso panel, X profile: 4 x 4 ft, 1/4 in per foot slope, 1/2 to 1-1/2 in thick. Glass-fiber-reinforced felt facers on a polyiso core, ASTM C1289 Type II Class 1. Sold per panel by profile letter — the price steps up with each thicker profile (Y, Z, ZZ), so a tapered layout is priced from its panel schedule, never as one flat rate.",
+    category: "materials",
+    unit: "panel",
+    unit_cents: 1338,
+    photo: "gaf-tapered-polyiso.jpg",
+  },
+  {
+    system: "TPO",
     item: "GAF EverGuard TPO Walkway Roll",
     description:
       "GAF EverGuard TPO Walkway Roll — 125-mil TPO walkway protection for service paths on TPO roofs: 34 in x 50 ft roll with a 30 in raised diamond tread pattern and 2 in smooth edges for heat welding around the perimeter. Made from EverGuard TPO; rolls are spaced at least 6 in apart so the field still drains. Gray (safety yellow also made). Protects the membrane from foot traffic and dropped tools around rooftop equipment.",
@@ -1143,6 +1203,96 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit: "board",
     unit_cents: 3200,
     photo: "polyiso.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Roofing Asphalt Type III (100 lb keg)",
+    description:
+      "Owens Corning Trumbull roofing asphalt, Type III, 100 lb keg — the hot-mop asphalt for steep built-up and mop-applied modified jobs. ASTM D312: softening point 185-205°F; equiviscous temperature 410°F ±25°F for hand mopping. Melt in the kettle and mop plies and cap sheets at EVT.",
+    category: "materials",
+    unit: "keg",
+    unit_cents: 5500,
+    photo: "trumbull-type3.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Roofing Asphalt Type IV (100 lb keg)",
+    description:
+      "Owens Corning Trumbull roofing asphalt, Type IV, 100 lb keg — the harder, higher-softening-point hot-mop asphalt for dead-level and low-slope built-up work. ASTM D312: softening point 210-225°F; equiviscous temperature 440°F ±25°F for hand mopping. Planning price — the one public listing conflicted, confirm against the supplier invoice.",
+    category: "materials",
+    unit: "keg",
+    unit_cents: 8292,
+    photo: "trumbull-type4.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "GAFGLAS FlexPly 6 Glass Ply Sheet",
+    description:
+      "GAF GAFGLAS FlexPly 6 premium glass ply sheet — the Type VI glass-fiber ply felt for hot-mopped built-up roofs. Meets or exceeds ASTM D2178 Type VI. Roll 39-3/8 in x 161 ft 8 in = 530.4 sq ft gross; GAF does not publish a lap-adjusted installed figure, so calculate laps per project before ordering. Planning price — confirm against the supplier invoice.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 3003,
+    photo: "gafglas-flexply-6.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "DynaGlas FR Mop-Applied Cap Sheet (1 Sq)",
+    description:
+      "Johns Manville DynaGlas FR — fiberglass-reinforced SBS mineral-surfaced cap sheet made to be installed in Type IV hot asphalt (laps may also be heat-welded). ASTM D6163 Type I Grade G, 157 mil. Roll 39-3/8 in x 32 ft 10 in; JM publishes 95.8 sq ft of installed coverage per roll, a figure that already assumes a 4-in side lap.",
+    category: "materials",
+    unit: "roll",
+    unit_cents: 22000,
+    photo: "dynaglas-fr.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Tapered Polyiso Panel — X Profile 1/4 in Slope (4x4 ft)",
+    description:
+      "GAF EnergyGuard Tapered Polyiso panel, X profile: 4 x 4 ft, 1/4 in per foot slope, 1/2 to 1-1/2 in thick. Glass-fiber-reinforced felt facers on a polyiso core, ASTM C1289 Type II Class 1. Sold per panel by profile letter — the price steps up with each thicker profile (Y, Z, ZZ), so a tapered layout is priced from its panel schedule, never as one flat rate.",
+    category: "materials",
+    unit: "panel",
+    unit_cents: 1338,
+    photo: "gaf-tapered-polyiso.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Karnak 501 Elasto-Brite Acrylic Coating (5 Gal)",
+    description:
+      "Karnak 501 Elasto-Brite — white elastomeric acrylic roof coating, ASTM D6083 Type I, 63% solids by weight. Karnak rate: 1.5 gallons per 100 sq ft per coat, two coats — 3 gallons per 100 sq ft total for the finished 20-24 dry-mil system. 5-gallon pail. Planning price — confirm against the supplier invoice.",
+    category: "materials",
+    unit: "pail",
+    unit_cents: 9500,
+    photo: "karnak-501-elasto-brite.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Karnak 670HS Karna-Sil Ultra Silicone Coating (5 Gal)",
+    description:
+      "Karnak 670HS Karna-Sil Ultra — high-solids silicone roof coating, ASTM D6694, 94% solids by weight, Miami-Dade approved. Karnak rate: one coat at 1.5 gallons per 100 sq ft (24 wet mils); up to 3 gallons per 100 sq ft on approved horizontal substrates. 5-gallon pail.",
+    category: "materials",
+    unit: "pail",
+    unit_cents: 24000,
+    photo: "karnak-670hs-karna-sil.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Karnak 97 AF Fibered Aluminum Coating (5 Gal)",
+    description:
+      "Karnak 97 AF — fibered aluminum roof coating, ASTM D2824 Type III, 58% solids by weight. Karnak rate: 1 to 1.5 gallons per 100 sq ft in a single coat — do not thin. Reflective silver finish over asphalt and modified-bitumen roofs. 5-gallon-class pail.",
+    category: "materials",
+    unit: "pail",
+    unit_cents: 11930,
+    photo: "karnak-97-af.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Sikagard FlexCoat Cementitious Coating (Kit)",
+    description:
+      "Sika Sikagard FlexCoat — two-component polymer-modified cement-based coating kit (55 lb powder bag + 2.5 gal liquid). Covers about 250 sq ft per coat per kit; two coats build the full 60-mil system. Sika lists decks, balconies and walls as its primary uses and mentions roof use in its applications text — confirm the exact roof assembly with Sika before specifying it as a roof finish.",
+    category: "materials",
+    unit: "kit",
+    unit_cents: 19529,
+    photo: "sikagard-flexcoat.jpg",
   },
   {
     system: "Flat Roof",

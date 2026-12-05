@@ -44,13 +44,18 @@ const migration0081 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0081_catalog_candidates.sql"),
   "utf8",
 );
+const migration0082 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0082_catalog_hotmop_singleply_coatings.sql"),
+  "utf8",
+);
 // Catalog seeds live in 0071 (the original stacks), 0073 (the
 // underlayment expansion), 0075 (the owner-approved extras), 0076
-// (TAMKO + brand completeness) and 0081 (the owner-approved candidate
-// list); 0077 renames the 0071-seeded XFR row to its product name, and
-// 0080 corrects that name to the roll's true net coverage (1.5
-// squares). Together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0080}\n${migration0081}`;
+// (TAMKO + brand completeness), 0081 (the owner-approved candidate
+// list) and 0082 (hot-mop, tapered, single-ply and coatings); 0077
+// renames the 0071-seeded XFR row to its product name, and 0080
+// corrects that name to the roll's true net coverage (1.5 squares).
+// Together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0080}\n${migration0081}\n${migration0082}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -298,6 +303,15 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     );
     const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 75);
     expect(entry).toMatchObject({ idx: 76, tag: "0076_catalog_tamko_completeness" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the hot-mop / single-ply / coatings round at index 82 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0082_catalog_hotmop_singleply_coatings",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 81);
+    expect(entry).toMatchObject({ idx: 82, tag: "0082_catalog_hotmop_singleply_coatings" });
     expect(entry.when).toBeGreaterThan(previous.when);
   });
 
