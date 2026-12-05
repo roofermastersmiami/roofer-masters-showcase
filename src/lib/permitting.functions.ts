@@ -593,7 +593,9 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
           .order("updated_at", { ascending: false }),
         db
           .from("roof_jobs")
-          .select("id,title,status,property_id,company_id,drawing_id")
+          .select(
+            "id,title,status,property_id,company_id,drawing_id,lead_id,proposal_id,budget_cents",
+          )
           .eq("company_id", companyId)
           .order("created_at", { ascending: false }),
       ]);
@@ -774,11 +776,42 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     } catch {
       materialCatalog = [];
     }
-    const propertyIds = [...new Set((jobs ?? []).map((job) => job.property_id).filter(Boolean))];
-    const { data: properties, error: propertiesError } = propertyIds.length
-      ? await db.from("crm_properties").select("id,address").in("id", propertyIds)
-      : { data: [], error: null };
-    if (propertiesError) throw new Error("Could not load roof-job properties.");
+    // All company properties (not only job-linked ones): the permit form
+    // starts from an address and must be able to match a property that has
+    // drawings but no job yet, so a job can be found or created for it.
+    const { data: properties, error: propertiesError } = await db
+      .from("crm_properties")
+      .select("id,address,customer_id")
+      .eq("company_id", companyId)
+      .order("created_at", { ascending: false });
+    if (propertiesError) throw new Error("Could not load company properties.");
+    const propertyIds = [
+      ...new Set(
+        [
+          ...(jobs ?? []).map((job) => job.property_id),
+          ...(properties ?? []).map((property) => property.id),
+        ].filter(Boolean),
+      ),
+    ];
+    // Company customers, leads and proposals feed the permit form's
+    // auto-fill (owner/contact from the customer or lead record, contract
+    // value from the latest proposal). Company-scoped like everything else.
+    const [{ data: customers }, { data: leads }, { data: proposals }] = await Promise.all([
+      db
+        .from("crm_customers")
+        .select("id,name,email,phone,billing_address,source_lead_id")
+        .eq("company_id", companyId),
+      db
+        .from("leads")
+        .select("id,name,email,phone,address,customer_id")
+        .eq("company_id", companyId),
+      db
+        .from("proposals")
+        .select("id,lead_id,property_id,amount,created_at")
+        .eq("company_id", companyId)
+        .eq("is_template", false)
+        .order("created_at", { ascending: false }),
+    ]);
     // Permit packets reuse the latest saved roof drawing for the selected
     // company's job property; no diagram is fabricated when measurements are absent.
     const { data: roofDrawings, error: roofDrawingsError } = propertyIds.length
@@ -874,11 +907,103 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       nocTracking: nocTracking ?? [],
       affidavitTracking,
       materialCatalog,
+      properties: properties ?? [],
+      customers: customers ?? [],
+      leads: leads ?? [],
+      proposals: proposals ?? [],
       jobs: (jobs ?? []).map((job) => ({
         ...job,
         address: properties?.find((property) => property.id === job.property_id)?.address ?? "",
       })),
     };
+  });
+
+/**
+ * Find the company's existing job for a property, or create one so a
+ * permit application always has a job to link to. The created job is
+ * titled from the property address and linked to the property, its
+ * customer (through the customer's source lead, or a lead carrying the
+ * customer), the latest proposal for the property, and the property's
+ * latest saved drawing — some properties (e.g. 2602 W 71st Pl) have
+ * drawings but were never given a job.
+ */
+export const findOrCreatePermitJob = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) => z.object({ property_id: z.string().uuid() }).parse(raw))
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    const { data: property } = await db
+      .from("crm_properties")
+      .select("id,address,customer_id")
+      .eq("id", data.property_id)
+      .eq("company_id", companyId)
+      .maybeSingle();
+    if (!property) throw new Error("Select a property belonging to your company.");
+    const { data: existing } = await db
+      .from("roof_jobs")
+      .select("id,title,status,property_id,company_id,drawing_id,lead_id,proposal_id,budget_cents")
+      .eq("company_id", companyId)
+      .eq("property_id", property.id)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (existing) return { job: { ...existing, address: property.address }, created: false };
+
+    let leadId: string | null = null;
+    if (property.customer_id) {
+      const { data: customer } = await db
+        .from("crm_customers")
+        .select("source_lead_id")
+        .eq("id", property.customer_id)
+        .eq("company_id", companyId)
+        .maybeSingle();
+      leadId = (customer?.source_lead_id as string | null) ?? null;
+      if (!leadId) {
+        const { data: lead } = await db
+          .from("leads")
+          .select("id")
+          .eq("company_id", companyId)
+          .eq("customer_id", property.customer_id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        leadId = (lead?.id as string | null) ?? null;
+      }
+    }
+    const { data: proposal } = await db
+      .from("proposals")
+      .select("id")
+      .eq("company_id", companyId)
+      .eq("is_template", false)
+      .or(
+        leadId
+          ? `property_id.eq.${property.id},lead_id.eq.${leadId}`
+          : `property_id.eq.${property.id}`,
+      )
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const { data: drawing } = await db
+      .from("roof_drawings")
+      .select("id")
+      .eq("property_id", property.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const { data: created, error } = await db
+      .from("roof_jobs")
+      .insert({
+        company_id: companyId,
+        property_id: property.id,
+        title: property.address,
+        lead_id: leadId,
+        proposal_id: (proposal?.id as string | null) ?? null,
+        drawing_id: (drawing?.id as string | null) ?? null,
+      })
+      .select("id,title,status,property_id,company_id,drawing_id,lead_id,proposal_id,budget_cents")
+      .single();
+    if (error || !created) throw new Error("Could not create a job for this property.");
+    return { job: { ...created, address: property.address }, created: true };
   });
 
 export const createPermitApplication = createServerFn({ method: "POST" })
