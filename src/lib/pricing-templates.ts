@@ -105,7 +105,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   // ---- Metal Roof ----
   {
     system: "Metal Roof",
-    item: "Metal-roof approved underlayment",
+    item: "Polystick XFR Underlayment (2 Sq)",
     description:
       "Polystick XFR by Polyglass — 80-mil self-adhered SBS underlayment with Burn-Shield Technology. Fire-resistant (UL 790 Class A under metal), rated to 265°F, 180-day exposure. Full-deck secondary water barrier under standing-seam metal. Miami-Dade NOA 23-1115.06. About 2 squares per roll.",
     category: "underlayment",

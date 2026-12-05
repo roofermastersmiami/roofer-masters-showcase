@@ -405,7 +405,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
         body: "Install a self-adhered, metal-approved underlayment over the full deck as the secondary water barrier, lapped and sealed to the manufacturer's specification for metal roofing in the High-Velocity Hurricane Zone.",
         items: [
           {
-            item: "Metal-roof approved underlayment",
+            item: "Polystick XFR Underlayment (2 Sq)",
             qty_kind: "per_square",
             qty_factor: 0.5,
             waste: true,
@@ -417,7 +417,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
             qty_factor: 0.5,
             waste: true,
             optional: true,
-            note: "Alternative assembly (with VersaShield below) — price INSTEAD of the metal-approved underlayment above, not in addition to it",
+            note: "Alternative assembly (with VersaShield below) — price INSTEAD of the Polystick XFR underlayment above, not in addition to it",
           },
           {
             item: "GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)",
@@ -425,7 +425,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
             qty_factor: 0.2857,
             waste: true,
             optional: true,
-            note: "About 3.5 squares per roll. Alternative assembly with the #30 felt above — price instead of the metal-approved underlayment, not in addition to it",
+            note: "About 3.5 squares per roll. Alternative assembly with the #30 felt above — price instead of the Polystick XFR underlayment, not in addition to it",
           },
         ],
       },
