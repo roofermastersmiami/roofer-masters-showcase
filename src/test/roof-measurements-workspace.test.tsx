@@ -310,8 +310,8 @@ describe("RoofMeasurements workspace header", () => {
   it("dedupes the address when title and address differ only by format", async () => {
     // Fredy's 2875 report: the title is the geocoder's matched
     // address, the address the CRM-entered one — same property,
-    // different case and a comma before the ZIP. The subtitle must
-    // still not repeat it.
+    // different case and a comma before the ZIP. The heading shows
+    // the address once, in its short form; the raw title never prints.
     const divergent = {
       ...report,
       title: "2875 NW 4TH ST, MIAMI, FL, 33125",
@@ -319,18 +319,19 @@ describe("RoofMeasurements workspace header", () => {
     } as unknown as RoofOrder;
     const { container } = renderWorkspace(divergent);
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
-      "2875 NW 4TH ST, MIAMI, FL, 33125",
+      "2875 NW 4th St, Miami, FL 33125",
     );
     await waitFor(() =>
-      expect(countOccurrences(container, "2875 NW 4TH ST, MIAMI, FL, 33125")).toBe(1),
+      expect(countOccurrences(container, "2875 NW 4th St, Miami, FL 33125")).toBe(1),
     );
-    expect(countOccurrences(container, "2875 NW 4th St, Miami, FL 33125")).toBe(0);
+    expect(countOccurrences(container, "2875 NW 4TH ST, MIAMI, FL, 33125")).toBe(0);
   });
 
   it("dedupes the address when the title is the Nominatim full-word form", async () => {
     // The geocoder can title a report "Southwest 16th Street" with
     // the county inserted, while the CRM address reads "SW 16th St".
-    // Same house — the address must appear exactly once (the title).
+    // Same house — the heading shows the short form exactly once;
+    // the long form with "Miami-Dade County" never prints.
     const nominatim = {
       ...report,
       title: "608, Southwest 16th Street, Coral Gables, Miami-Dade County, Florida, 33134",
@@ -338,17 +339,17 @@ describe("RoofMeasurements workspace header", () => {
     } as unknown as RoofOrder;
     const { container } = renderWorkspace(nominatim);
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
-      "608, Southwest 16th Street, Coral Gables, Miami-Dade County, Florida, 33134",
+      "608 SW 16th St, Coral Gables, FL 33134",
     );
     await waitFor(() =>
-      expect(
-        countOccurrences(
-          container,
-          "608, Southwest 16th Street, Coral Gables, Miami-Dade County, Florida, 33134",
-        ),
-      ).toBe(1),
+      expect(countOccurrences(container, "608 SW 16th St, Coral Gables, FL 33134")).toBe(1),
     );
-    expect(countOccurrences(container, "608 SW 16th St, Coral Gables, FL 33134")).toBe(0);
+    expect(
+      countOccurrences(
+        container,
+        "608, Southwest 16th Street, Coral Gables, Miami-Dade County, Florida, 33134",
+      ),
+    ).toBe(0);
   });
 
   it("applies the automatic measurement over the untouched preset without asking for confirmation", async () => {

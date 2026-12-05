@@ -51,7 +51,7 @@ import {
 } from "@/lib/plan-rotation";
 import { loadReportAerial } from "@/lib/report-aerial.functions";
 import { ROOF_FEATURE_LEGEND } from "@/lib/roof-feature-styles";
-import { titleCarriesAddress } from "@/lib/roof-address-compare";
+import { isSamePropertyAddress, pickDisplayAddress } from "@/lib/roof-address-display";
 import {
   getMeasurementActivitySnapshot,
   subscribeMeasurementActivity,
@@ -480,14 +480,15 @@ export function RoofMeasurements({
   const propertyRow = properties.data?.find((p) => p.id === property),
     customer = customers.data?.find((c) => c.id === propertyRow?.customer_id);
   const workspaceAddress = report?.address?.trim() || propertyRow?.address?.trim() || "";
-  // The address is shown exactly once in this header: address-created
-  // reports are titled by their address, so when the title already
-  // carries it the subtitle does not repeat it. The comparison is
-  // punctuation- and case-insensitive: the title comes from the
-  // geocoder ("2875 NW 4TH ST, MIAMI, FL, 33125") while the address
-  // can be the CRM-entered form ("2875 NW 4th St, Miami, FL 33125"),
-  // and a plain substring check misses that match.
-  const addressInTitle = titleCarriesAddress(title, workspaceAddress);
+  // The address is shown exactly once in this header, big and bold,
+  // in its short form — the fullest stored spelling wins (the one
+  // carrying the ZIP). The report title, the report address and the
+  // property address are three spellings of the same property, and a
+  // placeholder customer named with the address is a fourth: none of
+  // them is printed again in the subtitle below the heading.
+  const displayAddress = pickDisplayAddress([workspaceAddress, title]);
+  const customerIsAddress =
+    !!customer && isSamePropertyAddress(customer.name, workspaceAddress || title);
   async function persistDrawing(drawingToSave: RoofDrawing): Promise<boolean> {
     if (report && !initialDrawing && !parent && !userEditedDrawing.current) {
       toast.error("Run the automatic measurement before saving this report");
@@ -619,6 +620,13 @@ export function RoofMeasurements({
         year: "numeric",
       })
     : null;
+  // Subtitle parts after the address heading: a real customer name
+  // only (never the address again), then status and date.
+  const subtitleParts = [
+    customer?.name && !customerIsAddress ? customer.name : null,
+    statusLabel,
+    reportDate,
+  ].filter((part): part is string => Boolean(part));
   // The background engine's terminal outcome for this report, when
   // it failed before the workspace opened: the engine records it in
   // the measurement-activity store ("Automatic measurement stopped:
@@ -658,13 +666,10 @@ export function RoofMeasurements({
     <div>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-xl font-bold">{title}</h2>
-          <p className="mt-1 flex flex-wrap gap-x-2 text-sm text-muted-foreground">
-            {customer?.name && <span>{customer.name}</span>}
-            {workspaceAddress && !addressInTitle && <span>· {workspaceAddress}</span>}
-            {statusLabel && <span>· {statusLabel}</span>}
-            {reportDate && <span>· {reportDate}</span>}
-          </p>
+          <h2 className="text-2xl font-extrabold text-foreground">{displayAddress || title}</h2>
+          {subtitleParts.length > 0 && (
+            <p className="mt-1 text-sm text-muted-foreground">{subtitleParts.join(" · ")}</p>
+          )}
         </div>
         {parent && (
           <Button

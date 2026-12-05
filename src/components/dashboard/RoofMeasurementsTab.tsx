@@ -35,7 +35,7 @@ import {
   type LatLon,
 } from "@/lib/satellite-map";
 import { BUILDING_TYPES, composeRoofOrderNotes, type BuildingType } from "@/lib/roof-order-notes";
-import { titleCarriesAddress } from "@/lib/roof-address-compare";
+import { formatMeasurementAddress, isSamePropertyAddress } from "@/lib/roof-address-display";
 import {
   locateBuildingPin,
   locateAddressByService,
@@ -407,16 +407,19 @@ export function RoofMeasurementsTab({
   }
 
   if (activeId && report) {
-    // The workspace below heads with the report title itself and
-    // shows the address exactly once, so this page header never
-    // prints the title (or an address) again: it heads with the
-    // customer when known, else a plain label or a client-given title.
+    // The workspace below heads with the report's address itself,
+    // shown exactly once, so this page header never prints the
+    // address again: it heads with the customer when that is a real
+    // person's name, else a plain label. A placeholder customer
+    // named with the address itself is NOT a heading — using it
+    // here printed the address a second time, above the workspace.
     const headerCustomerName = customers.data?.find(
       (customer) => customer.id === report.customer_id,
     )?.name;
-    const addressInTitle = titleCarriesAddress(report.title, report.address);
     const workspaceHeading =
-      headerCustomerName ?? (addressInTitle ? "Roof measurement report" : report.title);
+      headerCustomerName && !isSamePropertyAddress(headerCustomerName, report.address)
+        ? headerCustomerName
+        : "Roof measurement report";
     return (
       <div>
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -529,11 +532,23 @@ export function RoofMeasurementsTab({
             const customer = customers.data?.find((item) => item.id === row.customer_id);
             const savedDrawing = drawings.data?.find((item) => item.id === row.drawing_id);
             const autoState = autoFinish.get(row.id);
+            // The address is shown exactly once on the card, big
+            // and bold, in its short form. A placeholder customer
+            // named with the address itself adds no second line.
+            const displayAddress = formatMeasurementAddress(row.address);
+            const customerIsAddress =
+              !!customer && isSamePropertyAddress(customer.name, row.address);
             return (
               <SwipeToDelete
                 key={row.id}
                 className="rounded-lg"
-                action={<DeleteRoofReportButton reportId={row.id} address={row.address} iconOnly />}
+                action={
+                  <DeleteRoofReportButton
+                    reportId={row.id}
+                    address={displayAddress || row.address}
+                    iconOnly
+                  />
+                }
               >
                 <article className="flex h-full min-w-0 flex-col rounded-lg border border-border bg-card p-5">
                   <div className="flex items-center gap-2 text-primary">
@@ -542,10 +557,15 @@ export function RoofMeasurementsTab({
                       Measurement workspace
                     </span>
                   </div>
-                  <h2 className="mt-3 break-words font-bold">{row.address}</h2>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    {customer?.name ?? "Customer property"}
-                  </p>
+                  <h2 className="mt-3 break-words text-lg font-bold text-foreground">
+                    {displayAddress || row.address}
+                  </h2>
+                  {customer && !customerIsAddress && (
+                    <p className="mt-1 text-sm text-muted-foreground">{customer.name}</p>
+                  )}
+                  {!customer && (
+                    <p className="mt-1 text-sm text-muted-foreground">Customer property</p>
+                  )}
                   {autoState ? (
                     <AutoFinishStatus
                       state={autoState}
@@ -604,7 +624,10 @@ export function RoofMeasurementsTab({
                         onSelectReport(target.id);
                       }}
                     />
-                    <DeleteRoofReportButton reportId={row.id} address={row.address} />
+                    <DeleteRoofReportButton
+                      reportId={row.id}
+                      address={displayAddress || row.address}
+                    />
                   </div>
                 </article>
               </SwipeToDelete>

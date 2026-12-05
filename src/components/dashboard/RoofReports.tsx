@@ -15,6 +15,7 @@ import { Empty, SectionHeading } from "./CrmControls";
 import { useCrm } from "./CrmContext";
 import { isReportPdfStale } from "@/lib/roof-report-pdf";
 import { AWAITING_PIPELINE_NOTE, refreshFieldsOf } from "@/lib/report-refresh";
+import { formatMeasurementAddress, isSamePropertyAddress } from "@/lib/roof-address-display";
 
 export function RoofReports({
   onOpenMeasurement,
@@ -93,6 +94,14 @@ export function RoofReports({
             const customerName =
               customers.data?.find((customer) => customer.id === row.customer_id)?.name ??
               "Customer property";
+            // The address is shown exactly once on the card, big and
+            // bold, in its short form ("18100 SW 139th Ct, Miami,
+            // FL 33177"). Auto-created placeholder customers are
+            // named with the address itself, so when the customer
+            // name IS the address the heading carries it and no
+            // second address line is printed below it.
+            const displayAddress = formatMeasurementAddress(row.address);
+            const customerIsAddress = isSamePropertyAddress(customerName, row.address);
             const autoState = autoFinish.get(row.id);
             // In-progress states are dated by when the order was
             // created; a finished report is dated by when its
@@ -147,7 +156,7 @@ export function RoofReports({
                 <div className="absolute inset-y-0 right-0 flex w-24 items-center justify-center">
                   <DeleteRoofReportButton
                     reportId={row.id}
-                    address={row.address}
+                    address={displayAddress || row.address}
                     iconOnly
                     onDeleted={() => setSwipedReportId(null)}
                   />
@@ -168,8 +177,14 @@ export function RoofReports({
                       {row.file_path ? "Measurement PDF" : "Measurement in progress"}
                     </span>
                   </div>
-                  <h2 className="mt-3 break-words font-bold">{customerName}</h2>
-                  <p className="mt-1 break-words text-sm text-muted-foreground">{row.address}</p>
+                  <h2 className="mt-3 break-words text-lg font-bold text-foreground">
+                    {customerIsAddress ? displayAddress || row.address : customerName}
+                  </h2>
+                  {!customerIsAddress && displayAddress && (
+                    <p className="mt-1 break-words text-sm text-muted-foreground">
+                      {displayAddress}
+                    </p>
+                  )}
                   {autoState ? (
                     <AutoFinishStatus state={autoState} date={orderDate} />
                   ) : (
@@ -205,7 +220,10 @@ export function RoofReports({
                     <Button variant="outline" onClick={() => onOpenMeasurement(row.id)}>
                       {row.file_path ? "Open measurements" : "Continue measurements"} <ArrowRight />
                     </Button>
-                    <DeleteRoofReportButton reportId={row.id} address={row.address} />
+                    <DeleteRoofReportButton
+                      reportId={row.id}
+                      address={displayAddress || row.address}
+                    />
                   </div>
                 </article>
               </div>

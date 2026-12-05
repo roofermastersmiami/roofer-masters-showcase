@@ -382,13 +382,14 @@ describe("measurement activity popover", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /Roof measurements/ }));
-    expect(await screen.findByText("10 Running Road")).toBeTruthy();
+    // Addresses print in their short form in the activity list.
+    expect(await screen.findByText("10 Running Rd")).toBeTruthy();
     expect(screen.getByText(/Measuring automatically · 55%/)).toBeTruthy();
-    expect(screen.getByText("11 Done Drive")).toBeTruthy();
+    expect(screen.getByText("11 Done Dr")).toBeTruthy();
     expect(screen.getByText(/Roof report ready/)).toBeTruthy();
     expect(screen.getByText("Notify me when a measurement is ready")).toBeTruthy();
 
-    fireEvent.click(screen.getByText("11 Done Drive"));
+    fireEvent.click(screen.getByText("11 Done Dr"));
     expect(openSpy).toHaveBeenCalledWith("done-1");
   });
 });
