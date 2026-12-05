@@ -281,8 +281,7 @@ export function planReportRefresh(input: {
   // one interval. The redraw lane needs no gate — it saves no
   // drawing, and its attach reconciles against fresh reads.
   const claimedAtMs = order.refresh_claimed_at ? Date.parse(order.refresh_claimed_at) : NaN;
-  const claimActive =
-    Number.isFinite(claimedAtMs) && now - claimedAtMs < REFRESH_RETRY_INTERVAL_MS;
+  const claimActive = Number.isFinite(claimedAtMs) && now - claimedAtMs < REFRESH_RETRY_INTERVAL_MS;
 
   if (isOwnerAuthoritative(order, drawing)) {
     // Nothing to do while the report is current; once the pipeline

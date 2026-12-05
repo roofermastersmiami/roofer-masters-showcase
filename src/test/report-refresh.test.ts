@@ -324,8 +324,7 @@ describe("planReportRefresh", () => {
       refresh_claimed_at: new Date(NOW - 1 * HOUR).toISOString(),
     });
     expect(
-      planReportRefresh({ order: claimedFresh, drawing: LEGACY_PIPELINE_DRAWING, now: NOW })
-        .action,
+      planReportRefresh({ order: claimedFresh, drawing: LEGACY_PIPELINE_DRAWING, now: NOW }).action,
     ).toBe("none");
     const claimedStale = makeOrderFacts({
       refresh_measurement_version: 0,
@@ -345,9 +344,9 @@ describe("planReportRefresh", () => {
     const deficientClaimed = makeOrderFacts({
       refresh_claimed_at: new Date(NOW - 1 * HOUR).toISOString(),
     });
-    expect(
-      planReportRefresh({ order: deficientClaimed, drawing: notReady, now: NOW }).action,
-    ).toBe("none");
+    expect(planReportRefresh({ order: deficientClaimed, drawing: notReady, now: NOW }).action).toBe(
+      "none",
+    );
   });
 
   it("retries a report parked as awaiting the pipeline once the backoff lapses", () => {

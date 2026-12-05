@@ -120,9 +120,7 @@ export type AutoFinishDeps = {
    * "claims unavailable" — the refresh then proceeds on the
    * planner's stored-state gates alone, with the database's
    * (parent_id, revision) unique index still guarding the save. */
-  claimRefresh?:
-    | ((args: { data: { id: string } }) => Promise<{ claimed: boolean }>)
-    | undefined;
+  claimRefresh?: ((args: { data: { id: string } }) => Promise<{ claimed: boolean }>) | undefined;
   onProgress?: (update: AutoFinishProgress) => void;
 };
 
