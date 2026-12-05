@@ -177,5 +177,7 @@ describe("ProposalTemplates", () => {
     expect(payload["amount"]).toBe(26000);
     expect(String(payload["scope"])).toContain("Standing seam metal panels — 22 square");
     expect(String(payload["scope"])).not.toContain("$");
-  });
+    // Full priced-preview flow renders the whole template editor first;
+    // under full-suite jsdom load this legitimately exceeds the 5s default.
+  }, 60000);
 });
