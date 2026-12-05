@@ -166,7 +166,7 @@ describe("ProposalTemplates", () => {
     fireEvent.change(screen.getByLabelText("Valleys (LF)"), { target: { value: "30" } });
     // Preview prices the whole template from the catalog.
     expect(await screen.findByText(/Standing seam metal panels — 22 square/)).toBeTruthy();
-    expect(screen.getByText(/Polystick XFR Underlayment \(2 Sq\) — 15 roll/)).toBeTruthy();
+    expect(screen.getByText(/Polystick XFR Underlayment \(1.5 Sq\) — 15 roll/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Create proposal draft/ }));
     await waitFor(() => expect(proposalInsertPayloads.length).toBe(1));
     const payload = proposalInsertPayloads[0]!;

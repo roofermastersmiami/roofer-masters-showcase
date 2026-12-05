@@ -561,6 +561,13 @@
       "tag": "0079_permit_completion",
       "breakpoints": true,
       "when": 1796841600000
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1796841600001,
+      "tag": "0080_xfr_net_coverage_rename",
+      "breakpoints": true
     }
   ]
 }

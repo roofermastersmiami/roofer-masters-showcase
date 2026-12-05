@@ -164,7 +164,7 @@ function metalItems(
     ...panelCutList,
     {
       code: "MTL-UNDERLAYMENT",
-      name: "Polystick XFR Underlayment (2 Sq)",
+      name: "Polystick XFR Underlayment (1.5 Sq)",
       category: "Underlayment",
       quantity: ceilQty(
         (squaresWithWaste * 100) / config.underlaymentCoverageSqFtPerRoll,
