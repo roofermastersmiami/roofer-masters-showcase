@@ -789,11 +789,25 @@ export function PermitRecords() {
 
   const catalogApprovalsFor = (application: PermitApplication) => {
     const legacy = parseSavedPermitDetails(application.notes);
+    // When the permit names an assembly, its bill of materials references
+    // catalog rows by id — those rows' approval references win over the
+    // system + underlayment text match.
+    const assemblyRows = (workspace.data?.assemblies ?? []) as unknown as Array<{
+      id: string;
+      items?: Array<{ catalog_id?: string | null }>;
+    }>;
+    const assembly = application.assembly_id
+      ? assemblyRows.find((row) => row.id === application.assembly_id)
+      : undefined;
+    const catalogIds = (assembly?.items ?? [])
+      .map((item) => item.catalog_id)
+      .filter((id): id is string => Boolean(id));
     return catalogApprovalsForJob(materialCatalog, {
       roofSystem:
         application.roof_system ??
         (legacy.roofingSystem ? dbRoofSystemFromChecklist(legacy.roofingSystem) : null),
       underlayment: application.underlayment ?? null,
+      catalogIds: catalogIds.length ? catalogIds : undefined,
     });
   };
 
