@@ -99,7 +99,6 @@ const groups = [
       { id: "", label: "Dashboard", icon: LayoutDashboard },
       { id: "pipeline", label: "Leads", icon: KanbanSquare },
       { id: "customers", label: "Customers", icon: Users },
-      { id: "properties", label: "Properties", icon: MapPin },
     ],
   },
   {

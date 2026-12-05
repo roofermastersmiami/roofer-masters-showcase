@@ -13,7 +13,6 @@ import { FinancialAnalytics } from "./FinancialAnalytics";
 import { Pipeline } from "./Pipeline";
 import { LeadsTable } from "./LeadsTable";
 import { Customers } from "./Customers";
-import { Properties } from "./Properties";
 import { ChatInbox } from "./ChatInbox";
 import { Proposals } from "./Proposals";
 import { PdfStudio } from "./PdfStudio";
@@ -87,8 +86,6 @@ export function CrmSection({ section }: { section: string }) {
       return <LeadsTable leads={leads} onOpen={onOpen} />;
     case "customers":
       return <Customers leads={leads} onOpen={onOpen} />;
-    case "properties":
-      return <Properties />;
     case "chat":
       return (
         <ChatInbox leads={leads} selectedId={chatId} onSelect={setChatId} onOpenLead={onOpen} />
