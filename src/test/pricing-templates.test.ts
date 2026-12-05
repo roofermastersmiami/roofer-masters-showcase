@@ -24,10 +24,14 @@ const migration0075 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0075_catalog_extras.sql"),
   "utf8",
 );
+const migration0076 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0076_catalog_tamko_completeness.sql"),
+  "utf8",
+);
 // Catalog seeds live in 0071 (the original stacks), 0073 (the
-// underlayment expansion) and 0075 (the owner-approved extras);
-// together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}`;
+// underlayment expansion), 0075 (the owner-approved extras) and 0076
+// (TAMKO + brand completeness); together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -236,6 +240,15 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     );
     const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 74);
     expect(entry).toMatchObject({ idx: 75, tag: "0075_catalog_extras" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the TAMKO + completeness expansion at index 76 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0076_catalog_tamko_completeness",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 75);
+    expect(entry).toMatchObject({ idx: 76, tag: "0076_catalog_tamko_completeness" });
     expect(entry.when).toBeGreaterThan(previous.when);
   });
 });
