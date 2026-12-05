@@ -12,13 +12,18 @@ const CONFIDENCE = {
   low: "Needs your review",
 } as const;
 
+export interface FolioUseDetails {
+  ownerName?: string;
+  mailingAddress?: string;
+}
+
 /** Suggests a Miami-Dade folio for an address; the user always picks and confirms it. */
 export function FolioLookup({
   address,
   onUse,
 }: {
   address: string;
-  onUse: (folio: string) => void;
+  onUse: (folio: string, details?: FolioUseDetails) => void;
 }) {
   const lookup = useServerFn(lookupMiamiDadeFolio);
   // Starts from the job's property address; editable because some jobs have none saved.
@@ -76,16 +81,41 @@ export function FolioLookup({
                     {candidate.siteAddress}, {candidate.city} {candidate.zip.slice(0, 5)}
                     {candidate.condo ? " · condo unit" : ""} · {CONFIDENCE[candidate.confidence]}
                   </span>
+                  {candidate.ownerName ? (
+                    <span className="block truncate text-muted-foreground">
+                      Owner of record: {candidate.ownerName}
+                    </span>
+                  ) : null}
                 </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  aria-label={`Use folio ${candidate.folio}`}
-                  onClick={() => onUse(candidate.folio)}
-                >
-                  Use this folio
-                </Button>
+                <span className="flex flex-col gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    aria-label={`Use folio ${candidate.folio}`}
+                    onClick={() => onUse(candidate.folio)}
+                  >
+                    Use folio
+                  </Button>
+                  {candidate.ownerName || candidate.mailingAddress ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      aria-label={`Use folio ${candidate.folio} with owner and mailing address`}
+                      onClick={() =>
+                        onUse(candidate.folio, {
+                          ...(candidate.ownerName ? { ownerName: candidate.ownerName } : {}),
+                          ...(candidate.mailingAddress
+                            ? { mailingAddress: candidate.mailingAddress }
+                            : {}),
+                        })
+                      }
+                    >
+                      Use folio, owner &amp; mailing
+                    </Button>
+                  ) : null}
+                </span>
               </li>
             ))}
           </ul>

@@ -12,9 +12,50 @@ export const MIAMI_DADE_PARCEL_FIELDS = [
   "TRUE_SITE_ADDR",
   "TRUE_SITE_CITY",
   "TRUE_SITE_ZIP_CODE",
+  "TRUE_OWNER1",
+  "TRUE_OWNER2",
+  "TRUE_OWNER3",
+  "TRUE_MAILING_ADDR1",
+  "TRUE_MAILING_ADDR2",
+  "TRUE_MAILING_ADDR3",
+  "TRUE_MAILING_CITY",
+  "TRUE_MAILING_STATE",
+  "TRUE_MAILING_ZIP_CODE",
   "CONDO_FLAG",
   "CANCEL_FLAG",
 ] as const;
+
+/**
+ * Join the county layer's owner lines (TRUE_OWNER1..3) into one name.
+ * Blank lines are dropped; nothing is invented when the layer has none.
+ */
+export function joinParcelOwner(parts: readonly (string | null | undefined)[]): string {
+  return parts
+    .map((part) => (part ?? "").trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * Join the county layer's mailing lines (TRUE_MAILING_ADDR1..3 + city,
+ * state, ZIP) into one mailing address string.
+ */
+export function joinParcelMailingAddress(input: {
+  lines: readonly (string | null | undefined)[];
+  city?: string | null;
+  state?: string | null;
+  zip?: string | null;
+}): string {
+  const street = input.lines
+    .map((part) => (part ?? "").trim())
+    .filter(Boolean)
+    .join(" ");
+  const cityState = [input.city?.trim() ?? "", input.state?.trim() ?? ""]
+    .filter(Boolean)
+    .join(", ");
+  const locality = [cityState, input.zip?.trim() ?? ""].filter(Boolean).join(" ");
+  return [street, locality].filter(Boolean).join(", ");
+}
 
 const WORDS: Record<string, string> = {
   NORTH: "N",
@@ -78,6 +119,10 @@ export type ParcelRecord = {
   siteAddress: string;
   city: string;
   zip: string;
+  /** Owner of record from the county layer (TRUE_OWNER1..3 joined); "" when absent. */
+  ownerName: string;
+  /** Mailing address from the county layer (TRUE_MAILING_* joined); "" when absent. */
+  mailingAddress: string;
   condo: boolean;
   cancelled: boolean;
 };
