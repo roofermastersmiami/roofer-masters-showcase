@@ -19,7 +19,7 @@ describe("permit completion migration", () => {
   });
 
   it("creates shared + company jurisdiction records with forced RLS", () => {
-    expect(migration).toMatch(/CREATE TABLE public\.permit_jurisdictions/);
+    expect(migration).toMatch(/CREATE TABLE IF NOT EXISTS public\.permit_jurisdictions/);
     expect(migration).toMatch(/permit_jurisdictions[\s\S]*FORCE ROW LEVEL SECURITY/);
     expect(migration).toMatch(/company_id IS NULL OR public\.is_crm_company_member\(company_id\)/);
     expect(migration).toMatch(/permit_jurisdictions_shared_code_idx/);
@@ -88,7 +88,7 @@ describe("permit completion migration", () => {
   });
 
   it("makes the audit log append-only and trigger-written", () => {
-    expect(migration).toMatch(/CREATE TABLE public\.permit_audit_log/);
+    expect(migration).toMatch(/CREATE TABLE IF NOT EXISTS public\.permit_audit_log/);
     expect(migration).toMatch(/permit_audit_log[\s\S]*FORCE ROW LEVEL SECURITY/);
     expect(migration).toMatch(/permit_audit_log is append-only/);
     expect(migration).toMatch(/BEFORE UPDATE OR DELETE ON public\.permit_audit_log/);

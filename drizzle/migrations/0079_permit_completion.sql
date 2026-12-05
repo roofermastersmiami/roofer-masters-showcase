@@ -15,7 +15,7 @@
 -- ---------------------------------------------------------------------------
 -- 1. Jurisdiction records: shared reference data + company overrides.
 -- ---------------------------------------------------------------------------
-CREATE TABLE public.permit_jurisdictions (
+CREATE TABLE IF NOT EXISTS public.permit_jurisdictions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id uuid REFERENCES public.crm_companies(id) ON DELETE CASCADE,
   code text NOT NULL CHECK (char_length(trim(code)) BETWEEN 1 AND 100),
@@ -34,11 +34,11 @@ CREATE TABLE public.permit_jurisdictions (
     CHECK (company_id IS NOT NULL OR code = lower(code))
 );
 
-CREATE UNIQUE INDEX permit_jurisdictions_shared_code_idx
+CREATE UNIQUE INDEX IF NOT EXISTS permit_jurisdictions_shared_code_idx
   ON public.permit_jurisdictions (code) WHERE company_id IS NULL;
-CREATE UNIQUE INDEX permit_jurisdictions_company_code_idx
+CREATE UNIQUE INDEX IF NOT EXISTS permit_jurisdictions_company_code_idx
   ON public.permit_jurisdictions (company_id, code) WHERE company_id IS NOT NULL;
-CREATE INDEX permit_jurisdictions_company_county_idx
+CREATE INDEX IF NOT EXISTS permit_jurisdictions_company_county_idx
   ON public.permit_jurisdictions (company_id, county, municipality);
 
 ALTER TABLE public.permit_jurisdictions ENABLE ROW LEVEL SECURITY;
@@ -47,20 +47,25 @@ REVOKE ALL ON public.permit_jurisdictions FROM PUBLIC, anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.permit_jurisdictions TO authenticated;
 GRANT ALL ON public.permit_jurisdictions TO service_role;
 
+DROP POLICY IF EXISTS "Members read shared and own jurisdictions" ON public.permit_jurisdictions;
 CREATE POLICY "Members read shared and own jurisdictions"
   ON public.permit_jurisdictions FOR SELECT TO authenticated
   USING (company_id IS NULL OR public.is_crm_company_member(company_id));
+DROP POLICY IF EXISTS "Admins create company jurisdictions" ON public.permit_jurisdictions;
 CREATE POLICY "Admins create company jurisdictions"
   ON public.permit_jurisdictions FOR INSERT TO authenticated
   WITH CHECK (company_id IS NOT NULL AND public.is_crm_company_admin(company_id));
+DROP POLICY IF EXISTS "Admins update company jurisdictions" ON public.permit_jurisdictions;
 CREATE POLICY "Admins update company jurisdictions"
   ON public.permit_jurisdictions FOR UPDATE TO authenticated
   USING (company_id IS NOT NULL AND public.is_crm_company_admin(company_id))
   WITH CHECK (company_id IS NOT NULL AND public.is_crm_company_admin(company_id));
+DROP POLICY IF EXISTS "Admins delete company jurisdictions" ON public.permit_jurisdictions;
 CREATE POLICY "Admins delete company jurisdictions"
   ON public.permit_jurisdictions FOR DELETE TO authenticated
   USING (company_id IS NOT NULL AND public.is_crm_company_admin(company_id));
 
+DROP TRIGGER IF EXISTS permit_jurisdictions_updated_at ON public.permit_jurisdictions;
 CREATE TRIGGER permit_jurisdictions_updated_at
   BEFORE UPDATE ON public.permit_jurisdictions
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
@@ -211,7 +216,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS roof_permit_inspections_application_type_live_
 -- ---------------------------------------------------------------------------
 -- 6. Append-only permit audit history.
 -- ---------------------------------------------------------------------------
-CREATE TABLE public.permit_audit_log (
+CREATE TABLE IF NOT EXISTS public.permit_audit_log (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id uuid NOT NULL REFERENCES public.crm_companies(id) ON DELETE RESTRICT,
   actor_id uuid REFERENCES auth.users(id) ON DELETE SET NULL,
@@ -225,9 +230,9 @@ CREATE TABLE public.permit_audit_log (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX permit_audit_log_company_created_idx
+CREATE INDEX IF NOT EXISTS permit_audit_log_company_created_idx
   ON public.permit_audit_log (company_id, created_at DESC);
-CREATE INDEX permit_audit_log_entity_idx
+CREATE INDEX IF NOT EXISTS permit_audit_log_entity_idx
   ON public.permit_audit_log (company_id, entity_type, entity_id, created_at DESC);
 
 ALTER TABLE public.permit_audit_log ENABLE ROW LEVEL SECURITY;
@@ -240,6 +245,7 @@ REVOKE ALL ON public.permit_audit_log FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.permit_audit_log TO authenticated;
 GRANT INSERT ON public.permit_audit_log TO service_role;
 
+DROP POLICY IF EXISTS "Company admins read permit audit history" ON public.permit_audit_log;
 CREATE POLICY "Company admins read permit audit history"
   ON public.permit_audit_log FOR SELECT TO authenticated
   USING (public.is_crm_company_admin(company_id));
@@ -255,6 +261,7 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.reject_permit_audit_mutation() FROM PUBLIC, anon, authenticated;
 
+DROP TRIGGER IF EXISTS permit_audit_log_append_only ON public.permit_audit_log;
 CREATE TRIGGER permit_audit_log_append_only
   BEFORE UPDATE OR DELETE ON public.permit_audit_log
   FOR EACH ROW EXECUTE FUNCTION public.reject_permit_audit_mutation();
@@ -291,18 +298,23 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.capture_permit_audit_log() FROM PUBLIC, anon, authenticated;
 
+DROP TRIGGER IF EXISTS roof_permit_applications_audit ON public.roof_permit_applications;
 CREATE TRIGGER roof_permit_applications_audit
   AFTER INSERT OR UPDATE OR DELETE ON public.roof_permit_applications
   FOR EACH ROW EXECUTE FUNCTION public.capture_permit_audit_log();
+DROP TRIGGER IF EXISTS roof_permit_inspections_audit ON public.roof_permit_inspections;
 CREATE TRIGGER roof_permit_inspections_audit
   AFTER INSERT OR UPDATE OR DELETE ON public.roof_permit_inspections
   FOR EACH ROW EXECUTE FUNCTION public.capture_permit_audit_log();
+DROP TRIGGER IF EXISTS roof_permit_noc_tracking_audit ON public.roof_permit_noc_tracking;
 CREATE TRIGGER roof_permit_noc_tracking_audit
   AFTER INSERT OR UPDATE OR DELETE ON public.roof_permit_noc_tracking
   FOR EACH ROW EXECUTE FUNCTION public.capture_permit_audit_log();
+DROP TRIGGER IF EXISTS roof_product_approvals_audit ON public.roof_product_approvals;
 CREATE TRIGGER roof_product_approvals_audit
   AFTER INSERT OR UPDATE OR DELETE ON public.roof_product_approvals
   FOR EACH ROW EXECUTE FUNCTION public.capture_permit_audit_log();
+DROP TRIGGER IF EXISTS crm_company_permit_settings_audit ON public.crm_company_permit_settings;
 CREATE TRIGGER crm_company_permit_settings_audit
   AFTER INSERT OR UPDATE OR DELETE ON public.crm_company_permit_settings
   FOR EACH ROW EXECUTE FUNCTION public.capture_permit_audit_log();
