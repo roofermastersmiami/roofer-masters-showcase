@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 90) throw new Error(`Expected 90 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 91) throw new Error(`Expected 91 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/90: ${item.tag}`);
+            console.log(`Applying ${item.index}/91: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -214,7 +214,7 @@ jobs:
           ) ON CONFLICT (company_id, user_id) DO NOTHING;
           SQL
 
-      - name: Apply remaining 29 migrations
+      - name: Apply remaining 49 migrations
         shell: bash
         run: |
           set -euo pipefail
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/90: ${item.tag}`);
+            console.log(`Applying ${item.index}/91: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 90 migrations and Permitting schema/security
+      - name: Verify all 91 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 90 THEN
-              RAISE EXCEPTION 'Expected 90 applied migrations, found %', applied_count;
+            IF applied_count <> 91 THEN
+              RAISE EXCEPTION 'Expected 91 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 90 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 91 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 90 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 91 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL

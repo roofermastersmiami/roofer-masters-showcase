@@ -46,6 +46,7 @@ export const customerSchema = z.object({
   phone: z.string().trim().max(30),
   email: z.string().trim().email().or(z.literal("")),
   billing_address: z.string().trim().max(250),
+  property_address: z.string().trim().max(250).optional().default(""),
   customer_type: z.enum(["residential", "commercial", "property_manager"]),
   notes: z.string().max(4000),
 });

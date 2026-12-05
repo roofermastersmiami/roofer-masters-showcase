@@ -25,6 +25,7 @@ const blank = {
   phone: "",
   email: "",
   billing_address: "",
+  property_address: "",
   customer_type: "residential" as "residential" | "commercial" | "property_manager",
   notes: "",
 };
@@ -55,6 +56,7 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
       await save({ data: { ...form, ...(id ? { id } : {}) } });
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["crm-customers"] }),
+        qc.invalidateQueries({ queryKey: ["crm-properties"] }),
         qc.invalidateQueries({ queryKey: ["leads"] }),
       ]);
       setEditing(false);
@@ -176,6 +178,7 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
                         phone: c.phone,
                         email: c.email,
                         billing_address: c.billing_address,
+                        property_address: "",
                         customer_type:
                           c.customer_type === "commercial"
                             ? "commercial"
@@ -281,6 +284,21 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
                 />
               </Field>
             ))}
+            {!id && (
+              <Field label="Property address (optional)">
+                <Input
+                  maxLength={250}
+                  autoComplete="street-address"
+                  placeholder="Full street address"
+                  value={form.property_address}
+                  onChange={(e) => setForm({ ...form, property_address: e.target.value })}
+                />
+                <span className="text-xs font-normal text-muted-foreground">
+                  Adds the property to this customer record so a roof measurement can start from
+                  it.
+                </span>
+              </Field>
+            )}
             <Choice
               label="Customer type"
               value={form.customer_type}

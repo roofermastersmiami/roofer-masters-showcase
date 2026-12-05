@@ -11,7 +11,17 @@ export const LEAD_STATUS_LABELS: Record<LeadStatus, string> = {
   lost: "Lost",
 };
 
-export const LEAD_SOURCES = ["callback", "contact", "quote", "chat"] as const;
+export const LEAD_SOURCES = [
+  "callback",
+  "contact",
+  "quote",
+  "chat",
+  "referral",
+  "door_knock",
+  "phone_call",
+  "website",
+  "other",
+] as const;
 export type LeadSource = (typeof LEAD_SOURCES)[number];
 
 export const LEAD_SOURCE_LABELS: Record<LeadSource, string> = {
@@ -19,7 +29,41 @@ export const LEAD_SOURCE_LABELS: Record<LeadSource, string> = {
   contact: "Contact form",
   quote: "Quote request",
   chat: "Website chat",
+  referral: "Referral",
+  door_knock: "Door knock",
+  phone_call: "Phone call",
+  website: "Website",
+  other: "Other",
 };
+
+export const MANUAL_LEAD_SOURCES = [
+  "referral",
+  "door_knock",
+  "phone_call",
+  "website",
+  "other",
+] as const;
+export type ManualLeadSource = (typeof MANUAL_LEAD_SOURCES)[number];
+
+export const MANUAL_LEAD_SOURCE_LABELS: Record<ManualLeadSource, string> = {
+  referral: "Referral",
+  door_knock: "Door knock",
+  phone_call: "Phone call",
+  website: "Website",
+  other: "Other",
+};
+
+export const manualLeadSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  phone: z.string().trim().max(30),
+  email: z.string().trim().max(255).email().or(z.literal("")),
+  address: z.string().trim().min(8).max(250),
+  service: z.string().trim().max(100).optional().default(""),
+  source: z.enum(MANUAL_LEAD_SOURCES),
+  notes: z.string().max(4000).optional().default(""),
+  start_measurement: z.boolean().default(true),
+});
+export type ManualLeadInput = z.input<typeof manualLeadSchema>;
 
 const phoneRegex = /^[0-9+()\-.\s]{7,20}$/;
 
