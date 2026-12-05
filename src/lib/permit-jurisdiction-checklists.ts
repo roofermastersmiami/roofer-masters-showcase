@@ -271,7 +271,8 @@ export const BROWARD_SUNRISE_RESIDENTIAL_PROFILE: JurisdictionPermitProfile = {
   id: "broward-sunrise-residential-reroof",
   label: "City of Sunrise — residential structural roof / reroof",
   county: "Broward",
-  authorityScope: "City of Sunrise checklist for residential roof and re-roof permits, revision 5/2025.",
+  authorityScope:
+    "City of Sunrise checklist for residential roof and re-roof permits, revision 5/2025.",
   authorityWarning:
     "This checklist is only for the City of Sunrise. Do not use it for other Broward cities or for commercial jobs without checking their own current requirements.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",

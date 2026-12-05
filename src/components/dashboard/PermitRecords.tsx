@@ -1008,7 +1008,9 @@ export function PermitRecords() {
         },
       }),
     onSuccess: async () => {
-      toast.success("Marked as submitted. This only records it here — make sure it was really submitted in the official portal.");
+      toast.success(
+        "Marked as submitted. This only records it here — make sure it was really submitted in the official portal.",
+      );
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not update application."),
@@ -1552,9 +1554,9 @@ export function PermitRecords() {
             <CardHeader>
               <CardTitle className="text-base">Company permit profile</CardTitle>
               <CardDescription>
-                Your company details and your qualifier's details print on the permit documents
-                the CRM creates. Check everything before filing. If something is not on record,
-                leave it blank — the readiness check will list it as missing instead of guessing.
+                Your company details and your qualifier's details print on the permit documents the
+                CRM creates. Check everything before filing. If something is not on record, leave it
+                blank — the readiness check will list it as missing instead of guessing.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -1655,9 +1657,9 @@ export function PermitRecords() {
             <CardHeader>
               <CardTitle className="text-base">Jurisdiction records</CardTitle>
               <CardDescription>
-                The shared city and county records are kept up to date centrally. You can add
-                your own version (an "override") with the same code — your version is the one the
-                permit forms use for portal links and NOC thresholds.
+                The shared city and county records are kept up to date centrally. You can add your
+                own version (an "override") with the same code — your version is the one the permit
+                forms use for portal links and NOC thresholds.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -2074,9 +2076,9 @@ export function PermitRecords() {
                       ))}
                     </select>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Picking a record fills in the jurisdiction name and code, plus the portal
-                      link if one is saved. The checklist you pick below decides which documents
-                      the preparation checklist asks for.
+                      Picking a record fills in the jurisdiction name and code, plus the portal link
+                      if one is saved. The checklist you pick below decides which documents the
+                      preparation checklist asks for.
                     </p>
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -3158,10 +3160,10 @@ export function PermitRecords() {
                                       {readyConfirmId === item.id && currentStatus === "draft" && (
                                         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
                                           <p className="text-xs">
-                                            Some required items above are still missing. If you
-                                            mark it ready anyway, the permit becomes Packet Ready
-                                            with those gaps, and the packet PDF will list them in
-                                            its Missing Information section.
+                                            Some required items above are still missing. If you mark
+                                            it ready anyway, the permit becomes Packet Ready with
+                                            those gaps, and the packet PDF will list them in its
+                                            Missing Information section.
                                           </p>
                                           <Button
                                             size="sm"
@@ -3702,9 +3704,9 @@ export function PermitRecords() {
             <CardHeader>
               <CardTitle className="text-base">NOA / Florida Product Approval register</CardTitle>
               <CardDescription>
-                Keep the exact product approvals attached to each permit here. An approval number
-                by itself does not prove it covers your assembly, your design pressures, or how
-                you install it. Official searches:{" "}
+                Keep the exact product approvals attached to each permit here. An approval number by
+                itself does not prove it covers your assembly, your design pressures, or how you
+                install it. Official searches:{" "}
                 <a
                   className="text-primary underline"
                   href="https://www.miamidade.gov/global/economy/board-and-code/product-approval.page"
@@ -4000,12 +4002,11 @@ export function PermitRecords() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                Marking an approval "verified" is our own internal record. Before you submit,
-                check the official NOA / Florida Product Approval for the current status, whether
-                it applies in the HVHZ, the code edition, the approved assembly, design-pressure
-                limits, and installation details. A code-edition label by itself does not prove
-                the approval fits your job. Save the approval PDF in the permit's private
-                documents.
+                Marking an approval "verified" is our own internal record. Before you submit, check
+                the official NOA / Florida Product Approval for the current status, whether it
+                applies in the HVHZ, the code edition, the approved assembly, design-pressure
+                limits, and installation details. A code-edition label by itself does not prove the
+                approval fits your job. Save the approval PDF in the permit's private documents.
               </p>
             </CardContent>
           </Card>
@@ -4014,9 +4015,9 @@ export function PermitRecords() {
             <CardHeader>
               <CardTitle className="text-base">Notice of Commencement (NOC) tracking</CardTitle>
               <CardDescription>
-                Record the current threshold for the city or county in charge, and the Clerk's
-                proof that the NOC was recorded. The CRM does not decide whether an NOC is
-                legally required — you do.
+                Record the current threshold for the city or county in charge, and the Clerk's proof
+                that the NOC was recorded. The CRM does not decide whether an NOC is legally
+                required — you do.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -4286,10 +4287,9 @@ export function PermitRecords() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                Thresholds and exemptions change by city and county, project type, and current
-                law. Write down the official source and why you decided an NOC is (or is not)
-                required. Mark “Recorded by Clerk” only after you get the Clerk's official
-                recording proof.
+                Thresholds and exemptions change by city and county, project type, and current law.
+                Write down the official source and why you decided an NOC is (or is not) required.
+                Mark “Recorded by Clerk” only after you get the Clerk's official recording proof.
               </p>
             </CardContent>
           </Card>
@@ -4450,10 +4450,10 @@ export function PermitRecords() {
             </CardContent>
           </Card>
           <p className="text-xs text-muted-foreground">
-            Important: “Record submitted,” “Mark scheduled,” and inspection results are updates
-            you type into the CRM by hand. They do not contact the city's portal and do not check
-            the city's records. Add the official permit number, confirmation number, and documents
-            once you receive them.
+            Important: “Record submitted,” “Mark scheduled,” and inspection results are updates you
+            type into the CRM by hand. They do not contact the city's portal and do not check the
+            city's records. Add the official permit number, confirmation number, and documents once
+            you receive them.
           </p>
         </>
       )}

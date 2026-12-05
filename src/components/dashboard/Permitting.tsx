@@ -198,8 +198,8 @@ export function Permitting({ leads }: { leads: Lead[] }) {
           <h1 className="text-3xl font-bold tracking-tight text-foreground">Permitting</h1>
           <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
             These counts come from your company's real permit applications — the same records you
-            manage in Permit Records below. The job table further down is a different, simpler
-            view: one permit flag per job, plus a budget check for the NOC.
+            manage in Permit Records below. The job table further down is a different, simpler view:
+            one permit flag per job, plus a budget check for the NOC.
           </p>
         </div>
         <Badge variant="outline" className="gap-1.5">
@@ -285,13 +285,13 @@ export function Permitting({ leads }: { leads: Lead[] }) {
         <CardHeader>
           <CardTitle className="text-base">Job-level permit flags</CardTitle>
           <CardDescription>
-            This table only shows the simple permit flag on each job. The real permit applications
-            — with city and county records, correction notices, and inspection dates — are in the
+            This table only shows the simple permit flag on each job. The real permit applications —
+            with city and county records, correction notices, and inspection dates — are in the
             counts above and in Permit Records below. The NOC reminder here compares the job's
             recorded budget with a first-pass $5,000 threshold. A job budget is not the same as the
             signed contract price. Jobs with no budget are flagged for review. A budget under the
-            threshold does not clear the job from needing an NOC. Check the real contract price
-            and the current rule for that city or county on every job.
+            threshold does not clear the job from needing an NOC. Check the real contract price and
+            the current rule for that city or county on every job.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -429,8 +429,8 @@ export function Permitting({ leads }: { leads: Lead[] }) {
               tracking, and permit-summary PDFs. The CRM gets the whole package ready and keeps
               track of it. A person still has to check the city or county is right, approve the
               documents, submit them in the official portal, and record what the city or county
-              answers. The CRM cannot submit the permit or confirm appointments for you — cities
-              and counties do not let any software do that automatically.
+              answers. The CRM cannot submit the permit or confirm appointments for you — cities and
+              counties do not let any software do that automatically.
             </CardDescription>
           </CardHeader>
         </Card>
