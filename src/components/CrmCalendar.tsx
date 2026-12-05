@@ -627,8 +627,8 @@ export function CrmCalendar({
             <CalendarDays className="size-5 text-primary" /> Appointment Calendar
           </h2>
           <p className="text-sm text-muted-foreground">
-            Customer visits and your own entries · tap a day to open it, tap a time to add
-            something · Eastern Time
+            Customer visits and your own entries · tap a day to open it, tap a time to add something
+            · Eastern Time
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -777,7 +777,9 @@ export function CrmCalendar({
                         </button>
                       ) : null,
                     )}
-                    {overflow > 0 && <p className="px-1 text-[10px] text-muted-foreground">+{overflow} more</p>}
+                    {overflow > 0 && (
+                      <p className="px-1 text-[10px] text-muted-foreground">+{overflow} more</p>
+                    )}
                   </div>
                 </div>
               );
@@ -789,7 +791,10 @@ export function CrmCalendar({
           {itemsForDay(anchor)
             .filter((item) => item.allDay)
             .map((item) => (
-              <div key={item.key} className="flex items-center gap-2 border-b bg-muted/40 px-3 py-2">
+              <div
+                key={item.key}
+                className="flex items-center gap-2 border-b bg-muted/40 px-3 py-2"
+              >
                 <span className="w-16 shrink-0 text-xs text-muted-foreground">All day</span>
                 {item.kind === "manual" && item.entry ? (
                   entryChip(item.entry)
@@ -1104,7 +1109,9 @@ export function CrmCalendar({
       </Dialog>
       {entryForm && (
         <CalendarEntryDialog
-          key={entryForm.entry?.id ?? `new-${entryForm.initial.date}-${entryForm.initial.startTime}`}
+          key={
+            entryForm.entry?.id ?? `new-${entryForm.initial.date}-${entryForm.initial.startTime}`
+          }
           entry={entryForm.entry}
           initial={entryForm.initial}
           leads={leads}

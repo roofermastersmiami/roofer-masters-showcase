@@ -120,115 +120,95 @@ describe("writable appointment calendar", () => {
     seedDay();
   });
 
-  it(
-    "shows three manual entries on one day in the week grid, next to the booking",
-    async () => {
-      render(<CrmCalendar />, { wrapper });
-      expect(await screen.findByText(/Inspect the Alvarez roof/)).toBeTruthy();
-      expect(screen.getByText(/Lunch — estimate paperwork/)).toBeTruthy();
-      expect(screen.getByText(/Call the supplier/)).toBeTruthy();
-      expect(screen.getByText(/Maria Piega/)).toBeTruthy();
-      // Manual entries are visibly tagged as Fredy's own, not bookings.
-      expect(screen.getAllByText(/· Manual/).length).toBeGreaterThanOrEqual(3);
-    },
-    30000,
-  );
+  it("shows three manual entries on one day in the week grid, next to the booking", async () => {
+    render(<CrmCalendar />, { wrapper });
+    expect(await screen.findByText(/Inspect the Alvarez roof/)).toBeTruthy();
+    expect(screen.getByText(/Lunch — estimate paperwork/)).toBeTruthy();
+    expect(screen.getByText(/Call the supplier/)).toBeTruthy();
+    expect(screen.getByText(/Maria Piega/)).toBeTruthy();
+    // Manual entries are visibly tagged as Fredy's own, not bookings.
+    expect(screen.getAllByText(/· Manual/).length).toBeGreaterThanOrEqual(3);
+  }, 30000);
 
-  it(
-    "day view lists all of the day's items in time order",
-    async () => {
-      const { container } = render(<CrmCalendar />, { wrapper });
-      await screen.findByText(/Inspect the Alvarez roof/);
-      const todayName = new RegExp(format(new Date(), "MMM d"));
-      fireEvent.click(screen.getByRole("button", { name: todayName }));
-      await screen.findByText(/Tap any time row/);
-      const titles = [
-        "Inspect the Alvarez roof",
-        "Maria Piega",
-        "Lunch — estimate paperwork",
-        "Call the supplier",
-      ];
-      const seen = [...container.querySelectorAll("button")]
-        .map((b) => b.textContent ?? "")
-        .filter((text) => titles.some((t) => text.includes(t)))
-        .map((text) => titles.find((t) => text.includes(t)));
-      expect(seen).toEqual([
-        "Inspect the Alvarez roof",
-        "Maria Piega",
-        "Lunch — estimate paperwork",
-        "Call the supplier",
-      ]);
-    },
-    30000,
-  );
+  it("day view lists all of the day's items in time order", async () => {
+    const { container } = render(<CrmCalendar />, { wrapper });
+    await screen.findByText(/Inspect the Alvarez roof/);
+    const todayName = new RegExp(format(new Date(), "MMM d"));
+    fireEvent.click(screen.getByRole("button", { name: todayName }));
+    await screen.findByText(/Tap any time row/);
+    const titles = [
+      "Inspect the Alvarez roof",
+      "Maria Piega",
+      "Lunch — estimate paperwork",
+      "Call the supplier",
+    ];
+    const seen = [...container.querySelectorAll("button")]
+      .map((b) => b.textContent ?? "")
+      .filter((text) => titles.some((t) => text.includes(t)))
+      .map((text) => titles.find((t) => text.includes(t)));
+    expect(seen).toEqual([
+      "Inspect the Alvarez roof",
+      "Maria Piega",
+      "Lunch — estimate paperwork",
+      "Call the supplier",
+    ]);
+  }, 30000);
 
-  it(
-    "month cell stacks the day's items and counts the overflow",
-    async () => {
-      render(<CrmCalendar />, { wrapper });
-      await screen.findByText(/Inspect the Alvarez roof/);
-      const viewSelect = screen.getByRole("combobox", { name: "Calendar view" });
-      viewSelect.focus();
-      fireEvent.keyDown(viewSelect, { key: "ArrowDown" });
-      const monthOption = await screen.findByRole("option", { name: "Month" });
-      fireEvent.click(monthOption);
-      const openLabel = `Open ${format(new Date(), "MMMM d, yyyy")}`;
-      const dayButton = await screen.findByRole("button", { name: openLabel });
-      const cell = dayButton.closest('[class*="min-h-32"]') as HTMLElement;
-      expect(cell).toBeTruthy();
-      expect(within(cell).getByText(/Inspect the Alvarez roof/)).toBeTruthy();
-      expect(within(cell).getByText(/Maria Piega/)).toBeTruthy();
-      expect(within(cell).getByText(/Lunch — estimate paperwork/)).toBeTruthy();
-      // The fourth item is counted, not silently dropped or replacing another.
-      expect(within(cell).getByText("+1 more")).toBeTruthy();
-      expect(within(cell).queryByText(/Call the supplier/)).toBeNull();
-    },
-    30000,
-  );
+  it("month cell stacks the day's items and counts the overflow", async () => {
+    render(<CrmCalendar />, { wrapper });
+    await screen.findByText(/Inspect the Alvarez roof/);
+    const viewSelect = screen.getByRole("combobox", { name: "Calendar view" });
+    viewSelect.focus();
+    fireEvent.keyDown(viewSelect, { key: "ArrowDown" });
+    const monthOption = await screen.findByRole("option", { name: "Month" });
+    fireEvent.click(monthOption);
+    const openLabel = `Open ${format(new Date(), "MMMM d, yyyy")}`;
+    const dayButton = await screen.findByRole("button", { name: openLabel });
+    const cell = dayButton.closest('[class*="min-h-32"]') as HTMLElement;
+    expect(cell).toBeTruthy();
+    expect(within(cell).getByText(/Inspect the Alvarez roof/)).toBeTruthy();
+    expect(within(cell).getByText(/Maria Piega/)).toBeTruthy();
+    expect(within(cell).getByText(/Lunch — estimate paperwork/)).toBeTruthy();
+    // The fourth item is counted, not silently dropped or replacing another.
+    expect(within(cell).getByText("+1 more")).toBeTruthy();
+    expect(within(cell).queryByText(/Call the supplier/)).toBeNull();
+  }, 30000);
 
-  it(
-    "creates a manual entry from the Add entry dialog",
-    async () => {
-      render(<CrmCalendar />, { wrapper });
-      await screen.findByText(/Inspect the Alvarez roof/);
-      fireEvent.click(screen.getByRole("button", { name: "Add entry" }));
-      const titleInput = await screen.findByLabelText(/What do you need to do/);
-      fireEvent.change(titleInput, { target: { value: "Lunch — call the supplier" } });
-      fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "12:00" } });
-      fireEvent.change(screen.getByLabelText("End time"), { target: { value: "13:00" } });
-      const dialog = screen.getByRole("dialog");
-      fireEvent.click(within(dialog).getByRole("button", { name: "Add entry" }));
-      await waitFor(() =>
-        expect(writes.some((w) => w.table === "crm_tasks" && w.op === "insert")).toBe(true),
-      );
-      const insert = writes.find((w) => w.table === "crm_tasks" && w.op === "insert");
-      expect(insert?.payload).toMatchObject({
-        title: "Lunch — call the supplier",
-        calendar_event: true,
-        company_id: "company-1",
-        lead_id: null,
-        all_day: false,
-      });
-      expect(new Date(String(insert?.payload?.["due_at"])).getHours()).toBe(12);
-      expect(new Date(String(insert?.payload?.["ends_at"])).getHours()).toBe(13);
-    },
-    30000,
-  );
+  it("creates a manual entry from the Add entry dialog", async () => {
+    render(<CrmCalendar />, { wrapper });
+    await screen.findByText(/Inspect the Alvarez roof/);
+    fireEvent.click(screen.getByRole("button", { name: "Add entry" }));
+    const titleInput = await screen.findByLabelText(/What do you need to do/);
+    fireEvent.change(titleInput, { target: { value: "Lunch — call the supplier" } });
+    fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "12:00" } });
+    fireEvent.change(screen.getByLabelText("End time"), { target: { value: "13:00" } });
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add entry" }));
+    await waitFor(() =>
+      expect(writes.some((w) => w.table === "crm_tasks" && w.op === "insert")).toBe(true),
+    );
+    const insert = writes.find((w) => w.table === "crm_tasks" && w.op === "insert");
+    expect(insert?.payload).toMatchObject({
+      title: "Lunch — call the supplier",
+      calendar_event: true,
+      company_id: "company-1",
+      lead_id: null,
+      all_day: false,
+    });
+    expect(new Date(String(insert?.payload?.["due_at"])).getHours()).toBe(12);
+    expect(new Date(String(insert?.payload?.["ends_at"])).getHours()).toBe(13);
+  }, 30000);
 
-  it(
-    "deletes a manual entry from its edit dialog",
-    async () => {
-      render(<CrmCalendar />, { wrapper });
-      const chip = await screen.findByText(/Call the supplier/);
-      fireEvent.click(chip);
-      const dialog = await screen.findByRole("dialog");
-      expect(within(dialog).getByDisplayValue("Call the supplier")).toBeTruthy();
-      fireEvent.click(within(dialog).getByRole("button", { name: /Delete/ }));
-      fireEvent.click(within(dialog).getByRole("button", { name: "Delete entry" }));
-      await waitFor(() =>
-        expect(writes.some((w) => w.table === "crm_tasks" && w.op === "delete")).toBe(true),
-      );
-    },
-    30000,
-  );
+  it("deletes a manual entry from its edit dialog", async () => {
+    render(<CrmCalendar />, { wrapper });
+    const chip = await screen.findByText(/Call the supplier/);
+    fireEvent.click(chip);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByDisplayValue("Call the supplier")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Delete/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete entry" }));
+    await waitFor(() =>
+      expect(writes.some((w) => w.table === "crm_tasks" && w.op === "delete")).toBe(true),
+    );
+  }, 30000);
 });

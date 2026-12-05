@@ -72,10 +72,9 @@ export function sortEntriesByTime<T extends Pick<CalendarEntry, "due_at" | "all_
  * Every entry that touches `day`: entries starting that day, all-day entries
  * for that day, and timed entries spanning into it. Sorted by time.
  */
-export function entriesOnDay<T extends Pick<CalendarEntry, "due_at" | "ends_at" | "all_day" | "title">>(
-  entries: readonly T[],
-  day: Date,
-): T[] {
+export function entriesOnDay<
+  T extends Pick<CalendarEntry, "due_at" | "ends_at" | "all_day" | "title">,
+>(entries: readonly T[], day: Date): T[] {
   const dayStart = startOfDay(day).getTime();
   const dayEnd = dayStart + 24 * 3600000;
   return sortEntriesByTime(
@@ -148,7 +147,9 @@ export function draftForSlot(day: Date, hour?: number): CalendarEntryDraft {
   };
 }
 
-export function formatEntryTime(entry: Pick<CalendarEntry, "due_at" | "ends_at" | "all_day">): string {
+export function formatEntryTime(
+  entry: Pick<CalendarEntry, "due_at" | "ends_at" | "all_day">,
+): string {
   if (entry.all_day) return "All day";
   const start = entryStart(entry);
   if (!entry.ends_at) return format(start, "h:mm a");
@@ -165,6 +166,9 @@ export type DayItem = {
   timeLabel: string;
 };
 
-export function monthCellItems<T>(items: readonly T[], limit = 3): { visible: T[]; overflow: number } {
+export function monthCellItems<T>(
+  items: readonly T[],
+  limit = 3,
+): { visible: T[]; overflow: number } {
   return { visible: items.slice(0, limit), overflow: Math.max(0, items.length - limit) };
 }
