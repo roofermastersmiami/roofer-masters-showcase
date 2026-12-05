@@ -1627,11 +1627,12 @@ function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectT
         selection.pageLines,
         text,
         {
-          font: font || undefined,
+          // Omit unset overrides: the replacer defaults each one
+          // (exactOptionalPropertyTypes rejects explicit undefined).
+          ...(font ? { font } : {}),
           size: Math.min(72, Math.max(4, Number(size) || selection.line.size)),
           color: hexToRgb(colorHex),
-          x: moveTarget?.x,
-          y: moveTarget?.y,
+          ...(moveTarget ? { x: moveTarget.x, y: moveTarget.y } : {}),
         },
       );
       openDoc({ bytes: result.bytes, name: doc.name });

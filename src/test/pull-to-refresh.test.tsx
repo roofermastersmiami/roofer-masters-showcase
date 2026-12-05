@@ -32,11 +32,14 @@ describe("PullToRefresh", () => {
   });
 
   it("runs the refresh once when released past the threshold", async () => {
-    let settle: (() => void) | null = null;
+    // A ref object, not a bare `let`: tsc narrows the closure-assigned
+    // `let` to `never` at the call site below, so the settle callback
+    // lives on a property instead.
+    const settleRef: { fn: (() => void) | null } = { fn: null };
     const onRefresh = vi.fn(
       () =>
         new Promise<void>((resolve) => {
-          settle = resolve;
+          settleRef.fn = resolve;
         }),
     );
     const { surface } = renderPtr(onRefresh);
@@ -44,7 +47,7 @@ describe("PullToRefresh", () => {
     fireEvent.touchEnd(surface);
     expect(onRefresh).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Refreshing…")).toBeTruthy();
-    settle?.();
+    settleRef.fn?.();
     await waitFor(() => expect(screen.queryByText("Refreshing…")).toBeNull());
   });
 

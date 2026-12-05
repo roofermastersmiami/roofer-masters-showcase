@@ -455,6 +455,10 @@ describe("refreshRoofReport", () => {
         refresh_state: "failed",
         refresh_note: bookkeeping.data.refresh_note,
         refresh_attempted_at: bookkeeping.data.refresh_attempted_at,
+        // The generated Row type predates migration 0087; a real
+        // order row carries the refresh claim column, so the planner
+        // input states it explicitly (null = no live claim).
+        refresh_claimed_at: null,
       },
       drawing: stored,
       now: Date.now(),
