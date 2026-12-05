@@ -1767,6 +1767,107 @@ export function detectedFacetsToDrawing(
       }
     }
   }
+
+  // Repair hairline spikes that hand a seam a third owner. The
+  // service's tiling can carry a facet ring whose boundary dips to
+  // the seam between two other facets and back — a spike whose tip
+  // edge coincides exactly with that seam (2875 NW 4th St,
+  // 2026-12-04: facet-1's ring runs out along the facet-2/facet-3
+  // ridge and returns, a 0.2 sq ft excursion). Endpoint matching
+  // then counts three distinct owners for the seam and
+  // measureDrawing must reject the whole drawing, even though the
+  // seam's genuine owners are exactly two: the pair whose interiors
+  // lie on opposite sides of it. The third owner's claim is the
+  // spike — its ring enters and leaves the seam from its own side —
+  // so the repair cuts the spike's two seam vertices out of that
+  // ring, joining its neighbours with the chord they already nearly
+  // share. Guards keep the repair honest: an opposite-side pair
+  // must exist, the intruder's side must duplicate another owner's
+  // side, the removed excursion must be a hairline (at most 1 sq ft
+  // — the genuine owners' excursions at 2875 measure 5+ sq ft), and
+  // the cut ring must stay simple with at least three vertices.
+  // Anything larger or stranger is left in place for
+  // measureDrawing to reject loudly, exactly as before.
+  {
+    const SPIKE_TOLERANCE_FT = 0.05; // measureDrawing's plan endpoint tolerance
+    const MAX_SPIKE_AREA_SQ_FT = 1;
+    const spikeDistance = (a: LocalPoint, b: LocalPoint) => Math.hypot(a.x - b.x, a.z - b.z);
+    const spikeSamePoint = (a: LocalPoint, b: LocalPoint) =>
+      spikeDistance(a, b) <= SPIKE_TOLERANCE_FT;
+    const spikeSameSegment = (a: LocalPoint, b: LocalPoint, c: LocalPoint, d: LocalPoint) =>
+      (spikeSamePoint(a, c) && spikeSamePoint(b, d)) ||
+      (spikeSamePoint(a, d) && spikeSamePoint(b, c));
+    const spikeQuadArea = (quad: LocalPoint[]) => {
+      let sum = 0;
+      for (let i = 0; i < quad.length; i++) {
+        const a = quad[i]!;
+        const b = quad[(i + 1) % quad.length]!;
+        sum += a.x * b.z - b.x * a.z;
+      }
+      return Math.abs(sum) / 2;
+    };
+    for (let pass = 0; pass < 8; pass++) {
+      type SpikeOwner = { facet: number; index: number };
+      const spikeSegments: { a: LocalPoint; b: LocalPoint; owners: SpikeOwner[] }[] = [];
+      facetsPoints.forEach((points, facet) => {
+        for (let i = 0; i < points.length; i++) {
+          const a = points[i]!;
+          const b = points[(i + 1) % points.length]!;
+          if (spikeDistance(a, b) < 0.01) continue;
+          const found = spikeSegments.find((s) => spikeSameSegment(a, b, s.a, s.b));
+          if (found) {
+            if (!found.owners.some((owner) => owner.facet === facet))
+              found.owners.push({ facet, index: i });
+          } else {
+            spikeSegments.push({ a, b, owners: [{ facet, index: i }] });
+          }
+        }
+      });
+      const triple = spikeSegments.find((s) => s.owners.length >= 3);
+      if (!triple) break;
+      const sideOf = (facet: number) => {
+        const points = facetsPoints[facet]!;
+        const cx = points.reduce((sum, p) => sum + p.x, 0) / points.length;
+        const cz = points.reduce((sum, p) => sum + p.z, 0) / points.length;
+        return (
+          (triple.b.x - triple.a.x) * (cz - triple.a.z) -
+          (triple.b.z - triple.a.z) * (cx - triple.a.x)
+        );
+      };
+      const owners = triple.owners.map((owner) => ({ ...owner, side: sideOf(owner.facet) }));
+      const hasPositive = owners.some((owner) => owner.side > 0);
+      const hasNegative = owners.some((owner) => owner.side < 0);
+      if (!hasPositive || !hasNegative) break;
+      let repaired = false;
+      for (const owner of owners) {
+        // The intruder duplicates another owner's side; a side held
+        // by exactly one owner is a genuine boundary claim.
+        const sideSign = Math.sign(owner.side);
+        if (sideSign === 0) continue;
+        if (
+          !owners.some((other) => other.facet !== owner.facet && Math.sign(other.side) === sideSign)
+        )
+          continue;
+        const points = facetsPoints[owner.facet]!;
+        const n = points.length;
+        if (n < 5) continue; // cutting two vertices must leave a real ring
+        const i = owner.index;
+        const j = (i + 1) % n;
+        const prev = points[(i - 1 + n) % n]!;
+        const next = points[(i + 2) % n]!;
+        if (spikeQuadArea([prev, points[i]!, points[j]!, next]) > MAX_SPIKE_AREA_SQ_FT) continue;
+        const kept = points.filter((_, index) => index !== i && index !== j);
+        if (kept.length < 3 || !ringIsSimple(kept)) continue;
+        facetsPoints[owner.facet] = kept;
+        leveledElevations[owner.facet] = (leveledElevations[owner.facet] ?? []).filter(
+          (_, index) => index !== i && index !== j,
+        );
+        repaired = true;
+        break;
+      }
+      if (!repaired) break;
+    }
+  }
   const minElevation = Math.min(...leveledElevations.flat());
 
   // --- Edge classification (mirrors the detection service's topology) ---
