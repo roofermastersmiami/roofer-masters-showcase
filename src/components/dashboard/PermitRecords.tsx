@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -54,6 +54,7 @@ import {
   BROWARD_PEMBROKE_PINES_RESIDENTIAL_PROFILE,
   BROWARD_POMPANO_BEACH_ROOFING_PROFILE,
   BROWARD_SUNRISE_RESIDENTIAL_PROFILE,
+  checklistSelectionForJurisdiction,
   getPermitChecklist,
   getPermitOfficialDocumentSources,
   MIAMI_DADE_UNINCORPORATED_PROFILE,
@@ -86,6 +87,9 @@ import {
   jobForProperty,
   latestProposalFor,
   matchPropertyByAddress,
+  missingSourceNotes,
+  parcelConfirmationKind,
+  parcelConfirmationText,
   PERMIT_TYPES,
   selectOptionsWithLegacy,
   suggestJurisdiction,
@@ -393,6 +397,12 @@ export function PermitRecords() {
   const [inspectionTypeOther, setInspectionTypeOther] = useState("");
   const [autoFillNotes, setAutoFillNotes] = useState<Partial<Record<AutoFillField, string>>>({});
   const [contractValueNote, setContractValueNote] = useState("");
+  const [missingNotes, setMissingNotes] = useState<Partial<Record<AutoFillField, string>>>({});
+  const [missingContractValueNote, setMissingContractValueNote] = useState("");
+  // Once the user changes any jurisdiction control by hand, their choice
+  // wins: the address-city suggestion is then only offered, never applied.
+  const [jurisdictionTouched, setJurisdictionTouched] = useState(false);
+  const autoAppliedSuggestionRef = useRef<string | null>(null);
   const [jurisdiction, setJurisdiction] = useState("Miami-Dade County — unincorporated area");
   const [jurisdictionProfileId, setJurisdictionProfileId] = useState(
     MIAMI_DADE_UNINCORPORATED_PROFILE.id,
@@ -612,7 +622,7 @@ export function PermitRecords() {
           notes: [
             `Project type: ${projectKind}`,
             parcelAuthorityVerified
-              ? jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id
+              ? confirmationKind === "folio_prefix"
                 ? "User checked the property record and confirmed the folio starts with 30 and the address is in unincorporated Miami-Dade."
                 : `User confirmed the property is within ${jurisdiction}. Check it against the official parcel record; this is not city approval.`
               : "",
@@ -641,6 +651,10 @@ export function PermitRecords() {
       setPermitTypeOther("");
       setAutoFillNotes({});
       setContractValueNote("");
+      setMissingNotes({});
+      setMissingContractValueNote("");
+      setJurisdictionTouched(false);
+      autoAppliedSuggestionRef.current = null;
       setJobId("");
       await refresh();
     },
@@ -873,6 +887,77 @@ export function PermitRecords() {
         })
       : null;
 
+  const selectedJurisdictionRecord =
+    jurisdictions.find((record) => record.id === jurisdictionRecordId) ?? null;
+  const selectedChecklistSelection = selectedJurisdictionRecord
+    ? checklistSelectionForJurisdiction(selectedJurisdictionRecord)
+    : null;
+  // The checklist on screen is the county fallback for the selected
+  // jurisdiction when that jurisdiction has no researched profile of its
+  // own and the county list is what is actually selected. The checklist
+  // card says so at its head instead of presenting the county list as
+  // the jurisdiction's own.
+  const checklistFallbackRecord =
+    selectedChecklistSelection &&
+    !selectedChecklistSelection.hasOwnProfile &&
+    jurisdictionProfileId === selectedChecklistSelection.profileId
+      ? selectedJurisdictionRecord
+      : null;
+
+  // The parcel confirmation speaks for the jurisdiction actually
+  // selected: the folio-starts-with-30 wording belongs only to
+  // unincorporated Miami-Dade, never to a city folio.
+  const confirmationInput = {
+    jurisdictionLabel: selectedJurisdictionRecord
+      ? `${selectedJurisdictionRecord.municipality}, ${selectedJurisdictionRecord.county} County`
+      : jurisdiction,
+    municipality: selectedJurisdictionRecord?.municipality ?? null,
+    county: selectedJurisdictionRecord?.county ?? null,
+    profileUnincorporated:
+      jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id ||
+      jurisdictionProfileId === MONROE_COUNTY_ROOFING_PROFILE.id,
+    profileId: jurisdictionProfileId,
+  };
+  const confirmationKind = parcelConfirmationKind(confirmationInput);
+  const confirmationText = parcelConfirmationText(confirmationInput);
+
+  /**
+   * Point the form at a jurisdiction record: its name, and the checklist
+   * that belongs to it — its own researched profile when one exists, the
+   * county list (labelled as a fallback in the checklist card) when not.
+   * Changing the jurisdiction also clears the parcel confirmation, which
+   * attests to the previously selected jurisdiction's facts.
+   */
+  const applyJurisdictionRecord = (record: {
+    id: string;
+    municipality: string;
+    county: string;
+    code?: string | null;
+  }) => {
+    setJurisdictionRecordId(record.id);
+    setJurisdiction(`${record.municipality}, ${record.county} County`);
+    setJurisdictionProfileId(checklistSelectionForJurisdiction(record).profileId);
+    setParcelAuthorityVerified(false);
+  };
+
+  // When the typed address's city matches a jurisdiction record, the form
+  // starts from that suggestion: the unincorporated default must not sit
+  // on screen presenting itself as a city property's jurisdiction. Once
+  // the user touches any jurisdiction control, this stops applying.
+  const citySuggestionRecordId =
+    jurisdictionSuggestion?.basis === "city" ? (jurisdictionSuggestion.record?.id ?? null) : null;
+  useEffect(() => {
+    if (!citySuggestionRecordId || jurisdictionTouched) return;
+    if (autoAppliedSuggestionRef.current === citySuggestionRecordId) return;
+    const record = jurisdictions.find((item) => item.id === citySuggestionRecordId);
+    if (!record) return;
+    autoAppliedSuggestionRef.current = citySuggestionRecordId;
+    applyJurisdictionRecord(record);
+    // Runs when a new city suggestion appears; the record list is read at
+    // that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [citySuggestionRecordId, jurisdictionTouched]);
+
   /** Measured squares / pitch from the saved drawing for a property, if any. */
   const measurementForProperty = (propertyId?: string | null) => {
     if (!propertyId) return null;
@@ -904,7 +989,11 @@ export function PermitRecords() {
   // fields are never overwritten, and every fill carries its source note.
   const autoFillKey = matchedProperty?.id ?? "";
   useEffect(() => {
-    if (!autoFillKey) return;
+    if (!autoFillKey) {
+      setMissingNotes({});
+      setMissingContractValueNote("");
+      return;
+    }
     const property = matchedProperty;
     if (!property) return;
     if (matchedJob && jobId !== matchedJob.id) setJobId(matchedJob.id);
@@ -951,6 +1040,11 @@ export function PermitRecords() {
       setContractValue(String(fill.contractValueCents.value / 100));
       setContractValueNote(fill.contractValueCents.source);
     }
+    // Fields with no source on file get a plain "nothing on file" note so
+    // the blank reads as missing data, not a broken form.
+    const missing = missingSourceNotes(fill);
+    setMissingNotes(missing.fields);
+    setMissingContractValueNote(missing.contractValue ?? "");
     // Runs only when the matched property changes; field values are read
     // at that moment so in-progress typing is never overwritten.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2656,10 +2750,13 @@ export function PermitRecords() {
                         size="sm"
                         variant="secondary"
                         onClick={() => {
+                          setJurisdictionTouched(true);
                           if (jurisdictionSuggestion.record) {
-                            setJurisdictionRecordId(jurisdictionSuggestion.record.id);
+                            applyJurisdictionRecord(jurisdictionSuggestion.record);
+                          } else {
+                            setJurisdiction(jurisdictionSuggestion.label);
+                            setParcelAuthorityVerified(false);
                           }
-                          setJurisdiction(jurisdictionSuggestion.label);
                         }}
                       >
                         Use suggestion
@@ -2703,10 +2800,12 @@ export function PermitRecords() {
                       value={jurisdictionRecordId}
                       onChange={(event) => {
                         const recordId = event.target.value;
-                        setJurisdictionRecordId(recordId);
+                        setJurisdictionTouched(true);
                         const record = jurisdictions.find((item) => item.id === recordId);
                         if (record) {
-                          setJurisdiction(`${record.municipality}, ${record.county} County`);
+                          applyJurisdictionRecord(record);
+                        } else {
+                          setJurisdictionRecordId("");
                         }
                       }}
                     >
@@ -2760,6 +2859,7 @@ export function PermitRecords() {
                         value={jurisdictionProfileId}
                         onChange={(event) => {
                           const profileId = event.target.value;
+                          setJurisdictionTouched(true);
                           setJurisdictionProfileId(profileId);
                           setParcelAuthorityVerified(false);
                           if (
@@ -2960,6 +3060,10 @@ export function PermitRecords() {
                         <p className="mt-1 text-xs text-muted-foreground">
                           {autoFillNotes.ownerName}
                         </p>
+                      ) : !ownerName.trim() && missingNotes.ownerName ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {missingNotes.ownerName}
+                        </p>
                       ) : null}
                     </div>
                     <div>
@@ -2977,6 +3081,10 @@ export function PermitRecords() {
                         <p className="mt-1 text-xs text-muted-foreground">
                           {autoFillNotes.ownerEmail}
                         </p>
+                      ) : !ownerEmail.trim() && missingNotes.ownerEmail ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {missingNotes.ownerEmail}
+                        </p>
                       ) : null}
                     </div>
                     <div>
@@ -2993,6 +3101,10 @@ export function PermitRecords() {
                         <p className="mt-1 text-xs text-muted-foreground">
                           {autoFillNotes.ownerPhone}
                         </p>
+                      ) : !ownerPhone.trim() && missingNotes.ownerPhone ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {missingNotes.ownerPhone}
+                        </p>
                       ) : null}
                     </div>
                     <div>
@@ -3008,6 +3120,10 @@ export function PermitRecords() {
                       {autoFillNotes.ownerMailingAddress ? (
                         <p className="mt-1 text-xs text-muted-foreground">
                           {autoFillNotes.ownerMailingAddress}
+                        </p>
+                      ) : !ownerMailingAddress.trim() && missingNotes.ownerMailingAddress ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {missingNotes.ownerMailingAddress}
                         </p>
                       ) : null}
                     </div>
@@ -3049,6 +3165,10 @@ export function PermitRecords() {
                       />
                       {contractValueNote ? (
                         <p className="mt-1 text-xs text-muted-foreground">{contractValueNote}</p>
+                      ) : !contractValue.trim() && missingContractValueNote ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {missingContractValueNote}
+                        </p>
                       ) : null}
                     </div>
                     <div className="sm:col-span-2">
@@ -3130,11 +3250,7 @@ export function PermitRecords() {
                         checked={parcelAuthorityVerified}
                         onChange={(event) => setParcelAuthorityVerified(event.target.checked)}
                       />
-                      <span>
-                        {jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id
-                          ? "I checked the property record: the folio starts with 30 and this address is in unincorporated Miami-Dade (not inside a city). Checking this box is our own record — it is not County approval."
-                          : `I checked that this address is inside ${jurisdiction} and looked at its Building Division's current requirements. Checking this box is our own record — it is not the city's approval.`}
-                      </span>
+                      <span>{confirmationText}</span>
                     </label>
                   )}
                   <div>
@@ -3144,7 +3260,10 @@ export function PermitRecords() {
                     <Input
                       id="permit-jurisdiction"
                       value={jurisdiction}
-                      onChange={(event) => setJurisdiction(event.target.value)}
+                      onChange={(event) => {
+                        setJurisdictionTouched(true);
+                        setJurisdiction(event.target.value);
+                      }}
                       maxLength={160}
                       required
                     />
@@ -3152,6 +3271,13 @@ export function PermitRecords() {
                   <Card className="border-dashed">
                     <CardHeader className="pb-2">
                       <CardTitle className="text-sm">Permit preparation checklist</CardTitle>
+                      {checklistFallbackRecord ? (
+                        <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                          No checklist on file yet for {checklistFallbackRecord.municipality} —
+                          showing the {checklistFallbackRecord.county} County list as a starting
+                          point. Its warnings apply.
+                        </p>
+                      ) : null}
                       <CardDescription>
                         {jurisdictionChecklist.profile.authorityScope} Based on the{" "}
                         {jurisdictionChecklist.profile.codeEdition}, in effect through{" "}

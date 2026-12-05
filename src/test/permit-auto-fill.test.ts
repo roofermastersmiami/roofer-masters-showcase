@@ -6,6 +6,9 @@ import {
   jobForProperty,
   latestProposalFor,
   matchPropertyByAddress,
+  missingSourceNotes,
+  parcelConfirmationKind,
+  parcelConfirmationText,
   PERMIT_TYPES,
   selectOptionsWithLegacy,
   suggestJurisdiction,
@@ -202,5 +205,101 @@ describe("jurisdiction suggestion", () => {
     expect(
       suggestJurisdiction({ address: "1 Ocean Dr", folio: "5140100000000", jurisdictions }),
     ).toBeNull();
+  });
+
+  it("marks city matches and folio clues with their basis", () => {
+    expect(suggestJurisdiction({ address: ADDRESS, jurisdictions })?.basis).toBe("city");
+    expect(
+      suggestJurisdiction({ address: "12345 SW 200th St", folio: "3040100000000", jurisdictions })
+        ?.basis,
+    ).toBe("folio");
+  });
+});
+
+describe("parcel confirmation copy", () => {
+  it("uses the city wording for a city jurisdiction — never the folio-30 rule", () => {
+    const input = {
+      jurisdictionLabel: "City of Hialeah, Miami-Dade County",
+      municipality: "City of Hialeah",
+      county: "Miami-Dade",
+      profileId: "miami-dade-unincorporated",
+    };
+    expect(parcelConfirmationKind(input)).toBe("city");
+    const text = parcelConfirmationText(input);
+    expect(text).toContain("the folio matches the county property record");
+    expect(text).toContain("inside City of Hialeah, Miami-Dade County");
+    expect(text).not.toContain("starts with 30");
+    expect(text).not.toContain("unincorporated");
+  });
+
+  it("keeps the folio-30 wording for unincorporated Miami-Dade only", () => {
+    const fromRecord = {
+      jurisdictionLabel: "Unincorporated Miami-Dade, Miami-Dade County",
+      municipality: "Unincorporated Miami-Dade",
+      county: "Miami-Dade",
+      profileId: "miami-dade-unincorporated",
+    };
+    expect(parcelConfirmationKind(fromRecord)).toBe("folio_prefix");
+    expect(parcelConfirmationText(fromRecord)).toContain("the folio starts with 30");
+    const fromProfileOnly = {
+      jurisdictionLabel: "Miami-Dade County — unincorporated area",
+      municipality: null,
+      county: null,
+      profileUnincorporated: true,
+      profileId: "miami-dade-unincorporated",
+    };
+    expect(parcelConfirmationKind(fromProfileOnly)).toBe("folio_prefix");
+  });
+
+  it("uses the plain unincorporated wording for other counties (Monroe)", () => {
+    const input = {
+      jurisdictionLabel: "Unincorporated Monroe County, Monroe County",
+      municipality: "Unincorporated Monroe County",
+      county: "Monroe",
+      profileId: "monroe-county-unincorporated-roofing",
+    };
+    expect(parcelConfirmationKind(input)).toBe("unincorporated");
+    const text = parcelConfirmationText(input);
+    expect(text).toContain("(not inside a city)");
+    expect(text).not.toContain("starts with 30");
+  });
+});
+
+describe("missing source notes", () => {
+  it("explains every field that has no source on file", () => {
+    const fill = buildPermitAutoFill({
+      property: { id: "p-2602", address: ADDRESS, customer_id: "c-2602" },
+      customer: { id: "c-2602", name: ADDRESS },
+      lead: null,
+      proposal: null,
+      job: null,
+    });
+    const notes = missingSourceNotes(fill);
+    expect(notes.fields.ownerName).toBe("No owner name on file for this property yet");
+    expect(notes.fields.ownerEmail).toBe("No email on file for this property yet");
+    expect(notes.fields.ownerPhone).toBe("No phone on file for this property yet");
+    expect(notes.fields.ownerMailingAddress).toBe(
+      "No mailing address on file for this property yet",
+    );
+    expect(notes.contractValue).toBe("No proposal or budget on file — enter the contract value");
+  });
+
+  it("says nothing about fields that do have a source", () => {
+    const fill = buildPermitAutoFill({
+      property: { id: "p-2602", address: ADDRESS, customer_id: "c-2602" },
+      customer: {
+        id: "c-2602",
+        name: "Real Homeowner",
+        email: "real@example.com",
+        phone: "305-555-0100",
+        billing_address: ADDRESS,
+      },
+      lead: null,
+      proposal: { id: "pr-1", amount: 26400 },
+      job: null,
+    });
+    const notes = missingSourceNotes(fill);
+    expect(notes.fields).toEqual({});
+    expect(notes.contractValue).toBeNull();
   });
 });

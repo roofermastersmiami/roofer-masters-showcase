@@ -12,7 +12,10 @@ import {
   BROWARD_PEMBROKE_PINES_RESIDENTIAL_PROFILE,
   BROWARD_POMPANO_BEACH_ROOFING_PROFILE,
   BROWARD_SUNRISE_RESIDENTIAL_PROFILE,
+  checklistSelectionForJurisdiction,
+  countyFallbackChecklistProfileId,
   getPermitChecklist,
+  getPermitChecklistProfile,
   getPermitOfficialDocumentSources,
   MIAMI_DADE_UNINCORPORATED_PROFILE,
   MONROE_COUNTY_ROOFING_PROFILE,
@@ -924,5 +927,47 @@ describe("official permit document source links", () => {
     ).toBe(true);
     expect(sources.some((source) => source.label === "Roofers Application Packet")).toBe(true);
     expect(sources.every((source) => source.url.startsWith("https://"))).toBe(true);
+  });
+});
+
+describe("jurisdiction record → checklist selection", () => {
+  it("links a record to its own researched profile when the code names one", () => {
+    expect(
+      checklistSelectionForJurisdiction({
+        code: CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE.id,
+        county: "Miami-Dade",
+      }),
+    ).toEqual({ profileId: CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE.id, hasOwnProfile: true });
+    expect(
+      checklistSelectionForJurisdiction({
+        code: BROWARD_SUNRISE_RESIDENTIAL_PROFILE.id,
+        county: "Broward",
+      }),
+    ).toEqual({ profileId: BROWARD_SUNRISE_RESIDENTIAL_PROFILE.id, hasOwnProfile: true });
+    expect(
+      checklistSelectionForJurisdiction({
+        code: MIAMI_DADE_UNINCORPORATED_PROFILE.id,
+        county: "Miami-Dade",
+      }),
+    ).toEqual({ profileId: MIAMI_DADE_UNINCORPORATED_PROFILE.id, hasOwnProfile: true });
+  });
+
+  it("falls back to the county list for a jurisdiction with no researched profile (Hialeah)", () => {
+    expect(
+      checklistSelectionForJurisdiction({ code: "miami-hialeah-roofing", county: "Miami-Dade" }),
+    ).toEqual({ profileId: MIAMI_DADE_UNINCORPORATED_PROFILE.id, hasOwnProfile: false });
+    expect(getPermitChecklistProfile("miami-hialeah-roofing")).toBeNull();
+  });
+
+  it("falls back per county and tolerates a missing code", () => {
+    expect(countyFallbackChecklistProfileId("Broward")).toBe(BROWARD_COUNTY_PROFILE.id);
+    expect(countyFallbackChecklistProfileId("Monroe")).toBe(MONROE_COUNTY_ROOFING_PROFILE.id);
+    expect(countyFallbackChecklistProfileId("Miami-Dade")).toBe(
+      MIAMI_DADE_UNINCORPORATED_PROFILE.id,
+    );
+    expect(checklistSelectionForJurisdiction({ code: null, county: "Broward" })).toEqual({
+      profileId: BROWARD_COUNTY_PROFILE.id,
+      hasOwnProfile: false,
+    });
   });
 });

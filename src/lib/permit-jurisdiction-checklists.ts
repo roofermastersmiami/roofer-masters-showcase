@@ -1896,29 +1896,75 @@ function southFloridaCalendarDate(date = new Date()): string {
   return `${values["year"]}-${values["month"]}-${values["day"]}`;
 }
 
+/** Every researched checklist profile, keyed by profile id. */
+export const PERMIT_CHECKLIST_PROFILES: Record<string, JurisdictionPermitProfile> = {
+  [MIAMI_DADE_UNINCORPORATED_PROFILE.id]: MIAMI_DADE_UNINCORPORATED_PROFILE,
+  [MONROE_COUNTY_ROOFING_PROFILE.id]: MONROE_COUNTY_ROOFING_PROFILE,
+  [CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE.id]: CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE,
+  [CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE.id]:
+    CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE,
+  [CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE.id]:
+    CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE,
+  [BROWARD_COUNTY_PROFILE.id]: BROWARD_COUNTY_PROFILE,
+  [BROWARD_SUNRISE_RESIDENTIAL_PROFILE.id]: BROWARD_SUNRISE_RESIDENTIAL_PROFILE,
+  [BROWARD_PEMBROKE_PINES_RESIDENTIAL_PROFILE.id]: BROWARD_PEMBROKE_PINES_RESIDENTIAL_PROFILE,
+  [BROWARD_HOLLYWOOD_ROOFING_PROFILE.id]: BROWARD_HOLLYWOOD_ROOFING_PROFILE,
+  [BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE.id]: BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE,
+  [BROWARD_POMPANO_BEACH_ROOFING_PROFILE.id]: BROWARD_POMPANO_BEACH_ROOFING_PROFILE,
+  [BROWARD_FORT_LAUDERDALE_ROOFING_PROFILE.id]: BROWARD_FORT_LAUDERDALE_ROOFING_PROFILE,
+  [BROWARD_MIRAMAR_RESIDENTIAL_ROOFING_PROFILE.id]: BROWARD_MIRAMAR_RESIDENTIAL_ROOFING_PROFILE,
+  [BROWARD_WESTON_ROOFING_PROFILE.id]: BROWARD_WESTON_ROOFING_PROFILE,
+  [BROWARD_DAVIE_ROOFING_PROFILE.id]: BROWARD_DAVIE_ROOFING_PROFILE,
+  [BROWARD_MARGATE_ROOFING_PROFILE.id]: BROWARD_MARGATE_ROOFING_PROFILE,
+  [BROWARD_HALLANDALE_ROOFING_PROFILE.id]: BROWARD_HALLANDALE_ROOFING_PROFILE,
+};
+
+/** The researched checklist profile with this id, or null when none exists. */
+export function getPermitChecklistProfile(profileId: string): JurisdictionPermitProfile | null {
+  return PERMIT_CHECKLIST_PROFILES[profileId] ?? null;
+}
+
+/**
+ * The county checklist used as the starting point for a jurisdiction in
+ * that county that has no researched profile of its own.
+ */
+export function countyFallbackChecklistProfileId(county?: string | null): string {
+  switch ((county ?? "").trim().toLowerCase()) {
+    case "broward":
+      return BROWARD_COUNTY_PROFILE.id;
+    case "monroe":
+      return MONROE_COUNTY_ROOFING_PROFILE.id;
+    default:
+      return MIAMI_DADE_UNINCORPORATED_PROFILE.id;
+  }
+}
+
+export interface JurisdictionChecklistSelection {
+  /** The checklist profile the form should show for the jurisdiction. */
+  profileId: string;
+  /** True when the jurisdiction has its own researched profile. */
+  hasOwnProfile: boolean;
+}
+
+/**
+ * Which checklist a jurisdiction record maps to. A jurisdiction record is
+ * linked to a researched profile when its code IS that profile's id (the
+ * shared seed data uses the profile id as the record code). A record with
+ * no researched profile falls back to its county's list, and the caller
+ * must label that fallback plainly — the county list is a starting point,
+ * never the jurisdiction's own checklist.
+ */
+export function checklistSelectionForJurisdiction(record: {
+  code?: string | null;
+  county?: string | null;
+}): JurisdictionChecklistSelection {
+  const code = record.code?.trim() ?? "";
+  if (code && getPermitChecklistProfile(code)) return { profileId: code, hasOwnProfile: true };
+  return { profileId: countyFallbackChecklistProfileId(record.county), hasOwnProfile: false };
+}
+
 export function getPermitChecklist(request: PermitChecklistRequest): PermitChecklistResult {
-  const profiles: Record<string, JurisdictionPermitProfile> = {
-    [MIAMI_DADE_UNINCORPORATED_PROFILE.id]: MIAMI_DADE_UNINCORPORATED_PROFILE,
-    [MONROE_COUNTY_ROOFING_PROFILE.id]: MONROE_COUNTY_ROOFING_PROFILE,
-    [CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE.id]: CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE,
-    [CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE.id]:
-      CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE,
-    [CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE.id]:
-      CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE,
-    [BROWARD_COUNTY_PROFILE.id]: BROWARD_COUNTY_PROFILE,
-    [BROWARD_SUNRISE_RESIDENTIAL_PROFILE.id]: BROWARD_SUNRISE_RESIDENTIAL_PROFILE,
-    [BROWARD_PEMBROKE_PINES_RESIDENTIAL_PROFILE.id]: BROWARD_PEMBROKE_PINES_RESIDENTIAL_PROFILE,
-    [BROWARD_HOLLYWOOD_ROOFING_PROFILE.id]: BROWARD_HOLLYWOOD_ROOFING_PROFILE,
-    [BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE.id]: BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE,
-    [BROWARD_POMPANO_BEACH_ROOFING_PROFILE.id]: BROWARD_POMPANO_BEACH_ROOFING_PROFILE,
-    [BROWARD_FORT_LAUDERDALE_ROOFING_PROFILE.id]: BROWARD_FORT_LAUDERDALE_ROOFING_PROFILE,
-    [BROWARD_MIRAMAR_RESIDENTIAL_ROOFING_PROFILE.id]: BROWARD_MIRAMAR_RESIDENTIAL_ROOFING_PROFILE,
-    [BROWARD_WESTON_ROOFING_PROFILE.id]: BROWARD_WESTON_ROOFING_PROFILE,
-    [BROWARD_DAVIE_ROOFING_PROFILE.id]: BROWARD_DAVIE_ROOFING_PROFILE,
-    [BROWARD_MARGATE_ROOFING_PROFILE.id]: BROWARD_MARGATE_ROOFING_PROFILE,
-    [BROWARD_HALLANDALE_ROOFING_PROFILE.id]: BROWARD_HALLANDALE_ROOFING_PROFILE,
-  };
-  const profile = profiles[request.profileId];
+  const profile = PERMIT_CHECKLIST_PROFILES[request.profileId];
   if (!profile) throw new Error("Select a supported permit jurisdiction profile.");
 
   const warnings: string[] = [profile.authorityWarning];
