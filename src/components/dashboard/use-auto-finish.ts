@@ -17,6 +17,7 @@ import {
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
 import {
   attachRoofOrderPdf,
+  claimReportFinish,
   claimReportRefresh,
   recordReportRefresh,
 } from "@/lib/roof-orders.functions";
@@ -93,6 +94,7 @@ type EngineRuntime = {
   loadAerial: Parameters<typeof finishRoofReport>[0]["loadAerial"];
   recordRefresh: Parameters<typeof refreshRoofReport>[0]["recordRefresh"];
   claimRefresh: Parameters<typeof refreshRoofReport>[0]["claimRefresh"];
+  claimFinish: Parameters<typeof finishRoofReport>[0]["claimFinish"];
   invalidate: () => Promise<void>;
 };
 let engineRuntime: EngineRuntime | null = null;
@@ -516,6 +518,7 @@ function pump() {
             saveDrawing: runtime.saveDrawing,
             attachPdf: runtime.attachPdf,
             loadAerial: runtime.loadAerial,
+            claimFinish: runtime.claimFinish,
             onProgress: (update) => {
               if (!controller.signal.aborted) applyState(order, progressToUiState(update));
             },
@@ -740,6 +743,7 @@ export function useAutoFinishReports(
   const aerialFn = useServerFn(loadReportAerial);
   const recordRefreshFn = useServerFn(recordReportRefresh);
   const claimRefreshFn = useServerFn(claimReportRefresh);
+  const claimFinishFn = useServerFn(claimReportFinish);
   const mountRef = useRef<EngineMount | null>(null);
   if (mountRef.current === null) mountRef.current = { enabled };
 
@@ -779,6 +783,7 @@ export function useAutoFinishReports(
       loadAerial: (args) => aerialFn(args),
       recordRefresh: (args) => recordRefreshFn(args),
       claimRefresh: (args) => claimRefreshFn(args),
+      claimFinish: (args) => claimFinishFn(args),
       invalidate: async () => {
         await Promise.all([
           qc.invalidateQueries({ queryKey: ["roof-report-orders"] }),
@@ -787,7 +792,7 @@ export function useAutoFinishReports(
       },
     };
     syncQueue();
-  }, [saveFn, attachPdfFn, aerialFn, recordRefreshFn, claimRefreshFn, qc]);
+  }, [saveFn, attachPdfFn, aerialFn, recordRefreshFn, claimRefreshFn, claimFinishFn, qc]);
 
   // Feed this surface's view of the reports into the shared engine.
   useEffect(() => {

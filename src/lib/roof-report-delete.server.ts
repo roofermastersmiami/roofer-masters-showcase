@@ -19,8 +19,17 @@ import { isSafeRoofMediaPath } from "./roof-media";
 export interface RoofReportDeleteDeps {
   /** The caller's single company membership, or null when they have none. */
   getMembership(userId: string): Promise<{ company_id: string; role: string } | null>;
-  /** RLS-scoped read: null when the report is missing or another tenant's. */
-  getReport(reportId: string): Promise<{ id: string; file_path: string | null } | null>;
+  /** RLS-scoped read: null when the report is missing or another tenant's.
+   * Address and title feed the deletion audit entry; both are optional
+   * so older callers can omit them (the audit then records the id). */
+  getReport(
+    reportId: string,
+  ): Promise<{
+    id: string;
+    file_path: string | null;
+    address?: string;
+    title?: string;
+  } | null>;
   /** RLS-scoped read of the drawing revisions saved against the report. */
   listReportDrawings(
     reportId: string,
@@ -40,6 +49,12 @@ export interface RoofReportDeleteDeps {
   deleteDrawingRows(drawingIds: string[]): Promise<boolean>;
   /** Service-role check whether any surviving drawing still references a media path. */
   mediaStillReferenced(path: string): Promise<boolean>;
+  /**
+   * Optional deletion-audit write (crm_activity): who deleted which
+   * report, when. Best-effort by design — a failed audit never fails
+   * the delete. Absent, the delete proceeds without an audit entry.
+   */
+  recordDeletionAudit?: (entry: { companyId: string; body: string }) => Promise<void>;
 }
 
 /** Roles allowed to delete roof reports (mirrors the RLS delete policy). */
@@ -139,6 +154,20 @@ export async function deleteRoofReportCascade(
   const deleted = await deps.deleteReportRow(input.reportId);
   if (!deleted)
     throw new Error("Could not delete the roof report. The report PDF was left untouched.");
+
+  // The deletion audit (2026-12-05: an order vanished with no trace):
+  // who deleted which report, when. Best-effort — a failed audit
+  // never fails the delete, and it runs now, right after the row
+  // goes, so a later cleanup failure cannot lose the record.
+  if (deps.recordDeletionAudit) {
+    const where = report.address?.trim();
+    const what = report.title?.trim();
+    const body =
+      `${where ? `${where}${what ? ` (${what})` : ""} — ` : ""}${input.reportId} — deleted by ${input.userId} on ${new Date().toISOString()}`;
+    await deps
+      .recordDeletionAudit({ companyId: membership.company_id, body })
+      .then(undefined, () => undefined);
+  }
 
   let fileCleanupPending = false;
   let drawingsCleanupPending = false;

@@ -295,3 +295,53 @@ describe("delete affordances on the report surfaces", () => {
     expect(functions.slice(0, 1200)).toContain("no DELETE RLS policy");
   });
 });
+
+describe("deletion audit", () => {
+  it("records who deleted which report, when, with the address", async () => {
+    const audits: Array<{ companyId: string; body: string }> = [];
+    const { deps } = makeDeps({
+      getReport: async () => ({
+        id: REPORT_ID,
+        file_path: PDF_PATH,
+        address: "18100 SW 139th Ct, Miami, FL 33177",
+        title: "Roof measurement report",
+      }),
+      recordDeletionAudit: async (entry) => {
+        audits.push(entry);
+      },
+    });
+    await deleteRoofReportCascade(deps, { userId: "user-1", reportId: REPORT_ID });
+    expect(audits).toHaveLength(1);
+    expect(audits[0]!.companyId).toBe("company-1");
+    expect(audits[0]!.body).toContain("18100 SW 139th Ct, Miami, FL 33177");
+    expect(audits[0]!.body).toContain("(Roof measurement report)");
+    expect(audits[0]!.body).toContain(REPORT_ID);
+    expect(audits[0]!.body).toContain("deleted by user-1 on ");
+  });
+
+  it("still deletes the report when the audit write fails", async () => {
+    const { deps, calls } = makeDeps({
+      recordDeletionAudit: async () => {
+        throw new Error("audit store down");
+      },
+    });
+    const result = await deleteRoofReportCascade(deps, {
+      userId: "user-1",
+      reportId: REPORT_ID,
+    });
+    expect(result.id).toBe(REPORT_ID);
+    expect(calls.deletedReportRows).toEqual([REPORT_ID]);
+  });
+
+  it("writes the audit into crm_activity from the server function", () => {
+    const functions = readFileSync(
+      resolve(process.cwd(), "src/lib/roof-orders.functions.ts"),
+      "utf8",
+    );
+    const depStart = functions.indexOf("recordDeletionAudit: async");
+    expect(depStart).toBeGreaterThan(-1);
+    const depBlock = functions.slice(depStart, depStart + 800);
+    expect(depBlock).toContain('from("crm_activity")');
+    expect(depBlock).toContain('kind: "roof_report_deleted"');
+  });
+});

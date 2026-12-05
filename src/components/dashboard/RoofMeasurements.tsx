@@ -1079,6 +1079,7 @@ export function RoofMeasurements({
       ) : null}
       <AutomatedRoofReport
         address={workspaceAddress}
+        reportId={report?.id ?? null}
         pointHint={measurementPin}
         includeOutbuilding={report ? parseIncludeOutbuilding(report.notes) : false}
         roofType={d.roof_type}

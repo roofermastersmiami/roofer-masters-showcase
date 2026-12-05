@@ -1,643 +1,650 @@
 {
-  "version": "7",
-  "dialect": "postgresql",
-  "entries": [
-    {
-      "idx": 0,
-      "version": "7",
-      "when": 1795044406155,
-      "tag": "0000_roofer_masters_crm",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1795194427204,
-      "tag": "0001_add_lead_address",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1795195852608,
-      "tag": "0002_roofing_proposals",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1795196981352,
-      "tag": "0003_add_proposal_signatures",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1795197811466,
-      "tag": "0004_crm_operations_and_invoices",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1795197913681,
-      "tag": "0005_invoice_checkout_sessions",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1795198522976,
-      "tag": "0006_job_photo_access",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "7",
-      "when": 1795198627650,
-      "tag": "0007_reserve_invoice_payment_atomically",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "7",
-      "when": 1795199207961,
-      "tag": "0008_invoice_status_and_payment_guards",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "7",
-      "when": 1795200633358,
-      "tag": "0009_instant_estimates_and_change_orders",
-      "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "7",
-      "when": 1795200787673,
-      "tag": "0010_instant_estimate_optional_price_guard",
-      "breakpoints": true
-    },
-    {
-      "idx": 11,
-      "version": "7",
-      "when": 1795202561957,
-      "tag": "0011_job_material_orders",
-      "breakpoints": true
-    },
-    {
-      "idx": 12,
-      "version": "7",
-      "when": 1795206989269,
-      "tag": "0012_client_portal_links",
-      "breakpoints": true
-    },
-    {
-      "idx": 13,
-      "version": "7",
-      "when": 1795225199545,
-      "tag": "0013_crm_customer_property_foundation",
-      "breakpoints": true
-    },
-    {
-      "idx": 14,
-      "version": "7",
-      "when": 1795225266989,
-      "tag": "0014_owner_customer_save",
-      "breakpoints": true
-    },
-    {
-      "idx": 15,
-      "version": "7",
-      "when": 1795225328300,
-      "tag": "0015_customer_save_return_id",
-      "breakpoints": true
-    },
-    {
-      "idx": 16,
-      "version": "7",
-      "when": 1795226497957,
-      "tag": "0016_property_roof_measurements",
-      "breakpoints": true
-    },
-    {
-      "idx": 17,
-      "version": "7",
-      "when": 1795226749329,
-      "tag": "0017_roofing_cost_catalog_expenses",
-      "breakpoints": true
-    },
-    {
-      "idx": 18,
-      "version": "7",
-      "when": 1795227419930,
-      "tag": "0018_explicit_invoice_project_attribution",
-      "breakpoints": true
-    },
-    {
-      "idx": 19,
-      "version": "7",
-      "when": 1795228743038,
-      "tag": "0019_address_roof_report_requests",
-      "breakpoints": true
-    },
-    {
-      "idx": 20,
-      "version": "7",
-      "when": 1795228845111,
-      "tag": "0020_company_owned_roof_reports",
-      "breakpoints": true
-    },
-    {
-      "idx": 21,
-      "version": "7",
-      "when": 1795230826948,
-      "tag": "0021_atomic_report_drawing_save",
-      "breakpoints": true
-    },
-    {
-      "idx": 22,
-      "version": "7",
-      "when": 1795231048233,
-      "tag": "0022_lockdown_helper_functions",
-      "breakpoints": true
-    },
-    {
-      "idx": 23,
-      "version": "7",
-      "when": 1795231473426,
-      "tag": "0023_team_roles_enum",
-      "breakpoints": true
-    },
-    {
-      "idx": 24,
-      "version": "7",
-      "when": 1795231536043,
-      "tag": "0024_team_role_policies",
-      "breakpoints": true
-    },
-    {
-      "idx": 25,
-      "version": "7",
-      "when": 1795231554412,
-      "tag": "0025_customer_save_team_roles",
-      "breakpoints": true
-    },
-    {
-      "idx": 26,
-      "version": "7",
-      "when": 1795231733517,
-      "tag": "0026_tighten_job_money_access",
-      "breakpoints": true
-    },
-    {
-      "idx": 27,
-      "version": "7",
-      "when": 1795232000000,
-      "tag": "0027_accounting_invoice_actions",
-      "breakpoints": true
-    },
-    {
-      "idx": 28,
-      "version": "7",
-      "when": 1795232060000,
-      "tag": "0028_accounting_invoice_reads",
-      "breakpoints": true
-    },
-    {
-      "idx": 29,
-      "version": "7",
-      "when": 1795232120000,
-      "tag": "0029_accounting_checkout_reads",
-      "breakpoints": true
-    },
-    {
-      "idx": 30,
-      "version": "7",
-      "when": 1795232180000,
-      "tag": "0030_address_first_roof_report",
-      "breakpoints": true
-    },
-    {
-      "idx": 31,
-      "version": "7",
-      "when": 1795232240000,
-      "tag": "0031_production_manager_roof_report_files",
-      "breakpoints": true
-    },
-    {
-      "idx": 32,
-      "version": "7",
-      "when": 1795232300000,
-      "tag": "0032_swipe_delete_customers",
-      "breakpoints": true
-    },
-    {
-      "idx": 33,
-      "version": "7",
-      "when": 1795560000000,
-      "tag": "0033_restore_roof_report_rpc",
-      "breakpoints": true
-    },
-    {
-      "idx": 34,
-      "version": "7",
-      "when": 1795650000000,
-      "tag": "0034_roof_report_client_contact",
-      "breakpoints": true
-    },
-    {
-      "idx": 35,
-      "version": "7",
-      "when": 1795651000000,
-      "tag": "0035_signed_contract_storage",
-      "breakpoints": true
-    },
-    {
-      "idx": 36,
-      "version": "7",
-      "when": 1795652000000,
-      "tag": "0036_free_ai_receptionist_calendar",
-      "breakpoints": true
-    },
-    {
-      "idx": 37,
-      "version": "7",
-      "when": 1795653000000,
-      "tag": "0037_pdf_sign_templates",
-      "breakpoints": true
-    },
-    {
-      "idx": 38,
-      "version": "7",
-      "when": 1795654000000,
-      "tag": "0038_company_branding_and_themes",
-      "breakpoints": true
-    },
-    {
-      "idx": 39,
-      "version": "7",
-      "when": 1795655000000,
-      "tag": "0039_company_accounts_and_memberships",
-      "breakpoints": true
-    },
-    {
-      "idx": 40,
-      "version": "7",
-      "when": 1795656000000,
-      "tag": "0040_persist_crm_theme_accent",
-      "breakpoints": true
-    },
-    {
-      "idx": 41,
-      "version": "7",
-      "when": 1795657000000,
-      "tag": "0041_company_permit_qualifier_settings",
-      "breakpoints": true
-    },
-    {
-      "idx": 42,
-      "version": "7",
-      "when": 1795660000000,
-      "tag": "0042_crm_company_ownership_foundation",
-      "breakpoints": true
-    },
-    {
-      "idx": 43,
-      "version": "7",
-      "when": 1795661000000,
-      "tag": "0043_company_aware_lead_customer_sync",
-      "breakpoints": true
-    },
-    {
-      "idx": 44,
-      "version": "7",
-      "when": 1795662000000,
-      "tag": "0044_company_scoped_customer_save",
-      "breakpoints": true
-    },
-    {
-      "idx": 45,
-      "version": "7",
-      "when": 1795730000000,
-      "tag": "0045_trusted_public_lead_company",
-      "breakpoints": true
-    },
-    {
-      "idx": 46,
-      "version": "7",
-      "when": 1795731000000,
-      "tag": "0046_company_scoped_customer_delete",
-      "breakpoints": true
-    },
-    {
-      "idx": 47,
-      "version": "7",
-      "when": 1795732000000,
-      "tag": "0047_company_owned_roof_jobs",
-      "breakpoints": true
-    },
-    {
-      "idx": 48,
-      "version": "7",
-      "when": 1795733000000,
-      "tag": "0048_company_permit_applications_and_inspections",
-      "breakpoints": true
-    },
-    {
-      "idx": 49,
-      "version": "7",
-      "when": 1795733100000,
-      "tag": "0049_company_scoped_permit_document_storage",
-      "breakpoints": true
-    },
-    {
-      "idx": 50,
-      "version": "7",
-      "when": 1795733200000,
-      "tag": "0050_company_roof_product_approvals",
-      "breakpoints": true
-    },
-    {
-      "idx": 51,
-      "version": "7",
-      "when": 1795733300000,
-      "tag": "0051_company_permit_noc_tracking",
-      "breakpoints": true
-    },
-    {
-      "idx": 52,
-      "version": "7",
-      "when": 1795733400000,
-      "tag": "0052_product_approval_code_edition",
-      "breakpoints": true
-    },
-    {
-      "idx": 53,
-      "version": "7",
-      "when": 1795754100000,
-      "tag": "0053_company_scoped_roof_report_rpcs",
-      "breakpoints": true
-    },
-    {
-      "idx": 54,
-      "version": "7",
-      "when": 1795754200000,
-      "tag": "0054_replace_legacy_tenant_rls_and_storage",
-      "breakpoints": true
-    },
-    {
-      "idx": 55,
-      "version": "7",
-      "when": 1795754300000,
-      "tag": "0055_pdf_signature_requests",
-      "breakpoints": true
-    },
-    {
-      "idx": 56,
-      "version": "7",
-      "when": 1795790000000,
-      "tag": "0056_secondary_operational_company_ownership",
-      "breakpoints": true
-    },
-    {
-      "idx": 57,
-      "version": "7",
-      "when": 1795790100000,
-      "tag": "0057_company_scoped_invoice_payment_rpcs",
-      "breakpoints": true
-    },
-    {
-      "idx": 58,
-      "version": "7",
-      "when": 1795790200000,
-      "tag": "0058_company_scoped_invoice_checkout_reservation",
-      "breakpoints": true
-    },
-    {
-      "idx": 59,
-      "version": "7",
-      "when": 1795790300000,
-      "tag": "0059_company_scope_instant_estimate_intake",
-      "breakpoints": true
-    },
-    {
-      "idx": 60,
-      "version": "7",
-      "when": 1795790400000,
-      "tag": "0060_company_scoped_lead_activity_trigger",
-      "breakpoints": true
-    },
-    {
-      "idx": 61,
-      "version": "7",
-      "when": 1795790500000,
-      "tag": "0061_company_scoped_proposal_storage",
-      "breakpoints": true
-    },
-    {
-      "idx": 62,
-      "version": "7",
-      "when": 1795790600000,
-      "tag": "0062_company_scoped_expense_receipt_storage",
-      "breakpoints": true
-    },
-    {
-      "idx": 63,
-      "version": "7",
-      "when": 1795790700000,
-      "tag": "0063_company_owned_drawing_references",
-      "breakpoints": true
-    },
-    {
-      "idx": 64,
-      "version": "7",
-      "when": 1795790800000,
-      "tag": "0064_prevent_drawing_parent_reassignment",
-      "breakpoints": true
-    },
-    {
-      "idx": 65,
-      "version": "7",
-      "when": 1795790900000,
-      "tag": "0065_replace_secondary_operational_rls",
-      "breakpoints": true
-    },
-    {
-      "idx": 66,
-      "version": "7",
-      "when": 1795791000000,
-      "tag": "0066_prevent_unverified_change_order_approval",
-      "breakpoints": true
-    },
-    {
-      "idx": 67,
-      "version": "7",
-      "when": 1795791100000,
-      "tag": "0067_enforce_core_company_role_matrix",
-      "breakpoints": true
-    },
-    {
-      "idx": 68,
-      "version": "7",
-      "when": 1795791200000,
-      "tag": "0068_permit_notifications",
-      "breakpoints": true
-    },
-    {
-      "idx": 69,
-      "version": "7",
-      "when": 1795910400000,
-      "tag": "0069_revoke_trigger_function_execute",
-      "breakpoints": true
-    },
-    {
-      "idx": 70,
-      "version": "7",
-      "when": 1796150400000,
-      "tag": "0070_customer_delete_target_company_membership",
-      "breakpoints": true
-    },
-    {
-      "idx": 71,
-      "version": "7",
-      "when": 1796236800000,
-      "tag": "0071_pricing_materials_templates",
-      "breakpoints": true
-    },
-    {
-      "idx": 72,
-      "version": "7",
-      "when": 1796323200000,
-      "tag": "0072_report_auto_refresh",
-      "breakpoints": true
-    },
-    {
-      "idx": 73,
-      "version": "7",
-      "when": 1796409600000,
-      "tag": "0073_catalog_underlayment_expansion",
-      "breakpoints": true
-    },
-    {
-      "idx": 74,
-      "version": "7",
-      "when": 1796496000000,
-      "tag": "0074_proposal_templates",
-      "breakpoints": true
-    },
-    {
-      "idx": 75,
-      "version": "7",
-      "when": 1796582400000,
-      "tag": "0075_catalog_extras",
-      "breakpoints": true
-    },
-    {
-      "idx": 76,
-      "version": "7",
-      "when": 1796668800000,
-      "tag": "0076_catalog_tamko_completeness",
-      "breakpoints": true
-    },
-    {
-      "idx": 77,
-      "version": "7",
-      "when": 1796668800001,
-      "tag": "0077_xfr_catalog_rename",
-      "breakpoints": true
-    },
-    {
-      "idx": 78,
-      "version": "7",
-      "when": 1796755200000,
-      "tag": "0078_net_coverage_factors",
-      "breakpoints": true
-    },
-    {
-      "idx": 79,
-      "version": "7",
-      "tag": "0079_permit_completion",
-      "breakpoints": true,
-      "when": 1796841600000
-    },
-    {
-      "idx": 80,
-      "version": "7",
-      "when": 1796841600001,
-      "tag": "0080_xfr_net_coverage_rename",
-      "breakpoints": true
-    },
-    {
-      "idx": 81,
-      "version": "7",
-      "when": 1796928000000,
-      "tag": "0081_catalog_candidates",
-      "breakpoints": true
-    },
-    {
-      "idx": 82,
-      "version": "7",
-      "when": 1797014400000,
-      "tag": "0082_catalog_hotmop_singleply_coatings",
-      "breakpoints": true
-    },
-    {
-      "idx": 83,
-      "version": "7",
-      "when": 1797100800000,
-      "tag": "0083_catalog_round4",
-      "breakpoints": true
-    },
-    {
-      "idx": 84,
-      "version": "7",
-      "when": 1797192000000,
-      "tag": "0084_roof_assemblies",
-      "breakpoints": true
-    },
-    {
-      "idx": 85,
-      "version": "7",
-      "when": 1797278400000,
-      "tag": "0085_permit_plain_language_notes",
-      "breakpoints": true
-    },
-    {
-      "idx": 86,
-      "version": "7",
-      "when": 1797364800000,
-      "tag": "0086_permit_documents_package",
-      "breakpoints": true
-    },
-    {
-      "idx": 87,
-      "version": "7",
-      "when": 1797451200000,
-      "tag": "0087_refresh_claim_and_drawing_revision_unique",
-      "breakpoints": true
-    },
-    {
-      "idx": 88,
-      "version": "7",
-      "when": 1797537600000,
-      "tag": "0088_proposal_template_assembly_link",
-      "breakpoints": true
-    },
-    {
-      "idx": 89,
-      "version": "7",
-      "when": 1797624000000,
-      "tag": "0089_calendar_manual_entries",
-      "breakpoints": true
-    },
-    {
-      "idx": 90,
-      "version": "7",
-      "when": 1797710400000,
-      "tag": "0090_manual_lead_creation",
-      "breakpoints": true
-    }
-  ]
+ "version": "7",
+ "dialect": "postgresql",
+ "entries": [
+  {
+   "idx": 0,
+   "version": "7",
+   "when": 1795044406155,
+   "tag": "0000_roofer_masters_crm",
+   "breakpoints": true
+  },
+  {
+   "idx": 1,
+   "version": "7",
+   "when": 1795194427204,
+   "tag": "0001_add_lead_address",
+   "breakpoints": true
+  },
+  {
+   "idx": 2,
+   "version": "7",
+   "when": 1795195852608,
+   "tag": "0002_roofing_proposals",
+   "breakpoints": true
+  },
+  {
+   "idx": 3,
+   "version": "7",
+   "when": 1795196981352,
+   "tag": "0003_add_proposal_signatures",
+   "breakpoints": true
+  },
+  {
+   "idx": 4,
+   "version": "7",
+   "when": 1795197811466,
+   "tag": "0004_crm_operations_and_invoices",
+   "breakpoints": true
+  },
+  {
+   "idx": 5,
+   "version": "7",
+   "when": 1795197913681,
+   "tag": "0005_invoice_checkout_sessions",
+   "breakpoints": true
+  },
+  {
+   "idx": 6,
+   "version": "7",
+   "when": 1795198522976,
+   "tag": "0006_job_photo_access",
+   "breakpoints": true
+  },
+  {
+   "idx": 7,
+   "version": "7",
+   "when": 1795198627650,
+   "tag": "0007_reserve_invoice_payment_atomically",
+   "breakpoints": true
+  },
+  {
+   "idx": 8,
+   "version": "7",
+   "when": 1795199207961,
+   "tag": "0008_invoice_status_and_payment_guards",
+   "breakpoints": true
+  },
+  {
+   "idx": 9,
+   "version": "7",
+   "when": 1795200633358,
+   "tag": "0009_instant_estimates_and_change_orders",
+   "breakpoints": true
+  },
+  {
+   "idx": 10,
+   "version": "7",
+   "when": 1795200787673,
+   "tag": "0010_instant_estimate_optional_price_guard",
+   "breakpoints": true
+  },
+  {
+   "idx": 11,
+   "version": "7",
+   "when": 1795202561957,
+   "tag": "0011_job_material_orders",
+   "breakpoints": true
+  },
+  {
+   "idx": 12,
+   "version": "7",
+   "when": 1795206989269,
+   "tag": "0012_client_portal_links",
+   "breakpoints": true
+  },
+  {
+   "idx": 13,
+   "version": "7",
+   "when": 1795225199545,
+   "tag": "0013_crm_customer_property_foundation",
+   "breakpoints": true
+  },
+  {
+   "idx": 14,
+   "version": "7",
+   "when": 1795225266989,
+   "tag": "0014_owner_customer_save",
+   "breakpoints": true
+  },
+  {
+   "idx": 15,
+   "version": "7",
+   "when": 1795225328300,
+   "tag": "0015_customer_save_return_id",
+   "breakpoints": true
+  },
+  {
+   "idx": 16,
+   "version": "7",
+   "when": 1795226497957,
+   "tag": "0016_property_roof_measurements",
+   "breakpoints": true
+  },
+  {
+   "idx": 17,
+   "version": "7",
+   "when": 1795226749329,
+   "tag": "0017_roofing_cost_catalog_expenses",
+   "breakpoints": true
+  },
+  {
+   "idx": 18,
+   "version": "7",
+   "when": 1795227419930,
+   "tag": "0018_explicit_invoice_project_attribution",
+   "breakpoints": true
+  },
+  {
+   "idx": 19,
+   "version": "7",
+   "when": 1795228743038,
+   "tag": "0019_address_roof_report_requests",
+   "breakpoints": true
+  },
+  {
+   "idx": 20,
+   "version": "7",
+   "when": 1795228845111,
+   "tag": "0020_company_owned_roof_reports",
+   "breakpoints": true
+  },
+  {
+   "idx": 21,
+   "version": "7",
+   "when": 1795230826948,
+   "tag": "0021_atomic_report_drawing_save",
+   "breakpoints": true
+  },
+  {
+   "idx": 22,
+   "version": "7",
+   "when": 1795231048233,
+   "tag": "0022_lockdown_helper_functions",
+   "breakpoints": true
+  },
+  {
+   "idx": 23,
+   "version": "7",
+   "when": 1795231473426,
+   "tag": "0023_team_roles_enum",
+   "breakpoints": true
+  },
+  {
+   "idx": 24,
+   "version": "7",
+   "when": 1795231536043,
+   "tag": "0024_team_role_policies",
+   "breakpoints": true
+  },
+  {
+   "idx": 25,
+   "version": "7",
+   "when": 1795231554412,
+   "tag": "0025_customer_save_team_roles",
+   "breakpoints": true
+  },
+  {
+   "idx": 26,
+   "version": "7",
+   "when": 1795231733517,
+   "tag": "0026_tighten_job_money_access",
+   "breakpoints": true
+  },
+  {
+   "idx": 27,
+   "version": "7",
+   "when": 1795232000000,
+   "tag": "0027_accounting_invoice_actions",
+   "breakpoints": true
+  },
+  {
+   "idx": 28,
+   "version": "7",
+   "when": 1795232060000,
+   "tag": "0028_accounting_invoice_reads",
+   "breakpoints": true
+  },
+  {
+   "idx": 29,
+   "version": "7",
+   "when": 1795232120000,
+   "tag": "0029_accounting_checkout_reads",
+   "breakpoints": true
+  },
+  {
+   "idx": 30,
+   "version": "7",
+   "when": 1795232180000,
+   "tag": "0030_address_first_roof_report",
+   "breakpoints": true
+  },
+  {
+   "idx": 31,
+   "version": "7",
+   "when": 1795232240000,
+   "tag": "0031_production_manager_roof_report_files",
+   "breakpoints": true
+  },
+  {
+   "idx": 32,
+   "version": "7",
+   "when": 1795232300000,
+   "tag": "0032_swipe_delete_customers",
+   "breakpoints": true
+  },
+  {
+   "idx": 33,
+   "version": "7",
+   "when": 1795560000000,
+   "tag": "0033_restore_roof_report_rpc",
+   "breakpoints": true
+  },
+  {
+   "idx": 34,
+   "version": "7",
+   "when": 1795650000000,
+   "tag": "0034_roof_report_client_contact",
+   "breakpoints": true
+  },
+  {
+   "idx": 35,
+   "version": "7",
+   "when": 1795651000000,
+   "tag": "0035_signed_contract_storage",
+   "breakpoints": true
+  },
+  {
+   "idx": 36,
+   "version": "7",
+   "when": 1795652000000,
+   "tag": "0036_free_ai_receptionist_calendar",
+   "breakpoints": true
+  },
+  {
+   "idx": 37,
+   "version": "7",
+   "when": 1795653000000,
+   "tag": "0037_pdf_sign_templates",
+   "breakpoints": true
+  },
+  {
+   "idx": 38,
+   "version": "7",
+   "when": 1795654000000,
+   "tag": "0038_company_branding_and_themes",
+   "breakpoints": true
+  },
+  {
+   "idx": 39,
+   "version": "7",
+   "when": 1795655000000,
+   "tag": "0039_company_accounts_and_memberships",
+   "breakpoints": true
+  },
+  {
+   "idx": 40,
+   "version": "7",
+   "when": 1795656000000,
+   "tag": "0040_persist_crm_theme_accent",
+   "breakpoints": true
+  },
+  {
+   "idx": 41,
+   "version": "7",
+   "when": 1795657000000,
+   "tag": "0041_company_permit_qualifier_settings",
+   "breakpoints": true
+  },
+  {
+   "idx": 42,
+   "version": "7",
+   "when": 1795660000000,
+   "tag": "0042_crm_company_ownership_foundation",
+   "breakpoints": true
+  },
+  {
+   "idx": 43,
+   "version": "7",
+   "when": 1795661000000,
+   "tag": "0043_company_aware_lead_customer_sync",
+   "breakpoints": true
+  },
+  {
+   "idx": 44,
+   "version": "7",
+   "when": 1795662000000,
+   "tag": "0044_company_scoped_customer_save",
+   "breakpoints": true
+  },
+  {
+   "idx": 45,
+   "version": "7",
+   "when": 1795730000000,
+   "tag": "0045_trusted_public_lead_company",
+   "breakpoints": true
+  },
+  {
+   "idx": 46,
+   "version": "7",
+   "when": 1795731000000,
+   "tag": "0046_company_scoped_customer_delete",
+   "breakpoints": true
+  },
+  {
+   "idx": 47,
+   "version": "7",
+   "when": 1795732000000,
+   "tag": "0047_company_owned_roof_jobs",
+   "breakpoints": true
+  },
+  {
+   "idx": 48,
+   "version": "7",
+   "when": 1795733000000,
+   "tag": "0048_company_permit_applications_and_inspections",
+   "breakpoints": true
+  },
+  {
+   "idx": 49,
+   "version": "7",
+   "when": 1795733100000,
+   "tag": "0049_company_scoped_permit_document_storage",
+   "breakpoints": true
+  },
+  {
+   "idx": 50,
+   "version": "7",
+   "when": 1795733200000,
+   "tag": "0050_company_roof_product_approvals",
+   "breakpoints": true
+  },
+  {
+   "idx": 51,
+   "version": "7",
+   "when": 1795733300000,
+   "tag": "0051_company_permit_noc_tracking",
+   "breakpoints": true
+  },
+  {
+   "idx": 52,
+   "version": "7",
+   "when": 1795733400000,
+   "tag": "0052_product_approval_code_edition",
+   "breakpoints": true
+  },
+  {
+   "idx": 53,
+   "version": "7",
+   "when": 1795754100000,
+   "tag": "0053_company_scoped_roof_report_rpcs",
+   "breakpoints": true
+  },
+  {
+   "idx": 54,
+   "version": "7",
+   "when": 1795754200000,
+   "tag": "0054_replace_legacy_tenant_rls_and_storage",
+   "breakpoints": true
+  },
+  {
+   "idx": 55,
+   "version": "7",
+   "when": 1795754300000,
+   "tag": "0055_pdf_signature_requests",
+   "breakpoints": true
+  },
+  {
+   "idx": 56,
+   "version": "7",
+   "when": 1795790000000,
+   "tag": "0056_secondary_operational_company_ownership",
+   "breakpoints": true
+  },
+  {
+   "idx": 57,
+   "version": "7",
+   "when": 1795790100000,
+   "tag": "0057_company_scoped_invoice_payment_rpcs",
+   "breakpoints": true
+  },
+  {
+   "idx": 58,
+   "version": "7",
+   "when": 1795790200000,
+   "tag": "0058_company_scoped_invoice_checkout_reservation",
+   "breakpoints": true
+  },
+  {
+   "idx": 59,
+   "version": "7",
+   "when": 1795790300000,
+   "tag": "0059_company_scope_instant_estimate_intake",
+   "breakpoints": true
+  },
+  {
+   "idx": 60,
+   "version": "7",
+   "when": 1795790400000,
+   "tag": "0060_company_scoped_lead_activity_trigger",
+   "breakpoints": true
+  },
+  {
+   "idx": 61,
+   "version": "7",
+   "when": 1795790500000,
+   "tag": "0061_company_scoped_proposal_storage",
+   "breakpoints": true
+  },
+  {
+   "idx": 62,
+   "version": "7",
+   "when": 1795790600000,
+   "tag": "0062_company_scoped_expense_receipt_storage",
+   "breakpoints": true
+  },
+  {
+   "idx": 63,
+   "version": "7",
+   "when": 1795790700000,
+   "tag": "0063_company_owned_drawing_references",
+   "breakpoints": true
+  },
+  {
+   "idx": 64,
+   "version": "7",
+   "when": 1795790800000,
+   "tag": "0064_prevent_drawing_parent_reassignment",
+   "breakpoints": true
+  },
+  {
+   "idx": 65,
+   "version": "7",
+   "when": 1795790900000,
+   "tag": "0065_replace_secondary_operational_rls",
+   "breakpoints": true
+  },
+  {
+   "idx": 66,
+   "version": "7",
+   "when": 1795791000000,
+   "tag": "0066_prevent_unverified_change_order_approval",
+   "breakpoints": true
+  },
+  {
+   "idx": 67,
+   "version": "7",
+   "when": 1795791100000,
+   "tag": "0067_enforce_core_company_role_matrix",
+   "breakpoints": true
+  },
+  {
+   "idx": 68,
+   "version": "7",
+   "when": 1795791200000,
+   "tag": "0068_permit_notifications",
+   "breakpoints": true
+  },
+  {
+   "idx": 69,
+   "version": "7",
+   "when": 1795910400000,
+   "tag": "0069_revoke_trigger_function_execute",
+   "breakpoints": true
+  },
+  {
+   "idx": 70,
+   "version": "7",
+   "when": 1796150400000,
+   "tag": "0070_customer_delete_target_company_membership",
+   "breakpoints": true
+  },
+  {
+   "idx": 71,
+   "version": "7",
+   "when": 1796236800000,
+   "tag": "0071_pricing_materials_templates",
+   "breakpoints": true
+  },
+  {
+   "idx": 72,
+   "version": "7",
+   "when": 1796323200000,
+   "tag": "0072_report_auto_refresh",
+   "breakpoints": true
+  },
+  {
+   "idx": 73,
+   "version": "7",
+   "when": 1796409600000,
+   "tag": "0073_catalog_underlayment_expansion",
+   "breakpoints": true
+  },
+  {
+   "idx": 74,
+   "version": "7",
+   "when": 1796496000000,
+   "tag": "0074_proposal_templates",
+   "breakpoints": true
+  },
+  {
+   "idx": 75,
+   "version": "7",
+   "when": 1796582400000,
+   "tag": "0075_catalog_extras",
+   "breakpoints": true
+  },
+  {
+   "idx": 76,
+   "version": "7",
+   "when": 1796668800000,
+   "tag": "0076_catalog_tamko_completeness",
+   "breakpoints": true
+  },
+  {
+   "idx": 77,
+   "version": "7",
+   "when": 1796668800001,
+   "tag": "0077_xfr_catalog_rename",
+   "breakpoints": true
+  },
+  {
+   "idx": 78,
+   "version": "7",
+   "when": 1796755200000,
+   "tag": "0078_net_coverage_factors",
+   "breakpoints": true
+  },
+  {
+   "idx": 79,
+   "version": "7",
+   "tag": "0079_permit_completion",
+   "breakpoints": true,
+   "when": 1796841600000
+  },
+  {
+   "idx": 80,
+   "version": "7",
+   "when": 1796841600001,
+   "tag": "0080_xfr_net_coverage_rename",
+   "breakpoints": true
+  },
+  {
+   "idx": 81,
+   "version": "7",
+   "when": 1796928000000,
+   "tag": "0081_catalog_candidates",
+   "breakpoints": true
+  },
+  {
+   "idx": 82,
+   "version": "7",
+   "when": 1797014400000,
+   "tag": "0082_catalog_hotmop_singleply_coatings",
+   "breakpoints": true
+  },
+  {
+   "idx": 83,
+   "version": "7",
+   "when": 1797100800000,
+   "tag": "0083_catalog_round4",
+   "breakpoints": true
+  },
+  {
+   "idx": 84,
+   "version": "7",
+   "when": 1797192000000,
+   "tag": "0084_roof_assemblies",
+   "breakpoints": true
+  },
+  {
+   "idx": 85,
+   "version": "7",
+   "when": 1797278400000,
+   "tag": "0085_permit_plain_language_notes",
+   "breakpoints": true
+  },
+  {
+   "idx": 86,
+   "version": "7",
+   "when": 1797364800000,
+   "tag": "0086_permit_documents_package",
+   "breakpoints": true
+  },
+  {
+   "idx": 87,
+   "version": "7",
+   "when": 1797451200000,
+   "tag": "0087_refresh_claim_and_drawing_revision_unique",
+   "breakpoints": true
+  },
+  {
+   "idx": 88,
+   "version": "7",
+   "when": 1797537600000,
+   "tag": "0088_proposal_template_assembly_link",
+   "breakpoints": true
+  },
+  {
+   "idx": 89,
+   "version": "7",
+   "when": 1797624000000,
+   "tag": "0089_calendar_manual_entries",
+   "breakpoints": true
+  },
+  {
+   "idx": 90,
+   "version": "7",
+   "when": 1797710400000,
+   "tag": "0090_manual_lead_creation",
+   "breakpoints": true
+  },
+  {
+   "idx": 91,
+   "version": "7",
+   "when": 1796507091889,
+   "tag": "0091_server_side_finisher",
+   "breakpoints": true
+  }
+ ]
 }

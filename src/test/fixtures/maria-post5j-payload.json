@@ -1,0 +1,665 @@
+{
+  "status": "lidar_facets",
+  "verification": "unverified_public_data",
+  "matched_address": "1 Test Way, Miami, FL 33101",
+  "address_match": {
+    "source": "OpenStreetMap Nominatim",
+    "matched_address": "1 Test Way, Miami, FL 33101"
+  },
+  "location": {
+    "lat": 25.7568094,
+    "lon": -80.2675514
+  },
+  "footprint": {
+    "source": "Miami-Dade County Building Footprints",
+    "source_id": 606495,
+    "osm_way_id": null,
+    "area_sqft": 1786.5,
+    "address_point_inside_footprint": true,
+    "address_to_footprint_distance_m": 0.0,
+    "candidate_id": "2e39a93634b0dfdf0c30dc21",
+    "selection": {
+      "method": "automatic_score",
+      "score": 105.0,
+      "basis": [
+        "address point inside footprint",
+        "0.0 m from the address point",
+        "typical residential footprint area"
+      ],
+      "candidates_considered": 25,
+      "runner_up_candidate_id": "e32132502b752bf03ec6393f"
+    },
+    "polygon_geojson": {
+      "type": "Polygon",
+      "coordinates": [
+        [
+          [
+            -80.2675807006109,
+            25.7568486287946
+          ],
+          [
+            -80.2674720269194,
+            25.7568524168338
+          ],
+          [
+            -80.267468532473,
+            25.7567702134438
+          ],
+          [
+            -80.2676308391802,
+            25.7567645556531
+          ],
+          [
+            -80.267635576895,
+            25.7568760059106
+          ],
+          [
+            -80.267581942981,
+            25.7568778764669
+          ],
+          [
+            -80.2675807006109,
+            25.7568486287946
+          ]
+        ]
+      ]
+    },
+    "building_tags": {
+      "UNIQUEID": "D4_Small_Building_14774",
+      "SOURCE": "L",
+      "YEARUPDATE": 2015
+    }
+  },
+  "lidar": {
+    "source": "USGS National Map (TNM) Lidar Point Cloud LAZ",
+    "tnm_project": "FL_MiamiDade_D23",
+    "tnm_products": 2,
+    "drawing_ready": true,
+    "footprint_provider": "Miami-Dade County Building Footprints",
+    "roof_outline_footprint": true,
+    "overhang_ring_m": 1.5,
+    "tiles_used": 1,
+    "tile_ids_used": [
+      "USGS_LPC_FL_MiamiDade_D23_LID2024_319046_0901.laz"
+    ],
+    "building_class_points": 1600,
+    "overhang_ring_points": 91,
+    "raw_building_class_points": 1600,
+    "duplicate_points_removed": 0,
+    "tiles_missing_vertical_units": 0,
+    "vertical_unit_to_meters_factors": [
+      0.304800609601
+    ],
+    "points_source": "elevated_non_ground"
+  },
+  "roof": {
+    "facet_count": 5,
+    "area_sqft": 1800.9,
+    "total_squares": 18.009,
+    "dominant_pitch_rise_per_12": 2.52,
+    "facets": [
+      {
+        "id": "facet-1",
+        "point_count": 563,
+        "fit_rmse_m": 0.0268,
+        "pitch_degrees": 11.9,
+        "pitch_rise_per_12": 2.53,
+        "azimuth_degrees": 178.6,
+        "area_sqft": 650.0,
+        "squares": 6.5,
+        "plane_model": {
+          "z_equals_ax_plus_by_plus_c": [
+            -0.004993416758647757,
+            0.21062449495055888,
+            8.384126313813699
+          ]
+        },
+        "boundary_latlon": [
+          [
+            25.7567633,
+            -80.2675407,
+            7.303
+          ],
+          [
+            25.7567659,
+            -80.2674653,
+            7.325
+          ],
+          [
+            25.756803,
+            -80.2675105,
+            8.214
+          ],
+          [
+            25.7568015,
+            -80.2675816,
+            8.214
+          ],
+          [
+            25.7567603,
+            -80.2676282,
+            7.275
+          ],
+          [
+            25.7567617,
+            -80.2675871,
+            7.288
+          ],
+          [
+            25.7567633,
+            -80.2675407,
+            7.303
+          ]
+        ],
+        "edge_classes": [
+          "eave",
+          "hip",
+          "ridge",
+          "hip",
+          "eave",
+          "eave"
+        ]
+      },
+      {
+        "id": "facet-2",
+        "point_count": 507,
+        "fit_rmse_m": 0.0351,
+        "pitch_degrees": 11.88,
+        "pitch_rise_per_12": 2.52,
+        "azimuth_degrees": 358.6,
+        "area_sqft": 712.2,
+        "squares": 7.122,
+        "plane_model": {
+          "z_equals_ax_plus_by_plus_c": [
+            0.005269976455927411,
+            -0.21025871956226413,
+            8.044406554303297
+          ]
+        },
+        "boundary_latlon": [
+          [
+            25.7568493,
+            -80.2675623,
+            7.11
+          ],
+          [
+            25.7568493,
+            -80.2675615,
+            7.11
+          ],
+          [
+            25.7568526,
+            -80.2674668,
+            7.083
+          ],
+          [
+            25.7568517,
+            -80.2674751,
+            7.101
+          ],
+          [
+            25.756803,
+            -80.2675105,
+            8.215
+          ],
+          [
+            25.7568015,
+            -80.2675816,
+            8.214
+          ],
+          [
+            25.7568173,
+            -80.2676013,
+            7.834
+          ],
+          [
+            25.7568493,
+            -80.2675623,
+            7.11
+          ]
+        ],
+        "edge_classes": [
+          "eave",
+          "eave",
+          "hip",
+          "hip",
+          "ridge",
+          "hip",
+          "valley"
+        ]
+      },
+      {
+        "id": "facet-3",
+        "point_count": 208,
+        "fit_rmse_m": 0.0195,
+        "pitch_degrees": 11.1,
+        "pitch_rise_per_12": 2.35,
+        "azimuth_degrees": 268.7,
+        "area_sqft": 242.1,
+        "squares": 2.421,
+        "plane_model": {
+          "z_equals_ax_plus_by_plus_c": [
+            0.19618399747494303,
+            0.004418150742902972,
+            8.811254507365266
+          ]
+        },
+        "boundary_latlon": [
+          [
+            25.7567602,
+            -80.2676307,
+            7.229
+          ],
+          [
+            25.7567828,
+            -80.2676316,
+            7.221
+          ],
+          [
+            25.756876,
+            -80.2676356,
+            7.189
+          ],
+          [
+            25.7568767,
+            -80.26761,
+            7.693
+          ],
+          [
+            25.7568173,
+            -80.2676013,
+            7.834
+          ],
+          [
+            25.7568015,
+            -80.2675816,
+            8.214
+          ],
+          [
+            25.7567602,
+            -80.2676283,
+            7.275
+          ],
+          [
+            25.7567602,
+            -80.2676297,
+            7.247
+          ],
+          [
+            25.7567602,
+            -80.2676307,
+            7.229
+          ]
+        ],
+        "edge_classes": [
+          "eave",
+          "eave",
+          "rake",
+          "ridge",
+          "hip",
+          "hip",
+          "rake",
+          "rake"
+        ]
+      },
+      {
+        "id": "facet-4",
+        "point_count": 146,
+        "fit_rmse_m": 0.0137,
+        "pitch_degrees": 11.47,
+        "pitch_rise_per_12": 2.43,
+        "azimuth_degrees": 87.9,
+        "area_sqft": 132.2,
+        "squares": 1.322,
+        "plane_model": {
+          "z_equals_ax_plus_by_plus_c": [
+            -0.20271384360242614,
+            -0.007282279402598564,
+            9.04261996494675
+          ]
+        },
+        "boundary_latlon": [
+          [
+            25.7568526,
+            -80.2674668,
+            7.286
+          ],
+          [
+            25.7568517,
+            -80.2674751,
+            7.455
+          ],
+          [
+            25.756803,
+            -80.2675105,
+            8.215
+          ],
+          [
+            25.7567659,
+            -80.2674653,
+            7.326
+          ],
+          [
+            25.756766,
+            -80.2674632,
+            7.282
+          ],
+          [
+            25.7568526,
+            -80.2674668,
+            7.286
+          ]
+        ],
+        "edge_classes": [
+          "hip",
+          "hip",
+          "hip",
+          "rake",
+          "eave"
+        ]
+      },
+      {
+        "id": "facet-5",
+        "point_count": 64,
+        "fit_rmse_m": 0.0497,
+        "pitch_degrees": 8.71,
+        "pitch_rise_per_12": 1.84,
+        "azimuth_degrees": 74.5,
+        "area_sqft": 64.4,
+        "squares": 0.644,
+        "plane_model": {
+          "z_equals_ax_plus_by_plus_c": [
+            -0.14770354988315668,
+            -0.040990947486326174,
+            7.131303822080619
+          ]
+        },
+        "boundary_latlon": [
+          [
+            25.7568605,
+            -80.2675775,
+            7.285
+          ],
+          [
+            25.756878,
+            -80.2675783,
+            7.217
+          ],
+          [
+            25.756876,
+            -80.2676356,
+            8.076
+          ],
+          [
+            25.7568767,
+            -80.26761,
+            7.693
+          ],
+          [
+            25.7568173,
+            -80.2676013,
+            7.834
+          ],
+          [
+            25.7568493,
+            -80.2675623,
+            7.111
+          ],
+          [
+            25.7568488,
+            -80.267577,
+            7.331
+          ],
+          [
+            25.7568605,
+            -80.2675775,
+            7.285
+          ]
+        ],
+        "edge_classes": [
+          "eave",
+          "eave",
+          "ridge",
+          "ridge",
+          "valley",
+          "eave",
+          "eave"
+        ]
+      }
+    ],
+    "edge_lengths_lf": {
+      "ridge": 45.2,
+      "hip": 74.9,
+      "valley": 17.5,
+      "eave": 190.8,
+      "rake": 0.0,
+      "pitch_change": 0.0,
+      "cover_junction": 0.0
+    },
+    "gutters": {
+      "rule_version": "proposed-v1",
+      "gutter_length_lf": 153.8,
+      "gutter_length_3d_lf": 154.1,
+      "flat_eave_lf": 0.0,
+      "head_eave_lf": 0.0,
+      "measured_edge_totals_lf": {
+        "ridge": 53.6,
+        "hip": 77.8,
+        "valley": 17.6,
+        "eave": 154.1,
+        "rake": 38.4,
+        "pitch_change": 0.0
+      },
+      "runs": [
+        {
+          "run": 0,
+          "facet": "facet-5",
+          "pitch_deg": 8.71,
+          "length_lf": 5.3,
+          "length_3d_lf": 5.4,
+          "eave_z_m": [
+            7.21,
+            7.21
+          ],
+          "drainage_sqft": 10.0,
+          "downspouts": 2
+        },
+        {
+          "run": 1,
+          "facet": "facet-5",
+          "pitch_deg": 8.71,
+          "length_lf": 28.9,
+          "length_3d_lf": 29.1,
+          "eave_z_m": [
+            7.27,
+            7.64
+          ],
+          "drainage_sqft": 54.4,
+          "downspouts": 3
+        },
+        {
+          "run": 2,
+          "facet": "facet-2",
+          "pitch_deg": 11.88,
+          "length_lf": 30.6,
+          "length_3d_lf": 30.6,
+          "eave_z_m": [
+            7.1,
+            7.1
+          ],
+          "drainage_sqft": 712.2,
+          "downspouts": 2
+        },
+        {
+          "run": 3,
+          "facet": "facet-4",
+          "pitch_deg": 11.47,
+          "length_lf": 30.8,
+          "length_3d_lf": 30.8,
+          "eave_z_m": [
+            7.28,
+            7.28
+          ],
+          "drainage_sqft": 132.2,
+          "downspouts": 2
+        },
+        {
+          "run": 4,
+          "facet": "facet-1",
+          "pitch_deg": 11.9,
+          "length_lf": 16.6,
+          "length_3d_lf": 16.6,
+          "eave_z_m": [
+            7.28,
+            7.28
+          ],
+          "drainage_sqft": 650.0,
+          "downspouts": 2
+        },
+        {
+          "run": 5,
+          "facet": "facet-3",
+          "pitch_deg": 11.1,
+          "length_lf": 41.5,
+          "length_3d_lf": 41.5,
+          "eave_z_m": [
+            7.21,
+            7.21
+          ],
+          "drainage_sqft": 242.1,
+          "downspouts": 3
+        }
+      ],
+      "downspout_count": 9,
+      "downspouts": [
+        {
+          "z_m": 7.33,
+          "runs": [
+            0,
+            1
+          ],
+          "s_ft": 0.0,
+          "reason": "corner",
+          "detail": "outline corner",
+          "lon": -80.267577,
+          "lat": 25.7568488
+        },
+        {
+          "z_m": 7.1,
+          "runs": [
+            0,
+            2
+          ],
+          "s_ft": 5.0,
+          "reason": "corner+valley",
+          "detail": "valley 1~4 mouth; valley foot",
+          "lon": -80.2675618,
+          "lat": 25.7568493
+        },
+        {
+          "z_m": 8.06,
+          "runs": [
+            1,
+            5
+          ],
+          "s_ft": 0.0,
+          "reason": "corner",
+          "detail": "seam foot",
+          "lon": -80.2676346,
+          "lat": 25.756876
+        },
+        {
+          "z_m": 7.22,
+          "runs": [
+            1
+          ],
+          "s_ft": 18.5,
+          "reason": "corner",
+          "detail": "outline corner",
+          "lon": -80.2675783,
+          "lat": 25.756878
+        },
+        {
+          "z_m": 7.08,
+          "runs": [
+            2,
+            3
+          ],
+          "s_ft": 30.6,
+          "reason": "corner",
+          "detail": "seam foot",
+          "lon": -80.2674678,
+          "lat": 25.7568526
+        },
+        {
+          "z_m": 7.28,
+          "runs": [
+            3
+          ],
+          "s_ft": 30.8,
+          "reason": "corner",
+          "detail": "seam foot",
+          "lon": -80.2674632,
+          "lat": 25.7567669
+        },
+        {
+          "z_m": 7.29,
+          "runs": [
+            4
+          ],
+          "s_ft": 0.0,
+          "reason": "corner",
+          "detail": "rake junction",
+          "lon": -80.2675775,
+          "lat": 25.756762
+        },
+        {
+          "z_m": 7.28,
+          "runs": [
+            4,
+            5
+          ],
+          "s_ft": 16.6,
+          "reason": "corner",
+          "detail": "seam foot",
+          "lon": -80.267628,
+          "lat": 25.7567602
+        },
+        {
+          "z_m": 7.21,
+          "runs": [
+            5
+          ],
+          "s_ft": 20.7,
+          "reason": "spacing",
+          "detail": "largest-gap midpoint",
+          "lon": -80.2676331,
+          "lat": 25.7568181
+        }
+      ],
+      "valley_mouths": [
+        {
+          "run": 0,
+          "distance_along_run_ft": 5.0,
+          "pair": "1~4"
+        }
+      ],
+      "unmatched_valley_mouths": [],
+      "parameters": {
+        "max_spacing_ft": 40.0,
+        "sqft_per_downspout": 600.0,
+        "flat_pitch_deg": 5.0
+      },
+      "shipped_eave_lf": 190.8,
+      "reconciliation_ft": -36.7
+    },
+    "drawing_ready": true
+  },
+  "fallback": {
+    "available": false,
+    "mode": null,
+    "footprint_area_sqft": 1786.5,
+    "message": null
+  },
+  "disclaimer": "Automated public-data output is preliminary and not a survey, engineering certification, or site-verified takeoff. Confirm geometry and quantities before ordering materials or submitting permits."
+}

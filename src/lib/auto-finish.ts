@@ -1,7 +1,24 @@
 import { supabase } from "@/integrations/supabase/client";
-import type { Database } from "@/integrations/supabase/types";
 import { analysisProgressPercent } from "@/lib/analysis-progress";
-import { roofCoverFraming, type AerialPhoto } from "@/lib/aerial-photo";
+import {
+  attachPdfForDrawing,
+  completeFinishWithDrawing,
+  completeRefreshWithDrawing,
+  convertAnalysisResult,
+  isDrawingRevisionConflict,
+  readDrawingRow,
+  readOrderState,
+  readRefreshOrderState,
+  reportNeedsAutoFinish,
+  throwIfAborted,
+  writeReportRefreshBookkeeping as writeCoreReportRefreshBookkeeping,
+  type AutoFinishOutcome,
+  type AutoFinishProgress,
+  type FinishCoreDeps,
+  type OrderState,
+  type RoofDrawingRow,
+  type RoofReportOrderRow,
+} from "@/lib/finish-core";
 import {
   requestAnalysis,
   roofDetectionApiBase,
@@ -9,33 +26,14 @@ import {
   type AnalysisProgress,
   type BuildingCandidate,
 } from "@/lib/roof-analysis";
-import {
-  detectedFacetsToDrawing,
-  roofDetectionResponseSchema,
-  structureToDrawing,
-} from "@/lib/roof-detection";
-import { restoreRoofDrawingMedia, type RoofDrawingMedia } from "@/lib/roof-drawing-media";
-import {
-  drawingSchema,
-  measureDrawing,
-  type DetachedStructure,
-  type RoofDrawing,
-} from "@/lib/roof-geometry";
+import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
 import { parseIncludeOutbuilding, parseMeasurementPin } from "@/lib/roof-order-notes";
 import {
   AWAITING_PIPELINE_NOTE,
   KEPT_OWNER_EDITED_NOTE,
-  MEASUREMENT_PIPELINE_VERSION,
-  REPORT_PIPELINE_GENERATION,
-  drawingFacts,
-  evaluateRemeasure,
   isOwnerAuthoritative,
-  refreshFieldsOf,
-  totalsOnlyUpdate,
-  type RefreshState,
   type ReportRefreshFields,
 } from "@/lib/report-refresh";
-import { reportPdfFileName } from "@/lib/roof-report-pdf";
 
 /**
  * Hands-off completion for roof report orders: a report that was
@@ -56,432 +54,76 @@ import { reportPdfFileName } from "@/lib/roof-report-pdf";
  * attach below still reconciles against fresh reads, because a
  * drawing save (the workspace's one remaining write) can land while
  * a PDF is being generated.
+ *
+ * The completion machinery itself — convert the payload, judge a
+ * refresh candidate, save the drawing, build the PDF and attach it —
+ * lives in src/lib/finish-core.ts, shared with the server-side
+ * finisher tick (src/lib/server-finisher.ts), so the browser engine
+ * and the server tick can never diverge on what a finished report
+ * looks like. This module keeps the browser-only halves: the
+ * progress clock, the pin verification, the claim bindings, and the
+ * refresh sweep's planning.
  */
 
-export type RoofReportOrderRow = Database["public"]["Tables"]["roof_report_orders"]["Row"];
-export type RoofDrawingRow = Database["public"]["Tables"]["roof_drawings"]["Row"];
-
-export type AutoFinishProgress =
-  | {
-      phase: "measuring";
-      stage: string | null;
-      detail: string | null;
-      percent: number;
-      elapsedSeconds: number;
-    }
-  | { phase: "saving" }
-  | { phase: "building-pdf" };
-
-export type AutoFinishOutcome =
-  | { kind: "done"; filePath?: string }
-  | { kind: "candidates"; candidates: BuildingCandidate[]; message: string }
-  | { kind: "unmeasurable"; message: string }
-  | { kind: "superseded" }
-  | { kind: "error"; message: string };
+export type { RoofReportOrderRow, RoofDrawingRow, AutoFinishProgress, AutoFinishOutcome };
 
 export type AutoFinishDeps = {
   /** Bound saveRoofDrawing server function (workspace uses the same). */
-  saveDrawing: (args: {
-    data: {
-      property_id: string;
-      title: string;
-      geometry: RoofDrawing;
-      parent_id: string | null;
-      media: RoofDrawingMedia[];
-      report_order_id: string;
-    };
-  }) => Promise<unknown>;
+  saveDrawing: FinishCoreDeps["saveDrawing"];
   /** Bound attachRoofOrderPdf server function. */
-  attachPdf: (args: { data: { id: string; path: string; updated_at: string } }) => Promise<unknown>;
+  attachPdf: FinishCoreDeps["attachPdf"];
   /** Bound loadReportAerial server function (report cover photo). */
-  loadAerial: (args: {
-    data: { latitude: number; longitude: number; halfExtentMeters?: number };
-  }) => Promise<unknown>;
+  loadAerial: FinishCoreDeps["loadAerial"];
   /** Bound recordReportRefresh server function (auto-refresh
    * bookkeeping on the order row). Optional: the finish chain never
    * uses it, and the refresh chain treats a missing binding as
    * "bookkeeping unavailable" — its writes are best-effort and the
    * sweep re-derives every plan from stored state. */
-  recordRefresh?:
-    | ((args: {
-        data: {
-          id: string;
-          updated_at: string;
-          refresh_generation: number;
-          refresh_measurement_version: number;
-          refresh_state: RefreshState;
-          refresh_note: string | null;
-          refresh_attempted_at: string | null;
-        };
-      }) => Promise<unknown>)
-    | undefined;
+  recordRefresh?: FinishCoreDeps["recordRefresh"];
   /** Bound claimReportRefresh server function (the cross-session
    * refresh claim, migration 0087). Optional like recordRefresh:
    * the finish chain never uses it, and a missing binding means
    * "claims unavailable" — the refresh then proceeds on the
    * planner's stored-state gates alone, with the database's
    * (parent_id, revision) unique index still guarding the save. */
-  claimRefresh?: ((args: { data: { id: string } }) => Promise<{ claimed: boolean }>) | undefined;
+  claimRefresh?: FinishCoreDeps["claimRefresh"];
+  /** Bound claimReportFinish server function (the cross-session
+   * finish claim, migration 0091): the browser engine and the
+   * server-side finisher tick share it, first claim wins, the
+   * loser stands down as "superseded". Optional like claimRefresh:
+   * a missing binding means "claims unavailable" and the finish
+   * proceeds on the attach reconciliation and revision unique
+   * index alone. */
+  claimFinish?: FinishCoreDeps["claimFinish"];
+  /** Photo assembly override for the report PDF (the server tick
+   * supplies its own collector; the browser uses the default). */
+  collectPhotos?: FinishCoreDeps["collectPhotos"];
   onProgress?: (update: AutoFinishProgress) => void;
 };
 
-/** A report still owes an automatic measurement: one of our own
- * address-created orders (external-provider orders are fulfilled by
- * the provider, never by the detection service), not cancelled or
- * already reviewed, with no report PDF attached yet. */
-export function reportNeedsAutoFinish(order: {
-  provider: string;
-  status: string;
-  file_path: string | null;
-}): boolean {
-  return order.provider === "manual" && order.status === "requested" && !order.file_path;
+/** The browser engine's core deps: the same bindings, reading and
+ * storing through the browser's Supabase client. */
+function coreDeps(deps: AutoFinishDeps): FinishCoreDeps {
+  return { db: supabase, ...deps };
 }
 
-// A fresh report workspace starts from the gable preset, whose roof
-// type is "Metal Roof"; a headless finish converts detected facets
-// with the same type so the saved drawing matches what opening the
-// report would have produced.
-const FRESH_WORKSPACE_ROOF_TYPE: RoofDrawing["roof_type"] = "Metal Roof";
-
-type ReportPhoto = {
-  bytes: Uint8Array;
-  mime: string;
-  category: string;
-  name: string;
-  source?: string;
-  matchedAddress?: string;
-  latitude?: number;
-  longitude?: number;
-  /** Half the side of the square aerial window, in ground metres —
-   * the PDF needs it to place the sketch on the photo. */
-  halfExtentMeters?: number;
-};
-
-/** Assemble the report PDF photos exactly like the workspace export:
- * the drawing's stored job photos first, then a free aerial cover
- * photo fetched for the drawing's geographic origin when the job has
- * none. Imagery is best-effort and never blocks the report. */
-async function collectReportPhotos(
-  drawing: RoofDrawing,
-  media: RoofDrawingMedia[],
-  loadAerial: AutoFinishDeps["loadAerial"],
-): Promise<ReportPhoto[]> {
-  const photos: ReportPhoto[] = [];
-  for (const item of media) {
-    const { data: blob, error: photoError } = await supabase.storage
-      .from("roof-job-photos")
-      .download(item.path);
-    if (photoError || !blob) throw new Error("Photo could not load");
-    let photoBytes = new Uint8Array(await blob.arrayBuffer());
-    let mime = blob.type;
-    if (mime === "image/webp") {
-      const bitmap = await createImageBitmap(blob);
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("Photo conversion failed");
-      ctx.drawImage(bitmap, 0, 0);
-      bitmap.close();
-      const converted = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, "image/png"),
-      );
-      if (!converted) throw new Error("Photo conversion failed");
-      photoBytes = new Uint8Array(await converted.arrayBuffer());
-      mime = "image/png";
-    }
-    photos.push({
-      bytes: photoBytes,
-      mime,
-      category: item.category,
-      name: item.name,
-      ...(item.source ? { source: item.source } : {}),
-      ...(item.matched_address ? { matchedAddress: item.matched_address } : {}),
-      ...(typeof item.latitude === "number" ? { latitude: item.latitude } : {}),
-      ...(typeof item.longitude === "number" ? { longitude: item.longitude } : {}),
-    });
-  }
-  if (!photos.some((photo) => /aerial/i.test(photo.category)) && drawing.geo_reference) {
-    const { originLatitude, originLongitude } = drawing.geo_reference;
-    const framing = roofCoverFraming({
-      planes: drawing.planes,
-      geo_reference: drawing.geo_reference,
-    });
-    const coverLatitude = framing?.latitude ?? originLatitude;
-    const coverLongitude = framing?.longitude ?? originLongitude;
-    let aerial: AerialPhoto | null = null;
-    try {
-      const result = (await loadAerial({
-        data: {
-          latitude: coverLatitude,
-          longitude: coverLongitude,
-          ...(framing ? { halfExtentMeters: framing.halfExtentMeters } : {}),
-        },
-      })) as {
-        imageBase64?: string;
-        mime: string;
-        source: string;
-        latitude: number;
-        longitude: number;
-      } | null;
-      if (result && "imageBase64" in result && result.imageBase64) {
-        const binary = atob(result.imageBase64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-        aerial = {
-          bytes,
-          mime: result.mime,
-          category: "aerial",
-          name: `Aerial photo (${result.source})`,
-          source: result.source,
-          latitude: result.latitude,
-          longitude: result.longitude,
-          // The server fetched exactly the framed window, so the
-          // PDF can place the sketch on the photo at the same
-          // scale/position (Fredy, 2026-11-30).
-          ...(framing?.halfExtentMeters ? { halfExtentMeters: framing.halfExtentMeters } : {}),
-        };
-      }
-    } catch {
-      // Fall through to the client-side stitch.
-    }
-    if (!aerial) {
-      try {
-        const { fetchAerialPhoto } = await import("@/lib/aerial-photo");
-        aerial = await fetchAerialPhoto(coverLatitude, coverLongitude, framing?.halfExtentMeters);
-      } catch {
-        // Imagery is best-effort; never block the report on it.
-      }
-    }
-    if (aerial) photos.unshift(aerial);
-  }
-  return photos;
-}
-
-/** The stale-version rejection attachRoofOrderPdf raises when the
- * order's updated_at has moved since the caller read it (see
- * src/lib/roof-orders.functions.ts). The finish chain treats it as a
- * race to reconcile, not a failure — see attachReportPdf below. */
-const STALE_ATTACH_MESSAGE = "Reload the report request before attaching this PDF";
-
-function isStaleAttachError(cause: unknown): boolean {
-  return cause instanceof Error && cause.message.includes(STALE_ATTACH_MESSAGE);
-}
+export { isDrawingRevisionConflict, reportNeedsAutoFinish };
 
 /**
- * The drawing save's rejection when the database's unique index on
- * roof_drawings (parent_id, revision) (migration 0087) refuses the
- * insert: another session saved this exact revision first. The
- * save server function wraps the PostgREST/RPC error with its code,
- * so the conflict is recognisable by the constraint name or by the
- * 23505 code on a duplicate-key message. It is a race outcome, not
- * a failure — the other session's revision is the one the report
- * keeps, and the loser stands down quietly (no error surfaced, no
- * failed refresh bookkeeping: from the sweep's point of view the
- * refresh DID happen, just not in this session).
+ * Record refresh bookkeeping on the order row, merged over a fresh
+ * read so the server function's version guard passes. Best-effort
+ * by design: a failed write never fails the refresh itself — the
+ * report is untouched either way, and the sweep re-derives its plan
+ * from the stored state on a later pass. Also used by the engine
+ * for the plans that never reach this chain (kept-owner notes and
+ * PDF-redraw generation marks).
  */
-export function isDrawingRevisionConflict(cause: unknown): boolean {
-  if (!(cause instanceof Error)) return false;
-  return (
-    cause.message.includes("roof_drawings_parent_revision_unique") ||
-    (cause.message.includes("23505") && cause.message.includes("duplicate key"))
-  );
-}
-
-type OrderState = {
-  updated_at: string;
-  file_path: string | null;
-  status: string;
-  drawing_id: string | null;
-};
-
-/** Re-read the order fields the finish decisions need. */
-async function readOrderState(orderId: string): Promise<OrderState> {
-  const { data, error } = await supabase
-    .from("roof_report_orders")
-    .select("updated_at, file_path, status, drawing_id")
-    .eq("id", orderId)
-    .maybeSingle();
-  if (error || !data) throw new Error("Could not refresh the roof report before attaching its PDF");
-  return data as OrderState;
-}
-
-/** Load one saved drawing row by id (the fresh-read at chain start
- * can discover a drawing the caller's snapshot predates). */
-async function readDrawingRow(drawingId: string): Promise<RoofDrawingRow | null> {
-  const { data, error } = await supabase
-    .from("roof_drawings")
-    .select("*")
-    .eq("id", drawingId)
-    .maybeSingle();
-  if (error || !data) return null;
-  return data as RoofDrawingRow;
-}
-
-function throwIfAborted(signal: AbortSignal) {
-  if (signal.aborted) throw new Error("Automatic measurement was handed off before it finished.");
-}
-
-type AttachResult =
-  | { kind: "attached"; path: string; previousPath: string | null }
-  | { kind: "already"; path: string }
-  | { kind: "superseded" };
-
-const MAX_ATTACH_ROUNDS = 4;
-
-/**
- * Attach the generated PDF, reconciling against fresh order reads
- * until the report's state settles — the convergence loop that
- * replaced #247's single retry (which Fredy's live test defeated:
- * the workspace's chain kept writing, the report's version moved
- * under the first attach AND the retry, and the card recorded a
- * terminal error for a report that finished a moment later).
- *
- * Every round re-reads the order and decides from its CURRENT
- * state, never from the caller's snapshot:
- *  - the order already carries THIS chain's path → the attach
- *    landed (an earlier round's response was lost); done.
- *  - the order carries a PDF this chain did not produce, for the
- *    drawing still current → another finisher completed the
- *    report; resolve "already" (the caller drops its duplicate
- *    upload and the finish reports success — the report IS done).
- *  - the order's drawing moved past the one this PDF was generated
- *    from, with no newer PDF attached → this PDF is stale before it
- *    lands; resolve "superseded" so a fresh attempt PDFs the
- *    current drawing instead of overwriting it with an old one.
- *  - otherwise attach against the freshly read version; a stale
- *    rejection just starts the next round.
- * Only a report that is still unfinished, still on the same
- * drawing, and still moving after every round is a genuine
- * failure, worded honestly.
- */
-async function attachReportPdf(
-  deps: AutoFinishDeps,
-  order: RoofReportOrderRow,
-  path: string,
-  drawingId: string | null,
-  startFilePath: string | null,
-  signal: AbortSignal,
-): Promise<AttachResult> {
-  for (let round = 0; round < MAX_ATTACH_ROUNDS; round++) {
-    throwIfAborted(signal);
-    const state = await readOrderState(order.id);
-    if (state.file_path === path) {
-      return { kind: "attached", path, previousPath: startFilePath };
-    }
-    const drawingMoved =
-      state.drawing_id != null && drawingId != null && state.drawing_id !== drawingId;
-    if (drawingMoved) {
-      // A newer drawing is current. If a PDF this chain did not
-      // start with is already attached, the report is finished for
-      // that drawing — done. Otherwise this chain's PDF belongs to
-      // a superseded drawing and must not land.
-      if (state.file_path && state.file_path !== startFilePath) {
-        return { kind: "already", path: state.file_path };
-      }
-      return { kind: "superseded" };
-    }
-    if (state.file_path && state.file_path !== startFilePath) {
-      // Same drawing, but a PDF this chain did not produce is
-      // attached (another finisher — a second tab, a resumed
-      // session — completed the report): done, with their PDF.
-      return { kind: "already", path: state.file_path };
-    }
-    try {
-      await deps.attachPdf({ data: { id: order.id, path, updated_at: state.updated_at } });
-      // The file this attach replaces: the one this round's read
-      // saw on the order, or — when that read predates it — the one
-      // the chain started with.
-      return { kind: "attached", path, previousPath: state.file_path ?? startFilePath };
-    } catch (cause) {
-      if (!isStaleAttachError(cause)) throw cause;
-      // The version moved under the attach; loop and reconcile
-      // against the fresh state instead of giving up.
-    }
-  }
-  const final = await readOrderState(order.id);
-  if (final.file_path === path) return { kind: "attached", path, previousPath: startFilePath };
-  if (final.file_path && final.file_path !== startFilePath) {
-    return { kind: "already", path: final.file_path };
-  }
-  if (final.drawing_id != null && drawingId != null && final.drawing_id !== drawingId) {
-    return { kind: "superseded" };
-  }
-  throw new Error(
-    "The report changed while it was finishing — reload the report request before attaching this PDF.",
-  );
-}
-
-/**
- * Generate the report PDF from a saved drawing and attach it to the
- * order. Returns the path of the PDF the report ends up carrying,
- * or "superseded" when a newer drawing replaced the one this PDF
- * was generated from (the caller lets a fresh attempt finish that
- * drawing). A superseded file from before this chain (a PDF-refresh
- * regenerating an on-file report) is removed once the new PDF is
- * attached, so storage never keeps orphaned report PDFs; this
- * chain's own upload is removed whenever it does not land.
- */
-async function generateAndAttachReportPdf(
-  deps: AutoFinishDeps,
-  order: RoofReportOrderRow,
-  drawing: RoofDrawing,
-  media: RoofDrawingMedia[],
-  title: string,
-  customerName: string,
-  drawingId: string | null,
-  startFilePath: string | null,
-  signal: AbortSignal,
-): Promise<{ filePath: string } | { superseded: true }> {
-  const photos = await collectReportPhotos(drawing, media, deps.loadAerial);
-  const { roofDrawingPdf } = await import("@/lib/roof-drawing-pdf");
-  const bytes = await roofDrawingPdf(
-    title,
-    drawing,
-    order.title || customerName,
-    order.address,
-    photos,
-    { phone: order.customer_phone ?? "", email: order.customer_email ?? "" },
-    // Same generator defaults the workspace export used (RoofSnap
-    // Classic theme, medium logo).
-    { theme: "roofsnap", logoScale: 1 },
-  );
-  throwIfAborted(signal);
-  // The file name versions the PDF to the drawing it was built
-  // from (<drawingId>-<uuid>.pdf), so the reports list and the
-  // engine can tell a current PDF from a stale one from the row
-  // alone — see src/lib/roof-report-pdf.ts. The random suffix keeps
-  // every upload on a unique object path.
-  const path = `roof-report/${order.id}/${reportPdfFileName(drawingId)}`;
-  const removeOwnUpload = () =>
-    supabase.storage
-      .from("roofing-proposals")
-      .remove([path])
-      .then(undefined, () => undefined);
-  try {
-    const { error: uploadError } = await supabase.storage
-      .from("roofing-proposals")
-      .upload(path, new Blob([Uint8Array.from(bytes)], { type: "application/pdf" }), {
-        contentType: "application/pdf",
-      });
-    if (uploadError) throw uploadError;
-    const result = await attachReportPdf(deps, order, path, drawingId, startFilePath, signal);
-    if (result.kind === "attached") {
-      if (result.previousPath && result.previousPath !== path) {
-        await supabase.storage
-          .from("roofing-proposals")
-          .remove([result.previousPath])
-          .then(undefined, () => undefined);
-      }
-      return { filePath: path };
-    }
-    await removeOwnUpload();
-    if (result.kind === "already") return { filePath: result.path };
-    return { superseded: true };
-  } catch (cause) {
-    await removeOwnUpload();
-    throw cause;
-  }
+export async function writeReportRefreshBookkeeping(
+  recordRefresh: AutoFinishDeps["recordRefresh"],
+  orderId: string,
+  patch: Partial<ReportRefreshFields>,
+): Promise<void> {
+  await writeCoreReportRefreshBookkeeping(recordRefresh, supabase, orderId, patch);
 }
 
 /**
@@ -621,53 +263,13 @@ export async function measureOrderDrawing(
   }
   if (outcome.kind === "error") return { kind: "error", message: outcome.message };
 
-  const result = roofDetectionResponseSchema.parse(outcome.body);
-  if (result.status !== "lidar_facets" || result.roof.facets.length === 0) {
-    return {
-      kind: "unmeasurable",
-      message:
-        result.fallback.message ??
-        "Public LiDAR data could not measure this roof, so there is nothing to save automatically.",
-    };
-  }
-
-  // Convert exactly like the workspace's apply step: detached
-  // structures ride inside the main drawing, each converted through
-  // the shared converter, failures skipped individually.
-  const detachedStructures: DetachedStructure[] = [];
-  for (const structure of result.structures ?? []) {
-    if (structure.role !== "detached" || structure.status !== "lidar_facets") continue;
-    try {
-      detachedStructures.push({
-        label: structure.label,
-        candidate_id: structure.candidate_id,
-        drawing: structureToDrawing(result, structure, FRESH_WORKSPACE_ROOF_TYPE),
-      });
-    } catch {
-      // Skip the unconvertible structure; the main drawing applies.
-    }
-  }
-  const detected = detectedFacetsToDrawing(result, FRESH_WORKSPACE_ROOF_TYPE);
-  const drawing: RoofDrawing = {
-    ...detected,
-    ...(detachedStructures.length
-      ? {
-          detached_structures: detachedStructures.map((structure) => ({
-            ...structure,
-            drawing: {
-              ...structure.drawing,
-              roof_type: detected.roof_type,
-              waste: detected.waste,
-              condition: detected.condition,
-            },
-          })),
-        }
-      : {}),
-  };
-  // Validate externally sourced geometry before it is saved, exactly
-  // as the workspace does before arming its automatic save.
-  measureDrawing(drawing);
-  return { kind: "drawing", drawing };
+  // Convert with the shared converter (src/lib/finish-core.ts) —
+  // the same conversion the server-side finisher tick runs, so a
+  // background measurement produces the drawing opening the report
+  // would have produced, whichever runner measured it.
+  const converted = convertAnalysisResult(outcome.body);
+  if (converted.kind === "unmeasurable") return { kind: "unmeasurable", message: converted.message };
+  return { kind: "drawing", drawing: converted.drawing };
 }
 
 async function runFinish(
@@ -684,7 +286,28 @@ async function runFinish(
   const refreshDrawingId = input.refreshDrawingId ?? null;
   let order = input.order;
   let drawingRow = input.drawingRow;
-  const title = order.title?.trim() ? order.title : "Roof measurement report";
+
+  // Claim the report before any work (migration 0091): the
+  // browser engine and the server-side finisher tick share this
+  // claim, first claim wins, the loser stands down as
+  // "superseded" — quietly, with no bookkeeping, because the
+  // winner's finish is the one the report gets. A claim error
+  // stands down too: the tick re-plans from stored state on a
+  // later pass, and a duplicate measurement is the worse outcome.
+  // The claim expires on the retry interval (see
+  // claimReportFinish), so a session crashing mid-finish never
+  // locks the report.
+  if (deps.claimFinish) {
+    let claimed = false;
+    try {
+      const result = await deps.claimFinish({ data: { id: order.id } });
+      claimed = result?.claimed === true;
+    } catch {
+      claimed = false;
+    }
+    if (!claimed) return { kind: "superseded" };
+  }
+  throwIfAborted(signal);
 
   // Fresh read before any work: the caller's snapshot can predate a
   // write that already finished — or already measured — this report
@@ -695,7 +318,7 @@ async function runFinish(
   // re-reads before writing regardless.
   let fresh: OrderState | null = null;
   try {
-    fresh = await readOrderState(order.id);
+    fresh = await readOrderState(supabase, order.id);
   } catch {
     fresh = null;
   }
@@ -717,7 +340,7 @@ async function runFinish(
       // Finish the order's CURRENT drawing, not the snapshot's:
       // reload the row whenever the snapshot's is missing or stale.
       if (!drawingRow || drawingRow.id !== currentDrawingId) {
-        drawingRow = await readDrawingRow(currentDrawingId);
+        drawingRow = await readDrawingRow(supabase, currentDrawingId);
       }
       if (!drawingRow) {
         return {
@@ -743,16 +366,9 @@ async function runFinish(
         message: "The saved roof drawing could not be read. Open the report to review it.",
       };
     }
-    deps.onProgress?.({ phase: "building-pdf" });
-    const attached = await generateAndAttachReportPdf(
-      deps,
-      order,
-      parsed.data,
-      restoreRoofDrawingMedia(drawingRow.media),
-      title,
-      customerName,
-      drawingRow.id,
-      order.file_path,
+    const attached = await attachPdfForDrawing(
+      coreDeps(deps),
+      { order, drawingRow, customerName },
       signal,
     );
     if ("superseded" in attached) return { kind: "superseded" };
@@ -776,50 +392,14 @@ async function runFinish(
   if (measured.kind === "unmeasurable") {
     return { kind: "unmeasurable", message: measured.message };
   }
-  const drawing = measured.drawing;
 
-  // A hand-off (the workspace opened, a claim landed) aborts the
-  // signal; honor it between phases, not just during the service
-  // measurement, so a handed-off chain stops writing promptly.
-  throwIfAborted(signal);
-  deps.onProgress?.({ phase: "saving" });
-  const saved = (await deps.saveDrawing({
-    data: {
-      property_id: order.property_id,
-      title,
-      geometry: drawing,
-      parent_id: order.drawing_id ?? null,
-      media: [],
-      report_order_id: order.id,
-    },
-  })) as { id?: string } | null;
-  // The drawing this chain just saved is the one its PDF belongs
-  // to; the attach loop reconciles against it. The save's return
-  // carries the new revision's id; a fresh read is the fallback.
-  let savedDrawingId = saved?.id ?? null;
-  if (!savedDrawingId) {
-    try {
-      savedDrawingId = (await readOrderState(order.id)).drawing_id;
-    } catch {
-      savedDrawingId = null;
-    }
-  }
-
-  throwIfAborted(signal);
-  deps.onProgress?.({ phase: "building-pdf" });
-  const attached = await generateAndAttachReportPdf(
-    deps,
-    order,
-    drawing,
-    [],
-    title,
-    customerName,
-    savedDrawingId,
-    order.file_path,
+  const finished = await completeFinishWithDrawing(
+    coreDeps(deps),
+    { order, drawing: measured.drawing, customerName },
     signal,
   );
-  if ("superseded" in attached) return { kind: "superseded" };
-  return { kind: "done", filePath: attached.filePath };
+  if ("superseded" in finished) return { kind: "superseded" };
+  return { kind: "done", filePath: finished.filePath };
 }
 
 // ---------------------------------------------------------------------------
@@ -836,70 +416,6 @@ async function runFinish(
 // records the attempt in the order's refresh bookkeeping, so the
 // sweep retries later instead of failing silently.
 // ---------------------------------------------------------------------------
-
-type RefreshOrderState = OrderState & ReportRefreshFields;
-
-/** Re-read the order fields the refresh decisions and the
- * bookkeeping writes need, refresh columns included. The columns
- * postdate the generated Supabase types (migration 0072), so the
- * row is read as a record and narrowed through refreshFieldsOf. */
-async function readRefreshOrderState(orderId: string): Promise<RefreshOrderState> {
-  const { data, error } = await supabase
-    .from("roof_report_orders")
-    .select(
-      "updated_at, file_path, status, drawing_id, refresh_generation, refresh_measurement_version, refresh_state, refresh_note, refresh_attempted_at, refresh_claimed_at",
-    )
-    .eq("id", orderId)
-    .maybeSingle();
-  if (error || !data)
-    throw new Error("Could not refresh the roof report before recording its refresh state");
-  const row = data as unknown as Record<string, unknown>;
-  return {
-    updated_at: row["updated_at"] as string,
-    file_path: (row["file_path"] as string | null) ?? null,
-    status: row["status"] as string,
-    drawing_id: (row["drawing_id"] as string | null) ?? null,
-    ...refreshFieldsOf(row),
-  };
-}
-
-/**
- * Record refresh bookkeeping on the order row, merged over a fresh
- * read so the server function's version guard passes. Best-effort
- * by design: a failed write never fails the refresh itself — the
- * report is untouched either way, and the sweep re-derives its plan
- * from the stored state on a later pass. Also used by the engine
- * for the plans that never reach this chain (kept-owner notes and
- * PDF-redraw generation marks).
- */
-export async function writeReportRefreshBookkeeping(
-  recordRefresh: AutoFinishDeps["recordRefresh"],
-  orderId: string,
-  patch: Partial<ReportRefreshFields>,
-): Promise<void> {
-  if (!recordRefresh) return;
-  try {
-    const state = await readRefreshOrderState(orderId);
-    await recordRefresh({
-      data: {
-        id: orderId,
-        updated_at: state.updated_at,
-        refresh_generation: patch.refresh_generation ?? state.refresh_generation,
-        refresh_measurement_version:
-          patch.refresh_measurement_version ?? state.refresh_measurement_version,
-        refresh_state: patch.refresh_state ?? state.refresh_state,
-        refresh_note: patch.refresh_note !== undefined ? patch.refresh_note : state.refresh_note,
-        refresh_attempted_at:
-          patch.refresh_attempted_at !== undefined
-            ? patch.refresh_attempted_at
-            : state.refresh_attempted_at,
-      },
-    });
-  } catch {
-    // Bookkeeping is bookkeeping: the report itself is untouched
-    // and the sweep re-derives the plan from stored state.
-  }
-}
 
 export type ReportRefreshOutcome =
   | { kind: "done"; filePath?: string }
@@ -970,7 +486,6 @@ async function runRefresh(
   const { customerName } = input;
   let order = input.order;
   let drawingRow = input.drawingRow;
-  const title = order.title?.trim() ? order.title : "Roof measurement report";
   const attemptedAt = new Date().toISOString();
   const bookkeep = (patch: Partial<ReportRefreshFields>) =>
     writeReportRefreshBookkeeping(deps.recordRefresh, order.id, patch);
@@ -1001,9 +516,9 @@ async function runRefresh(
   // Fresh reads before any work, the finish chain's discipline: the
   // caller's snapshot can predate a save that changed what this
   // refresh is allowed to touch.
-  let fresh: RefreshOrderState | null = null;
+  let fresh: (OrderState & ReportRefreshFields) | null = null;
   try {
-    fresh = await readRefreshOrderState(order.id);
+    fresh = await readRefreshOrderState(supabase, order.id);
   } catch {
     fresh = null;
   }
@@ -1015,7 +530,7 @@ async function runRefresh(
       return { kind: "kept", message: "The report has no saved drawing to update yet." };
     }
     if (!drawingRow || drawingRow.id !== fresh.drawing_id) {
-      drawingRow = await readDrawingRow(fresh.drawing_id);
+      drawingRow = await readDrawingRow(supabase, fresh.drawing_id);
     }
     if (!drawingRow) {
       return {
@@ -1085,123 +600,22 @@ async function runRefresh(
     return { kind: "error", message: measured.message };
   }
 
-  // The candidate is the converter's fresh output; the refresh
-  // chain re-stamps its origin so the revision chain records that
-  // this revision came from an automatic refresh, not a first
-  // measurement. Version and drawing_ready stay the payload's own.
-  const candidateDrawing: RoofDrawing = {
-    ...measured.drawing,
-    pipeline: measured.drawing.pipeline
-      ? { ...measured.drawing.pipeline, origin: "pipeline_refresh" as const }
-      : { version: MEASUREMENT_PIPELINE_VERSION, origin: "pipeline_refresh" as const },
-  };
-  const storedFacts = drawingFacts(storedDrawing);
-  const candidateFacts = drawingFacts(candidateDrawing);
-  const verdict = evaluateRemeasure(storedFacts, candidateFacts);
-
-  // "totals": the fresh fit is the same roof, but its 5j totals
-  // moved — the stored drawing's geometry is kept verbatim and
-  // only the totals/classes move (totalsOnlyUpdate). The revision,
-  // PDF regeneration and bookkeeping are exactly the accept
-  // path's, so the two verdicts share the tail below.
-  const drawingToSave =
-    verdict === "totals" ? totalsOnlyUpdate(storedDrawing, candidateDrawing) : candidateDrawing;
-
-  if (verdict === "verified") {
-    // The current pipeline produces what the report already
-    // carries: mark it current under this pipeline version without
-    // churning a new revision into the report.
-    await bookkeep({
-      refresh_state: "current",
-      refresh_note: null,
-      refresh_generation: REPORT_PIPELINE_GENERATION,
-      refresh_measurement_version: MEASUREMENT_PIPELINE_VERSION,
-      refresh_attempted_at: attemptedAt,
-    });
-    return { kind: "verified" };
-  }
-  if (verdict === "keep") {
-    if (storedFacts.drawingReady === false || candidateFacts.drawingReady === false) {
-      // The roof is still not fully drawable — by the stored fit,
-      // the fresh one, or both. Leave the report exactly as it
-      // was; the sweep retries after its backoff, so the report
-      // updates itself whenever the pipeline gets there.
-      await bookkeep({
-        refresh_state: "awaiting_pipeline",
-        refresh_note: AWAITING_PIPELINE_NOTE,
-        refresh_attempted_at: attemptedAt,
-      });
-    } else {
-      // A complete drawing was re-measured under the current
-      // pipeline and the fresh fit was not better: the stored
-      // drawing stands as this version's output.
-      await bookkeep({
-        refresh_state: "current",
-        refresh_note: null,
-        refresh_measurement_version: MEASUREMENT_PIPELINE_VERSION,
-        refresh_attempted_at: attemptedAt,
-      });
-    }
-    return {
-      kind: "kept",
-      message:
-        "The new measurement did not improve on the saved drawing, so the report was left unchanged.",
-    };
-  }
-
-  // Accept: save the candidate as a new revision whose parent is
-  // the stored drawing (the stored revision stays in the chain,
-  // untouched), carrying the report's job photos forward, then
-  // regenerate and attach the PDF through the finish machinery —
-  // the attach reconciliation protects the swap exactly as it does
-  // a first finish, and a failed attempt leaves the old PDF on
-  // file because the new one only replaces it by attaching. The
-  // "totals" verdict shares this tail with the totals-only
-  // drawing computed above — same revision, same PDF, same
-  // bookkeeping — so a totals update happens exactly once per
-  // report, like any other refresh.
-  throwIfAborted(signal);
-  deps.onProgress?.({ phase: "saving" });
-  const media = restoreRoofDrawingMedia(drawingRow.media);
-  const saved = (await deps.saveDrawing({
-    data: {
-      property_id: order.property_id,
-      title,
-      geometry: drawingToSave,
-      parent_id: drawingRow.id,
-      media,
-      report_order_id: order.id,
+  // The candidate is the converter's fresh output; the shared
+  // refresh completion (src/lib/finish-core.ts) re-stamps its
+  // origin, judges it against the stored drawing, and saves it
+  // only when the fresh drawing is demonstrably at least as
+  // complete — the same judge and the same save the server-side
+  // finisher tick runs.
+  const completed = await completeRefreshWithDrawing(
+    coreDeps(deps),
+    {
+      order,
+      drawingRow,
+      storedDrawing,
+      candidateDrawing: measured.drawing,
+      customerName,
     },
-  })) as { id?: string } | null;
-  let savedDrawingId = saved?.id ?? null;
-  if (!savedDrawingId) {
-    try {
-      savedDrawingId = (await readOrderState(order.id)).drawing_id;
-    } catch {
-      savedDrawingId = null;
-    }
-  }
-
-  throwIfAborted(signal);
-  deps.onProgress?.({ phase: "building-pdf" });
-  const attached = await generateAndAttachReportPdf(
-    deps,
-    order,
-    drawingToSave,
-    media,
-    title,
-    customerName,
-    savedDrawingId,
-    order.file_path,
     signal,
   );
-  if ("superseded" in attached) return { kind: "superseded" };
-  await bookkeep({
-    refresh_state: "current",
-    refresh_note: null,
-    refresh_generation: REPORT_PIPELINE_GENERATION,
-    refresh_measurement_version: MEASUREMENT_PIPELINE_VERSION,
-    refresh_attempted_at: attemptedAt,
-  });
-  return { kind: "done", filePath: attached.filePath };
+  return completed as ReportRefreshOutcome;
 }

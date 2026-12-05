@@ -333,6 +333,72 @@ export async function locateBuildingPin(
   return parseLocatedFootprint((body as { footprint?: unknown }).footprint);
 }
 
+/**
+ * Submit one analysis job to the detection service and return its
+ * job id. Null when the submission itself failed (service
+ * restarting, network drop) — the caller resubmits inside its
+ * budget. Extracted from requestAnalysis so the server-side
+ * finisher tick can submit a job on one tick and poll it on later
+ * ticks instead of blocking on the whole measurement.
+ */
+export async function submitAnalysisJob(
+  base: string,
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<{ jobId: string } | { error: string }> {
+  let submit: Response;
+  try {
+    submit = await fetch(`${base}/v1/roof/analyze/jobs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    return { error: "" };
+  }
+  if (submit.status === 202) {
+    const body: unknown = await submit.json().catch(() => null);
+    if (body && typeof body === "object" && "job_id" in body) {
+      return { jobId: String(body.job_id) };
+    }
+    return { error: "Roof detection request failed (202)." };
+  }
+  const body: unknown = await submit.json().catch(() => null);
+  const detail = body && typeof body === "object" && "detail" in body ? body.detail : null;
+  return {
+    error: messageFromDetail(detail, `Roof detection request failed (${submit.status}).`),
+  };
+}
+
+/**
+ * One poll of a submitted analysis job. Returns the parsed job, or
+ * null when the service lost it (404) or could not be reached —
+ * the caller treats a lost job as a resubmit and an unreachable
+ * service as a stall, never as a final error.
+ */
+export async function pollAnalysisJob(
+  base: string,
+  jobId: string,
+  signal: AbortSignal,
+): Promise<{ status: number; job: RoofAnalysisJob | null }> {
+  let response: Response;
+  try {
+    response = await fetch(`${base}/v1/roof/analyze/jobs/${jobId}`, { signal });
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    // A network failure mid-poll usually means the service is
+    // restarting; treat it like a stall, not a final error.
+    return { status: 0, job: null };
+  }
+  if (!response.ok) return { status: response.status, job: null };
+  const body: unknown = await response.json().catch(() => null);
+  const { roofAnalysisJobSchema } = await import("@/lib/roof-detection");
+  const parsed = roofAnalysisJobSchema.safeParse(body);
+  return { status: response.status, job: parsed.success ? parsed.data : null };
+}
+
 /** Run one address analysis hands-off through the jobs API. A failed
  * submission (service restarting, network drop) is retried inside the
  * same resubmit budget as a lost job instead of falling back to the
@@ -349,29 +415,11 @@ export async function requestAnalysis(
   let lastSubmitMessage: string | null = null;
   for (;;) {
     let jobId: string | null = null;
-    try {
-      const submit = await fetch(`${base}/v1/roof/analyze/jobs`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal,
-      });
-      if (submit.status === 202) {
-        const body: unknown = await submit.json().catch(() => null);
-        if (body && typeof body === "object" && "job_id" in body) {
-          jobId = String(body.job_id);
-        }
-      } else {
-        const body: unknown = await submit.json().catch(() => null);
-        const detail = body && typeof body === "object" && "detail" in body ? body.detail : null;
-        lastSubmitMessage = messageFromDetail(
-          detail,
-          `Roof detection request failed (${submit.status}).`,
-        );
-      }
-    } catch (cause) {
-      if (signal.aborted) throw cause;
-      jobId = null;
+    const submitted = await submitAnalysisJob(base, payload, signal);
+    if ("jobId" in submitted) {
+      jobId = submitted.jobId;
+    } else if (submitted.error) {
+      lastSubmitMessage = submitted.error;
     }
     if (!jobId) {
       resubmits += 1;
@@ -408,25 +456,9 @@ export async function requestAnalysis(
         terminal = "too-long";
         break;
       }
-      let job: RoofAnalysisJob | null = null;
-      let pollStatus = 0;
-      try {
-        const response = await fetch(`${base}/v1/roof/analyze/jobs/${jobId}`, {
-          signal,
-        });
-        pollStatus = response.status;
-        if (response.ok) {
-          const body: unknown = await response.json().catch(() => null);
-          const { roofAnalysisJobSchema } = await import("@/lib/roof-detection");
-          const parsed = roofAnalysisJobSchema.safeParse(body);
-          if (parsed.success) job = parsed.data;
-        }
-      } catch (cause) {
-        if (signal.aborted) throw cause;
-        // A network failure mid-poll usually means the service is
-        // restarting; treat it like a stall, not a final error.
-        job = null;
-      }
+      const polled = await pollAnalysisJob(base, jobId, signal);
+      const job = polled.job;
+      const pollStatus = polled.status;
       if (pollStatus === 404) {
         lost = true;
       } else if (job?.status === "complete" && job.result) {

@@ -96,6 +96,13 @@ export type RoofReportOptions = {
   theme?: RoofReportThemeId;
   /** Page-1 logo size multiplier (0.5–1.6). Default 1. */
   logoScale?: number;
+  /** PNG bytes of the company logo, for runtimes without a DOM
+   * (the server-side finisher tick passes src/lib/roof-logo-png.ts
+   * here). When present the logo is embedded directly with
+   * pdf-lib; the browser path still converts the bundled webp
+   * through a canvas. Absent, the PDF falls back to its text
+   * header on a DOM-less runtime. */
+  logoPng?: Uint8Array;
   /** Which structure of a multi-structure property this report
    * covers (e.g. "Detached structure 1", "All structures"). Drawn
    * on the cover so a printed report can never be mistaken for a
@@ -568,6 +575,24 @@ export async function roofDrawingPdf(
   };
 
   const embedLogo = async (p: PDFPage, maxW: number, maxH: number, yBottom: number) => {
+    // A caller-supplied PNG (the server-side finisher) embeds
+    // directly — no DOM, no canvas, no fetch.
+    if (options.logoPng) {
+      try {
+        const logo = await pdf.embedPng(options.logoPng);
+        const fit = logo.scaleToFit(maxW, maxH);
+        p.drawImage(logo, {
+          x: PAGE_W - MARGIN - fit.width,
+          y: yBottom,
+          width: fit.width,
+          height: fit.height,
+        });
+        return true;
+      } catch (error) {
+        console.warn("Roof report logo could not be embedded; using text fallback.", error);
+        return false;
+      }
+    }
     if (typeof document === "undefined" || typeof createImageBitmap !== "function") return false;
     try {
       const response = await fetch(logoMark);

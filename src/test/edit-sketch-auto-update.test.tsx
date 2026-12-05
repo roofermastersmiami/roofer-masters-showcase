@@ -208,6 +208,7 @@ vi.mock("@/lib/roof-orders.functions", () => ({
   }),
   recordReportRefresh: vi.fn(async () => ({ id: "order-1" })),
   claimReportRefresh: vi.fn(async () => ({ claimed: true })),
+  claimReportFinish: vi.fn(async () => ({ claimed: true })),
 }));
 vi.mock("@/lib/report-aerial.functions", () => ({
   loadReportAerial: vi.fn(async () => ({})),
