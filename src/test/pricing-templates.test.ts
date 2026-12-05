@@ -36,11 +36,16 @@ const migration0078 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0078_net_coverage_factors.sql"),
   "utf8",
 );
+const migration0080 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0080_catalog_hotmop_singleply_coatings.sql"),
+  "utf8",
+);
 // Catalog seeds live in 0071 (the original stacks), 0073 (the
-// underlayment expansion), 0075 (the owner-approved extras) and 0076
-// (TAMKO + brand completeness); 0077 renames the 0071-seeded XFR row
-// to its product name. Together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}`;
+// underlayment expansion), 0075 (the owner-approved extras), 0076
+// (TAMKO + brand completeness) and 0080 (hot-mop, tapered, single-ply
+// and coatings); 0077 renames the 0071-seeded XFR row to its product
+// name. Together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0080}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -272,6 +277,15 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     );
     const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 75);
     expect(entry).toMatchObject({ idx: 76, tag: "0076_catalog_tamko_completeness" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the hot-mop / single-ply / coatings round at index 80 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0080_catalog_hotmop_singleply_coatings",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 79);
+    expect(entry).toMatchObject({ idx: 80, tag: "0080_catalog_hotmop_singleply_coatings" });
     expect(entry.when).toBeGreaterThan(previous.when);
   });
 

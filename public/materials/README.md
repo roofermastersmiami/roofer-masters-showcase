@@ -74,3 +74,17 @@ reference them as `/materials/<file>`.
 Photos are illustrative product references for the CRM's internal
 templates. Owners can replace any photo URL per material in the
 templates UI.
+| trumbull-type3.jpg           | Owens Corning Trumbull Type 3 asphalt keg (TruLo Max)      | QXO / BECN product image           |
+| trumbull-type4.jpg           | Owens Corning Trumbull Type 4 asphalt keg (TruLo Lo Odor)  | QXO / BECN product image           |
+| gafglas-flexply-6.jpg        | GAF GAFGLAS FlexPly 6 ply sheet roll                       | Unilog product image               |
+| dynaglas-fr.jpg              | Johns Manville DynaGlas FR cap sheet rolls                 | QXO / BECN product image           |
+| gaf-tapered-polyiso.jpg      | GAF EnergyGuard Tapered polyiso panels, pallet             | Auction listing photo (GAF label)  |
+| gaf-everguard-pvc.jpg        | GAF EverGuard PVC membrane roll, white                     | Builders Warehouse product image   |
+| rubbergard-epdm.jpg          | Elevate RubberGard EPDM membrane roll                      | Red Fox EPDM product image         |
+| quickseam-splice-tape.jpg    | Elevate QuickSeam splice tape roll                         | Elevate product image              |
+| quickprime-plus.jpg          | Elevate QuickPrime Plus 1-gal can                          | Blizzard Building Supply image     |
+| pvc-conical-pipe-boot.jpg    | GAF EverGuard PVC conical pipe boot, white                 | Builders Warehouse product image   |
+| karnak-501-elasto-brite.jpg  | Karnak 501 Elasto-Brite 5-gal pail                         | Karnak product image               |
+| karnak-670hs-karna-sil.jpg   | Karnak 670HS Karna-Sil Ultra 5-gal pail                    | Karnak product image               |
+| karnak-97-af.jpg             | Karnak 97 AF fibered aluminum coating pail                 | Karnak product image               |
+| sikagard-flexcoat.jpg        | Sika Sikagard FlexCoat kit (pail + bag)                    | Chemical Concepts product image    |
