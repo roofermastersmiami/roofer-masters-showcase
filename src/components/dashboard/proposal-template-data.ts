@@ -22,6 +22,11 @@ export type ProposalTemplateRow = {
   waste_pct: number;
   terms: string;
   sections: ProposalTemplateContent["sections"];
+  /** The roof assembly this template takes its material stack from
+   *  (migration 0088), or null when the template's own line items are
+   *  the stack. The database guard trigger guarantees the assembly
+   *  belongs to the same company. */
+  assembly_id: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -70,6 +75,7 @@ function toRow(raw: Record<string, unknown>): ProposalTemplateRow {
     waste_pct: content.waste_pct,
     terms: content.terms,
     sections: content.sections,
+    assembly_id: raw["assembly_id"] ? String(raw["assembly_id"]) : null,
     created_at: String(raw["created_at"] ?? ""),
     updated_at: String(raw["updated_at"] ?? ""),
   };
@@ -92,6 +98,10 @@ export async function saveProposalTemplate(
   system: ProposalSystem,
   content: ProposalTemplateContent,
   existingId?: string,
+  /** The linked roof assembly (migration 0088); null unlinks. The
+   *  picker only offers the company's own assemblies for this system,
+   *  and the database guard trigger rejects any cross-company id. */
+  assemblyId: string | null = null,
 ) {
   const payload: Record<string, unknown> = {
     company_id: companyId,
@@ -100,6 +110,7 @@ export async function saveProposalTemplate(
     waste_pct: content.waste_pct,
     terms: content.terms,
     sections: content.sections,
+    assembly_id: assemblyId,
   };
   const result = existingId
     ? await templatesTable().update(payload).eq("id", existingId).eq("company_id", companyId)

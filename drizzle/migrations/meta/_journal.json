@@ -617,6 +617,13 @@
       "when": 1797451200000,
       "tag": "0087_refresh_claim_and_drawing_revision_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1797537600000,
+      "tag": "0088_proposal_template_assembly_link",
+      "breakpoints": true
     }
   ]
 }
