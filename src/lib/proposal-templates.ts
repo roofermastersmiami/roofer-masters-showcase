@@ -407,9 +407,9 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
           {
             item: "Polystick XFR Underlayment (2 Sq)",
             qty_kind: "per_square",
-            qty_factor: 0.5,
+            qty_factor: 0.6667,
             waste: true,
-            note: "About 2 squares per roll",
+            note: "About 1.5 squares net per roll (1.6 gross) — order by net",
           },
           {
             item: "ASTM #30 Felt Underlayment — D226 Type II (2 Sq)",
@@ -422,10 +422,10 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
           {
             item: "GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)",
             qty_kind: "per_square",
-            qty_factor: 0.2857,
+            qty_factor: 0.3158,
             waste: true,
             optional: true,
-            note: "About 3.5 squares per roll. Alternative assembly with the #30 felt above — price instead of the Polystick XFR underlayment, not in addition to it",
+            note: "About 3.17 squares net per roll after the 4-in NOA laps (3.5 gross) — order by net. Alternative assembly with the #30 felt above — price instead of the Polystick XFR underlayment, not in addition to it",
           },
         ],
       },
@@ -508,8 +508,9 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
           {
             item: "Self-Adhered Peel & Stick Underlayment (2 Sq)",
             qty_kind: "per_square",
-            qty_factor: 0.5,
+            qty_factor: 0.5464,
             waste: true,
+            note: "About 1.83 squares net per roll (2 gross) — order by net",
           },
           {
             item: '1-5/8" Tin Caps + Ring Shank Nails',
@@ -520,18 +521,18 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
           {
             item: "Polystick IR-Xe Ice & Water Shield (2 Sq)",
             qty_kind: "per_square",
-            qty_factor: 0.5,
+            qty_factor: 0.5556,
             waste: true,
             optional: true,
-            note: "Branded peel-and-stick — the named-product alternative to the generic peel-and-stick line above; use one or the other",
+            note: "Branded peel-and-stick — the named-product alternative to the generic peel-and-stick line above; use one or the other. About 1.8 squares net per roll (Polyglass PDS)",
           },
           {
             item: "Synthetic Underlayment — GAF FeltBuster (10 Sq)",
             qty_kind: "per_square",
-            qty_factor: 0.1,
+            qty_factor: 0.1066,
             waste: true,
             optional: true,
-            note: "Mechanically fastened field option for decks not specified full peel-and-stick. About 10 squares per roll",
+            note: "Mechanically fastened field option for decks not specified full peel-and-stick. About 9.38 squares net per roll (10 gross) — order by net",
           },
         ],
       },
@@ -553,6 +554,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
             qty_factor: 0.01,
             edge: "perimeter",
             waste: false,
+            note: "About 100 linear ft per bundle",
           },
           {
             item: '1-1/4" Galvanized Ring-Shank Coil Nails (7.2k)',
@@ -643,8 +645,9 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
           {
             item: "HVHZ Tile Cap Sheet Underlayment (1 Sq)",
             qty_kind: "per_square",
-            qty_factor: 1,
+            qty_factor: 1.0204,
             waste: true,
+            note: "About 0.98 square net per roll — order by net",
           },
           {
             item: "Polystick TU Plus Tile Underlayment (2 Sq)",
@@ -652,7 +655,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
             qty_factor: 0.5,
             waste: true,
             optional: true,
-            note: "Single-ply alternative to the base sheet + cap sheet pair above — use instead of them, not in addition",
+            note: "Single-ply alternative to the base sheet + cap sheet pair above — use instead of them, not in addition. About 2 squares net per roll (Polyglass PDS)",
           },
         ],
       },
@@ -771,9 +774,9 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
           {
             item: "TPO membrane (10x100 ft roll)",
             qty_kind: "per_square",
-            qty_factor: 0.1,
+            qty_factor: 0.1053,
             waste: true,
-            note: "10 squares per roll",
+            note: "9.5 squares net per roll after 6-in seam laps (10 gross) — order by net",
           },
           {
             item: "Bonding adhesive",
@@ -824,8 +827,9 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
           {
             item: "SBS Smooth / Fiberglass Base Sheet (1.5 Sq)",
             qty_kind: "per_square",
-            qty_factor: 0.6667,
+            qty_factor: 0.6775,
             waste: true,
+            note: "About 1.48 squares net per roll — order by net",
           },
           {
             item: '1-5/8" Tin Caps & 1-1/4" Ring Shank Nails',
@@ -850,8 +854,9 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
           {
             item: "SBS Granulated Torch Cap Sheet (1 Sq)",
             qty_kind: "per_square",
-            qty_factor: 1,
+            qty_factor: 1.0204,
             waste: true,
+            note: "About 0.98 square net per roll — order by net",
           },
           {
             item: "Modified Bitumen Flashing Cement (5 Gal)",

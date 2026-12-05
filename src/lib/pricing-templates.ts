@@ -107,7 +107,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Metal Roof",
     item: "Polystick XFR Underlayment (2 Sq)",
     description:
-      "Polystick XFR by Polyglass — 80-mil self-adhered SBS underlayment with Burn-Shield Technology. Fire-resistant (UL 790 Class A under metal), rated to 265°F, 180-day exposure. Full-deck secondary water barrier under standing-seam metal. Miami-Dade NOA 23-1115.06. About 2 squares per roll.",
+      "Polystick XFR by Polyglass — 80-mil self-adhered SBS underlayment with Burn-Shield Technology. Fire-resistant (UL 790 Class A under metal), rated to 265°F, 180-day exposure. Full-deck secondary water barrier under standing-seam metal. Miami-Dade NOA 23-1115.06. Roll 39-3/8 in x 49 ft: 1.6 squares gross per roll; about 1.5 squares net installed coverage after laps (Polyglass PDS net figure, confirmed in the field) — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 18900,
@@ -117,7 +117,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Metal Roof",
     item: "GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)",
     description:
-      "GAF VersaShield — non-asphaltic fiberglass fire-resistant roof deck protection that doubles as underlayment and slip sheet, helping assemblies reach UL 790 Class A under metal. ASTM D226 Type II; Miami-Dade NOA 26-0807.06. Mechanically fastened; pairs with #30 felt in the VersaShield assembly — the alternative to full peel-and-stick under metal. 42-in x 100-ft roll, about 3.5 squares per roll.",
+      "GAF VersaShield — non-asphaltic fiberglass fire-resistant roof deck protection that doubles as underlayment and slip sheet, helping assemblies reach UL 790 Class A under metal. ASTM D226 Type II; Miami-Dade NOA 26-0807.06. Mechanically fastened; pairs with #30 felt in the VersaShield assembly — the alternative to full peel-and-stick under metal. 42-in x 100-ft roll: 3.5 squares gross per roll; about 3.17 squares net after the minimum 4-in laps its NOA requires — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 20500,
@@ -127,7 +127,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Metal Roof",
     item: "ASTM #30 Felt Underlayment — D226 Type II (2 Sq)",
     description:
-      "ASTM D226 Type II #30 asphalt-saturated felt, 36-in x 72-ft roll, about 2 squares per roll. The felt ply under VersaShield in the mechanically fastened metal assembly, fastened with tin caps and ring-shank nails.",
+      "ASTM D226 Type II #30 asphalt-saturated felt, 36-in x 72-ft roll: 2.16 squares gross per roll; 2 squares net after the standard 2-in laps — order by net. The felt ply under VersaShield in the mechanically fastened metal assembly, fastened with tin caps and ring-shank nails.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 3900,
@@ -137,7 +137,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Metal Roof",
     item: "Polystick MTS Plus High-Temp Underlayment (2 Sq)",
     description:
-      "Polystick MTS PLUS by Polyglass — 60-mil self-adhered high-temperature underlayment with ADESO dual-compound technology over a fiberglass mat. Slip-resistant film surface, rated to 265°F, up to 180-day exposure. Self-adhered secondary water barrier under metal panels and mechanically attached tile. ASTM D1970; Miami-Dade NOA 25-0121.12. About 2 squares per roll.",
+      "Polystick MTS PLUS by Polyglass — 60-mil self-adhered high-temperature underlayment with ADESO dual-compound technology over a fiberglass mat. Slip-resistant film surface, rated to 265°F, up to 180-day exposure. Self-adhered secondary water barrier under metal panels and mechanically attached tile. ASTM D1970; Miami-Dade NOA 25-0121.12. Roll 39-3/8 in x 65 ft 8 in: 2.15 squares gross per roll; 2 squares net installed coverage (Polyglass PDS) — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 15000,
@@ -147,7 +147,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Metal Roof",
     item: "ASTM #15 Felt Underlayment — D226 Type I (4 Sq)",
     description:
-      "ASTM D226 Type I #15 asphalt-saturated felt, 36-in x 144-ft roll, 4 squares per roll. The lighter felt ply option under VersaShield in the mechanically fastened metal assembly, for jobs that run Type I instead of #30. Fastened with tin caps and ring-shank nails.",
+      "ASTM D226 Type I #15 asphalt-saturated felt, 36-in x 144-ft roll: 4.32 squares gross per roll; 4 squares net after the standard 2-in laps — order by net. The lighter felt ply option under VersaShield in the mechanically fastened metal assembly, for jobs that run Type I instead of #30. Fastened with tin caps and ring-shank nails.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 3300,
@@ -382,7 +382,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   {
     system: "Shingle Roof",
     item: "Starter Strip Shingles",
-    description: "Starter strip shingles for eaves and rakes.",
+    description: "Starter strip shingles for eaves and rakes. About 100 linear ft per bundle.",
     category: "materials",
     unit: "bundle",
     unit_cents: 3000,
@@ -481,7 +481,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Shingle Roof",
     item: "Self-Adhered Peel & Stick Underlayment (2 Sq)",
     description:
-      "Self-adhered peel & stick underlayment, 2 squares per roll. The ice & water shield / secondary water barrier across the deck. HVHZ requirement.",
+      "Self-adhered peel & stick underlayment, 36-in x 66.7-ft roll: 2 squares gross per roll; about 1.83 squares net after the standard 3-in side lap — order by net. The ice & water shield / secondary water barrier across the deck. HVHZ requirement.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 9500,
@@ -491,7 +491,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Shingle Roof",
     item: "Polystick IR-Xe Ice & Water Shield (2 Sq)",
     description:
-      "Polystick IR-Xe by Polyglass — self-adhered ice & water protection underlayment made for shingle roofs. Fiberglass-reinforced rubberized asphalt with a granular skid-resistant surface; ASTM D1970 nail sealability, 90-day exposure. The Polystick full-deck secondary water barrier under shingles. About 2 squares per roll.",
+      "Polystick IR-Xe by Polyglass — self-adhered ice & water protection underlayment made for shingle roofs. Fiberglass-reinforced rubberized asphalt with a granular skid-resistant surface; ASTM D1970 nail sealability, 90-day exposure. The Polystick full-deck secondary water barrier under shingles. Roll 36 in x 65 ft 4 in: 1.95 squares gross per roll; 1.8 squares net installed coverage (Polyglass PDS) — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 8900,
@@ -501,7 +501,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Shingle Roof",
     item: "Synthetic Underlayment — GAF FeltBuster (10 Sq)",
     description:
-      "GAF FeltBuster synthetic roofing underlayment — mechanically fastened synthetic upgrade over asphalt felt for shingle decks. Lightweight 48-in x 250-ft roll, 10 squares per roll. Secondary wind-driven rain protection for decks not specified full peel-and-stick.",
+      "GAF FeltBuster synthetic roofing underlayment — mechanically fastened synthetic upgrade over asphalt felt for shingle decks. Lightweight 48-in x 250-ft roll: 10 squares gross per roll (the GAF figure excludes laps); about 9.38 squares net after the specified 3-in side lap — order by net. Secondary wind-driven rain protection for decks not specified full peel-and-stick.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 10900,
@@ -511,7 +511,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Shingle Roof",
     item: "Synthetic Underlayment — GAF Tiger Paw (10 Sq)",
     description:
-      "GAF Tiger Paw — premium synthetic roof deck protection, non-woven polypropylene with a deck-side moisture-absorbing coating. At least 600% greater tear strength than standard #30 felt. ASTM D226 and D4869; ICC-ES ESR-3286; Miami-Dade County Approved. The premium synthetic tier above FeltBuster. 48-in x 250-ft roll, 10 squares per roll.",
+      "GAF Tiger Paw — premium synthetic roof deck protection, non-woven polypropylene with a deck-side moisture-absorbing coating. At least 600% greater tear strength than standard #30 felt. ASTM D226 and D4869; ICC-ES ESR-3286; Miami-Dade County Approved. The premium synthetic tier above FeltBuster. 48-in x 250-ft roll: 10 squares gross per roll (the GAF figure excludes laps); about 9.38 squares net after the specified 3-in side lap — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 19500,
@@ -521,7 +521,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Shingle Roof",
     item: "Synthetic Underlayment — GAF Deck-Armor (10 Sq)",
     description:
-      "GAF Deck-Armor — premium breathable synthetic roof deck protection; spunbond polypropylene lets trapped roof-system moisture escape (16 perms) instead of condensing in the deck. At least 600% greater tear strength than standard #30 felt; UV-stable up to 180 days. Meets ASTM D8257 and the physical requirements of ASTM D226 Type II. 48-in x 250-ft roll, 10 squares per roll.",
+      "GAF Deck-Armor — premium breathable synthetic roof deck protection; spunbond polypropylene lets trapped roof-system moisture escape (16 perms) instead of condensing in the deck. At least 600% greater tear strength than standard #30 felt; UV-stable up to 180 days. Meets ASTM D8257 and the physical requirements of ASTM D226 Type II. 48-in x 250-ft roll: 10 squares gross per roll (the GAF figure excludes laps); about 9.38 squares net after the specified 3-in side lap — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 34900,
@@ -531,7 +531,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Shingle Roof",
     item: "ASTM #15 Felt Underlayment — D226 Type I (4 Sq)",
     description:
-      "ASTM D226 Type I #15 asphalt-saturated felt, 36-in x 144-ft roll, 4 squares per roll. The traditional mechanically fastened felt underlayment under asphalt shingles. Fastened with tin caps and nails.",
+      "ASTM D226 Type I #15 asphalt-saturated felt, 36-in x 144-ft roll: 4.32 squares gross per roll; 4 squares net after the standard 2-in laps — order by net. The traditional mechanically fastened felt underlayment under asphalt shingles. Fastened with tin caps and nails.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 3300,
@@ -643,7 +643,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Tile Roof",
     item: "ASTM #30 / Anchor Base Sheet (2 Sq)",
     description:
-      "ASTM #30 anchor base sheet, 2 squares per roll. Mechanically fastened base ply under tile.",
+      "ASTM #30 anchor base sheet, 36-in x 72-ft roll: 2.16 squares gross per roll; 2 squares net after the standard 2-in laps — order by net. Mechanically fastened base ply under tile.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 5500,
@@ -653,7 +653,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Tile Roof",
     item: "HVHZ Tile Cap Sheet Underlayment (1 Sq)",
     description:
-      "HVHZ tile cap sheet underlayment, 1 square per roll. The secondary water barrier over the base sheet.",
+      "HVHZ tile cap sheet underlayment, 39-3/8-in x 32-ft 10-in roll: about 1.08 squares gross per roll; about 0.98 square net after side and end laps — order by net. The secondary water barrier over the base sheet.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 8500,
@@ -663,7 +663,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Tile Roof",
     item: "Polystick TU Plus Tile Underlayment (2 Sq)",
     description:
-      "Polystick TU PLUS by Polyglass — 80-mil self-adhered tile underlayment with ADESO dual-compound self-adhered technology. Dual reinforced (fiberglass mat plus polyester surface fabric) with SEALLap factory lap treatment; rated to 265°F, up to 360-day exposure. For foam-set and mechanically fastened tile. About 2 squares per roll.",
+      "Polystick TU PLUS by Polyglass — 80-mil self-adhered tile underlayment with ADESO dual-compound self-adhered technology. Dual reinforced (fiberglass mat plus polyester surface fabric) with SEALLap factory lap treatment; rated to 265°F, up to 360-day exposure. For foam-set and mechanically fastened tile. Roll 39-3/8 in x 65 ft 8 in: 2.15 squares gross per roll; 2 squares net installed coverage (Polyglass PDS) — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 16500,
@@ -673,7 +673,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Tile Roof",
     item: "Polystick MTS Plus High-Temp Underlayment (2 Sq)",
     description:
-      "Polystick MTS PLUS by Polyglass — 60-mil self-adhered high-temperature underlayment with ADESO dual-compound technology over a fiberglass mat. Slip-resistant film surface, rated to 265°F, up to 180-day exposure. Self-adhered secondary water barrier under metal panels and mechanically attached tile. ASTM D1970; Miami-Dade NOA 25-0121.12. About 2 squares per roll.",
+      "Polystick MTS PLUS by Polyglass — 60-mil self-adhered high-temperature underlayment with ADESO dual-compound technology over a fiberglass mat. Slip-resistant film surface, rated to 265°F, up to 180-day exposure. Self-adhered secondary water barrier under metal panels and mechanically attached tile. ASTM D1970; Miami-Dade NOA 25-0121.12. Roll 39-3/8 in x 65 ft 8 in: 2.15 squares gross per roll; 2 squares net installed coverage (Polyglass PDS) — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 15000,
@@ -683,7 +683,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Tile Roof",
     item: "Polystick TU MAX Tile Underlayment (2 Sq)",
     description:
-      "Polystick TU MAX by Polyglass — 60-mil self-adhered tile underlayment with ADESO dual-compound technology, built for adhesive foam-set tile. Polyester reinforced surface fabric engineered for strong foam adhesion, with SEALLap factory lap treatment; up to 180-day exposure. ASTM D1970; Miami-Dade NOA 25-0121.12. About 2 squares per roll.",
+      "Polystick TU MAX by Polyglass — 60-mil self-adhered tile underlayment with ADESO dual-compound technology, built for adhesive foam-set tile. Polyester reinforced surface fabric engineered for strong foam adhesion, with SEALLap factory lap treatment; up to 180-day exposure. ASTM D1970; Miami-Dade NOA 25-0121.12. Roll 39-3/8 in x 65 ft 8 in: 2.15 squares gross per roll; 2 squares net installed coverage (Polyglass PDS) — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 14900,
@@ -768,7 +768,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "TPO",
     item: "TPO membrane (10x100 ft roll)",
     description:
-      "60-mil TPO single-ply membrane, 10x100 ft roll (10 squares). Reflective white, heat-welded seams.",
+      "60-mil TPO single-ply membrane, 10x100 ft roll: 10 squares gross per roll; 9.5 squares net after the standard 6-in seam laps — order by net. Reflective white, heat-welded seams.",
     category: "materials",
     unit: "roll",
     unit_cents: 85000,
@@ -852,7 +852,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   {
     system: "Flat Roof",
     item: "SBS Smooth / Fiberglass Base Sheet (1.5 Sq)",
-    description: "SBS smooth / fiberglass base sheet, 1.5 squares per roll.",
+    description: "SBS smooth / fiberglass base sheet, 39-3/8-in x 49-ft roll: about 1.6 squares gross per roll; about 1.48 squares net after side laps — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 6800,
@@ -861,7 +861,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   {
     system: "Flat Roof",
     item: "SBS Granulated Torch Cap Sheet (1 Sq)",
-    description: "SBS granulated torch-applied cap sheet, 1 square per roll.",
+    description: "SBS granulated torch-applied cap sheet, 39-3/8-in x 33-ft roll: about 1.1 squares gross per roll; about 0.98 square net after side and end laps — order by net.",
     category: "materials",
     unit: "roll",
     unit_cents: 9500,
@@ -870,7 +870,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   {
     system: "Flat Roof",
     item: "SBS Granulated Self-Adhered Cap Sheet (1 Sq)",
-    description: "SBS granulated self-adhered cap sheet, 1 square per roll. Peel-and-stick jobs.",
+    description: "SBS granulated self-adhered cap sheet, 39-3/8-in x 33-ft roll: about 1.1 squares gross per roll; about 0.98 square net after side and end laps — order by net. Peel-and-stick jobs.",
     category: "materials",
     unit: "roll",
     unit_cents: 10500,
