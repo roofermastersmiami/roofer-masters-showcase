@@ -20,9 +20,7 @@ describe("server-side finisher migration 0091", () => {
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 90);
     expect(entry).toMatchObject({ idx: 91, tag: "0091_server_side_finisher" });
     expect(previous).toMatchObject({ idx: 90, tag: "0090_manual_lead_creation" });
-    // No `when` ordering assertion: 0091's journal stamp predates
-    // 0090's stamped value, so the timestamps are not monotonic
-    // here; the idx order is what the replay relies on.
+    expect(entry.when).toBeGreaterThan(previous.when);
     expect(journal.entries).toHaveLength(92);
     expect(replayWorkflow).toContain("journal.entries.length !== 92");
     expect(replayWorkflow).toContain("Expected 92 journal entries");
