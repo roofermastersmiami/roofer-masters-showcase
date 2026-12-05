@@ -12,6 +12,7 @@ import {
 } from "./roof-geometry";
 import { drawingLineRuns } from "./roof-line-runs";
 import { materialOrder } from "./material-order";
+import { formatMeasurementAddress, isSamePropertyAddress } from "./roof-address-display";
 
 const PAGE_W = 612;
 const PAGE_H = 792;
@@ -274,6 +275,14 @@ export async function roofDrawingPdf(
       .replace(/[^\x20-\x7e]/g, " ")
       .trim();
 
+  // The address prints in its one short form everywhere in this
+  // report ("18100 SW 139th Ct, Miami, FL 33177") — never the long
+  // geocoded form with "Miami-Dade County". A placeholder customer
+  // named with the address itself is the same property, so its line
+  // is dropped wherever the address also prints.
+  const displayAddress = formatMeasurementAddress(address);
+  const customerIsAddress = isSamePropertyAddress(customer, address);
+
   // The property address must appear exactly once per page (Fredy,
   // 2026-11-30). The report title is sometimes the address itself,
   // so drop any address-block line that repeats another line
@@ -529,8 +538,8 @@ export async function roofDrawingPdf(
       "Property address",
       dedupeLines(
         [
-          customer || "Not provided",
-          address || "Not provided",
+          customerIsAddress ? "" : customer || "Not provided",
+          displayAddress || "Not provided",
           clientContact.phone ?? "",
           clientContact.email ?? "",
         ].filter(Boolean),
@@ -739,9 +748,14 @@ export async function roofDrawingPdf(
     color: WHITE,
   });
   {
-    // Customer + address, word-wrapped to the band width.
+    // Customer + address, word-wrapped to the band width. A
+    // placeholder customer named with the address itself is dropped
+    // here — the address prints once, in its short form.
     const coverLines = dedupeLines(
-      [customer || "Not provided", address || "Not provided"].filter(Boolean),
+      (customerIsAddress
+        ? [displayAddress || "Not provided"]
+        : [customer || "Not provided", displayAddress || "Not provided"]
+      ).filter(Boolean),
     );
     const wrapped: string[] = [];
     for (const rawLine of coverLines) {
@@ -1286,12 +1300,7 @@ export async function roofDrawingPdf(
   // too when the customer name IS the address (report titles are
   // sometimes the address), for the same reason.
   const customerName = safe(customer).toLowerCase();
-  const propertyAddress = safe(address).toLowerCase();
-  const customerAddsInfo =
-    customerName !== "" &&
-    customerName !== propertyAddress &&
-    !propertyAddress.includes(customerName) &&
-    !customerName.includes(propertyAddress);
+  const customerAddsInfo = customerName !== "" && !customerIsAddress;
   if (customerAddsInfo) row("Prepared for", customer || "Not provided", true);
   row("Roofing system", d.roof_type);
   row(

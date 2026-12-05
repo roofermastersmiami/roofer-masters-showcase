@@ -234,7 +234,8 @@ describe("report layout (Fredy, 2026-11-30)", () => {
     expect(texts.length).toBeGreaterThanOrEqual(6);
     expect(texts[0]).toContain("SKETCH REPORT");
     expect(texts[0]).toContain("Project from");
-    for (const text of texts) expect(countOccurrences(text, "3062 Southwest 189th Avenue")).toBe(1);
+    for (const text of texts)
+      expect(countOccurrences(text, "3062 SW 189th Ave, Miramar, FL 33029")).toBe(1);
     const all = texts.join(" ");
     expect(all).not.toContain("AUTOMATED REPORT QUALITY CHECK");
     expect(all).not.toContain("REVIEW REQUIRED");
@@ -257,7 +258,30 @@ describe("report layout (Fredy, 2026-11-30)", () => {
       { theme: "roofsnap" },
     );
     const texts = await pageTexts(bytes);
-    for (const text of texts) expect(countOccurrences(text, "3062 Southwest 189th Avenue")).toBe(1);
+    for (const text of texts)
+      expect(countOccurrences(text, "3062 SW 189th Ave, Miramar, FL 33029")).toBe(1);
+  });
+
+  it("prints the long geocoded form once per page, short, with no county (Fredy, 2026-12-05)", async () => {
+    const drawing = detectedFacetsToDrawing(response, "Metal Roof");
+    // Fredy's 18100 report: the stored address is Nominatim's long
+    // form, and the placeholder customer is named with it too.
+    const address = "18100, Southwest 139th Court, Miami, Miami-Dade County";
+    const bytes = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      address,
+      address,
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    const texts = await pageTexts(bytes);
+    const all = texts.join(" ");
+    expect(all).not.toContain("Miami-Dade County");
+    expect(all).not.toContain("Southwest 139th Court");
+    for (const text of texts)
+      expect(countOccurrences(text, "18100 SW 139th Ct, Miami, FL")).toBe(1);
   });
 });
 

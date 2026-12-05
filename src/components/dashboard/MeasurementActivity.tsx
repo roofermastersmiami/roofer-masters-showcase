@@ -14,6 +14,7 @@ import {
   subscribeMeasurementActivity,
   type MeasurementActivityEntry,
 } from "@/lib/measurement-activity";
+import { formatMeasurementAddress } from "@/lib/roof-address-display";
 import { useCrm } from "./CrmContext";
 
 function ActivityRow({
@@ -23,12 +24,13 @@ function ActivityRow({
   entry: MeasurementActivityEntry;
   onOpen: (id: string) => void;
 }) {
+  const displayAddress = formatMeasurementAddress(entry.address);
   if (entry.status === "running") {
     return (
       <div className="rounded-md px-2 py-2" role="status">
         <p className="flex items-center gap-2 text-xs font-medium text-foreground">
           <LoaderCircle className="size-4 shrink-0 animate-spin text-muted-foreground" />
-          <span className="min-w-0 truncate">{entry.address}</span>
+          <span className="min-w-0 truncate">{displayAddress}</span>
         </p>
         <p className="mt-1 pl-6 text-[11px] text-muted-foreground">
           {entry.percent !== null
@@ -39,7 +41,7 @@ function ActivityRow({
           <Progress
             value={entry.percent}
             className="ml-6 mt-1.5"
-            aria-label={`Measurement progress for ${entry.address}`}
+            aria-label={`Measurement progress for ${displayAddress}`}
           />
         )}
         {entry.percent !== null && entry.detail && (
@@ -71,7 +73,7 @@ function ActivityRow({
       <div className="min-w-0">
         <p className="flex items-center gap-2 text-xs font-medium text-foreground">
           {icon}
-          <span className="min-w-0 truncate">{entry.address}</span>
+          <span className="min-w-0 truncate">{displayAddress}</span>
         </p>
         <p className="mt-1 pl-6 text-[11px] text-muted-foreground">
           {headline}
