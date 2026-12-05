@@ -2033,8 +2033,7 @@ export function detectedFacetsToDrawing(
           const t = ((pt.x - a.x) * abx + (pt.z - a.z) * abz) / segLenSq;
           if (t < -0.02 || t > 1.02) return false;
           return (
-            Math.hypot(pt.x - (a.x + t * abx), pt.z - (a.z + t * abz)) <=
-            SERVICE_CLASS_TOLERANCE_FT
+            Math.hypot(pt.x - (a.x + t * abx), pt.z - (a.z + t * abz)) <= SERVICE_CLASS_TOLERANCE_FT
           );
         };
         if (onSegment(p) && onSegment(q)) {

@@ -506,7 +506,9 @@ describe("LiDAR service edge classes and area assertion (5j)", () => {
     expect(drawing.service_area_check?.within_tolerance).toBe(false);
     const audit = auditRoofReport(drawing);
     expect(
-      audit.warnings.some((warning) => warning.includes("differs from the detection service total")),
+      audit.warnings.some((warning) =>
+        warning.includes("differs from the detection service total"),
+      ),
     ).toBe(true);
   });
 
