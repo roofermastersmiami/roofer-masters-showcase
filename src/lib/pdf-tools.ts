@@ -133,13 +133,24 @@ export type PdfTextEdit = {
   y: number; // PDF points from bottom
   text: string;
   size?: number;
+  /** Standard font for the stamped text (default Helvetica). */
+  font?: StandardFonts;
+  /** Text color as 0..1 RGB (default the studio ink). */
+  color?: { r: number; g: number; b: number };
   whiteout?: { width: number; height: number };
 };
 
 /** Edit a PDF: stamp text (optionally over a whiteout box) onto pages. */
 export async function editPdfText(bytes: Uint8Array, edits: PdfTextEdit[]): Promise<Uint8Array> {
   const doc = await PDFDocument.load(bytes);
-  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const fonts = new Map<StandardFonts, Awaited<ReturnType<typeof doc.embedFont>>>();
+  const embed = async (standard: StandardFonts) => {
+    const cached = fonts.get(standard);
+    if (cached) return cached;
+    const embedded = await doc.embedFont(standard);
+    fonts.set(standard, embedded);
+    return embedded;
+  };
   const pages = doc.getPages();
   for (const edit of edits) {
     const page = pages[edit.page];
@@ -154,7 +165,13 @@ export async function editPdfText(bytes: Uint8Array, edits: PdfTextEdit[]): Prom
         color: rgb(1, 1, 1),
       });
     }
-    page.drawText(edit.text.slice(0, 300), { x: edit.x, y: edit.y, size, font, color: INK });
+    page.drawText(edit.text.slice(0, 300), {
+      x: edit.x,
+      y: edit.y,
+      size,
+      font: await embed(edit.font ?? StandardFonts.Helvetica),
+      color: edit.color ? rgb(edit.color.r, edit.color.g, edit.color.b) : INK,
+    });
   }
   return doc.save();
 }
