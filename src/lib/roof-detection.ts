@@ -2,6 +2,7 @@ import { z } from "zod";
 import polygonClipping from "polygon-clipping";
 import {
   measureDrawing,
+  planeInfo,
   type EdgeType,
   type RoofDrawing,
   type RoofPlane,
@@ -35,6 +36,34 @@ const facetSchema = z.object({
         z.number().finite(),
       ]),
     })
+    .optional(),
+  // Phase 5j: the service's own classification of each ring
+  // segment (segment k runs from boundary vertex k to k+1),
+  // measured on the emitted rings with the service's geometric
+  // seam classifier. When present, the converter stamps these
+  // onto the drawing instead of re-deriving classes from the
+  // projected geometry. "cover_junction" is the service's class
+  // for a near-flat section dying into a slope (a patio cover
+  // tie-in); the drawing taxonomy has no such type, so the
+  // converter maps it to "pitch_change" — the service's totals
+  // keep it separate.
+  edge_classes: z
+    .array(
+      z.enum([
+        "ridge",
+        "hip",
+        "valley",
+        "eave",
+        "rake",
+        "step",
+        "wall",
+        "pitch_change",
+        "cover_junction",
+        "other",
+      ]),
+    )
+    .min(3)
+    .max(200)
     .optional(),
 });
 
@@ -83,6 +112,11 @@ const roofSchema = z.object({
       eave: z.number().finite().nonnegative(),
       rake: z.number().finite().nonnegative(),
       pitch_change: z.number().finite().nonnegative(),
+      // Phase 5j: seams where a near-flat section dies into a
+      // slope (patio-cover tie-ins), separated from pitch_change
+      // by the service's drainage classifier. Absent on payloads
+      // from before 5j.
+      cover_junction: z.number().finite().nonnegative().optional(),
     })
     .nullable(),
   // True when every facet ring is the service's exact outline
@@ -1943,10 +1977,91 @@ export function detectedFacetsToDrawing(
     return "other";
   };
 
+  // Phase 5j: when the service emitted its own per-segment
+  // classes (measured on the emitted rings with the service's
+  // geometric classifier), they are authoritative — stamp them
+  // onto the drawing and let the geometric re-derivation below
+  // skip those segments entirely. The service's cover_junction
+  // has no drawing type; it draws as a pitch change (the
+  // service's totals keep the class separate). A payload whose
+  // classes do not align with its rings is ignored whole —
+  // partial classes would leave the two sides of a seam
+  // classified by different authorities.
+  // Phase 5j: the service's own per-segment classes for the
+  // emitted rings, matched onto the converter's segments
+  // GEOMETRICALLY. Index matching is not safe here: the passes
+  // above may split a ring at T-junctions (a sub-segment inherits
+  // its parent segment's class), trim a ring, or merge coplanar
+  // fragments — any of which renumbers segments. A converter
+  // segment takes the class of the one service segment it lies
+  // on; a facet where any segment matches nothing (or matches
+  // ambiguously) falls back to the geometric derivation below
+  // for the whole facet — exactly the pre-5j behaviour.
+  // cover_junction has no drawing-taxonomy counterpart: the
+  // drawing renders it as a pitch change, while the service
+  // keeps its own total under service_edge_lengths_lf.
+  const SERVICE_CLASS_TOLERANCE_FT = 0.1;
+  const serviceEdgesByFacet: (EdgeType[] | null)[] = facetsPoints.map((points, i) => {
+    const entry = projected[i];
+    const classes = entry?.facet.edge_classes;
+    const ring = entry?.points;
+    if (!classes || !ring || classes.length !== ring.length) return null;
+    const mapped: EdgeType[] = [];
+    for (let k = 0; k < points.length; k++) {
+      const p = points[k]!;
+      const q = points[(k + 1) % points.length]!;
+      if (Math.hypot(q.x - p.x, q.z - p.z) < 0.5) {
+        // Micro-segments carry no class of their own (the
+        // derivation loop below marks them "other" too).
+        mapped.push("other");
+        continue;
+      }
+      let matched: EdgeType | null = null;
+      for (let s = 0; s < ring.length; s++) {
+        const a = ring[s]!;
+        const b = ring[(s + 1) % ring.length]!;
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const segLenSq = abx * abx + abz * abz;
+        if (segLenSq <= 0) continue;
+        // Both endpoints must hug the service segment's line and
+        // fall between its endpoints: the converter segment lies
+        // ON this service segment (a T-split sub-segment
+        // qualifies; a chord spanning two service segments does
+        // not).
+        const onSegment = (pt: LocalPoint) => {
+          const t = ((pt.x - a.x) * abx + (pt.z - a.z) * abz) / segLenSq;
+          if (t < -0.02 || t > 1.02) return false;
+          return (
+            Math.hypot(pt.x - (a.x + t * abx), pt.z - (a.z + t * abz)) <=
+            SERVICE_CLASS_TOLERANCE_FT
+          );
+        };
+        if (onSegment(p) && onSegment(q)) {
+          if (matched !== null) return null; // two service segments claim it
+          const cls = classes[s]!;
+          matched = cls === "cover_junction" ? "pitch_change" : cls;
+        }
+      }
+      if (matched === null) return null;
+      mapped.push(matched);
+    }
+    return mapped;
+  });
   const edgesByFacet: EdgeType[][] = facetsPoints.map((points) =>
     points.map(() => "other" as EdgeType),
   );
   const assigned: boolean[][] = facetsPoints.map((points) => points.map(() => false));
+  serviceEdgesByFacet.forEach((serviceEdges, i) => {
+    if (!serviceEdges) return;
+    const facetEdges = edgesByFacet[i];
+    const facetAssigned = assigned[i];
+    if (!facetEdges || !facetAssigned) return;
+    serviceEdges.forEach((type, k) => {
+      facetEdges[k] = type;
+      facetAssigned[k] = true;
+    });
+  });
   for (let i = 0; i < facetsPoints.length; i++) {
     const points = facetsPoints[i] ?? [];
     for (let k = 0; k < points.length; k++) {
@@ -2112,18 +2227,21 @@ export function detectedFacetsToDrawing(
     })),
     edges: edgesByFacet[index] ?? [],
   }));
-  return {
-    // Cosmetic cleanup: merge the hull-point micro-segments into
-    // clean roof edges so Edit Sketch shows a roof, not scribble.
-    // Runs last, on the finished planes, and abandons itself
-    // whenever it cannot prove the measurement is unchanged.
-    planes: simplifyDetectedDrawingPlanes(planes),
+  // Cosmetic cleanup: merge the hull-point micro-segments into
+  // clean roof edges so Edit Sketch shows a roof, not scribble.
+  // Runs last, on the finished planes, and abandons itself
+  // whenever it cannot prove the measurement is unchanged.
+  const simplifiedPlanes = simplifyDetectedDrawingPlanes(planes);
+  const drawing: RoofDrawing = {
+    planes: simplifiedPlanes,
     penetrations: [],
     waste: 10,
     roof_type: roofType,
-    // The service's fitted-facet edge totals are authoritative for
-    // reports; the drawing's own classification of the partition
-    // seams diverges (see roof-geometry's service_edge_lengths_lf).
+    // The service's edge totals are authoritative for reports.
+    // Since 5j they are measured on the emitted rings with the
+    // service's own seam classifier — the same classes stamped
+    // onto the planes above — so the totals and the drawing
+    // describe one geometry.
     ...(result.roof.edge_lengths_lf
       ? { service_edge_lengths_lf: result.roof.edge_lengths_lf }
       : {}),
@@ -2150,6 +2268,32 @@ export function detectedFacetsToDrawing(
       originLongitude: originLon,
     },
   };
+  // Phase 5j assertion (benchmark P10): the converted drawing's
+  // own measured area against the service's headline area. The
+  // two used to diverge silently (2875: +7.9%); now every service
+  // drawing carries the comparison, and a breach of the 1%
+  // tolerance surfaces as a loud quality flag on the report
+  // (auditRoofReport + the report's SERVICE TOTAL CHECK section)
+  // instead of one number quietly replacing the other.
+  const serviceArea = result.roof.area_sqft;
+  if (serviceArea) {
+    let convertedArea: number | null = null;
+    try {
+      convertedArea = measureDrawing(drawing).area;
+    } catch {
+      convertedArea = simplifiedPlanes.reduce((sum, p) => sum + planeInfo(p).area, 0);
+    }
+    if (convertedArea && convertedArea > 0) {
+      const deltaPct = ((convertedArea - serviceArea) / serviceArea) * 100;
+      drawing.service_area_check = {
+        service_area_sqft: serviceArea,
+        converted_area_sqft: Math.round(convertedArea * 10) / 10,
+        delta_pct: Math.round(deltaPct * 100) / 100,
+        within_tolerance: Math.abs(deltaPct) <= 1,
+      };
+    }
+  }
+  return drawing;
 }
 
 /** Convert ONE structure of a multi-structure response into a roof

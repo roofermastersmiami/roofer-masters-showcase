@@ -2550,14 +2550,17 @@ def _condition_polygons_for_emission(
     accepts as-is (see the EMISSION_* constants): valid disjoint rings
     under the drawing schema's vertex cap, junction vertices exactly
     shared, no edge short enough for the converter's vertex snap to
-    fold. This runs on the SERIALIZED boundary only, after the
-    service's areas and edge totals have been computed from the fitted
-    polygons — conditioning is a rendering of the measured facets for
-    the drawing consumer, never a re-measurement: the reported numbers
-    stay the fitter's own. (An earlier design conditioned the fitted
-    polygons themselves; every conditioning variant then moved some
-    house's validated area or edge split — Maria's fragmented facets
-    three times in three variants.) The overlap subtraction may
+    fold. This runs on the SERIALIZED boundary only: conditioning is
+    a rendering of the measured facets for the drawing consumer,
+    never a re-fit — the reported AREAS stay the fitter's own.
+    (Phase 5j deliberately re-measures the EDGE TOTALS afterwards,
+    on these conditioned rings: the benchmark audit's P2 showed
+    totals computed before conditioning describe a different
+    geometry than the drawing ships. The areas are untouched by
+    that — an earlier design conditioned the fitted polygons
+    themselves and every variant then moved some house's validated
+    area — Maria's fragmented facets three times in three
+    variants.) The overlap subtraction may
     legitimately take a large share of a facet that was double-counted
     against a bigger neighbour — disjointness is a hard requirement,
     not a fidelity loss — so the per-facet guard only rejects a
@@ -5868,6 +5871,500 @@ def _graph_edge_totals(
     totals["eave"] = perimeter["eave"]
     totals["rake"] = perimeter["rake"]
     return {key: round(value, 1) for key, value in totals.items()}
+
+
+# ---------------------------------------------------------------------
+# Emitted-geometry edge totals (Phase 5j — benchmark patterns P2/P3).
+#
+# Until 5j the shipped edge totals were measured on the tiling
+# BEFORE emission conditioning (_condition_polygons_for_emission)
+# and the converter-frame repair pass reshaped the rings, so the
+# numbers and the picture described two slightly different roofs —
+# and two emissions of one fit could disagree (the benchmark
+# audit's P2: Maria's rake +598% at an exact eave+rake total;
+# 2875's ridge 49.0 vs 72.5 across payloads). The engine below
+# runs LAST, on the exact rings that ship (rebuilt from the final
+# serialized boundary_latlon), so the totals, the per-edge classes
+# emitted with each facet, and the drawing are one geometry by
+# construction. It mirrors _graph_edge_totals' measurement
+# conventions (same chain floors, same dz averaging, same
+# perimeter engine) with ONE classifier for pair seams:
+# _classify_emitted_pair. Areas stay plane-based, as they have
+# always been — only the edge totals move to the emitted rings.
+# ---------------------------------------------------------------------
+
+# A facet counts as near-flat for the cover-junction test at the
+# pipeline's own flat-pair threshold (see _shared_edge_span).
+_COVER_JUNCTION_FLAT_PITCH_DEG = 5.0
+# Drainage-flow evidence: a facet's downslope counts as flowing
+# toward a seam only when its component along the seam's inward
+# normal exceeds this share of the full downslope — below it the
+# facet drains essentially along the seam, not into it.
+_EMITTED_FLOW_TOWARD_MIN = 0.02
+# A both-sides-drain-away seam is re-read as a peak (ridge/hip)
+# only when the shipped seam actually lies on the two planes'
+# intersection line; a border far from the line is a tiling
+# border between sections, not a feature — a pitch change.
+_EMITTED_PEAK_LINE_MAX_DIST_M = 1.0
+
+
+def _facet_side_sign(
+    geom: Polygon, mx: float, my: float, nx: float, ny: float
+) -> float | None:
+    """Which side of the line through (mx, my) with unit normal
+    (nx, ny) the facet occupies: +1.0 / -1.0, probing exactly as
+    _classify_pair_local_chord does (a covered probe wins, then
+    the nearer probe, then the representative point's side); None
+    when even the representative point sits on the line."""
+    probes = {}
+    for sign in (1.0, -1.0):
+        probe = Point(mx + sign * nx * 0.5, my + sign * ny * 0.5)
+        probes[sign] = (geom.covers(probe), geom.distance(probe))
+    covered = [sign for sign, (cov, _d) in probes.items() if cov]
+    if len(covered) == 1:
+        return covered[0]
+    if abs(probes[1.0][1] - probes[-1.0][1]) > 1e-9:
+        return 1.0 if probes[1.0][1] < probes[-1.0][1] else -1.0
+    rep = geom.representative_point()
+    side = (rep.x - mx) * nx + (rep.y - my) * ny
+    if abs(side) <= 1e-9:
+        return None
+    return 1.0 if side > 0 else -1.0
+
+
+def _flow_toward_seam(
+    plane: tuple[float, float, float],
+    inside_sign: float,
+    nx: float,
+    ny: float,
+) -> float:
+    """Signed drainage evidence for one facet at a seam: the
+    facet's unit downslope projected on the seam's INWARD unit
+    normal, negated — positive when the facet's water flows
+    toward the seam, negative when it flows away from it, 0 for a
+    dead-flat facet (no directed flow)."""
+    a, b, _c = plane
+    grad = math.hypot(a, b)
+    if grad <= 1e-9:
+        return 0.0
+    down_x, down_y = -a / grad, -b / grad
+    return -(down_x * inside_sign * nx + down_y * inside_sign * ny)
+
+
+def _classify_emitted_pair(
+    geom_i: Polygon,
+    plane_i: tuple[float, float, float],
+    pitch_i: float,
+    geom_j: Polygon,
+    plane_j: tuple[float, float, float],
+    pitch_j: float,
+    allow_step: bool = True,
+) -> str | None:
+    """The single geometric classifier for a SHIPPED seam (5j/P3).
+
+    Verdict order: the Phase 5e step signature (a step pair's
+    border is a construction of the tiling, drawn as a pitch
+    change); then the local chord verdict on the emitted
+    polygons; then — for a valley verdict only — the drainage
+    test. A valley is a channel: BOTH facets must drain into the
+    seam. Where the chord test reads a seam as a valley but the
+    flow disagrees, the seam is not a channel:
+
+    * one facet drains across the seam and the other drains away
+      from it (crossing flow): where a near-flat section dies
+      into a slope — a patio cover against the main roof — that
+      is a COVER JUNCTION; between two sloped sections it is a
+      pitch change;
+    * both facets drain away: the seam is a raised border — the
+      planes' own peak (ridge/hip by the slope along the seam)
+      when the shipped seam lies on their intersection line,
+      else a pitch change.
+
+    No Phase-3 gate constant is read or moved here; this is
+    classification of geometry that already shipped."""
+    if allow_step and _pair_step_signature(geom_i, plane_i, geom_j, plane_j):
+        return "pitch_change"
+    base = _classify_pair_local_chord(
+        geom_i, plane_i, pitch_i, geom_j, plane_j, pitch_j,
+        allow_step=False,
+    )
+    if base != "valley":
+        return base
+    line = _plane_intersection_line(plane_i, plane_j)
+    if line is None:
+        return base
+    span = _shared_edge_span(
+        geom_i, plane_i[0], plane_i[1], plane_i[2], pitch_i,
+        geom_j, plane_j[0], plane_j[1], plane_j[2], pitch_j,
+    )
+    if span is None or span[2] is None or span[2].is_empty:
+        return base
+    seam = span[2]
+    (x0, y0), (x1, y1) = seam.coords[0], seam.coords[-1]
+    mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    la, lb, lc = line
+    norm = math.hypot(la, lb)
+    nx, ny = la / norm, lb / norm
+    flows: list[float] = []
+    for geom, plane in ((geom_i, plane_i), (geom_j, plane_j)):
+        inside = _facet_side_sign(geom, mx, my, nx, ny)
+        if inside is None:
+            return base
+        flows.append(_flow_toward_seam(plane, inside, nx, ny))
+    toward_i = flows[0] > _EMITTED_FLOW_TOWARD_MIN
+    toward_j = flows[1] > _EMITTED_FLOW_TOWARD_MIN
+    if toward_i and toward_j:
+        return "valley"
+    if not toward_i and not toward_j:
+        # Both facets drain away from the seam: a raised border.
+        # It is the planes' peak when the shipped seam lies on
+        # their intersection line; otherwise it is a tiling border
+        # between sections — a pitch change, not a channel and
+        # not a peak.
+        line_dist = abs(la * mx + lb * my + lc) / norm
+        if line_dist > _EMITTED_PEAK_LINE_MAX_DIST_M:
+            return "pitch_change"
+        plan_len = math.hypot(x1 - x0, y1 - y0)
+        if plan_len <= 1e-9:
+            return "pitch_change"
+        dz = (
+            ((plane_i[0] + plane_j[0]) / 2.0) * (x1 - x0)
+            + ((plane_i[1] + plane_j[1]) / 2.0) * (y1 - y0)
+        )
+        slope_along = abs(dz) / plan_len
+        return "ridge" if slope_along <= 0.14 else "hip"
+    # Crossing flow: one facet drains across the seam, the other
+    # drains away from it. A near-flat section meeting a slope is
+    # a cover junction; two sloped sections are a pitch change.
+    flat_i = pitch_i < _COVER_JUNCTION_FLAT_PITCH_DEG
+    flat_j = pitch_j < _COVER_JUNCTION_FLAT_PITCH_DEG
+    if flat_i != flat_j:
+        return "cover_junction"
+    return "pitch_change"
+
+
+def _segment_neighbours(
+    polygons: list[Polygon],
+) -> list[list[tuple[int, float]]]:
+    """For every facet ring segment, the neighbour it borders and
+    the share of its samples lying on that neighbour's boundary
+    (segment k runs from ring vertex k to k+1; -1 when no
+    neighbour qualifies). A candidate neighbour must pass two
+    tests: (a) HUGGING — at least half the segment's samples lie
+    within 5 cm of the candidate's boundary; (b) ACROSS — probe
+    points offset to the segment's exterior side land inside the
+    candidate for at least half the samples (offsets 0.05 m and
+    0.2 m, either may pass, so hairline gaps and thin slivers
+    still verify). Sampling a segment against the other facets'
+    boundaries is
+    the robust way to read sharing on EMITTED rings: conditioning
+    and the converter-frame repair leave hairline gaps and
+    overlaps between rings that defeat probe-based side
+    labelling over graph chains (a probe across a gap lands in
+    whichever facet is nearest, not the one across the seam —
+    Miramar 3042's tiling-gap loop was attributed to a facet pair
+    that shares no boundary at all). Hugging alone is not enough
+    either: where a third facet's ring traces the same line
+    (3042's mega-facet ring runs along its neighbours' boundary
+    lines), the stretch hugs two candidates and would be counted
+    for both pairs — the across test names the one facet truly
+    on the other side."""
+    neighbours: list[list[tuple[int, float]]] = []
+    for i, polygon in enumerate(polygons):
+        ring = list(polygon.exterior.coords)[:-1]
+        # Emitted rings arrive in MIXED orientations (the
+        # serializer does not normalize them), so the exterior
+        # side is per-ring: positive signed area = CCW, interior
+        # left of travel; negative = CW, interior right.
+        signed = 0.5 * sum(
+            x0 * y1 - x1 * y0
+            for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1])
+        )
+        side = 1.0 if signed > 0 else -1.0
+        facet_neighbours: list[tuple[int, float]] = []
+        for k, (x0, y0) in enumerate(ring):
+            x1, y1 = ring[(k + 1) % len(ring)]
+            dx, dy = x1 - x0, y1 - y0
+            span = math.hypot(dx, dy)
+            if span <= 1e-9:
+                facet_neighbours.append((-1, 0.0))
+                continue
+            steps = max(2, int(span / 0.5) + 1)
+            ts = [s / (steps - 1) if steps > 1 else 0.0 for s in range(steps)]
+            samples = [(x0 + dx * t, y0 + dy * t) for t in ts]
+            candidates: list[tuple[float, int]] = []
+            for j, other in enumerate(polygons):
+                if j == i or other.is_empty:
+                    continue
+                inside = sum(
+                    1
+                    for (sx, sy) in samples
+                    if other.boundary.distance(Point(sx, sy)) <= 0.05
+                )
+                fraction = inside / steps
+                if fraction >= 0.5:
+                    candidates.append((fraction, j))
+            candidates.sort(reverse=True)
+            # Exterior normal: the right-hand normal for a CCW
+            # ring, mirrored for CW (see `side` above).
+            nx, ny = side * dy / span, side * -dx / span
+            best_j, best_fraction = -1, 0.0
+            for fraction, j in candidates:
+                other = polygons[j]
+                # Across test: probes offset to the exterior
+                # side must land inside the candidate for at
+                # least half the samples (offsets 0.05 m and
+                # 0.2 m — either may pass, so hairline gaps and
+                # thin slivers still verify). The winner returns
+                # its HUG share; the totals gate segments at
+                # >= 0.5 and count them whole. (A per-sample
+                # verified share consumed fractionally was tried
+                # and rejected: junction/end samples fail probes
+                # systematically, so every seam shrank.)
+                across = 0.0
+                for offset in (0.05, 0.2):
+                    inside = sum(
+                        1
+                        for (sx, sy) in samples
+                        if other.covers(
+                            Point(sx + nx * offset, sy + ny * offset)
+                        )
+                    ) / steps
+                    across = max(across, inside)
+                if across >= 0.5:
+                    best_j, best_fraction = j, fraction
+                    break
+            facet_neighbours.append((best_j, best_fraction))
+        neighbours.append(facet_neighbours)
+    return neighbours
+
+
+def _emitted_edge_totals(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    outline: Polygon,
+    curved: dict[int, dict[str, Any]] | None = None,
+    step_from_index: int | None = None,
+) -> tuple[dict[str, float], dict[frozenset, str]]:
+    """Edge totals measured on the EMITTED rings (Phase 5j).
+
+    Seams: each facet's ring segments are attributed to the
+    neighbour whose boundary they hug (_segment_neighbours), each
+    sharing pair is classified once by _classify_emitted_pair
+    (curved pairs keep the surface chord test), and a pair's seam
+    length is the smaller of the two sides' attributed 3D
+    lengths — both rings describe the same physical seam; the
+    smaller side is the honest measure where one ring
+    over-claims along an overlap pathology. A segment hugging no neighbour is a
+    perimeter segment or faces a tiling gap; gap edges are not
+    seams and are never counted as one. Perimeter: measured by
+    _perimeter_totals on the emitted outline (its claim intervals
+    come from the boundary graph, used for claims only — the
+    graph's probe pair labels are NOT trusted on emitted rings).
+    Returns (totals, pair classes): the pair classes keyed by
+    frozenset({i, j}) are what _emitted_edge_classes stamps onto
+    each facet's ring segments, so the totals are the classified
+    segments' sums by construction."""
+    totals = {
+        "ridge": 0.0, "hip": 0.0, "valley": 0.0,
+        "eave": 0.0, "rake": 0.0, "pitch_change": 0.0,
+        "cover_junction": 0.0,
+    }
+    neighbours = _segment_neighbours(polygons)
+    pairs: set[frozenset] = set()
+    for i, facet_neighbours in enumerate(neighbours):
+        for j, fraction in facet_neighbours:
+            if j >= 0 and fraction >= 0.5:
+                pairs.add(frozenset((i, j)))
+    pair_classes: dict[frozenset, str] = {}
+    for pair in pairs:
+        i, j = sorted(pair)
+        surf_i = curved.get(i) if curved else None
+        surf_j = curved.get(j) if curved else None
+        if surf_i is not None or surf_j is not None:
+            if surf_i is not None:
+                classification = _classify_pair_curved_chord(
+                    polygons[i], surf_i, plane_models[i], pitches[i],
+                    polygons[j], plane_models[j], pitches[j],
+                )
+            else:
+                classification = _classify_pair_curved_chord(
+                    polygons[j], surf_j, plane_models[j], pitches[j],
+                    polygons[i], plane_models[i], pitches[i],
+                )
+        else:
+            classification = _classify_emitted_pair(
+                polygons[i], plane_models[i], pitches[i],
+                polygons[j], plane_models[j], pitches[j],
+                allow_step=(
+                    step_from_index is None
+                    or i >= step_from_index
+                    or j >= step_from_index
+                ),
+            )
+        if classification is not None:
+            pair_classes[pair] = classification
+
+    def _side_dz(k: int, surf: Any, x0: float, y0: float, x1: float, y1: float) -> float:
+        if surf is not None:
+            return float(_curved_surface_z(surf, x1, y1)) - float(
+                _curved_surface_z(surf, x0, y0)
+            )
+        a_k, b_k, _c_k = plane_models[k]
+        return a_k * (x1 - x0) + b_k * (y1 - y0)
+
+    side_lengths: dict[frozenset, dict[int, float]] = {}
+    for i, facet_neighbours in enumerate(neighbours):
+        ring = list(polygons[i].exterior.coords)[:-1]
+        surf_i = curved.get(i) if curved else None
+        for k, (j, fraction) in enumerate(facet_neighbours):
+            if j < 0 or fraction < 0.5:
+                continue
+            pair = frozenset((i, j))
+            if pair not in pair_classes:
+                continue
+            surf_j = curved.get(j) if curved else None
+            x0, y0 = ring[k]
+            x1, y1 = ring[(k + 1) % len(ring)]
+            dz = (
+                _side_dz(i, surf_i, x0, y0, x1, y1)
+                + _side_dz(j, surf_j, x0, y0, x1, y1)
+            ) / 2.0
+            length_m = math.hypot(math.hypot(x1 - x0, y1 - y0), dz)
+            sides = side_lengths.setdefault(pair, {})
+            sides[i] = sides.get(i, 0.0) + length_m
+    for pair, sides in side_lengths.items():
+        present = [length for length in sides.values() if length > 0]
+        if not present:
+            continue
+        # The seam's length is the SMALLER side's attributed
+        # total: on a clean tiling the two sides agree, a
+        # T-junction side still spans the full seam, and where
+        # one ring over-claims (an overlap pathology — Miramar
+        # 3042's mega-facet ring runs along 42 m of its
+        # neighbour's boundary against a 23.6 m true seam) the
+        # smaller side is the honest measure. (Averaging, tried
+        # first, double-counted junction stretches two pairs
+        # both claimed.)
+        seam_m = min(present)
+        if seam_m < _GRAPH_MIN_SEAM_M:
+            continue
+        totals[pair_classes[pair]] += seam_m * _FT_PER_M
+    if outline.interiors:
+        # _perimeter_totals iterates the outline boundary as a
+        # single line (a holed boundary is a MultiLineString and
+        # raises there); it gets the filled outline and a graph
+        # built on it. The pre-emission outline it has always
+        # consumed is hole-free by construction — a union pinhole
+        # is a tiling gap, not a courtyard.
+        outline = Polygon(outline.exterior)
+    graph = _boundary_chains(polygons, outline)
+    by_pair: dict[frozenset, list[dict[str, Any]]] = {}
+    for chain in graph["chains"]:
+        if len(chain["pair"]) == 2:
+            by_pair.setdefault(chain["pair"], []).append(chain)
+    perimeter = _perimeter_totals(
+        by_pair, polygons, plane_models, outline, curved=curved,
+    )
+    totals["eave"] = perimeter["eave"]
+    totals["rake"] = perimeter["rake"]
+    return {key: round(value, 1) for key, value in totals.items()}, pair_classes
+
+
+def _emitted_edge_classes(
+    polygons: list[Polygon],
+    pair_classes: dict[frozenset, str],
+    plane_models: list[tuple[float, float, float]],
+    outline: Polygon,
+) -> list[list[str]]:
+    """Per-facet edge classes aligned with each emitted ring's
+    segments (segment k runs from ring vertex k to k+1): a segment
+    hugging a neighbour's boundary takes that pair's class from
+    _emitted_edge_totals; a segment hugging nothing is classified
+    eave/rake with the owning facet's plane, the same verdict
+    _perimeter_totals applies to the same stretch. The sharing
+    test is the same one the CRM converter uses, so the two sides
+    of a seam agree on its class."""
+    neighbours = _segment_neighbours(polygons)
+    classes: list[list[str]] = []
+    for i, polygon in enumerate(polygons):
+        ring = list(polygon.exterior.coords)[:-1]
+        a, b, _c = plane_models[i]
+        facet_classes: list[str] = []
+        for k, (x0, y0) in enumerate(ring):
+            x1, y1 = ring[(k + 1) % len(ring)]
+            span = math.hypot(x1 - x0, y1 - y0)
+            if span <= 1e-9:
+                facet_classes.append("other")
+                continue
+            best_j, best_fraction = neighbours[i][k]
+            if best_j >= 0 and best_fraction >= 0.5:
+                cls = pair_classes.get(frozenset((i, best_j)))
+                facet_classes.append(cls if cls is not None else "other")
+                continue
+            ux, uy = (x1 - x0) / span, (y1 - y0) / span
+            nx, ny = _outward_normal(
+                outline, (x0 + x1) / 2.0, (y0 + y1) / 2.0, ux, uy
+            )
+            facet_classes.append(_perimeter_edge_class(a, b, ux, uy, nx, ny))
+        classes.append(facet_classes)
+    return classes
+
+
+def _emitted_totals_and_classes(
+    facets: list[dict[str, Any]],
+    to_local: Transformer,
+    surfaces: list[dict[str, Any] | None],
+    step_from_index: int,
+) -> tuple[dict[str, float], list[list[str]]] | None:
+    """Rebuild the shipped rings in local metres and measure the
+    final edge totals + per-edge classes on them (Phase 5j).
+    Returns None on any doubt — the caller then ships the
+    pre-emission totals and no per-edge classes, exactly the
+    pre-5j behaviour."""
+    try:
+        polygons: list[Polygon] = []
+        for facet in facets:
+            ring = [
+                to_local.transform(lon, lat)
+                for lat, lon, _z in facet["boundary_latlon"][:-1]
+            ]
+            if len(ring) < 3:
+                return None
+            polygon = Polygon(ring)
+            if polygon.is_empty or not polygon.is_valid:
+                return None
+            polygons.append(polygon)
+        from shapely.ops import unary_union
+
+        union = unary_union([p for p in polygons if not p.is_empty])
+        outline = _largest_polygon_part(union)
+        if outline is None or outline.is_empty:
+            return None
+        plane_models = [
+            tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
+            for facet in facets
+        ]
+        pitches = [float(facet["pitch_degrees"]) for facet in facets]
+        curved = {
+            i: surf for i, surf in enumerate(surfaces) if surf is not None
+        } or None
+        totals, pair_classes = _emitted_edge_totals(
+            polygons, plane_models, pitches, outline,
+            curved=curved, step_from_index=step_from_index,
+        )
+        classes = _emitted_edge_classes(
+            polygons, pair_classes, plane_models, outline
+        )
+        # The classes must align with the serialized rings segment
+        # for segment, or the consumer cannot use them.
+        for facet, facet_classes in zip(facets, classes):
+            if len(facet_classes) != len(facet["boundary_latlon"]) - 1:
+                return None
+        return totals, classes
+    except Exception:  # noqa: BLE001 — totals must never void a measurement
+        return None
 
 
 # ---------------------------------------------------------------------
@@ -10427,6 +10924,12 @@ def _facets_from_local_points(
         footprint_provider=footprint_provider,
         pair_classes_out=pair_classes,
     )
+    # Phase 5j: the emitted-totals engine's step gate indexes the
+    # final facet list exactly as the drawing attempts indexed
+    # theirs — fitted facets first, discovered facets appended —
+    # so the fitted count is captured before the Phase 4 extension
+    # below appends the discovered ones.
+    n_fitted_facets = len(raw_facets)
     edge_lengths = _compute_edge_lengths(
         raw_facets, frozen_pair_classes=pair_classes
     )
@@ -10565,6 +11068,11 @@ def _facets_from_local_points(
     boundary_polygons = _condition_polygons_for_emission(
         drawing_polygons, exact_tiling=drawing_ready
     )
+    # Phase 5j: _serialize_facet_boundaries pops each facet's
+    # curved surface; the emitted-totals engine still needs them
+    # (a curved pair is classified on its surface), so capture
+    # them first, in final facet order.
+    facet_surfaces = [facet.get("_surface") for facet in raw_facets]
     all_facets = _serialize_facet_boundaries(raw_facets, boundary_polygons, from_local)
     # Verify the serialized rings survive the consumer's own
     # re-projection (see _repair_boundaries_for_converter).
@@ -10574,6 +11082,38 @@ def _facets_from_local_points(
         float(polygon.centroid.x),
         to_local,
     )
+    if drawing_ready:
+        # Phase 5j (benchmark P2/P3): the totals above were
+        # measured on the tiling BEFORE conditioning and the
+        # converter-frame repair reshaped the rings — re-measure
+        # them on the exact rings that ship, with the single
+        # geometric seam classifier, and stamp each facet's ring
+        # segments with their classes so the CRM converter
+        # consumes the service's classification instead of
+        # re-deriving it. Any doubt keeps the pre-emission totals
+        # and emits no classes (the pre-5j behaviour).
+        emitted = _emitted_totals_and_classes(
+            all_facets, to_local, facet_surfaces,
+            step_from_index=n_fitted_facets,
+        )
+        if emitted is not None:
+            emitted_totals, emitted_classes = emitted
+            edge_lengths = emitted_totals
+            for facet, facet_classes in zip(all_facets, emitted_classes):
+                facet["edge_classes"] = facet_classes
+            if gutters:
+                # The gutter pass reconciled its eave partition
+                # against the pre-emission eave; point its
+                # reconciliation at the shipped eave so the
+                # recorded difference is the true one.
+                gutters["shipped_eave_lf"] = float(emitted_totals["eave"])
+                gutters["reconciliation_ft"] = round(
+                    gutters["gutter_length_3d_lf"]
+                    + gutters["flat_eave_lf"]
+                    + gutters["head_eave_lf"]
+                    - emitted_totals["eave"],
+                    1,
+                )
     return all_facets, edge_lengths, drawing_ready, gutters
 
 
