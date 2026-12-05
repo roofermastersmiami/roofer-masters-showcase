@@ -3,22 +3,22 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const migration = readFileSync(
-  resolve(process.cwd(), "drizzle/migrations/0087_proposal_template_assembly_link.sql"),
+  resolve(process.cwd(), "drizzle/migrations/0088_proposal_template_assembly_link.sql"),
   "utf8",
 );
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
 
-describe("proposal template assembly link migration 0087", () => {
+describe("proposal template assembly link migration 0088", () => {
   it("is registered in the journal in order, after the permit documents package", () => {
     const index = journal.entries.findIndex(
-      (entry: { tag: string }) => entry.tag === "0087_proposal_template_assembly_link",
+      (entry: { tag: string }) => entry.tag === "0088_proposal_template_assembly_link",
     );
     expect(index).toBeGreaterThan(0);
     const entry = journal.entries[index];
     expect(entry.idx).toBe(index);
-    expect(journal.entries[index - 1].tag).toBe("0086_permit_documents_package");
+    expect(journal.entries[index - 1].tag).toBe("0087_refresh_claim_and_drawing_revision_unique");
     expect(entry.when).toBeGreaterThan(journal.entries[index - 1].when);
   });
 

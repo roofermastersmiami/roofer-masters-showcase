@@ -23,7 +23,7 @@ export type ProposalTemplateRow = {
   terms: string;
   sections: ProposalTemplateContent["sections"];
   /** The roof assembly this template takes its material stack from
-   *  (migration 0087), or null when the template's own line items are
+   *  (migration 0088), or null when the template's own line items are
    *  the stack. The database guard trigger guarantees the assembly
    *  belongs to the same company. */
   assembly_id: string | null;
@@ -98,7 +98,7 @@ export async function saveProposalTemplate(
   system: ProposalSystem,
   content: ProposalTemplateContent,
   existingId?: string,
-  /** The linked roof assembly (migration 0087); null unlinks. The
+  /** The linked roof assembly (migration 0088); null unlinks. The
    *  picker only offers the company's own assemblies for this system,
    *  and the database guard trigger rejects any cross-company id. */
   assemblyId: string | null = null,

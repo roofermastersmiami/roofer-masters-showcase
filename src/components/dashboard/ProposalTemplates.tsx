@@ -661,7 +661,7 @@ function CreateFromTemplateDialog({
   const [amountOverride, setAmountOverride] = useState("");
   const [busy, setBusy] = useState(false);
   const assembliesQuery = useQuery(roofAssembliesQuery(companyId));
-  // The template's linked assembly (migration 0087): its stack is the
+  // The template's linked assembly (migration 0088): its stack is the
   // proposal's materials, resolved fresh at fill time — an assembly edit
   // since the template was saved is already in this list.
   const linkedAssembly: RoofAssemblyRow | null = template.assembly_id

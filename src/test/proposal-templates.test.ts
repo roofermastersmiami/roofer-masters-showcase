@@ -254,7 +254,7 @@ describe("fillProposalFromTemplate — other systems", () => {
   });
 });
 
-describe("fillProposalFromTemplate — linked assembly (migration 0087)", () => {
+describe("fillProposalFromTemplate — linked assembly (migration 0088)", () => {
   const assemblyCatalog: AssemblyCatalogEntry[] = catalog.map((entry) => ({
     ...entry,
     description: "",

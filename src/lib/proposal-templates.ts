@@ -18,7 +18,7 @@ export type ProposalSystem = (typeof ROOF_TYPES)[number];
  * and the auto-finish automation will call the same function when a
  * measurement completes — no hand-assembly either way.
  *
- * Assembly chaining (migration 0087): a template may name ONE roof
+ * Assembly chaining (migration 0088): a template may name ONE roof
  * assembly (proposal_templates.assembly_id, src/lib/roof-assemblies.ts).
  * When the caller passes the resolved assembly to the fill, the
  * assembly's bill of materials becomes the proposal's materials section
@@ -151,7 +151,7 @@ export type FilledProposal = {
   waste_pct: number;
   squares: number;
   /** The roof assembly the materials stack came from, when the template
-   *  is linked to one (migration 0087); null = the template's own line
+   *  is linked to one (migration 0088); null = the template's own line
    *  items are the stack. */
   assembly: { name: string } | null;
   sections: FilledSection[];
@@ -244,7 +244,7 @@ export function fillProposalFromTemplate(input: {
   measurement: ProposalMeasurement;
   /** The system's installed rate range in cents per square, when enabled. */
   rate?: { low_cents: number; high_cents: number } | null;
-  /** The template's linked roof assembly (migration 0087), resolved by
+  /** The template's linked roof assembly (migration 0088), resolved by
    *  the caller from the company's own assemblies. Its items use the
    *  exact item shape above (roof-assemblies.ts shares the vocabulary),
    *  so they feed the same quantity/pricing path unchanged. When given,

@@ -71,4 +71,4 @@ CREATE TRIGGER proposal_templates_assembly_company_guard
   EXECUTE FUNCTION public.proposal_template_assembly_company_guard();
 
 COMMENT ON COLUMN public.proposal_templates.assembly_id IS
-  'Optional roof assembly this template takes its material stack from. When set, fillProposalFromTemplate prices the assembly''s bill of materials as the proposal''s materials section and the template''s own sections supply scope wording and terms. NULL = the template''s own line items are the stack (the pre-0087 behaviour).';
+  'Optional roof assembly this template takes its material stack from. When set, fillProposalFromTemplate prices the assembly''s bill of materials as the proposal''s materials section and the template''s own sections supply scope wording and terms. NULL = the template''s own line items are the stack (the pre-0088 behaviour).';
