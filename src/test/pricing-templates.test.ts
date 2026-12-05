@@ -20,9 +20,14 @@ const migration0073 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0073_catalog_underlayment_expansion.sql"),
   "utf8",
 );
+const migration0075 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0075_xfr_catalog_rename.sql"),
+  "utf8",
+);
 // Catalog seeds live in 0071 (the original stacks) and 0073 (the
-// underlayment expansion); together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}`;
+// underlayment expansion); 0075 renames the 0071-seeded XFR row to its
+// product name. Together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -114,7 +119,7 @@ describe("materials templates — measured import auto-prices from the seeds", (
 
   it("seeds the XFR underlayment Fredy specified for metal roofs", () => {
     const xfr = materialSeedsFor("Metal Roof").find(
-      (seed) => seed.item === "Metal-roof approved underlayment",
+      (seed) => seed.item === "Polystick XFR Underlayment (2 Sq)",
     );
     expect(xfr).toBeDefined();
     expect(xfr!.description).toContain("Polystick XFR");
@@ -214,6 +219,20 @@ describe("migration 0071 — templates are seeded as editable data", () => {
       expect(catalogSeedMigrations).toContain(sqlQuote(templatePhotoPath(seed.photo)));
       expect(catalogSeedMigrations).toContain(String(seed.unit_cents));
     }
+  });
+
+  it("registers the XFR catalog rename at index 75 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0075_xfr_catalog_rename",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 74);
+    expect(entry).toMatchObject({ idx: 75, tag: "0075_xfr_catalog_rename" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+    // The rename is an in-place UPDATE of the 0071-seeded row — same row
+    // id, so catalog_id references keep resolving — never a re-insert.
+    expect(migration0075).toContain("UPDATE public.roof_cost_catalog");
+    expect(migration0075).toContain("'Metal-roof approved underlayment'");
+    expect(migration0075).toContain("'Polystick XFR Underlayment (2 Sq)'");
   });
 
   it("registers the underlayment expansion at index 73 in the journal", () => {

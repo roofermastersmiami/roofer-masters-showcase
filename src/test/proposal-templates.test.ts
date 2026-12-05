@@ -104,7 +104,7 @@ describe("fillProposalFromTemplate — metal", () => {
 
   it("computes per-square quantities with waste on covering materials", () => {
     // 20 squares × 0.5 rolls/square × 1.10 waste = 11 rolls
-    expect(lineFor(filled, "Metal-roof approved underlayment")).toMatchObject({
+    expect(lineFor(filled, "Polystick XFR Underlayment (2 Sq)")).toMatchObject({
       qty: 11,
       unit_cents: 18900,
       line_cents: 207900,
@@ -142,7 +142,7 @@ describe("fillProposalFromTemplate — metal", () => {
   it("renders customer scope with quantities and no prices", () => {
     expect(filled.scope_text).toContain("Roof measurement: 2,000 sq ft (20 squares)");
     expect(filled.scope_text).toContain("Standing seam metal panels — 22 square");
-    expect(filled.scope_text).toContain("Metal-roof approved underlayment — 11 roll");
+    expect(filled.scope_text).toContain("Polystick XFR Underlayment (2 Sq) — 11 roll");
     expect(filled.scope_text).not.toContain("$");
     expect(filled.terms_text).toContain("Payment schedule");
   });
@@ -177,7 +177,7 @@ describe("fillProposalFromTemplate — metal", () => {
       measurement,
       rate: LIVE_RATES["Metal Roof"],
     });
-    expect(lineFor(noWaste, "Metal-roof approved underlayment")?.qty).toBe(10);
+    expect(lineFor(noWaste, "Polystick XFR Underlayment (2 Sq)")?.qty).toBe(10);
     expect(lineFor(noWaste, "Standing seam metal panels")?.qty).toBe(20);
   });
 });
@@ -245,7 +245,7 @@ describe("fillProposalFromTemplate — guards", () => {
       rate: LIVE_RATES["Metal Roof"],
     });
     expect(filled.missing_items).toEqual(["underlayment-1"]);
-    expect(lineFor(filled, "Metal-roof approved underlayment")).toBeUndefined();
+    expect(lineFor(filled, "Polystick XFR Underlayment (2 Sq)")).toBeUndefined();
     expect(filled.rate_check.warnings.some((w) => w.includes("no longer exists"))).toBe(true);
   });
 
