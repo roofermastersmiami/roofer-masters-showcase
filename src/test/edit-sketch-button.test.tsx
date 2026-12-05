@@ -72,7 +72,9 @@ describe("EditSketchButton (report list)", () => {
 
   it("asks the tab to open the report's workspace instead of mounting the editor over the list", () => {
     const onEditSketch = vi.fn();
-    render(<EditSketchButton report={report} drawingRow={drawingRow} onEditSketch={onEditSketch} />);
+    render(
+      <EditSketchButton report={report} drawingRow={drawingRow} onEditSketch={onEditSketch} />,
+    );
     fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
     // The tab receives the exact report to open in its workspace…
     expect(onEditSketch).toHaveBeenCalledTimes(1);

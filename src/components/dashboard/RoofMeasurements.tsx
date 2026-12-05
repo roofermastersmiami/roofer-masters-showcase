@@ -119,8 +119,8 @@ export function RoofMeasurements({
   // workspace's own drawing state, and its Done saves through the
   // workspace's save path below. It starts open when the list's
   // "Edit sketch" action requested it for this report.
-  const [sketchEditorOpen, setSketchEditorOpen] = useState(
-    () => Boolean(startInSketchEditor && initialDrawing),
+  const [sketchEditorOpen, setSketchEditorOpen] = useState(() =>
+    Boolean(startInSketchEditor && initialDrawing),
   );
   useEffect(() => {
     if (startInSketchEditor) onSketchEditorRequestHandled?.();
