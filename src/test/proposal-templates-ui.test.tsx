@@ -227,7 +227,9 @@ describe("ProposalTemplates", () => {
       "Roof assembly (material stack)",
     )) as HTMLSelectElement;
     await waitFor(() => expect(picker.value).toBe("asm-xfr"));
-    expect(await screen.findByText(/Material stack from the assembly — read-only here/)).toBeTruthy();
+    expect(
+      await screen.findByText(/Material stack from the assembly — read-only here/),
+    ).toBeTruthy();
     expect(screen.getByText(/Polystick XFR Underlayment \(1\.5 Sq\) \(roll\)/)).toBeTruthy();
     // Full editor render under jsdom load legitimately exceeds the 5s default.
   }, 60000);

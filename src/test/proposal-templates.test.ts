@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { MATERIAL_SEEDS } from "@/lib/pricing-templates";
-import { ASSEMBLY_SEEDS, resolveAssemblySeed, type AssemblyCatalogEntry } from "@/lib/roof-assemblies";
+import {
+  ASSEMBLY_SEEDS,
+  resolveAssemblySeed,
+  type AssemblyCatalogEntry,
+} from "@/lib/roof-assemblies";
 import {
   PROPOSAL_TEMPLATE_SEEDS,
   fillProposalFromTemplate,

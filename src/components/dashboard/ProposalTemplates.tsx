@@ -48,11 +48,7 @@ import {
 } from "@/lib/proposal-templates";
 import { costCatalogQuery } from "./cost-data";
 import { uploadProposalPdf } from "./proposal-data";
-import {
-  formatBomQtyRule,
-  resolveAssemblyBom,
-  type RoofAssemblyRow,
-} from "@/lib/roof-assemblies";
+import { formatBomQtyRule, resolveAssemblyBom, type RoofAssemblyRow } from "@/lib/roof-assemblies";
 import { assemblyCatalogQuery, roofAssembliesQuery } from "./roof-assembly-data";
 import {
   deleteProposalTemplate,
@@ -254,7 +250,13 @@ function TemplateEditor({
   const selectedAssembly: RoofAssemblyRow | null =
     systemAssemblies.find((assembly) => assembly.id === assemblyId) ?? null;
   const dirty =
-    JSON.stringify({ name, waste_pct: Number(wastePct), terms, sections, assembly_id: assemblyId }) !==
+    JSON.stringify({
+      name,
+      waste_pct: Number(wastePct),
+      terms,
+      sections,
+      assembly_id: assemblyId,
+    }) !==
     JSON.stringify({
       name: template.name,
       waste_pct: template.waste_pct,
@@ -292,7 +294,13 @@ function TemplateEditor({
         terms,
         sections,
       });
-      await saveProposalTemplate(companyId, template.system, content, template.id, assemblyId || null);
+      await saveProposalTemplate(
+        companyId,
+        template.system,
+        content,
+        template.id,
+        assemblyId || null,
+      );
       await qc.invalidateQueries({ queryKey: ["proposal-templates"] });
       toast.success("Template saved");
     } catch (e) {
@@ -372,9 +380,9 @@ function TemplateEditor({
         ) : (
           <p className="text-sm text-muted-foreground">
             Link this template to an assembly and the proposal's materials come from the assembly —
-            the same stack named on the permit — so editing the assembly updates this template.
-            The sections below then supply the scope wording and terms only; their own material
-            lines are kept but not priced.
+            the same stack named on the permit — so editing the assembly updates this template. The
+            sections below then supply the scope wording and terms only; their own material lines
+            are kept but not priced.
           </p>
         )}
         {selectedAssembly && (
@@ -700,9 +708,7 @@ function CreateFromTemplateDialog({
       catalog,
       measurement,
       rate,
-      assembly: linkedAssembly
-        ? { name: linkedAssembly.name, items: linkedAssembly.items }
-        : null,
+      assembly: linkedAssembly ? { name: linkedAssembly.name, items: linkedAssembly.items } : null,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [template, catalog, rate, linkedAssembly, JSON.stringify(measurement)]);

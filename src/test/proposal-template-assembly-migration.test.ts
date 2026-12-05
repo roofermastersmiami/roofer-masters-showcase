@@ -30,7 +30,9 @@ describe("proposal template assembly link migration 0088", () => {
   });
 
   it("enforces the same-company rule with a guard trigger", () => {
-    expect(migration).toMatch(/CREATE OR REPLACE FUNCTION public\.proposal_template_assembly_company_guard\(\)/);
+    expect(migration).toMatch(
+      /CREATE OR REPLACE FUNCTION public\.proposal_template_assembly_company_guard\(\)/,
+    );
     expect(migration).toMatch(/a\.company_id = NEW\.company_id/);
     expect(migration).toMatch(
       /CREATE TRIGGER proposal_templates_assembly_company_guard\s+BEFORE INSERT OR UPDATE OF assembly_id, company_id/,
