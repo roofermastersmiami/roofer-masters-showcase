@@ -582,6 +582,13 @@
       "when": 1797014400000,
       "tag": "0082_catalog_hotmop_singleply_coatings",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797100800000,
+      "tag": "0083_catalog_round4",
+      "breakpoints": true
     }
   ]
 }

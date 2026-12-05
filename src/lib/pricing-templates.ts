@@ -1324,6 +1324,176 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit_cents: 6500,
     photo: "cant-strip.jpg",
   },
+  {
+    system: "TPO",
+    item: "GAF EverGuard TPO 80-mil Membrane (10x100 ft roll)",
+    description:
+      "GAF EverGuard TPO 80-mil reinforced membrane, 10 ft x 100 ft roll = 10 squares gross, about 9.5 squares net after the 6-in seam laps — order by net. The heavy-duty pick for high-traffic decks and long-warranty single-ply systems; ASTM D6878. Also stocked in 12 ft x 100 ft rolls.",
+    category: "materials",
+    unit: "roll",
+    unit_cents: 177499,
+    photo: "gaf-everguard-tpo-80.jpg",
+  },
+  {
+    system: "TPO",
+    item: "GAF EverGuard TPO Fleece-Back 60-mil Membrane (10x100 ft roll)",
+    description:
+      "GAF EverGuard TPO 60-mil membrane with a factory-applied polyester fleece backing, 10 ft x 100 ft roll = 10 squares gross, about 9.5 squares net after the seam laps — order by net. The fleece separates the new sheet from a rough or asphalt-stained deck, so this is the standard re-cover membrane, set in fleece-back adhesive or hot asphalt.",
+    category: "materials",
+    unit: "roll",
+    unit_cents: 170397,
+    photo: "gaf-everguard-tpo-fleeceback.jpg",
+  },
+  {
+    system: "TPO",
+    item: "GAF EverGuard PVC 80-mil Membrane (10x80 ft roll)",
+    description:
+      "GAF EverGuard PVC 80-mil smooth membrane, 10 ft x 80 ft roll = 8 squares gross, about 7.6 squares net after the seam laps — order by net. ASTM D4434 Type III; the chemical- and grease-resistant single-ply for restaurant and industrial roofs. Price is a planning default (no public list price found) — check it against the supplier invoice.",
+    category: "materials",
+    unit: "roll",
+    unit_cents: 180000,
+    photo: "gaf-everguard-pvc.jpg",
+  },
+  {
+    system: "TPO",
+    item: "EPDM Membrane 45-mil (10x100 ft roll)",
+    description:
+      "Elevate RubberGard-class EPDM 45-mil non-reinforced membrane, 10 ft x 100 ft roll = 10 squares gross, about 9.5 squares net after the 3-in seam-tape laps — order by net. ASTM D4637. Seams are taped and glued, never welded; the lightest single-ply sheet at about 0.32 lb per sq ft.",
+    category: "materials",
+    unit: "roll",
+    unit_cents: 120000,
+    photo: "elevate-rubbergard-epdm.jpg",
+  },
+  {
+    system: "TPO",
+    item: "Elevate RubberGard Platinum EPDM 90-mil (10x100 ft roll)",
+    description:
+      "Elevate RubberGard Platinum EPDM, 90-mil non-reinforced — the heaviest EPDM sheet made — 10 ft x 100 ft roll = 10 squares gross, about 9.5 squares net after the seam-tape laps — order by net. ASTM D4637, about 0.56 lb per sq ft; specified on 30-year Red Shield Platinum warranty systems. Price is a planning default benchmarked to the top of Elevate's published material band — check it against the supplier invoice.",
+    category: "materials",
+    unit: "roll",
+    unit_cents: 175000,
+    photo: "epdm-membrane.jpg",
+  },
+  {
+    system: "TPO",
+    item: "GAF EverGuard One-Part Pourable Sealant (Pouch)",
+    description:
+      "GAF EverGuard one-part pourable sealant, 2-litre stand-up pouch. Moisture-cure, self-levelling and 100% solids so it never shrinks; pours straight into pitch pans and pourable sealer pockets around clustered penetrations where a boot cannot fit. 20-minute skin-over, paintable in 24 hours.",
+    category: "accessories",
+    unit: "pouch",
+    unit_cents: 10122,
+    photo: "gaf-pourable-sealant.jpg",
+  },
+  {
+    system: "TPO",
+    item: "GAF EverGuard TPO Split Pourable Sealer Pocket",
+    description:
+      "GAF EverGuard TPO split pourable sealer pocket — the preformed pitch pan for single-ply roofs. Two interlocking TPO halves (7 in x 13 in inside, trimmable, 2-in walls) wrap penetrations that cannot take a boot; fill with one-part pourable sealant.",
+    category: "flashing",
+    unit: "each",
+    unit_cents: 7017,
+    photo: "gaf-pourable-pocket.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Karnak 502MS Karna-Flex Elastomeric Flashing Sealant (3 Gal)",
+    description:
+      "Karnak 502MS Karna-Flex rubberised elastomeric sealant, 3-gallon pail. SEBS thermoplastic rubber mastic for seams, fasteners, splits and flashings on metal, EPDM, TPO, PVC, Hypalon and concrete; stays flexible and will not crack or lose adhesion. Three-course it with Resat-Mat fabric at about 20 lineal ft per gallon. Price is benchmarked to a 2024 distributor invoice — check it against the supplier invoice.",
+    category: "accessories",
+    unit: "pail",
+    unit_cents: 18999,
+    photo: "karnak-karna-flex.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Karnak 5540 Resat-Mat Polyester Reinforcing Fabric (4 in x 300 ft)",
+    description:
+      "Karnak 5540 Resat-Mat spun-laced polyester reinforcing fabric, 4 in x 300 ft roll. Beds into Karna-Flex and coating base coats over seams, splits, fasteners and irregular surfaces — the fabric half of every three-course repair. Also stocked in 6 in, 12 in and 40 in widths.",
+    category: "accessories",
+    unit: "roll",
+    unit_cents: 5499,
+    photo: "karnak-resat-mat.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Karnak 405 Bond-N-Shield Bleed-Blocker Base Coat (5 Gal)",
+    description:
+      "Karnak 405 Bond-N-Shield elastomeric acrylic base coat, 5-gallon pail. Its stain blockers stop asphalt bleed-through from aged BUR and SBS/APP roofs so the finish coat stays white; the required base coat under Karnak 501 Elasto-Brite, 529 Renu-White and 535QS topcoats. Covers about 333 sq ft per pail at 1.5 gal per 100 sq ft.",
+    category: "accessories",
+    unit: "pail",
+    unit_cents: 9999,
+    photo: "karnak-bond-n-shield.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Henry 208R Rubberized Wet Patch Roof Cement (0.9 Gal)",
+    description:
+      "Henry 208R Rubberized Wet Patch, 0.90-gallon can. Rubberised asphalt leak cement that bonds 100% to wet surfaces (ASTM D3409) and stops leaks in the rain, even in standing water; ASTM D4586 Type I. Covers about 12 sq ft per can. The emergency-patch can for the truck.",
+    category: "accessories",
+    unit: "pail",
+    unit_cents: 2797,
+    photo: "henry-wet-patch.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "GacoDeck Waterproof Deck Coating Kit (3.5 Gal)",
+    description:
+      "GacoDeck pedestrian deck waterproofing kit: 3.5 gallons of topcoat plus GacoDeckFill, a 4 in x 120 ft DeckTape roll and GacoGrip texture granules in one pail. Waterproofs plywood, concrete, metal and fibreglass balcony and roof decks with a skid-resistant walking surface; covers up to 100 sq ft per kit. 50-year limited warranty.",
+    category: "materials",
+    unit: "kit",
+    unit_cents: 39999,
+    photo: "gacodeck-kit.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "GCP Bituthene 3000 Waterproofing Membrane (3 ft x 66.7 ft)",
+    description:
+      "GCP (Grace) Bituthene 3000 self-adhesive waterproofing membrane, 3 ft x 66.7 ft roll = 2 squares gross, about 1.87 squares net after the 2.5-in side laps — order by net. 60-mil rubberised asphalt laminated to a cross-laminated HDPE film; the below-grade, plaza-deck and parapet waterproofing sheet. Needs a Bituthene primer on the substrate (sold separately).",
+    category: "materials",
+    unit: "roll",
+    unit_cents: 16277,
+    photo: "bituthene-3000.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Gravel Stop Flashing 4 in x 2 in (10 ft)",
+    description:
+      "Gibraltar gravel stop edge metal, 4-in face x 2-in flange, 10 ft stick, 28-ga bonderised steel. The raised lip holds ballast and aggregate back from the edge of built-up and gravel-surfaced roofs and finishes the perimeter.",
+    category: "flashing",
+    unit: "stick",
+    unit_cents: 1757,
+    photo: "gravel-stop.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Henry 208R Rubberized Wet Patch Roof Cement (0.9 Gal)",
+    description:
+      "Henry 208R Rubberized Wet Patch, 0.90-gallon can. Rubberised asphalt leak cement that bonds 100% to wet surfaces (ASTM D3409) and stops leaks in the rain, even in standing water; ASTM D4586 Type I. Covers about 12 sq ft per can. The emergency-patch can for the truck.",
+    category: "accessories",
+    unit: "pail",
+    unit_cents: 2797,
+    photo: "henry-wet-patch.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "GAF Cobra RidgeRunner Ridge Vent (20 ft roll)",
+    description:
+      "GAF Cobra RidgeRunner shingle-over ridge vent, 11.5 in x 20 ft roll. Rolled plastic ridge vent with an integral weather filter, 12.5 sq in of net free vent area per lineal ft, for 2:12 to 20:12 slopes; nail-gun friendly and faster than rigid sections on long ridges. Covers over with ridge cap shingles.",
+    category: "accessories",
+    unit: "roll",
+    unit_cents: 5772,
+    photo: "gaf-ridge-runner.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Geocel 2300 Tripolymer Sealant (10.3 oz)",
+    description:
+      "Geocel 2300 Construction tripolymer sealant, 10.3 oz tube. The metal-roof sealant: bonds to Kynar finishes, galvanised and aluminium panels and applies in damp, dirty or oily conditions; the standard tube for standing-seam laps, panel end laps, solar mounts and architectural metal. Also seals shingles and most roofing substrates.",
+    category: "accessories",
+    unit: "tube",
+    unit_cents: 1299,
+    photo: "geocel-2300.jpg",
+  },
 ];
 
 export function materialSeedsFor(system: RoofTemplateType): MaterialSeed[] {
