@@ -197,9 +197,9 @@ export function Permitting({ leads }: { leads: Lead[] }) {
           </p>
           <h1 className="text-3xl font-bold tracking-tight text-foreground">Permitting</h1>
           <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
-            Permit overview counted from the company's permit application records — the same records
-            managed in Permit Records below. The job-level table further down is a separate view of
-            job flags and budget screening.
+            These counts come from your company's real permit applications — the same records you
+            manage in Permit Records below. The job table further down is a different, simpler
+            view: one permit flag per job, plus a budget check for the NOC.
           </p>
         </div>
         <Badge variant="outline" className="gap-1.5">
@@ -236,22 +236,22 @@ export function Permitting({ leads }: { leads: Lead[] }) {
             <PermitCount
               title="Submitted"
               value={appCounts.submitted}
-              description="Recorded as submitted to the authority"
+              description="Recorded as submitted to the city or county"
             />
             <PermitCount
               title="Under Review"
               value={appCounts.underReview}
-              description="With the authority for review"
+              description="With the city or county for review"
             />
             <PermitCount
               title="Corrections Needed"
               value={appCounts.correctionsNeeded}
-              description="Reviewer corrections outstanding"
+              description="The reviewer asked for fixes that are still open"
             />
             <PermitCount
-              title="Approved family"
+              title="Approved and beyond"
               value={appCounts.approvedFamily}
-              description="Approved (issued), in an inspection stage, or closed"
+              description="Permits approved (issued), in an inspection stage, or closed"
             />
             <PermitCount
               title="Upcoming inspections"
@@ -261,24 +261,23 @@ export function Permitting({ leads }: { leads: Lead[] }) {
             <PermitCount
               title="Overdue inspections"
               value={appCounts.overdue}
-              description="Scheduled date has passed with no passed, failed, or cancelled outcome recorded"
+              description="The scheduled date passed and no result (passed, failed, or cancelled) was recorded"
             />
             <PermitCount
               title="Outstanding NOCs"
               value={appCounts.outstandingNocs}
-              description="Assessed as required but not yet recorded, plus approved-family permits with no NOC assessment"
+              description="NOCs marked as required but not recorded yet, plus approved permits that were never checked for an NOC"
             />
             <PermitCount
               title="Missing product approvals"
               value={appCounts.missingApprovals}
-              description="Applications with no product approval on file or with an expired approval"
+              description="Applications with no product approval on file, or with an expired one"
             />
           </div>
         )
       ) : (
         <p className="py-2 text-sm text-muted-foreground">
-          Permit application counts are available to company owners and administrators who manage
-          permit records.
+          Only company owners and admins who manage permits can see these counts.
         </p>
       )}
 
@@ -286,13 +285,13 @@ export function Permitting({ leads }: { leads: Lead[] }) {
         <CardHeader>
           <CardTitle className="text-base">Job-level permit flags</CardTitle>
           <CardDescription>
-            This table is a view of the job-level permit flag only; the application counts above and
-            the Permit Records section below are the permit applications themselves, with
-            jurisdiction records, correction notices, and inspection milestones. The NOC reminder in
-            this table compares the recorded job budget with a preliminary $5,000 threshold; job
-            budget is not verified contract value. Missing budgets are flagged for review. A budget
-            below the screen is not an NOC clearance. Confirm the actual contract price and current
-            jurisdiction-specific requirement for every job.
+            This table only shows the simple permit flag on each job. The real permit applications
+            — with city and county records, correction notices, and inspection dates — are in the
+            counts above and in Permit Records below. The NOC reminder here compares the job's
+            recorded budget with a first-pass $5,000 threshold. A job budget is not the same as the
+            signed contract price. Jobs with no budget are flagged for review. A budget under the
+            threshold does not clear the job from needing an NOC. Check the real contract price
+            and the current rule for that city or county on every job.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -388,7 +387,7 @@ export function Permitting({ leads }: { leads: Lead[] }) {
                             <Badge variant="secondary">Budget missing — review</Badge>
                           ) : (
                             <span className="text-xs text-muted-foreground">
-                              No budget flag — verify locally
+                              No budget flag — check the local rule
                             </span>
                           )}
                         </td>
@@ -409,9 +408,9 @@ export function Permitting({ leads }: { leads: Lead[] }) {
           <CardHeader>
             <CardTitle className="text-base">Permit record access</CardTitle>
             <CardDescription>
-              You can view the company permit-status overview. Creating or editing permit
-              applications, inspections, product approvals, NOC records, company qualifier settings,
-              and permit documents remains restricted to company owners and administrators.
+              You can see the permit overview. Only company owners and admins can create or edit
+              permit applications, inspections, product approvals, NOC records, qualifier settings,
+              and permit documents.
             </CardDescription>
           </CardHeader>
         </Card>
@@ -422,15 +421,16 @@ export function Permitting({ leads }: { leads: Lead[] }) {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <FileCheck2 className="size-4" />
-              Next permitting capabilities
+              What the CRM does — and what you still do by hand
             </CardTitle>
             <CardDescription className="leading-relaxed">
-              Company-scoped permit applications, jurisdiction checklists, inspection milestones,
-              private permit documents, product-approval evidence, NOC tracking, and permit-summary
-              PDFs are available in Permit Records. The CRM prepares and tracks the filing package;
-              staff must verify the authority, approve the documents, submit through the official
-              portal, and record the authority's actual response. Portal submission and appointment
-              confirmation are not automated without a supported official integration.
+              Permit Records (below) holds your company's permit applications, city and county
+              checklists, inspection dates, private permit documents, product approvals, NOC
+              tracking, and permit-summary PDFs. The CRM gets the whole package ready and keeps
+              track of it. A person still has to check the city or county is right, approve the
+              documents, submit them in the official portal, and record what the city or county
+              answers. The CRM cannot submit the permit or confirm appointments for you — cities
+              and counties do not let any software do that automatically.
             </CardDescription>
           </CardHeader>
         </Card>

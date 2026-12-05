@@ -201,7 +201,7 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
 
   write("ROOFER MASTERS | PERMIT RECORD SUMMARY", { strong: true, size: 16 });
   write(
-    "CRM-generated summary — NOT an official municipal permit, approval, or inspection certificate.",
+    "Summary made by the CRM — NOT an official city or county permit, approval, or inspection certificate.",
     {
       strong: true,
       size: 9,
@@ -345,9 +345,9 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
   }
   if (data.officialFormNames?.length || data.officialFormSources?.length) {
     gap(10);
-    write("OFFICIAL MUNICIPAL FORMS TO COMPLETE / UPLOAD", { strong: true, size: 12 });
+    write("OFFICIAL CITY / COUNTY FORMS TO COMPLETE / UPLOAD", { strong: true, size: 12 });
     write(
-      "These are authority-published source forms for this jurisdiction and roof scope. Download and complete the applicable forms, then upload the completed copies. This CRM summary does not replace them.",
+      "These are the official forms for this city or county and this roof work. Download the ones that apply, fill them out, and upload the finished copies. This summary does not replace them.",
     );
     for (const formName of data.officialFormNames ?? []) write(`• ${formName}`);
     for (const sourceUrl of data.officialFormSources ?? [])
@@ -361,7 +361,7 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
       color: rgb(0.65, 0.16, 0.12),
     });
     write(
-      "The following required information was not recorded when this packet was generated. The packet lists it as missing rather than inventing it.",
+      "The items below were blank when this packet was made. They are listed as missing — nothing was made up.",
     );
     for (const item of data.missingInfo) write(`• ${item}`);
   }
@@ -375,7 +375,7 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
   gap(12);
   write(`Generated from the Roofer Masters CRM on ${new Date().toLocaleString()}.`, { size: 8 });
   write(
-    "Verify all permit numbers, dates, fees, and inspection outcomes against the issuing authority's original records.",
+    "Double-check all permit numbers, dates, fees, and inspection results against the building department's own records.",
     { size: 8 },
   );
   return pdf.save();
@@ -400,7 +400,7 @@ async function appendMeasuredRoofDiagram(pdf: PDFDocument, drawing: RoofDrawing)
     color: rgb(0.08, 0.16, 0.28),
   });
   page.drawText(
-    "CRM drawing from saved roof geometry — verify against field conditions and AHJ requirements.",
+    "Drawing made by the CRM from the saved roof measurements — check it against the real roof and the building department's requirements.",
     {
       x: margin,
       y: 725,
@@ -536,7 +536,7 @@ async function appendMeasuredRoofDiagram(pdf: PDFDocument, drawing: RoofDrawing)
     },
   );
   page.drawText(
-    "Diagram is a plan-view representation of stored CRM geometry, not a signed/sealed engineering drawing.",
+    "This is a top-down diagram of the roof measurements saved in the CRM. It is not a signed and sealed engineering drawing.",
     {
       x: margin,
       y: 140,
@@ -546,7 +546,7 @@ async function appendMeasuredRoofDiagram(pdf: PDFDocument, drawing: RoofDrawing)
     },
   );
   page.drawText(
-    "Section B may also require drains, scuppers, parapets, elevated pressure zones, and signed/sealed plans; these are not inferred here.",
+    "Section B may also require drains, scuppers, parapets, elevated pressure zones, and signed/sealed plans. None of those are shown or guessed here.",
     {
       x: margin,
       y: 122,

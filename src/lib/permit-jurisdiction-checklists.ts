@@ -57,8 +57,7 @@ const miamiDadeAttachments: ChecklistItem[] = [
     id: "fire-directory-listing",
     label: "Fire Directory listing page",
     detail: "Attach the applicable Fire Directory listing page.",
-    appliesWhen:
-      "Listed in the Miami-Dade Uniform Roofing Permit attachment checklist for the selected roof system.",
+    appliesWhen: "On the Miami-Dade Uniform Roofing Permit checklist for this roof system.",
     sourceUrl: MIAMI_DADE_FORM_URL,
   },
   {
@@ -67,7 +66,7 @@ const miamiDadeAttachments: ChecklistItem[] = [
     detail:
       "Include the approval front page, specific system description and limitations, general limitations, and applicable detail drawings.",
     appliesWhen:
-      "Listed for the selected Miami-Dade roof system; verify the exact approval and assembly against the proposed installation.",
+      "For this roof system. Check the approval matches the exact products and assembly you plan to install.",
     sourceUrl: MIAMI_DADE_FORM_URL,
   },
   {
@@ -75,21 +74,21 @@ const miamiDadeAttachments: ChecklistItem[] = [
     label: "Design calculations",
     detail: "Chapter 16 calculations or, where applicable, RAS 127 / RAS 128 calculations.",
     appliesWhen:
-      "Required by the official attachment matrix for low-slope, tile, and metal systems; for other systems, add when required by plan review or the approved assembly.",
+      "Required by the County's official chart for low-slope, tile, and metal roofs. For other roofs, add it if plan review or the approved assembly requires it.",
     sourceUrl: MIAMI_DADE_FORM_URL,
   },
   {
     id: "component-approvals",
     label: "Other component product approvals",
     detail: "Provide approvals for applicable additional roof components.",
-    appliesWhen: "Listed in the official attachment matrix for the selected roof system.",
+    appliesWhen: "On the County's official chart for this roof system.",
     sourceUrl: MIAMI_DADE_FORM_URL,
   },
   {
     id: "municipal-application",
     label: "Municipal permit application",
-    detail: "Complete the application required by the authority having jurisdiction.",
-    appliesWhen: "Listed in the Miami-Dade Uniform Roofing Permit attachment checklist.",
+    detail: "Complete the permit application the city or county in charge requires.",
+    appliesWhen: "On the Miami-Dade Uniform Roofing Permit checklist.",
     sourceUrl: MIAMI_DADE_FORM_URL,
   },
   {
@@ -170,9 +169,9 @@ export const MIAMI_DADE_UNINCORPORATED_PROFILE: JurisdictionPermitProfile = {
   label: "Miami-Dade County — unincorporated area",
   county: "Miami-Dade",
   authorityScope:
-    "Unincorporated Miami-Dade County properties. The County's permit application guidance identifies folios beginning with 30 for this process.",
+    "For properties in unincorporated Miami-Dade County — outside every city. The County's own guide says folios for this process start with 30.",
   authorityWarning:
-    "Do not use this county profile for a property inside a municipality. Miami-Dade municipalities have their own building officials and permit processes. Confirm the parcel jurisdiction before preparing the packet.",
+    "Do not use this County checklist for a property inside a city. Every Miami-Dade city has its own building department and its own permit process. Check which city or county the property is in before you prepare the packet.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [MIAMI_DADE_ROOFING_URL, MIAMI_DADE_APPLY_URL, MIAMI_DADE_FORM_URL, FBC_CODE_URL],
@@ -259,9 +258,9 @@ export const BROWARD_COUNTY_PROFILE: JurisdictionPermitProfile = {
   label: "Broward County — authority routing",
   county: "Broward",
   authorityScope:
-    "Broward County Building Code Division regulates unincorporated Broward County / Broward Municipal Services District and cities with which the County contracts.",
+    "Broward County's Building Code Division covers unincorporated Broward County (the Broward Municipal Services District) and the cities that hire the County to run their permitting.",
   authorityWarning:
-    "Broward County is not the permit authority for every Broward address. Resolve the municipality and its building department first; use the county profile only for the County's service area or a confirmed participating arrangement.",
+    "Broward County does not issue permits for every Broward address. Find the property's city and its building department first. Use this County checklist only for the County's own service area, or for a city confirmed to use the County.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [BROWARD_BUILDING_URL, BROWARD_EPERMITS_URL, FBC_CODE_URL],
@@ -272,10 +271,9 @@ export const BROWARD_SUNRISE_RESIDENTIAL_PROFILE: JurisdictionPermitProfile = {
   id: "broward-sunrise-residential-reroof",
   label: "City of Sunrise — residential structural roof / reroof",
   county: "Broward",
-  authorityScope:
-    "City of Sunrise residential structural roof / reroof checklist, revision 5/2025.",
+  authorityScope: "City of Sunrise checklist for residential roof and re-roof permits, revision 5/2025.",
   authorityWarning:
-    "This is a City of Sunrise checklist only. Do not apply it to other Broward municipalities or commercial projects without confirming their own current requirements.",
+    "This checklist is only for the City of Sunrise. Do not use it for other Broward cities or for commercial jobs without checking their own current requirements.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [SUNRISE_CHECKLIST_URL, BROWARD_EPERMITS_URL, FBC_CODE_URL],
@@ -573,7 +571,7 @@ export const BROWARD_PEMBROKE_PINES_RESIDENTIAL_PROFILE: JurisdictionPermitProfi
   authorityScope:
     "City of Pembroke Pines residential re-roof checklist, revised February 19, 2026.",
   authorityWarning:
-    "This profile is limited to residential re-roof intake in the City of Pembroke Pines. Confirm the parcel is inside city limits and check the live Building Department checklist before filing.",
+    "Only for residential re-roofs in the City of Pembroke Pines. Make sure the property is inside city limits, and check the Building Department's current checklist before filing.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -591,7 +589,7 @@ export const BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE: JurisdictionPermitProfil
   authorityScope:
     "City of Coral Springs Building Department Roof / Re-Roof Permit Application Checklist, Form 013.0, revised October 26, 2026.",
   authorityWarning:
-    "This profile is limited to residential roof / re-roof permit intake in the City of Coral Springs. Verify the parcel is inside city limits and confirm the current Building Department packet before filing. The City states its checklist is not all-inclusive.",
+    "Only for residential roof / re-roof permits in the City of Coral Springs. Make sure the property is inside city limits and check the Building Department's current packet before filing. The City itself says its checklist does not cover everything.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -609,9 +607,9 @@ export const BROWARD_HOLLYWOOD_ROOFING_PROFILE: JurisdictionPermitProfile = {
   label: "City of Hollywood — residential / commercial roofing",
   county: "Broward",
   authorityScope:
-    "City of Hollywood roofing checklist covering residential and commercial roofing permit applications.",
+    "City of Hollywood roofing checklist for residential and commercial roofing permits.",
   authorityWarning:
-    "Use only after verifying the parcel is inside City of Hollywood limits. The city notes project-specific additional items may apply; confirm the current Building Division packet before filing.",
+    "Use only if the property is inside City of Hollywood limits. The City may ask for extra items on some projects — check the Building Division's current packet before filing.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -748,7 +746,7 @@ export const BROWARD_POMPANO_BEACH_ROOFING_PROFILE: JurisdictionPermitProfile = 
   authorityScope:
     "City of Pompano Beach roofing checklist for residential and commercial roof installation, replacement, and major repair.",
   authorityWarning:
-    "Use only after verifying the parcel is inside City of Pompano Beach limits. This checklist is an intake aid; confirm current forms, code edition, and project-specific reviews with the City before filing.",
+    "Use only if the property is inside City of Pompano Beach limits. This checklist helps you prepare — it is not the City's approval. Check current forms, the code edition, and any project-specific reviews with the City before filing.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1302,9 +1300,9 @@ export const BROWARD_MARGATE_ROOFING_PROFILE: JurisdictionPermitProfile = {
   label: "City of Margate — roofing",
   county: "Broward",
   authorityScope:
-    "City of Margate Roofing Permit Application Checklist and roofing packet, revised March 2024. The embedded Broward County Uniform Building Permit Application was revised January 8, 2026 and effective March 9, 2026; confirm the City's live packet before filing.",
+    "City of Margate Roofing Permit Application Checklist and roofing packet, revised March 2024. The Broward County Uniform Building Permit Application inside it was revised January 8, 2026 and takes effect March 9, 2026. Check the City's current packet before filing.",
   authorityWarning:
-    "Use only after verifying the parcel is inside City of Margate limits. This profile is a CRM intake aid, not a municipal determination or approval. Confirm current City forms, fees, and project-specific requirements before filing.",
+    "Use only if the property is inside City of Margate limits. This checklist helps you prepare — it is not the City's decision or approval. Check the City's current forms, fees, and any project-specific requirements before filing.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: ["https://www.margatefl.com/DocumentCenter/View/213/Roof-Permit-PDF"],
@@ -1316,9 +1314,9 @@ export const BROWARD_DAVIE_ROOFING_PROFILE: JurisdictionPermitProfile = {
   label: "Town of Davie — roofing",
   county: "Broward",
   authorityScope:
-    "Town of Davie Building Division Roofing Checklist and Roofing Package. The Roofing Package was revised May 12, 2026; the checklist PDF is undated, so verify current forms and intake instructions before filing.",
+    "Town of Davie Building Division Roofing Checklist and Roofing Package. The Roofing Package was revised May 12, 2026. The checklist PDF has no date on it, so check the current forms and filing instructions before you file.",
   authorityWarning:
-    "Use only after verifying the parcel is inside Town of Davie limits. The checklist and package are Town-specific CRM preparation aids, not municipal approval; confirm current requirements with the Town Building Division.",
+    "Use only if the property is inside Town of Davie limits. This checklist helps you prepare — it is not the Town's approval. Check current requirements with the Town Building Division.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1337,9 +1335,9 @@ export const BROWARD_WESTON_ROOFING_PROFILE: JurisdictionPermitProfile = {
   label: "City of Weston — roofing",
   county: "Broward",
   authorityScope:
-    "City of Weston Quick Permit Application Checklist / Requirements, revision May 2026. Covers roofing and reroof permit intake. The City identifies additional asbestos, lightweight concrete, and rooftop-equipment documents for reroofs other than single-family residences.",
+    "City of Weston Quick Permit Application Checklist / Requirements, revision May 2026. Covers roofing and re-roof permits. For re-roofs that are not single-family homes, the City also asks for asbestos, lightweight concrete, and rooftop-equipment documents.",
   authorityWarning:
-    "Use only after verifying the parcel is inside City of Weston limits. This is a CRM intake aid, not a municipal determination or approval. Confirm current forms and project-specific requirements with Weston Building Code Services before filing.",
+    "Use only if the property is inside City of Weston limits. This checklist helps you prepare — it is not the City's decision or approval. Check current forms and any project-specific requirements with Weston Building Code Services before filing.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1354,9 +1352,9 @@ export const BROWARD_MIRAMAR_RESIDENTIAL_ROOFING_PROFILE: JurisdictionPermitProf
   label: "City of Miramar — residential roofing",
   county: "Broward",
   authorityScope:
-    "City of Miramar residential roofing application package, revision 01/2025. The package is specifically described for residential permits; confirm separate commercial and multifamily requirements with the City.",
+    "City of Miramar residential roofing application package, revision 01/2025. The package is written for residential permits. Ask the City about separate commercial and multifamily requirements.",
   authorityWarning:
-    "Use only after verifying the parcel is inside City of Miramar limits. This profile is a CRM intake aid, not a municipal determination or approval; check the live City roofing package and portal before filing.",
+    "Use only if the property is inside City of Miramar limits. This checklist helps you prepare — it is not the City's decision or approval. Check the City's current roofing package and portal before filing.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1372,9 +1370,9 @@ export const BROWARD_FORT_LAUDERDALE_ROOFING_PROFILE: JurisdictionPermitProfile 
   label: "City of Fort Lauderdale — roofing",
   county: "Broward",
   authorityScope:
-    "City of Fort Lauderdale roofing permit intake. City permitting guidance lists Re-Roof — SFR, Duplex, Townhouse as a residential structural permit type; confirm separate commercial and multifamily requirements directly with the City.",
+    "City of Fort Lauderdale roofing permits. The City lists “Re-Roof — SFR, Duplex, Townhouse” as a residential structural permit type. Ask the City directly about separate commercial and multifamily requirements.",
   authorityWarning:
-    "Use only after verifying the parcel is inside City of Fort Lauderdale limits. The official documents library may update form revisions; check the live Roofing Permit Checklist and application packet before filing. This CRM profile does not replace City review.",
+    "Use only if the property is inside City of Fort Lauderdale limits. The City may update its forms — check the current Roofing Permit Checklist and application packet before filing. This checklist does not replace the City's own review.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1499,9 +1497,9 @@ export const BROWARD_HALLANDALE_ROOFING_PROFILE: JurisdictionPermitProfile = {
   label: "City of Hallandale Beach — roofing",
   county: "Broward",
   authorityScope:
-    "City of Hallandale Beach Roof Permit Checklist approved August 1, 2024. The checklist covers roof permit submittals and additional reroof documents; confirm the live City forms and any updated code or intake requirements before filing.",
+    "City of Hallandale Beach Roof Permit Checklist, approved August 1, 2024. It covers roof permit submissions and extra re-roof documents. Check the City's current forms and any updated code or filing requirements before you file.",
   authorityWarning:
-    "Use only after verifying the parcel is inside City of Hallandale Beach limits. The checklist is a CRM intake aid, not a municipal determination or approval. The City states permit-related documents must be submitted through its online portal.",
+    "Use only if the property is inside City of Hallandale Beach limits. This checklist helps you prepare — it is not the City's decision or approval. The City requires permit documents to be submitted through its online portal.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1592,9 +1590,9 @@ export const CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE: JurisdictionPermitProfil
   label: "City of Miami — residential reroof",
   county: "Miami-Dade",
   authorityScope:
-    "City of Miami roofing permit guidance and residential applicant checklists for flat, shingle, tile, metal, and waterproofing reroofs. Detailed checklist scope is limited to residential reroofing; commercial roofing requires the City's applicable commercial submittal requirements.",
+    "City of Miami roofing permit guidance and residential checklists for flat, shingle, tile, metal, and waterproofing re-roofs. The detailed checklist covers residential re-roofing only. Commercial roofing follows the City's commercial submission requirements.",
   authorityWarning:
-    "Use only after confirming the property is inside City of Miami limits. The City says folios beginning with -01 are a City-limit clue, but the address/GIS or property record and City boundary must still be verified. This CRM profile is not a municipal determination or approval.",
+    "Use only if the property is inside City of Miami limits. The City says a folio starting with 01 is a clue the property is in the City, but you still have to check the address against the property record and the City boundary. This checklist is not the City's decision or approval.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1701,9 +1699,9 @@ export const CITY_OF_MIAMI_GARDENS_RESIDENTIAL_ROOFING_PROFILE: JurisdictionPerm
   label: "City of Miami Gardens — residential reroof",
   county: "Miami-Dade",
   authorityScope:
-    "City of Miami Gardens residential roofing checklist and 8th Edition HVHZ residential roofing packet. Limited to residential reroofs.",
+    "City of Miami Gardens residential roofing checklist and 8th Edition HVHZ residential roofing packet. Residential re-roofs only.",
   authorityWarning:
-    "Use only after verifying the property is inside City of Miami Gardens limits against official parcel / boundary records. This CRM profile is an intake aid, not a municipal determination or approval.",
+    "Use only if the property is inside City of Miami Gardens limits — check the official parcel and boundary records. This checklist helps you prepare — it is not the City's decision or approval.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1787,9 +1785,9 @@ export const CITY_OF_MIAMI_GARDENS_COMMERCIAL_ROOFING_PROFILE: JurisdictionPermi
   label: "City of Miami Gardens — commercial reroof",
   county: "Miami-Dade",
   authorityScope:
-    "City of Miami Gardens commercial roofing permit checklist. Limited to commercial reroofing.",
+    "City of Miami Gardens commercial roofing permit checklist. Commercial re-roofing only.",
   authorityWarning:
-    "Use only after verifying the property is inside City of Miami Gardens limits against official parcel / boundary records. This CRM profile is an intake aid, not a municipal determination or approval.",
+    "Use only if the property is inside City of Miami Gardens limits — check the official parcel and boundary records. This checklist helps you prepare — it is not the City's decision or approval.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1805,9 +1803,9 @@ export const MONROE_COUNTY_ROOFING_PROFILE: JurisdictionPermitProfile = {
   label: "Monroe County — unincorporated area roofing",
   county: "Monroe",
   authorityScope:
-    "Unincorporated Monroe County properties. Municipal jurisdictions such as Key West, Marathon, and Islamorada have separate permitting authorities; verify the parcel authority before using this profile.",
+    "For properties in unincorporated Monroe County. Cities like Key West, Marathon, and Islamorada run their own permitting — check which office covers the property before using this checklist.",
   authorityWarning:
-    "This profile is limited to unincorporated Monroe County. Confirm the parcel is outside municipal limits and use the County's online permitting process. The County's published forms page does not establish a universal roofing-only document checklist.",
+    "Only for unincorporated Monroe County. Make sure the property is outside city limits, and use the County's online permitting. The County's forms page does not publish one standard roofing-only document checklist.",
   codeEdition: "Florida Building Code, 8th Edition (2023)",
   codeEditionEffectiveThrough: "2026-12-30",
   sourceUrls: [
@@ -1927,33 +1925,33 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
   const codeReferenceCurrent = asOfDate <= profile.codeEditionEffectiveThrough;
   if (!codeReferenceCurrent) {
     warnings.push(
-      `This checklist references ${profile.codeEdition}. That reference expired after ${profile.codeEditionEffectiveThrough}; verify the current code edition and updated local forms before using any checklist item.`,
+      `This checklist is based on ${profile.codeEdition}. That code edition ended after ${profile.codeEditionEffectiveThrough}. Check the current code edition and the latest local forms before using this checklist.`,
     );
   }
   let authorityConfirmed = codeReferenceCurrent;
   if (!request.projectKind || request.projectKind === "unknown") {
     authorityConfirmed = false;
     warnings.push(
-      "Set the project type so reroof-only documents are not treated as universally required.",
+      "Choose the project type — some documents are only needed for re-roofs, and this keeps them from being treated as required for every job.",
     );
   }
   if (profile.id === CITY_OF_MIAMI_RESIDENTIAL_ROOFING_PROFILE.id) {
     if (!request.folio?.trim()) {
       authorityConfirmed = false;
       warnings.push(
-        "Enter the property folio and verify the address is inside City of Miami limits. Folios beginning with 01 are a routing clue only.",
+        "Enter the property folio and check the address is inside City of Miami limits. A folio starting with 01 is only a clue.",
       );
     } else {
       const normalizedFolio = request.folio.replace(/\D/g, "");
       if (!normalizedFolio.startsWith("01")) {
         authorityConfirmed = false;
         warnings.push(
-          "The supplied folio does not begin with 01. Confirm the actual municipality / authority having jurisdiction; do not use the City of Miami checklist.",
+          "This folio does not begin with 01. Check which city or county actually covers this property — do not use the City of Miami checklist.",
         );
       } else if (!request.parcelAuthorityVerified) {
         authorityConfirmed = false;
         warnings.push(
-          "Confirm the folio against the property record and verify the address is inside City of Miami limits before treating the City as the permit authority.",
+          "Check the folio against the property record and make sure the address is inside City of Miami limits before you treat the City as the permit office.",
         );
       }
     }
@@ -1962,19 +1960,19 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
     if (!request.folio?.trim()) {
       authorityConfirmed = false;
       warnings.push(
-        "Enter and verify the property folio. The County identifies folios beginning with 30 for its unincorporated permit process.",
+        "Enter the property folio and check it. For unincorporated County permits, the County says the folio starts with 30.",
       );
     } else {
       const normalizedFolio = request.folio.replace(/\D/g, "");
       if (!normalizedFolio.startsWith("30")) {
         authorityConfirmed = false;
         warnings.push(
-          "The supplied folio does not begin with 30. Confirm the municipality / authority having jurisdiction; do not use the unincorporated County checklist.",
+          "This folio does not begin with 30. Check which city or county actually covers this property — do not use the unincorporated County checklist.",
         );
       } else if (!request.parcelAuthorityVerified) {
         authorityConfirmed = false;
         warnings.push(
-          "Confirm the folio against the property record and verify the address is in unincorporated Miami-Dade before treating the County as the permit authority.",
+          "Check the folio against the property record and make sure the address is in unincorporated Miami-Dade before you treat the County as the permit office.",
         );
       }
     }
@@ -1982,7 +1980,7 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
   if (profile.id === BROWARD_COUNTY_PROFILE.id) {
     authorityConfirmed = false;
     warnings.push(
-      "County-level routing is not a roofing document checklist. Confirm the exact municipality, project type, and permit intake checklist before filing.",
+      "This County record only points you to the right office — it is not a roofing document checklist. Confirm the exact city, the project type, and that city's permit checklist before filing.",
     );
   }
   const residentialOnlyProfile =
@@ -2012,13 +2010,13 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
   ) {
     authorityConfirmed = false;
     warnings.push(
-      `Verify the property is inside ${profile.label.split(" — ")[0]} limits and confirm its current checklist with the Building Division before filing.`,
+      `Make sure the property is inside ${profile.label.split(" — ")[0]} limits, and check the current checklist with the Building Division before filing.`,
     );
   }
   if (residentialOnlyProfile && request.projectKind !== "reroof") {
     authorityConfirmed = false;
     warnings.push(
-      `The ${profile.label} source covers residential reroof work only; confirm requirements for this different project type.`,
+      `The ${profile.label} checklist covers residential re-roof work only. Check the requirements for this different project type.`,
     );
   }
 
@@ -2027,7 +2025,7 @@ export function getPermitChecklist(request: PermitChecklistRequest): PermitCheck
   if (commercialOnlyProfile && request.projectKind !== "commercial_reroof") {
     authorityConfirmed = false;
     warnings.push(
-      "The City of Miami Gardens commercial checklist is limited to commercial reroofing; confirm requirements for this different project type.",
+      "The City of Miami Gardens commercial checklist covers commercial re-roofing only. Check the requirements for this different project type.",
     );
   }
   const profileScopeSupported =
@@ -2160,7 +2158,7 @@ export function getPermitOfficialDocumentSources(
   const result = getPermitChecklist(request);
   const sources = new Map<string, string>();
   for (const url of result.profile.sourceUrls) {
-    sources.set(url, "Official jurisdiction reference");
+    sources.set(url, "Official city / county reference");
   }
   for (const item of result.items) {
     sources.set(item.sourceUrl, item.label);

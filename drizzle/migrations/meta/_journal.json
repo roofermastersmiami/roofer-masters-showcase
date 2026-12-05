@@ -596,6 +596,13 @@
       "when": 1797192000000,
       "tag": "0084_roof_assemblies",
       "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797278400000,
+      "tag": "0085_permit_plain_language_notes",
+      "breakpoints": true
     }
   ]
 }
