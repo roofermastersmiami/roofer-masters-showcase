@@ -20,9 +20,14 @@ const migration0073 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0073_catalog_underlayment_expansion.sql"),
   "utf8",
 );
-// Catalog seeds live in 0071 (the original stacks) and 0073 (the
-// underlayment expansion); together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}`;
+const migration0075 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0075_catalog_extras.sql"),
+  "utf8",
+);
+// Catalog seeds live in 0071 (the original stacks), 0073 (the
+// underlayment expansion) and 0075 (the owner-approved extras);
+// together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -222,6 +227,15 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     );
     const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 72);
     expect(entry).toMatchObject({ idx: 73, tag: "0073_catalog_underlayment_expansion" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the catalog extras at index 75 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0075_catalog_extras",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 74);
+    expect(entry).toMatchObject({ idx: 75, tag: "0075_catalog_extras" });
     expect(entry.when).toBeGreaterThan(previous.when);
   });
 });

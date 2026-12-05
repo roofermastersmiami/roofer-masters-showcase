@@ -36,6 +36,11 @@ reference them as `/materials/<file>`.
 | polystick-tu-plus.jpg      | Polyglass Polystick TU PLUS box + roll (official shot)     | polyglass.us                       |
 | polystick-ir-xe.jpg        | Polyglass Polystick IR-Xe roll (official product shot)     | polyglass.ca                       |
 | synthetic-underlayment.jpg | GAF FeltBuster rolls on a deck                             | Patrick Morin product photo        |
+| polystick-mts-plus.jpg     | Polyglass Polystick MTS PLUS rolls (official product shot) | polyglass.us                       |
+| polystick-tu-max.jpg       | Polyglass Polystick TU MAX roll (official product shot)    | polyglass.ca                       |
+| tiger-paw.jpg              | GAF Tiger Paw 10-square roll                               | Bowens product photo               |
+| deck-armor.jpg             | GAF Deck-Armor roll                                        | eBay listing product photo         |
+| felt-15.jpg                | #15 felt roll, ASTM D226 Type I label                      | Home Depot (images.thdstatic.com)  |
 
 Photos are illustrative product references for the CRM's internal
 templates. Owners can replace any photo URL per material in the
