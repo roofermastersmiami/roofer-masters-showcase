@@ -697,7 +697,7 @@ describe("City of Miami residential roofing profile", () => {
     });
     expect(unverified.authorityConfirmed).toBe(false);
     expect(unverified.warnings.join(" ")).toContain(
-      "verify the address is inside City of Miami limits",
+      "make sure the address is inside City of Miami limits",
     );
 
     const flat = getPermitChecklist({
