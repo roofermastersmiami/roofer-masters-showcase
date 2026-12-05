@@ -526,6 +526,13 @@
       "when": 1796496000000,
       "tag": "0074_proposal_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "tag": "0078_permit_completion",
+      "breakpoints": true,
+      "when": 1796764800000
     }
   ]
 }
