@@ -530,8 +530,15 @@
     {
       "idx": 75,
       "version": "7",
-      "when": 1796496000001,
-      "tag": "0075_xfr_catalog_rename",
+      "when": 1796582400000,
+      "tag": "0075_catalog_extras",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796582400001,
+      "tag": "0076_xfr_catalog_rename",
       "breakpoints": true
     }
   ]
