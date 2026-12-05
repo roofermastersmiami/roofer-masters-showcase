@@ -192,6 +192,46 @@ describe("permit summary PDF", () => {
     expect(loaded.getPageCount()).toBe(3);
   });
 
+  it("prints the MISSING INFORMATION section when the readiness check reports gaps", async () => {
+    // Defect check from the 2026-12-04 live walkthrough: the in-app
+    // readiness panel listed missing items, and the generated packet must
+    // print them too (permit-readiness getPacketMissingInfo feeds this).
+    const packetText = async (bytes: Uint8Array) => {
+      const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false } as never).promise;
+      const texts: string[] = [];
+      for (let index = 1; index <= doc.numPages; index++) {
+        const page = await doc.getPage(index);
+        const content = await page.getTextContent();
+        texts.push(content.items.map((item) => (item as { str: string }).str).join(" "));
+      }
+      return texts.join("\n");
+    };
+    const base = {
+      jobTitle: "Roof replacement",
+      propertyAddress: "100 Example Street, Miami, FL",
+      jurisdiction: "Miami-Dade County",
+      permitType: "Roof replacement",
+      status: "draft",
+      inspections: [],
+    };
+    const withGaps = await packetText(
+      await assemblePermitPacketPdf(
+        {
+          ...base,
+          missingInfo: ["Qualifier name", "Qualifier CCC license number"],
+        },
+        [],
+      ),
+    );
+    expect(withGaps).toContain("MISSING INFORMATION");
+    expect(withGaps).toContain("Qualifier name");
+    expect(withGaps).toContain("Qualifier CCC license number");
+
+    const complete = await packetText(await assemblePermitPacketPdf({ ...base }, []));
+    expect(complete).not.toContain("MISSING INFORMATION");
+  }, 60000);
+
   it("rejects unsupported uploaded attachment formats", async () => {
     await expect(
       assemblePermitPacketPdf(

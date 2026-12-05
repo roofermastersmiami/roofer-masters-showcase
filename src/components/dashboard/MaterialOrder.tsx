@@ -130,13 +130,18 @@ export function MaterialOrder({
     }
   }, [valid.success, r]);
   const warnings = valid.success ? materialOrderWarnings(valid.data) : [];
+  // effectiveMaterialWastePct parses the report and throws on incomplete
+  // input; a job with no saved material order starts from the blank default
+  // report (area 0), so the summary text must only call it with a valid
+  // report — calling it with the raw state crashed the job detail dialog.
+  const wastePct = valid.success ? effectiveMaterialWastePct(valid.data) : 0;
   const sourceLabel = resolveMaterialOrderSource({
     source,
     ...(source === "drawing" && drawingId ? { drawing_id: drawingId } : {}),
   }).label;
   const text = `Material order – ${title}
 Source: ${sourceLabel}
-${r.roof_type}, ${r.area_sqft} sq ft (+${effectiveMaterialWastePct(r)}% waste)
+${r.roof_type}, ${r.area_sqft} sq ft (+${wastePct}% waste)
 ${warnings.length ? `\nREVIEW REQUIRED:\n${warnings.map((warning) => `- ${warning}`).join("\n")}\n` : ""}
 ${lines.map((l) => `- ${l.item}: ${l.qty} ${l.unit}${l.notes ? `\n  ${l.notes}` : ""}`).join("\n")}
 
