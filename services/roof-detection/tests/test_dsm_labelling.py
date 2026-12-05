@@ -445,3 +445,95 @@ def test_arbitration_truncation_drops_the_newest_facets_first():
     assert zero["discovered"] == []
     union = unary_union(zero["regions"])
     assert union.area == pytest.approx(OUTLINE.area, rel=0.01)
+
+
+# ---------------------------------------------------------------------
+# Drawing-admission audit (_lab_phantom_facets): a discovered facet
+# whose region's measured points belong to other planes must not
+# draw its borders. The type specimen is 2602 W 71st Pl's east
+# "lower-pitch section" (self-share 0.19, dominant neighbour 0.58,
+# explained 0.97); every legitimate discovered facet in the
+# validation set scores self-share >= 0.53.
+# ---------------------------------------------------------------------
+
+# A shallow mid-height plane that passes through the gabled roof
+# without being any part of it.
+PLANE_PHANTOM = (0.0, 0.0, 7.7)
+
+
+def _phantom_scene():
+    """Regions over the standard gabled pool: index 0 production
+    (left plane), index 1 a discovered facet that truly owns the
+    right plane's east strip, index 2 a discovered phantom whose
+    region sits on the right plane's territory at x in [16, 20]
+    (where that plane is at z 5.0-6.2, far from the phantom's 7.7).
+    """
+    planes = [PLANE_LEFT, PLANE_RIGHT, PLANE_PHANTOM]
+    regions = [
+        Polygon([(0, 0), (10, 0), (10, 12), (0, 12)]),
+        Polygon([(10, 0), (16, 0), (16, 12), (10, 12)]),
+        Polygon([(16, 0), (20, 0), (20, 12), (16, 12)]),
+    ]
+    discovered = [{"plane": PLANE_RIGHT}, {"plane": PLANE_PHANTOM}]
+    return regions, planes, discovered
+
+
+def test_phantom_facet_is_flagged_and_real_discovery_is_not():
+    regions, planes, discovered = _phantom_scene()
+    phantom = main._lab_phantom_facets(
+        regions, planes, discovered, 1, _gabled_pool()
+    )
+    assert phantom == [2]
+
+
+def test_phantom_audit_spares_unexplained_territory():
+    # Points no plane explains (a surface at z = 3 under a phantom
+    # plane at z = 20): the facet may be real — no verdict.
+    planes = [PLANE_LEFT, (0.0, 0.0, 20.0)]
+    regions = [
+        Polygon([(0, 0), (10, 0), (10, 12), (0, 12)]),
+        Polygon([(10, 0), (20, 0), (20, 12), (10, 12)]),
+    ]
+    rng = np.random.default_rng(3)
+    xs, ys = np.meshgrid(
+        np.arange(10.25, 20, 0.5), np.arange(0.25, 12, 0.5)
+    )
+    pts = np.column_stack([
+        xs.ravel(), ys.ravel(),
+        3.0 + rng.normal(0, 0.004, xs.size),
+    ])
+    phantom = main._lab_phantom_facets(
+        regions, planes, [{"plane": planes[1]}], 1, pts
+    )
+    assert phantom == []
+
+
+def test_phantom_audit_never_judges_curved_or_production_or_sparse():
+    regions, planes, discovered = _phantom_scene()
+    pool = _gabled_pool()
+    # Curved facets are exempt (the pseudo-plane is not the surface).
+    curved = [dict(d) for d in discovered]
+    curved[1] = {**curved[1], "curved": {"kind": "cone"}}
+    assert main._lab_phantom_facets(regions, planes, curved, 1, pool) == []
+    # Production facets are exempt however weak their support:
+    # with every plane a production plane there is nothing to audit.
+    assert main._lab_phantom_facets(regions, planes, [], 3, pool) == []
+    # Too few measured points inside the region: no verdict.
+    sparse = pool[np.abs(pool[:, 0] - 18.0) < 0.01][:5]
+    assert main._lab_phantom_facets(regions, planes, discovered, 1, sparse) == []
+
+
+def test_tiling_stats_report_zero_phantoms_on_a_clean_roof():
+    fitted = [
+        Polygon([(0, 0), (13, 0), (13, 12), (0, 12)]),
+        Polygon([(7, 0), (20, 0), (20, 12), (7, 12)]),
+    ]
+    planes = [PLANE_LEFT, PLANE_RIGHT]
+    pitches = [_pitch(p) for p in planes]
+    partition = main._partition_facets_to_outline(fitted, OUTLINE)
+    result = main._dsm_labelling_tiling(
+        fitted, planes, pitches, _areas(fitted, planes),
+        _gabled_pool(), OUTLINE, partition,
+    )
+    assert result is not None
+    assert result["stats"]["phantom_dissolved"] == 0
