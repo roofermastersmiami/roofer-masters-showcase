@@ -40,12 +40,17 @@ const migration0080 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0080_xfr_net_coverage_rename.sql"),
   "utf8",
 );
+const migration0081 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0081_catalog_candidates.sql"),
+  "utf8",
+);
 // Catalog seeds live in 0071 (the original stacks), 0073 (the
-// underlayment expansion), 0075 (the owner-approved extras) and 0076
-// (TAMKO + brand completeness); 0077 renames the 0071-seeded XFR row
-// to its product name, and 0080 corrects that name to the roll's true
-// net coverage (1.5 squares). Together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0080}`;
+// underlayment expansion), 0075 (the owner-approved extras), 0076
+// (TAMKO + brand completeness) and 0081 (the owner-approved candidate
+// list); 0077 renames the 0071-seeded XFR row to its product name, and
+// 0080 corrects that name to the roll's true net coverage (1.5
+// squares). Together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0080}\n${migration0081}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -302,6 +307,15 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     );
     const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 77);
     expect(entry).toMatchObject({ idx: 78, tag: "0078_net_coverage_factors" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the catalog candidates at index 81 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0081_catalog_candidates",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 80);
+    expect(entry).toMatchObject({ idx: 81, tag: "0081_catalog_candidates" });
     expect(entry.when).toBeGreaterThan(previous.when);
   });
 

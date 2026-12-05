@@ -568,6 +568,13 @@
       "when": 1796841600001,
       "tag": "0080_xfr_net_coverage_rename",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1796928000000,
+      "tag": "0081_catalog_candidates",
+      "breakpoints": true
     }
   ]
 }
