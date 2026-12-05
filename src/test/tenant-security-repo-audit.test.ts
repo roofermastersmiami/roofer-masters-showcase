@@ -12,7 +12,6 @@ const ROOT = resolve(__dirname, "../..");
  */
 const REVIEW_NEEDED = [
   "src/lib/building-footprint.functions.ts",
-  "src/lib/customers.functions.ts",
   "src/lib/invoice-payments.server.ts",
   "src/lib/public-aerial.functions.ts",
   "src/lib/roof-address.functions.ts",

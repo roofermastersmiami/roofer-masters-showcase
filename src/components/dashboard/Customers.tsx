@@ -14,7 +14,10 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { saveCustomer, deleteCustomer } from "@/lib/customers.functions";
+import { stageOf, PIPELINE_LABELS } from "@/lib/crm-foundation";
 import { customersQuery, propertiesQuery } from "./foundation-data";
+import { jobsQuery, invoicesQuery } from "./operations-data";
+import { roofOrdersQuery } from "./roof-orders-data";
 import { Field, Choice, SectionHeading, Empty } from "./CrmControls";
 import type { Lead } from "./data";
 const blank = {
@@ -28,6 +31,9 @@ const blank = {
 export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lead) => void }) {
   const customers = useQuery(customersQuery),
     properties = useQuery(propertiesQuery),
+    jobs = useQuery(jobsQuery),
+    invoices = useQuery(invoicesQuery),
+    reportOrders = useQuery(roofOrdersQuery),
     qc = useQueryClient();
   const save = useServerFn(saveCustomer);
   const remove = useServerFn(deleteCustomer);
@@ -105,6 +111,19 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
         {visible.map((c) => {
           const lead = leads.find((l) => l.id === c.source_lead_id);
           const propertyCount = properties.data?.filter((p) => p.customer_id === c.id).length ?? 0;
+          const jobCount = c.source_lead_id
+            ? (jobs.data?.filter((j) => j.lead_id === c.source_lead_id).length ?? 0)
+            : 0;
+          const invoiceCount = c.source_lead_id
+            ? (invoices.data?.filter((i) => i.lead_id === c.source_lead_id).length ?? 0)
+            : 0;
+          const reportCount = reportOrders.data?.filter((o) => o.customer_id === c.id).length ?? 0;
+          const history = [
+            lead ? `Lead stage: ${PIPELINE_LABELS[stageOf(lead)]}` : "No linked lead",
+            ...(jobCount ? [`${jobCount} job${jobCount === 1 ? "" : "s"}`] : []),
+            ...(invoiceCount ? [`${invoiceCount} invoice${invoiceCount === 1 ? "" : "s"}`] : []),
+            ...(reportCount ? [`${reportCount} roof report${reportCount === 1 ? "" : "s"}`] : []),
+          ];
           return (
             <div
               key={c.id}
@@ -195,6 +214,7 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
                     <MapPin className="size-4" />
                     {propertyCount} properties
                   </p>
+                  <p className="text-xs text-muted-foreground">{history.join(" · ")}</p>
                 </div>
                 {lead && (
                   <Button className="mt-5 w-full" variant="outline" onClick={() => onOpen(lead)}>
