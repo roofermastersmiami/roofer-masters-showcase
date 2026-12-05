@@ -6043,6 +6043,102 @@ def _classify_emitted_pair(
     return "pitch_change"
 
 
+def _segment_neighbours(
+    polygons: list[Polygon],
+) -> list[list[tuple[int, float]]]:
+    """For every facet ring segment, the neighbour it borders and
+    the share of its samples lying on that neighbour's boundary
+    (segment k runs from ring vertex k to k+1; -1 when no
+    neighbour qualifies). A candidate neighbour must pass two
+    tests: (a) HUGGING — at least half the segment's samples lie
+    within 5 cm of the candidate's boundary; (b) ACROSS — probe
+    points offset to the segment's exterior side land inside the
+    candidate for at least half the samples (offsets 0.05 m and
+    0.2 m, either may pass, so hairline gaps and thin slivers
+    still verify). Sampling a segment against the other facets'
+    boundaries is
+    the robust way to read sharing on EMITTED rings: conditioning
+    and the converter-frame repair leave hairline gaps and
+    overlaps between rings that defeat probe-based side
+    labelling over graph chains (a probe across a gap lands in
+    whichever facet is nearest, not the one across the seam —
+    Miramar 3042's tiling-gap loop was attributed to a facet pair
+    that shares no boundary at all). Hugging alone is not enough
+    either: where a third facet's ring traces the same line
+    (3042's mega-facet ring runs along its neighbours' boundary
+    lines), the stretch hugs two candidates and would be counted
+    for both pairs — the across test names the one facet truly
+    on the other side."""
+    neighbours: list[list[tuple[int, float]]] = []
+    for i, polygon in enumerate(polygons):
+        ring = list(polygon.exterior.coords)[:-1]
+        # Emitted rings arrive in MIXED orientations (the
+        # serializer does not normalize them), so the exterior
+        # side is per-ring: positive signed area = CCW, interior
+        # left of travel; negative = CW, interior right.
+        signed = 0.5 * sum(
+            x0 * y1 - x1 * y0
+            for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1])
+        )
+        side = 1.0 if signed > 0 else -1.0
+        facet_neighbours: list[tuple[int, float]] = []
+        for k, (x0, y0) in enumerate(ring):
+            x1, y1 = ring[(k + 1) % len(ring)]
+            dx, dy = x1 - x0, y1 - y0
+            span = math.hypot(dx, dy)
+            if span <= 1e-9:
+                facet_neighbours.append((-1, 0.0))
+                continue
+            steps = max(2, int(span / 0.5) + 1)
+            ts = [s / (steps - 1) if steps > 1 else 0.0 for s in range(steps)]
+            samples = [(x0 + dx * t, y0 + dy * t) for t in ts]
+            candidates: list[tuple[float, int]] = []
+            for j, other in enumerate(polygons):
+                if j == i or other.is_empty:
+                    continue
+                inside = sum(
+                    1
+                    for (sx, sy) in samples
+                    if other.boundary.distance(Point(sx, sy)) <= 0.05
+                )
+                fraction = inside / steps
+                if fraction >= 0.5:
+                    candidates.append((fraction, j))
+            candidates.sort(reverse=True)
+            # Exterior normal: the right-hand normal for a CCW
+            # ring, mirrored for CW (see `side` above).
+            nx, ny = side * dy / span, side * -dx / span
+            best_j, best_fraction = -1, 0.0
+            for fraction, j in candidates:
+                other = polygons[j]
+                # Across test: probes offset to the exterior
+                # side must land inside the candidate for at
+                # least half the samples (offsets 0.05 m and
+                # 0.2 m — either may pass, so hairline gaps and
+                # thin slivers still verify). The winner returns
+                # its HUG share; the totals gate segments at
+                # >= 0.5 and count them whole. (A per-sample
+                # verified share consumed fractionally was tried
+                # and rejected: junction/end samples fail probes
+                # systematically, so every seam shrank.)
+                across = 0.0
+                for offset in (0.05, 0.2):
+                    inside = sum(
+                        1
+                        for (sx, sy) in samples
+                        if other.covers(
+                            Point(sx + nx * offset, sy + ny * offset)
+                        )
+                    ) / steps
+                    across = max(across, inside)
+                if across >= 0.5:
+                    best_j, best_fraction = j, fraction
+                    break
+            facet_neighbours.append((best_j, best_fraction))
+        neighbours.append(facet_neighbours)
+    return neighbours
+
+
 def _emitted_edge_totals(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -6051,47 +6147,38 @@ def _emitted_edge_totals(
     curved: dict[int, dict[str, Any]] | None = None,
     step_from_index: int | None = None,
 ) -> tuple[dict[str, float], dict[frozenset, str]]:
-    """Edge totals measured on the EMITTED rings (Phase 5j): the
-    boundary graph of the exact polygons that ship, pair seams
-    classified once per pair by _classify_emitted_pair (curved
-    pairs keep the surface chord test), the perimeter measured by
-    _perimeter_totals on the emitted outline. Mirrors
-    _graph_edge_totals' conventions — same chain floor, same dz
-    averaging — so the only thing that changes versus the
-    pre-emission totals is the geometry state and the valley
-    classifier. Returns (totals, pair classes): the pair classes
-    keyed by frozenset({i, j}) are what _emitted_edge_classes
-    stamps onto each facet's ring segments."""
-    if outline.interiors:
-        # The perimeter engine measures the outer survey line and
-        # iterates the outline boundary as one line; the
-        # pre-emission outline it has always consumed is hole-free
-        # by construction. A union interior ring here is a
-        # tiling-gap pinhole (Annel's notch), not a courtyard —
-        # fill it so the boundary is a single ring.
-        outline = Polygon(outline.exterior)
+    """Edge totals measured on the EMITTED rings (Phase 5j).
+
+    Seams: each facet's ring segments are attributed to the
+    neighbour whose boundary they hug (_segment_neighbours), each
+    sharing pair is classified once by _classify_emitted_pair
+    (curved pairs keep the surface chord test), and a pair's seam
+    length is the smaller of the two sides' attributed 3D
+    lengths — both rings describe the same physical seam; the
+    smaller side is the honest measure where one ring
+    over-claims along an overlap pathology. A segment hugging no neighbour is a
+    perimeter segment or faces a tiling gap; gap edges are not
+    seams and are never counted as one. Perimeter: measured by
+    _perimeter_totals on the emitted outline (its claim intervals
+    come from the boundary graph, used for claims only — the
+    graph's probe pair labels are NOT trusted on emitted rings).
+    Returns (totals, pair classes): the pair classes keyed by
+    frozenset({i, j}) are what _emitted_edge_classes stamps onto
+    each facet's ring segments, so the totals are the classified
+    segments' sums by construction."""
     totals = {
         "ridge": 0.0, "hip": 0.0, "valley": 0.0,
         "eave": 0.0, "rake": 0.0, "pitch_change": 0.0,
         "cover_junction": 0.0,
     }
+    neighbours = _segment_neighbours(polygons)
+    pairs: set[frozenset] = set()
+    for i, facet_neighbours in enumerate(neighbours):
+        for j, fraction in facet_neighbours:
+            if j >= 0 and fraction >= 0.5:
+                pairs.add(frozenset((i, j)))
     pair_classes: dict[frozenset, str] = {}
-    graph = _boundary_chains(polygons, outline)
-    by_pair: dict[frozenset, list[dict[str, Any]]] = {}
-    for chain in graph["chains"]:
-        if len(chain["pair"]) == 2:
-            by_pair.setdefault(chain["pair"], []).append(chain)
-
-    def chain_plan_length(chain: dict[str, Any]) -> float:
-        verts = chain["verts"]
-        return sum(
-            math.hypot(x1 - x0, y1 - y0)
-            for (x0, y0), (x1, y1) in zip(verts, verts[1:])
-        )
-
-    for pair, pair_chains in by_pair.items():
-        if -1 in pair:
-            continue
+    for pair in pairs:
         i, j = sorted(pair)
         surf_i = curved.get(i) if curved else None
         surf_j = curved.get(j) if curved else None
@@ -6106,55 +6193,77 @@ def _emitted_edge_totals(
                     polygons[j], surf_j, plane_models[j], pitches[j],
                     polygons[i], plane_models[i], pitches[i],
                 )
-            if classification is None:
-                continue
+        else:
+            classification = _classify_emitted_pair(
+                polygons[i], plane_models[i], pitches[i],
+                polygons[j], plane_models[j], pitches[j],
+                allow_step=(
+                    step_from_index is None
+                    or i >= step_from_index
+                    or j >= step_from_index
+                ),
+            )
+        if classification is not None:
             pair_classes[pair] = classification
 
-            def _dz(k: int, surf: Any, x0: float, y0: float, x1: float, y1: float) -> float:
-                if surf is not None:
-                    return float(
-                        _curved_surface_z(surf, x1, y1)
-                    ) - float(_curved_surface_z(surf, x0, y0))
-                a_k, b_k, _c_k = plane_models[k]
-                return a_k * (x1 - x0) + b_k * (y1 - y0)
+    def _side_dz(k: int, surf: Any, x0: float, y0: float, x1: float, y1: float) -> float:
+        if surf is not None:
+            return float(_curved_surface_z(surf, x1, y1)) - float(
+                _curved_surface_z(surf, x0, y0)
+            )
+        a_k, b_k, _c_k = plane_models[k]
+        return a_k * (x1 - x0) + b_k * (y1 - y0)
 
-            length_m = 0.0
-            for chain in pair_chains:
-                if chain_plan_length(chain) < _GRAPH_MIN_SEAM_M:
-                    continue
-                verts = chain["verts"]
-                for (x0, y0), (x1, y1) in zip(verts, verts[1:]):
-                    dz = (
-                        _dz(i, surf_i, x0, y0, x1, y1)
-                        + _dz(j, surf_j, x0, y0, x1, y1)
-                    ) / 2.0
-                    length_m += math.hypot(math.hypot(x1 - x0, y1 - y0), dz)
-            totals[classification] += length_m * _FT_PER_M
-            continue
-        classification = _classify_emitted_pair(
-            polygons[i], plane_models[i], pitches[i],
-            polygons[j], plane_models[j], pitches[j],
-            allow_step=(
-                step_from_index is None
-                or i >= step_from_index
-                or j >= step_from_index
-            ),
-        )
-        if classification is None:
-            continue
-        pair_classes[pair] = classification
-        a_i, b_i, _ = plane_models[i]
-        a_j, b_j, _ = plane_models[j]
-        length_m = 0.0
-        for chain in pair_chains:
-            if chain_plan_length(chain) < _GRAPH_MIN_SEAM_M:
+    side_lengths: dict[frozenset, dict[int, float]] = {}
+    for i, facet_neighbours in enumerate(neighbours):
+        ring = list(polygons[i].exterior.coords)[:-1]
+        surf_i = curved.get(i) if curved else None
+        for k, (j, fraction) in enumerate(facet_neighbours):
+            if j < 0 or fraction < 0.5:
                 continue
-            verts = chain["verts"]
-            for (x0, y0), (x1, y1) in zip(verts, verts[1:]):
-                dx, dy = x1 - x0, y1 - y0
-                dz = ((a_i + a_j) / 2.0) * dx + ((b_i + b_j) / 2.0) * dy
-                length_m += math.hypot(math.hypot(dx, dy), dz)
-        totals[classification] += length_m * _FT_PER_M
+            pair = frozenset((i, j))
+            if pair not in pair_classes:
+                continue
+            surf_j = curved.get(j) if curved else None
+            x0, y0 = ring[k]
+            x1, y1 = ring[(k + 1) % len(ring)]
+            dz = (
+                _side_dz(i, surf_i, x0, y0, x1, y1)
+                + _side_dz(j, surf_j, x0, y0, x1, y1)
+            ) / 2.0
+            length_m = math.hypot(math.hypot(x1 - x0, y1 - y0), dz)
+            sides = side_lengths.setdefault(pair, {})
+            sides[i] = sides.get(i, 0.0) + length_m
+    for pair, sides in side_lengths.items():
+        present = [length for length in sides.values() if length > 0]
+        if not present:
+            continue
+        # The seam's length is the SMALLER side's attributed
+        # total: on a clean tiling the two sides agree, a
+        # T-junction side still spans the full seam, and where
+        # one ring over-claims (an overlap pathology — Miramar
+        # 3042's mega-facet ring runs along 42 m of its
+        # neighbour's boundary against a 23.6 m true seam) the
+        # smaller side is the honest measure. (Averaging, tried
+        # first, double-counted junction stretches two pairs
+        # both claimed.)
+        seam_m = min(present)
+        if seam_m < _GRAPH_MIN_SEAM_M:
+            continue
+        totals[pair_classes[pair]] += seam_m * _FT_PER_M
+    if outline.interiors:
+        # _perimeter_totals iterates the outline boundary as a
+        # single line (a holed boundary is a MultiLineString and
+        # raises there); it gets the filled outline and a graph
+        # built on it. The pre-emission outline it has always
+        # consumed is hole-free by construction — a union pinhole
+        # is a tiling gap, not a courtyard.
+        outline = Polygon(outline.exterior)
+    graph = _boundary_chains(polygons, outline)
+    by_pair: dict[frozenset, list[dict[str, Any]]] = {}
+    for chain in graph["chains"]:
+        if len(chain["pair"]) == 2:
+            by_pair.setdefault(chain["pair"], []).append(chain)
     perimeter = _perimeter_totals(
         by_pair, polygons, plane_models, outline, curved=curved,
     )
@@ -6171,13 +6280,13 @@ def _emitted_edge_classes(
 ) -> list[list[str]]:
     """Per-facet edge classes aligned with each emitted ring's
     segments (segment k runs from ring vertex k to k+1): a segment
-    the facet shares with a neighbour takes that pair's class from
-    _emitted_edge_totals; a segment on the outline is classified
+    hugging a neighbour's boundary takes that pair's class from
+    _emitted_edge_totals; a segment hugging nothing is classified
     eave/rake with the owning facet's plane, the same verdict
-    _perimeter_totals applies to the same stretch. Sharing is read
-    by sampling: at least half the segment's samples must lie on
-    the neighbour's boundary — the same test the CRM converter
-    uses, so the two sides of a seam agree on its class."""
+    _perimeter_totals applies to the same stretch. The sharing
+    test is the same one the CRM converter uses, so the two sides
+    of a seam agree on its class."""
+    neighbours = _segment_neighbours(polygons)
     classes: list[list[str]] = []
     for i, polygon in enumerate(polygons):
         ring = list(polygon.exterior.coords)[:-1]
@@ -6189,20 +6298,7 @@ def _emitted_edge_classes(
             if span <= 1e-9:
                 facet_classes.append("other")
                 continue
-            best_j, best_fraction = -1, 0.0
-            steps = max(2, int(span / 0.5) + 1)
-            for j, other in enumerate(polygons):
-                if j == i or other.is_empty:
-                    continue
-                inside = 0
-                for s in range(steps):
-                    t = s / (steps - 1) if steps > 1 else 0.0
-                    sample = Point(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
-                    if other.boundary.distance(sample) <= 0.03:
-                        inside += 1
-                fraction = inside / steps
-                if fraction > best_fraction:
-                    best_fraction, best_j = fraction, j
+            best_j, best_fraction = neighbours[i][k]
             if best_j >= 0 and best_fraction >= 0.5:
                 cls = pair_classes.get(frozenset((i, best_j)))
                 facet_classes.append(cls if cls is not None else "other")
