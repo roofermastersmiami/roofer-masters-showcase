@@ -43,7 +43,11 @@ function fill(system: keyof typeof LIVE_RATES, overrides?: Partial<ProposalMeasu
     system,
     template,
     catalog,
-    measurement: { ...measurement, ...overrides, edges: { ...measurement.edges, ...(overrides?.edges ?? {}) } },
+    measurement: {
+      ...measurement,
+      ...overrides,
+      edges: { ...measurement.edges, ...(overrides?.edges ?? {}) },
+    },
     rate: LIVE_RATES[system],
   });
 }

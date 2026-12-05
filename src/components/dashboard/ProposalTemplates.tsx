@@ -286,7 +286,11 @@ function TemplateEditor({
   }
 
   async function remove() {
-    if (!confirm(`Delete the ${template.system} proposal template? Proposals already sent keep their own copies.`))
+    if (
+      !confirm(
+        `Delete the ${template.system} proposal template? Proposals already sent keep their own copies.`,
+      )
+    )
       return;
     setBusy(true);
     try {
@@ -305,7 +309,12 @@ function TemplateEditor({
       <div className="grid gap-4 md:grid-cols-[1fr_180px]">
         <div className="grid gap-2">
           <Label htmlFor="pt-name">Template name</Label>
-          <Input id="pt-name" value={name} maxLength={160} onChange={(e) => setName(e.target.value)} />
+          <Input
+            id="pt-name"
+            value={name}
+            maxLength={160}
+            onChange={(e) => setName(e.target.value)}
+          />
         </div>
         <div className="grid gap-2">
           <Label htmlFor="pt-waste">Waste % on materials</Label>
@@ -359,9 +368,7 @@ function TemplateEditor({
                   size="icon"
                   variant="ghost"
                   aria-label={`Remove section ${section.title}`}
-                  onClick={() =>
-                    setSections((prev) => prev.filter((s) => s.id !== section.id))
-                  }
+                  onClick={() => setSections((prev) => prev.filter((s) => s.id !== section.id))}
                 >
                   <Trash2 className="size-4" />
                 </Button>
@@ -531,12 +538,7 @@ function TemplateEditor({
 
       <div className="mt-6 grid gap-2">
         <Label htmlFor="pt-terms">Terms, payment schedule & warranty wording</Label>
-        <Textarea
-          id="pt-terms"
-          rows={9}
-          value={terms}
-          onChange={(e) => setTerms(e.target.value)}
-        />
+        <Textarea id="pt-terms" rows={9} value={terms} onChange={(e) => setTerms(e.target.value)} />
       </div>
 
       <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-border pt-4">
@@ -625,9 +627,7 @@ function CreateFromTemplateDialog({
     setBusy(true);
     try {
       const amountDollars =
-        amountOverride.trim() !== ""
-          ? Number(amountOverride)
-          : filled.amount_cents / 100;
+        amountOverride.trim() !== "" ? Number(amountOverride) : filled.amount_cents / 100;
       const details = proposalSchema.parse({
         title: `${template.system} proposal${lead ? ` — ${lead.name}` : ""}`,
         category: template.system,
@@ -715,8 +715,8 @@ function CreateFromTemplateDialog({
           {filled ? (
             <div className="grid gap-4 rounded-lg border border-border p-4">
               <p className="text-sm text-muted-foreground">
-                {filled.squares.toFixed(2)} squares · waste {filled.waste_pct}% · materials
-                build-up <strong className="text-foreground">{money(filled.materials_cents)}</strong>
+                {filled.squares.toFixed(2)} squares · waste {filled.waste_pct}% · materials build-up{" "}
+                <strong className="text-foreground">{money(filled.materials_cents)}</strong>
                 {filled.rate_range_cents && (
                   <>
                     {" "}
@@ -736,7 +736,10 @@ function CreateFromTemplateDialog({
                     ) : (
                       <ul className="mt-1 grid gap-0.5 text-sm">
                         {section.lines.map((line) => (
-                          <li key={line.catalog_id} className="flex flex-wrap justify-between gap-2">
+                          <li
+                            key={line.catalog_id}
+                            className="flex flex-wrap justify-between gap-2"
+                          >
                             <span>
                               {line.item} — {line.qty} {line.unit}
                             </span>
@@ -775,8 +778,8 @@ function CreateFromTemplateDialog({
                   onChange={(e) => setAmountOverride(e.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Starts at the middle of this system's installed rate range. Change it freely —
-                  the saved proposal is yours to edit.
+                  Starts at the middle of this system's installed rate range. Change it freely — the
+                  saved proposal is yours to edit.
                 </p>
               </div>
             </div>

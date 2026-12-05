@@ -33,18 +33,13 @@ type TemplatesTable = {
       value: string,
     ) => PromiseLike<{ data: unknown; error: { message: string } | null }>;
   };
-  insert: (
-    payload: Record<string, unknown>,
-  ) => PromiseLike<{ error: { message: string } | null }>;
+  insert: (payload: Record<string, unknown>) => PromiseLike<{ error: { message: string } | null }>;
   update: (payload: Record<string, unknown>) => {
     eq: (
       column: string,
       value: string,
     ) => {
-      eq: (
-        column: string,
-        value: string,
-      ) => PromiseLike<{ error: { message: string } | null }>;
+      eq: (column: string, value: string) => PromiseLike<{ error: { message: string } | null }>;
     };
   };
   delete: () => {
@@ -52,10 +47,7 @@ type TemplatesTable = {
       column: string,
       value: string,
     ) => {
-      eq: (
-        column: string,
-        value: string,
-      ) => PromiseLike<{ error: { message: string } | null }>;
+      eq: (column: string, value: string) => PromiseLike<{ error: { message: string } | null }>;
     };
   };
 };
@@ -89,9 +81,7 @@ export const proposalTemplatesQuery = (companyId: string | null) =>
     enabled: !!companyId,
     queryFn: async () => {
       if (!companyId) return [] as ProposalTemplateRow[];
-      const { data, error } = await templatesTable()
-        .select("*")
-        .eq("company_id", companyId);
+      const { data, error } = await templatesTable().select("*").eq("company_id", companyId);
       if (error) throw new Error(error.message);
       return ((data ?? []) as Record<string, unknown>[]).map(toRow);
     },
