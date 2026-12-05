@@ -13,14 +13,15 @@ describe("HVHZ inspection milestone scheduling", () => {
     expect(addBusinessDays(friday, 3).toISOString()).toBe("2026-12-02T15:00:00.000Z");
   });
 
-  it("creates the three expected roof inspection planning milestones", () => {
+  it("creates the expected roof inspection planning milestones", () => {
     const result = getHvhzInspectionMilestones(new Date("2026-11-27T15:00:00.000Z"));
     expect(result.map((item) => item.inspectionType)).toEqual([
       "Roof deck / nailing",
       "Dry-In / Tin-Cap",
+      "In-Progress",
       "Final roof inspection",
     ]);
-    expect(result.map((item) => item.businessDaysAfterApproval)).toEqual([2, 3, 5]);
+    expect(result.map((item) => item.businessDaysAfterApproval)).toEqual([2, 3, 4, 5]);
     expect(result[1]?.scheduledAt).toBe("2026-12-02T15:00:00.000Z");
   });
 
@@ -29,6 +30,7 @@ describe("HVHZ inspection milestone scheduling", () => {
     expect(result.map((item) => item.scheduledAt)).toEqual([
       "2026-12-01T15:00:00.000Z",
       "2026-12-02T15:00:00.000Z",
+      "2026-12-03T15:00:00.000Z",
       "2026-12-04T15:00:00.000Z",
     ]);
   });

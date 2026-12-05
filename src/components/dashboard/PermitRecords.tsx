@@ -1,20 +1,33 @@
-import { useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   Bell,
   CalendarPlus,
   ClipboardList,
+  Copy,
   Download,
+  ExternalLink,
   FileText,
+  Pencil,
   Plus,
   RefreshCw,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { toast } from "sonner";
 import { assemblePermitPacketPdf } from "@/lib/permit-packet";
 import { buildPermitPortalPayload } from "@/lib/permit-portal-payload";
-import type { RoofDrawing } from "@/lib/roof-geometry";
+import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
+import { getPacketMissingInfo, getPermitReadiness } from "@/lib/permit-readiness";
+import type { PermitMissingItem, PermitReadinessInput } from "@/lib/permit-readiness";
+import {
+  canTransitionPermitApplication,
+  PERMIT_PIPELINE_STATUSES,
+  PERMIT_STATUS_LABELS,
+} from "@/lib/permitting-rules";
+import type { PermitApplicationStatus } from "@/lib/permitting-rules";
+import type { Database } from "@/integrations/supabase/types";
 import {
   BROWARD_COUNTY_PROFILE,
   BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE,
@@ -50,7 +63,13 @@ import { Input } from "@/components/ui/input";
 import {
   createPermitApplication,
   createPermitInspection,
+  deletePermitApplication,
+  deletePermitInspection,
+  deletePermitJurisdiction,
+  deleteRoofProductApproval,
   getPermitWorkspace,
+  recordPermitEvent,
+  savePermitJurisdiction,
   updatePermitApplication,
   updatePermitInspection,
   recordPermitRejection,
@@ -113,6 +132,173 @@ function parseSavedPermitDetails(notes?: string | null) {
         line.includes("User attested that the property"),
     ),
   };
+}
+
+/**
+ * The generated database types predate the permitting-completion columns,
+ * so application rows are widened here with the fields the server actually
+ * returns (getPermitWorkspace selects *). Legacy records may still carry
+ * folio / roof system only inside the old notes format; display code falls
+ * back to parseSavedPermitDetails for those, but new writes always use the
+ * real columns.
+ */
+type PermitApplication = Database["public"]["Tables"]["roof_permit_applications"]["Row"] & {
+  jurisdiction_id?: string | null;
+  roof_system?: string | null;
+  underlayment?: string | null;
+  attachment_method?: string | null;
+  folio_number?: string | null;
+  legal_description?: string | null;
+  parcel_source?: string | null;
+  parcel_reviewed_at?: string | null;
+  process_number?: string | null;
+  contract_value_cents?: number | null;
+  owner_name?: string | null;
+  owner_email?: string | null;
+  owner_phone?: string | null;
+  owner_mailing_address?: string | null;
+  corrections_note?: string | null;
+};
+
+interface PermitJurisdictionRecord {
+  id: string;
+  company_id: string | null;
+  code: string;
+  county: string;
+  municipality: string;
+  portal_name: string;
+  portal_url: string | null;
+  property_appraiser_url: string | null;
+  inspection_url: string | null;
+  noc_threshold_cents: number;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+const DB_ROOF_SYSTEMS = ["metal", "tile", "shingle", "tpo", "flat", "other"] as const;
+type DbRoofSystem = (typeof DB_ROOF_SYSTEMS)[number];
+
+/** Checklist vocabulary (permit-jurisdiction-checklists) → stored roof_system enum. */
+function dbRoofSystemFromChecklist(system: RoofingSystem): DbRoofSystem {
+  switch (system) {
+    case "metal":
+      return "metal";
+    case "tile":
+      return "tile";
+    case "asphalt_shingle":
+      return "shingle";
+    case "low_slope":
+      return "flat";
+    default:
+      return "other";
+  }
+}
+
+/** Stored roof_system enum → checklist vocabulary, for packets and payloads. */
+function checklistSystemFromDb(system?: string | null): RoofingSystem | null {
+  switch (system) {
+    case "metal":
+      return "metal";
+    case "tile":
+      return "tile";
+    case "shingle":
+      return "asphalt_shingle";
+    case "flat":
+    case "tpo":
+      return "low_slope";
+    case "other":
+      return "other";
+    default:
+      return null;
+  }
+}
+
+function dollarsToCents(value: string): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 100) : null;
+}
+
+function centsToDollars(cents?: number | null): string {
+  return cents == null ? "" : String(cents / 100);
+}
+
+interface EditDraft {
+  jurisdiction_name: string;
+  jurisdiction_id: string;
+  permit_type: string;
+  permit_number: string;
+  process_number: string;
+  portal_url: string;
+  fee_dollars: string;
+  roof_system: string;
+  underlayment: string;
+  attachment_method: string;
+  contract_value_dollars: string;
+  owner_name: string;
+  owner_email: string;
+  owner_phone: string;
+  owner_mailing_address: string;
+  folio_number: string;
+  legal_description: string;
+  expires_at: string;
+  corrections_note: string;
+  notes: string;
+}
+
+const emptyEditDraft: EditDraft = {
+  jurisdiction_name: "",
+  jurisdiction_id: "",
+  permit_type: "",
+  permit_number: "",
+  process_number: "",
+  portal_url: "",
+  fee_dollars: "",
+  roof_system: "",
+  underlayment: "",
+  attachment_method: "",
+  contract_value_dollars: "",
+  owner_name: "",
+  owner_email: "",
+  owner_phone: "",
+  owner_mailing_address: "",
+  folio_number: "",
+  legal_description: "",
+  expires_at: "",
+  corrections_note: "",
+  notes: "",
+};
+
+const NOC_DEFAULT_BASIS =
+  "Direct contract exceeds the $5,000 Notice of Commencement screening threshold (Fla. Stat. 713.135(1)(e)); recording duty under Fla. Stat. 713.13.";
+const NOC_DEFAULT_SOURCE_URL = "https://www.flsenate.gov/Laws/Statutes/2026/713.13";
+
+function auditSummary(entry: {
+  action: string;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+}): string {
+  const label = (status: unknown) =>
+    typeof status === "string" && status in PERMIT_STATUS_LABELS
+      ? PERMIT_STATUS_LABELS[status as PermitApplicationStatus]
+      : String(status ?? "");
+  if (entry.action === "INSERT") return "Record created";
+  if (entry.action === "DELETE") return "Record deleted";
+  if (entry.action === "packet_generated") return "Permit packet PDF generated";
+  if (entry.action === "portal_handoff")
+    return "Portal handoff — packet downloaded and data copied for manual submission in the official portal";
+  if (entry.action === "document_uploaded")
+    return `Document uploaded: ${String(entry.after_data?.["file_name"] ?? "file")}`;
+  if (entry.action === "UPDATE") {
+    const before = entry.before_data?.["application_status"];
+    const after = entry.after_data?.["application_status"];
+    if (before && after && before !== after)
+      return `Status changed: ${label(before)} → ${label(after)}`;
+    return "Record updated";
+  }
+  return entry.action.replaceAll("_", " ");
 }
 
 export function PermitRecords() {
@@ -182,6 +368,13 @@ export function PermitRecords() {
   const [nocNotes, setNocNotes] = useState("");
   const [qualifierSettings, setQualifierSettings] = useState({
     company_name: "",
+    company_legal_name: "",
+    company_address_line: "",
+    company_city: "",
+    company_state: "",
+    company_zip: "",
+    company_phone: "",
+    company_email: "",
     qualifier_name: "",
     ccc_license_number: "",
     qualifier_phone: "",
@@ -190,39 +383,77 @@ export function PermitRecords() {
   const [qualifierSettingsTouched, setQualifierSettingsTouched] = useState<Record<string, boolean>>(
     {},
   );
+  // New-application detail fields (stored in the real columns).
+  const [jurisdictionRecordId, setJurisdictionRecordId] = useState("");
+  const [ownerName, setOwnerName] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
+  const [ownerPhone, setOwnerPhone] = useState("");
+  const [ownerMailingAddress, setOwnerMailingAddress] = useState("");
+  const [legalDescription, setLegalDescription] = useState("");
+  const [underlayment, setUnderlayment] = useState("");
+  const [attachmentMethod, setAttachmentMethod] = useState("");
+  const [contractValue, setContractValue] = useState("");
+  const [processNumber, setProcessNumber] = useState("");
+  // Per-application detail expansion, edit form, and status-action state.
+  const [expandedId, setExpandedId] = useState("");
+  const [editingId, setEditingId] = useState("");
+  const [editDraft, setEditDraft] = useState<EditDraft>(emptyEditDraft);
+  const [readyConfirmId, setReadyConfirmId] = useState("");
+  const [correctionNotes, setCorrectionNotes] = useState<Record<string, string>>({});
+  // Jurisdiction manager form (company overrides only).
+  const [jurisdictionDraft, setJurisdictionDraft] = useState({
+    id: "",
+    code: "",
+    county: "Miami-Dade",
+    municipality: "",
+    portal_name: "",
+    portal_url: "",
+    property_appraiser_url: "",
+    inspection_url: "",
+    noc_threshold_dollars: "5000",
+    notes: "",
+  });
 
   const refresh = async () => queryClient.invalidateQueries({ queryKey: ["permit-workspace"] });
   const saveQualifierSettings = useMutation({
-    mutationFn: () =>
-      saveCompanyPermitSettings({
+    mutationFn: () => {
+      const saved = workspace.data?.permitSettings;
+      const pick = (field: keyof typeof qualifierSettings) =>
+        qualifierSettingsTouched[field] ? qualifierSettings[field] : (saved?.[field] ?? "");
+      return saveCompanyPermitSettings({
         data: {
-          company_name: qualifierSettingsTouched["company_name"]
-            ? qualifierSettings.company_name
-            : workspace.data?.permitSettings?.company_name || "Roofer Masters",
-          qualifier_name: qualifierSettingsTouched["qualifier_name"]
-            ? qualifierSettings.qualifier_name
-            : workspace.data?.permitSettings?.qualifier_name || "",
-          ccc_license_number: qualifierSettingsTouched["ccc_license_number"]
-            ? qualifierSettings.ccc_license_number
-            : workspace.data?.permitSettings?.ccc_license_number || "",
-          qualifier_phone: qualifierSettingsTouched["qualifier_phone"]
-            ? qualifierSettings.qualifier_phone
-            : workspace.data?.permitSettings?.qualifier_phone || "",
-          qualifier_email: qualifierSettingsTouched["qualifier_email"]
-            ? qualifierSettings.qualifier_email
-            : workspace.data?.permitSettings?.qualifier_email || "",
+          company_name: pick("company_name") || "Roofer Masters",
+          company_legal_name: pick("company_legal_name"),
+          company_address_line: pick("company_address_line"),
+          company_city: pick("company_city"),
+          company_state: pick("company_state"),
+          company_zip: pick("company_zip"),
+          company_phone: pick("company_phone"),
+          company_email: pick("company_email"),
+          qualifier_name: pick("qualifier_name"),
+          ccc_license_number: pick("ccc_license_number"),
+          qualifier_phone: pick("qualifier_phone"),
+          qualifier_email: pick("qualifier_email"),
         },
-      }),
+      });
+    },
     onSuccess: async () => {
       setQualifierSettingsTouched({});
       setQualifierSettings({
         company_name: "",
+        company_legal_name: "",
+        company_address_line: "",
+        company_city: "",
+        company_state: "",
+        company_zip: "",
+        company_phone: "",
+        company_email: "",
         qualifier_name: "",
         ccc_license_number: "",
         qualifier_phone: "",
         qualifier_email: "",
       });
-      toast.success("Company permit qualifier settings saved.");
+      toast.success("Company permit profile saved.");
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not save company permit settings."),
@@ -239,14 +470,30 @@ export function PermitRecords() {
           roof_job_id: jobId,
           jurisdiction_name: jurisdiction,
           jurisdiction_code: jurisdictionProfileId,
+          jurisdiction_id: jurisdictionRecordId || null,
           permit_type: permitType,
           application_status: "draft",
           portal_url: portalUrl.trim() || null,
           fee_cents: permitFee.trim() ? Math.round(Number(permitFee) * 100) : null,
+          roof_system: dbRoofSystemFromChecklist(roofingSystem),
+          underlayment: underlayment.trim() || null,
+          attachment_method: attachmentMethod.trim() || null,
+          contract_value_cents: dollarsToCents(contractValue),
+          owner_name: ownerName.trim() || null,
+          owner_email: ownerEmail.trim() || null,
+          owner_phone: ownerPhone.trim() || null,
+          owner_mailing_address: ownerMailingAddress.trim() || null,
+          folio_number: propertyFolio.trim() || null,
+          legal_description: legalDescription.trim() || null,
+          parcel_source:
+            propertyFolio.trim() && parcelAuthorityVerified
+              ? "Staff-confirmed against official property records"
+              : null,
+          parcel_reviewed_at:
+            propertyFolio.trim() && parcelAuthorityVerified ? new Date().toISOString() : null,
+          process_number: processNumber.trim() || null,
           notes: [
             `Project type: ${projectKind}`,
-            `Roofing system: ${roofingSystem}`,
-            propertyFolio.trim() ? `Property folio: ${propertyFolio.trim()}` : "",
             parcelAuthorityVerified
               ? jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id
                 ? "User confirmed the folio and unincorporated Miami-Dade parcel authority against property records."
@@ -263,6 +510,15 @@ export function PermitRecords() {
       setPortalUrl("");
       setPermitFee("");
       setApplicationNotes("");
+      setOwnerName("");
+      setOwnerEmail("");
+      setOwnerPhone("");
+      setOwnerMailingAddress("");
+      setLegalDescription("");
+      setUnderlayment("");
+      setAttachmentMethod("");
+      setContractValue("");
+      setProcessNumber("");
       setParcelAuthorityVerified(false);
       await refresh();
     },
@@ -357,11 +613,366 @@ export function PermitRecords() {
     onError: (error) => toast.error(error.message || "Could not save inspection."),
   });
   const notifications = workspace.data?.notifications ?? [];
-  const applications = workspace.data?.applications ?? [];
+  const applications = (workspace.data?.applications ?? []) as PermitApplication[];
   const inspections = workspace.data?.inspections ?? [];
   const approvals = workspace.data?.approvals ?? [];
   const nocTracking = workspace.data?.nocTracking ?? [];
   const jobs = workspace.data?.jobs ?? [];
+  const jurisdictions = (workspace.data?.jurisdictions ?? []) as PermitJurisdictionRecord[];
+  const auditEntries = workspace.data?.auditEntries ?? [];
+  const permitSettings = workspace.data?.permitSettings;
+
+  const jurisdictionRecordFor = (application: PermitApplication) =>
+    jurisdictions.find((record) => record.id === application.jurisdiction_id) ??
+    jurisdictions.find(
+      (record) =>
+        application.jurisdiction_code != null && record.code === application.jurisdiction_code,
+    );
+
+  /** Portal URL resolution: application → jurisdiction record → none. */
+  const portalUrlFor = (application: PermitApplication): string =>
+    application.portal_url?.trim() || jurisdictionRecordFor(application)?.portal_url?.trim() || "";
+
+  /** The measured drawing the packet code resolves for an application: the
+   * job's linked drawing for its property, else the property's latest. */
+  const resolveDrawing = (application: PermitApplication) => {
+    const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
+    const drawingsForJobProperty =
+      workspace.data?.roofDrawings?.filter((drawing) => drawing.property_id === job?.property_id) ??
+      [];
+    const linked = job?.drawing_id
+      ? drawingsForJobProperty.find((drawing) => drawing.id === job.drawing_id)
+      : undefined;
+    const selected = linked ?? drawingsForJobProperty[0];
+    return {
+      job,
+      drawingRow: selected,
+      roofDrawing: (selected?.geometry as unknown as RoofDrawing | null) ?? null,
+    };
+  };
+
+  const readinessInputFor = (application: PermitApplication): PermitReadinessInput => {
+    const legacy = parseSavedPermitDetails(application.notes);
+    const { roofDrawing } = resolveDrawing(application);
+    const applicationApprovals = approvals.filter(
+      (item) => item.permit_application_id === application.id,
+    );
+    const noc = nocTracking.find((item) => item.permit_application_id === application.id);
+    return {
+      application: {
+        jurisdiction_name: application.jurisdiction_name,
+        jurisdiction_id: application.jurisdiction_id ?? null,
+        permit_type: application.permit_type,
+        roof_system:
+          application.roof_system ??
+          (legacy.roofingSystem ? dbRoofSystemFromChecklist(legacy.roofingSystem) : null),
+        underlayment: application.underlayment ?? null,
+        attachment_method: application.attachment_method ?? null,
+        folio_number: application.folio_number ?? legacy.propertyFolio,
+        legal_description: application.legal_description ?? null,
+        owner_name: application.owner_name ?? null,
+        contract_value_cents: application.contract_value_cents ?? null,
+        portal_url: portalUrlFor(application) || null,
+      },
+      settings: {
+        company_name: permitSettings?.company_name ?? null,
+        company_legal_name: permitSettings?.company_legal_name ?? null,
+        company_address_line: permitSettings?.company_address_line ?? null,
+        company_city: permitSettings?.company_city ?? null,
+        company_state: permitSettings?.company_state ?? null,
+        company_zip: permitSettings?.company_zip ?? null,
+        qualifier_name: permitSettings?.qualifier_name ?? null,
+        ccc_license_number: permitSettings?.ccc_license_number ?? null,
+      },
+      hasDrawing: !!roofDrawing,
+      approvalCount: applicationApprovals.length,
+      verifiedApprovalCount: applicationApprovals.filter(
+        (item) => item.approval_status === "verified",
+      ).length,
+      noc: noc
+        ? {
+            assessed: noc.assessment_status !== "not_assessed",
+            required: noc.assessment_status === "required",
+            recorded: noc.recording_status === "recorded",
+          }
+        : null,
+    };
+  };
+
+  const checklistFor = (application: PermitApplication): PermitChecklistResult | null => {
+    if (!application.jurisdiction_code) return null;
+    const legacy = parseSavedPermitDetails(application.notes);
+    const checklistSystem = checklistSystemFromDb(application.roof_system) ?? legacy.roofingSystem;
+    try {
+      return getPermitChecklist({
+        profileId: application.jurisdiction_code,
+        ...(checklistSystem ? { roofingSystem: checklistSystem } : {}),
+        ...(legacy.projectKind ? { projectKind: legacy.projectKind } : {}),
+        folio: application.folio_number ?? legacy.propertyFolio,
+        parcelAuthorityVerified: !!application.parcel_reviewed_at || legacy.parcelAuthorityVerified,
+      });
+    } catch {
+      return null;
+    }
+  };
+
+  const buildPortalPayloadFor = (application: PermitApplication, portalUrl: string) => {
+    const legacy = parseSavedPermitDetails(application.notes);
+    const { job, roofDrawing } = resolveDrawing(application);
+    const noc = nocTracking.find((item) => item.permit_application_id === application.id);
+    return buildPermitPortalPayload({
+      jurisdiction: application.jurisdiction_name,
+      profileId: application.jurisdiction_code ?? null,
+      portalUrl,
+      permitType: application.permit_type,
+      propertyAddress: job?.address ?? "",
+      propertyFolio: application.folio_number ?? legacy.propertyFolio,
+      projectKind: legacy.projectKind,
+      roofingSystem: checklistSystemFromDb(application.roof_system) ?? legacy.roofingSystem,
+      applicationNotes: application.notes ?? "",
+      permitFeeCents: application.fee_cents,
+      companyName: permitSettings?.company_name ?? null,
+      ownerName: application.owner_name ?? null,
+      ownerPhone: application.owner_phone ?? null,
+      ownerEmail: application.owner_email ?? null,
+      ownerMailingAddress: application.owner_mailing_address ?? null,
+      legalDescription: application.legal_description ?? null,
+      underlayment: application.underlayment ?? null,
+      attachmentMethod: application.attachment_method ?? null,
+      contractValueCents: application.contract_value_cents ?? null,
+      company: {
+        legalName: permitSettings?.company_legal_name ?? null,
+        addressLine: permitSettings?.company_address_line ?? null,
+        city: permitSettings?.company_city ?? null,
+        state: permitSettings?.company_state ?? null,
+        zip: permitSettings?.company_zip ?? null,
+        phone: permitSettings?.company_phone ?? null,
+        email: permitSettings?.company_email ?? null,
+      },
+      qualifier: permitSettings ?? null,
+      productApprovals: approvals
+        .filter((item) => item.permit_application_id === application.id)
+        .map((item) => ({
+          kind: item.approval_kind,
+          number: item.approval_number,
+          manufacturer: item.manufacturer,
+          productName: item.product_name,
+        })),
+      noticeOfCommencement: noc
+        ? {
+            assessmentStatus: noc.assessment_status,
+            recordingStatus: noc.recording_status,
+            contractValueCents: noc.contract_value_cents,
+            thresholdAmountCents: noc.threshold_amount_cents,
+            recordingCounty: noc.recording_county,
+            instrumentNumber: noc.instrument_number,
+            recordedOn: noc.recorded_on,
+          }
+        : null,
+      roofDrawing,
+      checklist: checklistFor(application),
+    });
+  };
+
+  const transitionStatus = useMutation({
+    mutationFn: ({
+      id,
+      to,
+      correctionsNote,
+    }: {
+      id: string;
+      to: PermitApplicationStatus;
+      correctionsNote?: string;
+    }) =>
+      updatePermitApplication({
+        data: {
+          id,
+          changes: {
+            application_status: to,
+            ...(correctionsNote !== undefined ? { corrections_note: correctionsNote } : {}),
+          },
+        },
+      }),
+    onSuccess: async () => {
+      toast.success("Permit status updated.");
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not update application."),
+  });
+
+  const saveEdit = useMutation({
+    mutationFn: (id: string) => {
+      const portal = editDraft.portal_url?.trim() ?? "";
+      if (portal) {
+        try {
+          new URL(portal);
+        } catch {
+          throw new Error("The portal URL is invalid.");
+        }
+      }
+      const roofSystem = editDraft.roof_system ?? "";
+      return updatePermitApplication({
+        data: {
+          id,
+          changes: {
+            jurisdiction_name: editDraft.jurisdiction_name?.trim() || undefined,
+            jurisdiction_id: editDraft.jurisdiction_id || null,
+            permit_type: editDraft.permit_type?.trim() || undefined,
+            permit_number: editDraft.permit_number?.trim() || null,
+            process_number: editDraft.process_number?.trim() || null,
+            portal_url: portal || null,
+            fee_cents: dollarsToCents(editDraft.fee_dollars ?? ""),
+            roof_system: roofSystem ? (roofSystem as DbRoofSystem) : null,
+            underlayment: editDraft.underlayment?.trim() || null,
+            attachment_method: editDraft.attachment_method?.trim() || null,
+            contract_value_cents: dollarsToCents(editDraft.contract_value_dollars ?? ""),
+            owner_name: editDraft.owner_name?.trim() || null,
+            owner_email: editDraft.owner_email?.trim() || null,
+            owner_phone: editDraft.owner_phone?.trim() || null,
+            owner_mailing_address: editDraft.owner_mailing_address?.trim() || null,
+            folio_number: editDraft.folio_number?.trim() || null,
+            legal_description: editDraft.legal_description?.trim() || null,
+            expires_at: editDraft.expires_at || null,
+            corrections_note: editDraft.corrections_note?.trim() || null,
+            notes: editDraft.notes ?? "",
+          },
+        },
+      });
+    },
+    onSuccess: async () => {
+      toast.success("Permit application details saved.");
+      setEditingId("");
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not save application details."),
+  });
+
+  const deleteApplication = useMutation({
+    mutationFn: (id: string) => deletePermitApplication({ data: { id } }),
+    onSuccess: async () => {
+      toast.success("Permit application deleted. Its inspections were removed with it.");
+      setExpandedId("");
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not delete application."),
+  });
+  const deleteInspection = useMutation({
+    mutationFn: (id: string) => deletePermitInspection({ data: { id } }),
+    onSuccess: async () => {
+      toast.success("Inspection deleted.");
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not delete inspection."),
+  });
+  const deleteApproval = useMutation({
+    mutationFn: (id: string) => deleteRoofProductApproval({ data: { id } }),
+    onSuccess: async () => {
+      toast.success("Product approval record deleted.");
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not delete approval."),
+  });
+  const saveJurisdiction = useMutation({
+    mutationFn: () =>
+      savePermitJurisdiction({
+        data: {
+          id: jurisdictionDraft.id || null,
+          code: jurisdictionDraft.code.trim(),
+          county: jurisdictionDraft.county as "Miami-Dade" | "Broward" | "Monroe",
+          municipality: jurisdictionDraft.municipality.trim(),
+          portal_name: jurisdictionDraft.portal_name.trim(),
+          portal_url: jurisdictionDraft.portal_url.trim() || null,
+          property_appraiser_url: jurisdictionDraft.property_appraiser_url.trim() || null,
+          inspection_url: jurisdictionDraft.inspection_url.trim() || null,
+          noc_threshold_cents: dollarsToCents(jurisdictionDraft.noc_threshold_dollars) ?? 0,
+          notes: jurisdictionDraft.notes,
+        },
+      }),
+    onSuccess: async () => {
+      toast.success("Jurisdiction record saved.");
+      setJurisdictionDraft({
+        id: "",
+        code: "",
+        county: "Miami-Dade",
+        municipality: "",
+        portal_name: "",
+        portal_url: "",
+        property_appraiser_url: "",
+        inspection_url: "",
+        noc_threshold_dollars: "5000",
+        notes: "",
+      });
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not save jurisdiction record."),
+  });
+  const deleteJurisdiction = useMutation({
+    mutationFn: (id: string) => deletePermitJurisdiction({ data: { id } }),
+    onSuccess: async () => {
+      toast.success("Jurisdiction record deleted.");
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not delete jurisdiction record."),
+  });
+
+  const startEdit = (application: PermitApplication) => {
+    const legacy = parseSavedPermitDetails(application.notes);
+    setEditingId(application.id);
+    setExpandedId(application.id);
+    setEditDraft({
+      jurisdiction_name: application.jurisdiction_name ?? "",
+      jurisdiction_id: application.jurisdiction_id ?? "",
+      permit_type: application.permit_type ?? "",
+      permit_number: application.permit_number ?? "",
+      process_number: application.process_number ?? "",
+      portal_url: application.portal_url ?? "",
+      fee_dollars: centsToDollars(application.fee_cents),
+      roof_system:
+        application.roof_system ??
+        (legacy.roofingSystem ? dbRoofSystemFromChecklist(legacy.roofingSystem) : ""),
+      underlayment: application.underlayment ?? "",
+      attachment_method: application.attachment_method ?? "",
+      contract_value_dollars: centsToDollars(application.contract_value_cents),
+      owner_name: application.owner_name ?? "",
+      owner_email: application.owner_email ?? "",
+      owner_phone: application.owner_phone ?? "",
+      owner_mailing_address: application.owner_mailing_address ?? "",
+      folio_number: application.folio_number ?? legacy.propertyFolio ?? "",
+      legal_description: application.legal_description ?? "",
+      expires_at: application.expires_at ?? "",
+      corrections_note: application.corrections_note ?? "",
+      notes: application.notes ?? "",
+    });
+  };
+
+  /**
+   * "Mark ready" is gated on the readiness check: when required items are
+   * missing they are shown in the detail panel and staff must explicitly
+   * confirm "Mark ready anyway" before the status changes.
+   */
+  const handleMarkReady = (application: PermitApplication) => {
+    const requiredMissing = getPermitReadiness(readinessInputFor(application)).filter(
+      (item) => item.severity === "required",
+    );
+    if (requiredMissing.length > 0) {
+      setExpandedId(application.id);
+      setReadyConfirmId(application.id);
+      toast.error(
+        `${requiredMissing.length} required item${requiredMissing.length === 1 ? " is" : "s are"} still missing. Review them in the permit detail before marking ready.`,
+      );
+      return;
+    }
+    transitionStatus.mutate({ id: application.id, to: "ready_to_submit" });
+  };
+
+  /** Documents auto-load when a permit's detail is expanded. */
+  useEffect(() => {
+    if (!expandedId) return;
+    const application = applications.find((item) => item.id === expandedId);
+    if (application) void loadPermitFiles(application);
+    // loadPermitFiles is stable enough for this effect; re-run on expansion only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expandedId]);
   const jurisdictionChecklist = getPermitChecklist({
     profileId: jurisdictionProfileId,
     roofingSystem,
@@ -370,12 +981,6 @@ export function PermitRecords() {
     parcelAuthorityVerified: parcelAuthorityVerified,
   });
 
-  const markReady = useMutation({
-    mutationFn: (id: string) =>
-      updatePermitApplication({ data: { id, changes: { application_status: "ready_to_submit" } } }),
-    onSuccess: refresh,
-    onError: (error) => toast.error(error.message || "Could not update application."),
-  });
   const markSubmitted = useMutation({
     mutationFn: (id: string) =>
       updatePermitApplication({
@@ -573,31 +1178,8 @@ export function PermitRecords() {
 
   const downloadPermitPacket = async (application: (typeof applications)[number]) => {
     try {
-      const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
-      const savedDetails = parseSavedPermitDetails(application.notes);
-      const drawingsForJobProperty =
-        workspace.data?.roofDrawings?.filter(
-          (drawing) => drawing.property_id === job?.property_id,
-        ) ?? [];
-      const linkedRoofDrawing = job?.drawing_id
-        ? drawingsForJobProperty.find((drawing) => drawing.id === job.drawing_id)
-        : undefined;
-      const selectedRoofDrawing = linkedRoofDrawing ?? drawingsForJobProperty[0];
-      const roofDrawing = selectedRoofDrawing?.geometry as unknown as RoofDrawing | null;
-      let jurisdictionChecklist: PermitChecklistResult | null = null;
-      if (application.jurisdiction_code) {
-        try {
-          jurisdictionChecklist = getPermitChecklist({
-            profileId: application.jurisdiction_code,
-            ...(savedDetails.roofingSystem ? { roofingSystem: savedDetails.roofingSystem } : {}),
-            ...(savedDetails.projectKind ? { projectKind: savedDetails.projectKind } : {}),
-            folio: savedDetails.propertyFolio,
-            parcelAuthorityVerified: savedDetails.parcelAuthorityVerified,
-          });
-        } catch {
-          jurisdictionChecklist = null;
-        }
-      }
+      const { job, roofDrawing } = resolveDrawing(application);
+      const jurisdictionChecklist = checklistFor(application);
       const relatedInspections = inspections.filter(
         (item) => item.application_id === application.id,
       );
@@ -622,52 +1204,57 @@ export function PermitRecords() {
             };
           }),
       );
-      const productApprovalsForApplication = approvals
-        .filter((item) => item.permit_application_id === application.id)
-        .map((item) => ({
-          kind: item.approval_kind,
-          number: item.approval_number,
-          manufacturer: item.manufacturer,
-          productName: item.product_name,
-        }));
       const noc = nocTracking.find((item) => item.permit_application_id === application.id);
-      const portalPreparation = buildPermitPortalPayload({
-        jurisdiction: application.jurisdiction_name,
-        profileId: application.jurisdiction_code ?? null,
-        portalUrl: application.portal_url ?? "",
-        permitType: application.permit_type,
-        propertyAddress: job?.address ?? "",
-        propertyFolio: savedDetails.propertyFolio,
-        projectKind: savedDetails.projectKind,
-        roofingSystem: savedDetails.roofingSystem,
-        applicationNotes: application.notes ?? "",
-        permitFeeCents: application.fee_cents,
-        companyName: workspace.data?.permitSettings?.company_name ?? null,
-        qualifier: workspace.data?.permitSettings ?? null,
-        productApprovals: productApprovalsForApplication,
-        noticeOfCommencement: noc
-          ? {
-              assessmentStatus: noc.assessment_status,
-              recordingStatus: noc.recording_status,
-              contractValueCents: noc.contract_value_cents,
-              thresholdAmountCents: noc.threshold_amount_cents,
-              recordingCounty: noc.recording_county,
-              instrumentNumber: noc.instrument_number,
-              recordedOn: noc.recorded_on,
-            }
-          : null,
-        roofDrawing,
-        checklist: jurisdictionChecklist,
-      });
+      const portalPreparation = buildPortalPayloadFor(application, portalUrlFor(application));
+      const readinessInput = readinessInputFor(application);
+      const missingInfo = getPacketMissingInfo(readinessInput).map(
+        (item: PermitMissingItem) => item.label,
+      );
+      let roofSquares: number | null = null;
+      let roofPitchSummary: string | null = null;
+      if (roofDrawing) {
+        try {
+          const measured = measureDrawing(roofDrawing);
+          roofSquares = Math.round(measured.squares * 100) / 100;
+          roofPitchSummary = measured.planes
+            .map((plane) => `${plane.name}: ${Math.round(plane.pitch * 10) / 10}/12`)
+            .join("; ");
+        } catch {
+          roofSquares = null;
+          roofPitchSummary = null;
+        }
+      }
       const mergedBytes = await assemblePermitPacketPdf(
         {
           company: {
-            companyName: workspace.data?.permitSettings?.company_name,
-            qualifierName: workspace.data?.permitSettings?.qualifier_name,
-            cccLicenseNumber: workspace.data?.permitSettings?.ccc_license_number,
-            phone: workspace.data?.permitSettings?.qualifier_phone,
-            email: workspace.data?.permitSettings?.qualifier_email,
+            companyName: permitSettings?.company_name,
+            legalName: permitSettings?.company_legal_name,
+            addressLine: permitSettings?.company_address_line,
+            city: permitSettings?.company_city,
+            state: permitSettings?.company_state,
+            zip: permitSettings?.company_zip,
+            qualifierName: permitSettings?.qualifier_name,
+            cccLicenseNumber: permitSettings?.ccc_license_number,
+            phone: permitSettings?.company_phone || permitSettings?.qualifier_phone,
+            email: permitSettings?.company_email || permitSettings?.qualifier_email,
+            qualifierPhone: permitSettings?.qualifier_phone,
+            qualifierEmail: permitSettings?.qualifier_email,
           },
+          ownerName: application.owner_name ?? null,
+          ownerEmail: application.owner_email ?? null,
+          ownerPhone: application.owner_phone ?? null,
+          ownerMailingAddress: application.owner_mailing_address ?? null,
+          folioNumber:
+            application.folio_number ?? parseSavedPermitDetails(application.notes).propertyFolio,
+          legalDescription: application.legal_description ?? null,
+          processNumber: application.process_number ?? null,
+          roofSystem: application.roof_system ?? null,
+          underlayment: application.underlayment ?? null,
+          attachmentMethod: application.attachment_method ?? null,
+          contractValueCents: application.contract_value_cents ?? null,
+          roofSquares,
+          roofPitchSummary,
+          missingInfo,
           jobTitle: job?.title ?? "Roofing job",
           propertyAddress: job?.address ?? "",
           jurisdiction: application.jurisdiction_name,
@@ -743,6 +1330,13 @@ export function PermitRecords() {
       // Give the browser time to begin consuming the object URL before revoking it.
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success("Merged permit packet generated with uploaded source documents.");
+      // Audit trail for the packet generation (best-effort; the download
+      // already succeeded, so a logging failure must not fail it).
+      void recordPermitEvent({
+        data: { application_id: application.id, action: "packet_generated" },
+      })
+        .then(() => refresh())
+        .catch(() => undefined);
       return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not generate permit summary.");
@@ -750,10 +1344,12 @@ export function PermitRecords() {
     }
   };
 
-  const submitAndOpenPortal = async (application: (typeof applications)[number]) => {
-    const portalUrl = application.portal_url?.trim();
+  const submitAndOpenPortal = async (application: PermitApplication) => {
+    const portalUrl = portalUrlFor(application);
     if (!portalUrl) {
-      toast.error("Add the official jurisdiction portal URL before continuing.");
+      toast.error(
+        "No portal URL is recorded for this permit or its jurisdiction. Add one in the permit detail or the jurisdiction record first.",
+      );
       return;
     }
     let parsed: URL;
@@ -777,78 +1373,67 @@ export function PermitRecords() {
       const packetReady = await downloadPermitPacket(application);
       if (!packetReady)
         throw new Error("Permit packet could not be generated; portal was not opened.");
-      const job = jobs.find((candidate) => candidate.id === application.roof_job_id);
-      const savedDetails = parseSavedPermitDetails(application.notes);
-      const drawingsForJobProperty =
-        workspace.data?.roofDrawings?.filter(
-          (drawing) => drawing.property_id === job?.property_id,
-        ) ?? [];
-      const linkedRoofDrawing = job?.drawing_id
-        ? drawingsForJobProperty.find((drawing) => drawing.id === job.drawing_id)
-        : undefined;
-      const selectedRoofDrawing =
-        linkedRoofDrawing ??
-        (drawingsForJobProperty.length === 1 ? drawingsForJobProperty[0] : undefined);
-      const roofDrawing = selectedRoofDrawing?.geometry as unknown as RoofDrawing | null;
-      let jurisdictionChecklist: PermitChecklistResult | null = null;
-      if (application.jurisdiction_code) {
-        try {
-          jurisdictionChecklist = getPermitChecklist({
-            profileId: application.jurisdiction_code,
-            ...(savedDetails.roofingSystem ? { roofingSystem: savedDetails.roofingSystem } : {}),
-            ...(savedDetails.projectKind ? { projectKind: savedDetails.projectKind } : {}),
-            folio: savedDetails.propertyFolio,
-            parcelAuthorityVerified: savedDetails.parcelAuthorityVerified,
-          });
-        } catch {
-          jurisdictionChecklist = null;
-        }
-      }
-      const noc = nocTracking.find((item) => item.permit_application_id === application.id);
-      const payload = buildPermitPortalPayload({
-        jurisdiction: application.jurisdiction_name,
-        profileId: application.jurisdiction_code ?? null,
-        portalUrl: parsed.toString(),
-        permitType: application.permit_type,
-        propertyAddress: job?.address ?? "",
-        propertyFolio: savedDetails.propertyFolio,
-        projectKind: savedDetails.projectKind,
-        roofingSystem: savedDetails.roofingSystem,
-        applicationNotes: application.notes ?? "",
-        permitFeeCents: application.fee_cents,
-        companyName: workspace.data?.permitSettings?.company_name ?? null,
-        qualifier: workspace.data?.permitSettings ?? null,
-        productApprovals: approvals
-          .filter((item) => item.permit_application_id === application.id)
-          .map((item) => ({
-            kind: item.approval_kind,
-            number: item.approval_number,
-            manufacturer: item.manufacturer,
-            productName: item.product_name,
-          })),
-        noticeOfCommencement: noc
-          ? {
-              assessmentStatus: noc.assessment_status,
-              recordingStatus: noc.recording_status,
-              contractValueCents: noc.contract_value_cents,
-              thresholdAmountCents: noc.threshold_amount_cents,
-              recordingCounty: noc.recording_county,
-              instrumentNumber: noc.instrument_number,
-              recordedOn: noc.recorded_on,
-            }
-          : null,
-        roofDrawing,
-        checklist: jurisdictionChecklist,
-      });
+      const payload = buildPortalPayloadFor(application, parsed.toString());
       await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
       portalTab.location.replace(parsed.toString());
+      void recordPermitEvent({
+        data: { application_id: application.id, action: "portal_handoff" },
+      })
+        .then(() => refresh())
+        .catch(() => undefined);
       toast.success(
-        "Permit packet download started; portal autofill payload copied. Review and submit it in the municipality portal.",
+        "Permit packet download started; portal autofill payload copied. Review and submit it yourself in the municipality portal — the CRM never submits for you.",
       );
     } catch (error) {
       portalTab.close();
       toast.error(error instanceof Error ? error.message : "Could not prepare portal handoff.");
     }
+  };
+
+  /** Standalone clipboard copy of the portal payload (no navigation). */
+  const copyPermitData = async (application: PermitApplication) => {
+    try {
+      const payload = buildPortalPayloadFor(application, portalUrlFor(application));
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      toast.success(
+        "Permit data copied. Paste it into the official portal yourself; nothing was submitted.",
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not copy permit data.");
+    }
+  };
+
+  /** Standalone portal open (no packet, no clipboard). */
+  const openPortal = (application: PermitApplication) => {
+    const portalUrl = portalUrlFor(application);
+    if (!portalUrl) {
+      toast.error(
+        "No portal URL is recorded for this permit or its jurisdiction. Add one in the permit detail or the jurisdiction record first.",
+      );
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(portalUrl);
+    } catch {
+      toast.error("The portal URL is invalid.");
+      return;
+    }
+    if (parsed.protocol !== "https:") {
+      toast.error("Only verified HTTPS portal URLs can be opened.");
+      return;
+    }
+    const portalTab = window.open(parsed.toString(), "_blank");
+    if (!portalTab) {
+      toast.error("Allow pop-ups for this CRM to open the permit portal.");
+      return;
+    }
+    portalTab.opener = null;
+    void recordPermitEvent({
+      data: { application_id: application.id, action: "portal_handoff" },
+    })
+      .then(() => refresh())
+      .catch(() => undefined);
   };
 
   const updateInspectionStatus = useMutation({
@@ -919,49 +1504,94 @@ export function PermitRecords() {
             <CardHeader>
               <CardTitle className="text-base">Company permit profile</CardTitle>
               <CardDescription>
-                Company name, contractor contact, qualifier, and CCC license details are included in
-                generated permit documents. Verify all details before filing.
+                Company identity and the qualifier of record are printed on generated permit
+                documents. Verify all details before filing. Leave a field blank when it is not
+                recorded — the readiness check will list it as missing rather than guessing it.
               </CardDescription>
             </CardHeader>
-            <CardContent className="grid gap-3 sm:grid-cols-2">
-              {(
-                [
-                  ["company_name", "Company name"],
-                  ["qualifier_name", "Qualifier name"],
-                  ["ccc_license_number", "Florida CCC license number"],
-                  ["qualifier_phone", "Company phone"],
-                  ["qualifier_email", "Company email"],
-                ] as const
-              ).map(([field, label]) => (
-                <label key={field} className="text-xs font-medium text-muted-foreground">
-                  {label}
-                  <Input
-                    className="mt-1"
-                    value={
-                      qualifierSettingsTouched[field]
-                        ? qualifierSettings[field]
-                        : workspace.data?.permitSettings?.[field] || ""
-                    }
-                    onChange={(event) => {
-                      setQualifierSettings((current) => ({
-                        ...current,
-                        [field]: event.target.value,
-                      }));
-                      setQualifierSettingsTouched((current) => ({ ...current, [field]: true }));
-                    }}
-                    maxLength={
-                      field === "company_name" || field === "qualifier_name"
-                        ? 160
-                        : field === "ccc_license_number"
-                          ? 64
-                          : field === "qualifier_phone"
-                            ? 40
-                            : 254
-                    }
-                  />
-                </label>
-              ))}
-              <div className="sm:col-span-2">
+            <CardContent className="space-y-4">
+              <div>
+                <p className="mb-2 text-sm font-medium">Company identity</p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(
+                    [
+                      ["company_name", "Company name", 160],
+                      ["company_legal_name", "Company legal name", 200],
+                      ["company_address_line", "Company address", 300],
+                      ["company_city", "Company city", 120],
+                      ["company_state", "Company state", 60],
+                      ["company_zip", "Company ZIP", 20],
+                      ["company_phone", "Company phone", 40],
+                      ["company_email", "Company email", 254],
+                    ] as const
+                  ).map(([field, label, maxLength]) => (
+                    <label key={field} className="text-xs font-medium text-muted-foreground">
+                      {label}
+                      <Input
+                        className="mt-1"
+                        value={
+                          qualifierSettingsTouched[field]
+                            ? qualifierSettings[field]
+                            : workspace.data?.permitSettings?.[field] || ""
+                        }
+                        onChange={(event) => {
+                          setQualifierSettings((current) => ({
+                            ...current,
+                            [field]: event.target.value,
+                          }));
+                          setQualifierSettingsTouched((current) => ({
+                            ...current,
+                            [field]: true,
+                          }));
+                        }}
+                        maxLength={maxLength}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="mb-2 text-sm font-medium">Qualifier of record</p>
+                <p className="mb-2 text-xs text-muted-foreground">
+                  The licensed qualifier whose name and CCC license number appear on permit
+                  applications. The phone and email below are the qualifier's own contact details,
+                  not the company's.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(
+                    [
+                      ["qualifier_name", "Qualifier name", 160],
+                      ["ccc_license_number", "Qualifier CCC license number", 64],
+                      ["qualifier_phone", "Qualifier phone", 40],
+                      ["qualifier_email", "Qualifier email", 254],
+                    ] as const
+                  ).map(([field, label, maxLength]) => (
+                    <label key={field} className="text-xs font-medium text-muted-foreground">
+                      {label}
+                      <Input
+                        className="mt-1"
+                        value={
+                          qualifierSettingsTouched[field]
+                            ? qualifierSettings[field]
+                            : workspace.data?.permitSettings?.[field] || ""
+                        }
+                        onChange={(event) => {
+                          setQualifierSettings((current) => ({
+                            ...current,
+                            [field]: event.target.value,
+                          }));
+                          setQualifierSettingsTouched((current) => ({
+                            ...current,
+                            [field]: true,
+                          }));
+                        }}
+                        maxLength={maxLength}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div>
                 <Button
                   size="sm"
                   onClick={() => saveQualifierSettings.mutate()}
@@ -970,6 +1600,311 @@ export function PermitRecords() {
                   {saveQualifierSettings.isPending ? "Saving…" : "Save company permit profile"}
                 </Button>
               </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Jurisdiction records</CardTitle>
+              <CardDescription>
+                Shared jurisdiction records are reference data maintained centrally. You can add
+                your own company override with the same code; your override is what the permit forms
+                use for portal links and NOC thresholds.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {jurisdictions.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No jurisdiction records loaded.</p>
+              ) : (
+                <div className="space-y-2">
+                  {jurisdictions.map((record) => (
+                    <div
+                      key={record.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 font-medium">
+                          {record.municipality}, {record.county} County
+                          {record.company_id ? (
+                            <Badge variant="default">Your override</Badge>
+                          ) : (
+                            <Badge variant="secondary">Shared</Badge>
+                          )}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          Code: {record.code} · Portal: {record.portal_name || "Not named"} · NOC
+                          threshold:{" "}
+                          {new Intl.NumberFormat("en-US", {
+                            style: "currency",
+                            currency: "USD",
+                          }).format(record.noc_threshold_cents / 100)}
+                        </div>
+                        {record.portal_url && (
+                          <a
+                            className="text-xs text-primary underline"
+                            href={record.portal_url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Official portal
+                          </a>
+                        )}
+                      </div>
+                      {record.company_id ? (
+                        <div className="flex gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              setJurisdictionDraft({
+                                id: record.id,
+                                code: record.code,
+                                county: record.county,
+                                municipality: record.municipality,
+                                portal_name: record.portal_name,
+                                portal_url: record.portal_url ?? "",
+                                property_appraiser_url: record.property_appraiser_url ?? "",
+                                inspection_url: record.inspection_url ?? "",
+                                noc_threshold_dollars: String(record.noc_threshold_cents / 100),
+                                notes: record.notes ?? "",
+                              })
+                            }
+                          >
+                            <Pencil className="mr-1 size-3.5" /> Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={deleteJurisdiction.isPending}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `Delete your jurisdiction override for ${record.municipality}, ${record.county} County? Shared records are not affected.`,
+                                )
+                              )
+                                deleteJurisdiction.mutate(record.id);
+                            }}
+                          >
+                            <Trash2 className="mr-1 size-3.5" /> Delete
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <form
+                className="grid gap-3 border-t pt-4 sm:grid-cols-2 lg:grid-cols-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  saveJurisdiction.mutate();
+                }}
+              >
+                <p className="text-sm font-medium sm:col-span-2 lg:col-span-3">
+                  {jurisdictionDraft.id
+                    ? "Edit your jurisdiction override"
+                    : "Add a jurisdiction override for your company"}
+                </p>
+                <div>
+                  <label className={labelClass} htmlFor="jurisdiction-code">
+                    Code (lowercase, e.g. city-of-miami)
+                  </label>
+                  <Input
+                    id="jurisdiction-code"
+                    value={jurisdictionDraft.code}
+                    onChange={(event) =>
+                      setJurisdictionDraft((current) => ({
+                        ...current,
+                        code: event.target.value,
+                      }))
+                    }
+                    maxLength={100}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="jurisdiction-county">
+                    County
+                  </label>
+                  <select
+                    id="jurisdiction-county"
+                    className={inputClass}
+                    value={jurisdictionDraft.county}
+                    onChange={(event) =>
+                      setJurisdictionDraft((current) => ({
+                        ...current,
+                        county: event.target.value,
+                      }))
+                    }
+                  >
+                    <option value="Miami-Dade">Miami-Dade</option>
+                    <option value="Broward">Broward</option>
+                    <option value="Monroe">Monroe</option>
+                  </select>
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="jurisdiction-municipality">
+                    Municipality
+                  </label>
+                  <Input
+                    id="jurisdiction-municipality"
+                    value={jurisdictionDraft.municipality}
+                    onChange={(event) =>
+                      setJurisdictionDraft((current) => ({
+                        ...current,
+                        municipality: event.target.value,
+                      }))
+                    }
+                    maxLength={160}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="jurisdiction-portal-name">
+                    Portal name
+                  </label>
+                  <Input
+                    id="jurisdiction-portal-name"
+                    value={jurisdictionDraft.portal_name}
+                    onChange={(event) =>
+                      setJurisdictionDraft((current) => ({
+                        ...current,
+                        portal_name: event.target.value,
+                      }))
+                    }
+                    maxLength={200}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="jurisdiction-portal-url">
+                    Portal URL
+                  </label>
+                  <Input
+                    id="jurisdiction-portal-url"
+                    type="url"
+                    placeholder="https://"
+                    value={jurisdictionDraft.portal_url}
+                    onChange={(event) =>
+                      setJurisdictionDraft((current) => ({
+                        ...current,
+                        portal_url: event.target.value,
+                      }))
+                    }
+                    maxLength={2048}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="jurisdiction-appraiser-url">
+                    Property appraiser URL
+                  </label>
+                  <Input
+                    id="jurisdiction-appraiser-url"
+                    type="url"
+                    placeholder="https://"
+                    value={jurisdictionDraft.property_appraiser_url}
+                    onChange={(event) =>
+                      setJurisdictionDraft((current) => ({
+                        ...current,
+                        property_appraiser_url: event.target.value,
+                      }))
+                    }
+                    maxLength={2048}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="jurisdiction-inspection-url">
+                    Inspection URL
+                  </label>
+                  <Input
+                    id="jurisdiction-inspection-url"
+                    type="url"
+                    placeholder="https://"
+                    value={jurisdictionDraft.inspection_url}
+                    onChange={(event) =>
+                      setJurisdictionDraft((current) => ({
+                        ...current,
+                        inspection_url: event.target.value,
+                      }))
+                    }
+                    maxLength={2048}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="jurisdiction-noc-threshold">
+                    NOC threshold (USD)
+                  </label>
+                  <Input
+                    id="jurisdiction-noc-threshold"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={jurisdictionDraft.noc_threshold_dollars}
+                    onChange={(event) =>
+                      setJurisdictionDraft((current) => ({
+                        ...current,
+                        noc_threshold_dollars: event.target.value,
+                      }))
+                    }
+                  />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label className={labelClass} htmlFor="jurisdiction-record-notes">
+                    Notes
+                  </label>
+                  <Input
+                    id="jurisdiction-record-notes"
+                    value={jurisdictionDraft.notes}
+                    onChange={(event) =>
+                      setJurisdictionDraft((current) => ({
+                        ...current,
+                        notes: event.target.value,
+                      }))
+                    }
+                    maxLength={5000}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={
+                      !jurisdictionDraft.code.trim() ||
+                      !jurisdictionDraft.municipality.trim() ||
+                      dollarsToCents(jurisdictionDraft.noc_threshold_dollars) == null ||
+                      saveJurisdiction.isPending
+                    }
+                  >
+                    {saveJurisdiction.isPending
+                      ? "Saving…"
+                      : jurisdictionDraft.id
+                        ? "Save override"
+                        : "Add override"}
+                  </Button>
+                  {jurisdictionDraft.id ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        setJurisdictionDraft({
+                          id: "",
+                          code: "",
+                          county: "Miami-Dade",
+                          municipality: "",
+                          portal_name: "",
+                          portal_url: "",
+                          property_appraiser_url: "",
+                          inspection_url: "",
+                          noc_threshold_dollars: "5000",
+                          notes: "",
+                        })
+                      }
+                    >
+                      Cancel edit
+                    </Button>
+                  ) : null}
+                </div>
+              </form>
             </CardContent>
           </Card>
           {notifications.length ? (
@@ -1063,6 +1998,39 @@ export function PermitRecords() {
                       ))}
                     </select>
                   </div>
+                  <div>
+                    <label className={labelClass} htmlFor="permit-jurisdiction-record">
+                      Jurisdiction record
+                    </label>
+                    <select
+                      id="permit-jurisdiction-record"
+                      className={inputClass}
+                      value={jurisdictionRecordId}
+                      onChange={(event) => {
+                        const recordId = event.target.value;
+                        setJurisdictionRecordId(recordId);
+                        const record = jurisdictions.find((item) => item.id === recordId);
+                        if (record) {
+                          setJurisdiction(`${record.municipality}, ${record.county} County`);
+                          if (!portalUrl.trim() && record.portal_url)
+                            setPortalUrl(record.portal_url);
+                        }
+                      }}
+                    >
+                      <option value="">No record selected — enter the jurisdiction manually</option>
+                      {jurisdictions.map((record) => (
+                        <option key={record.id} value={record.id}>
+                          {record.municipality}, {record.county} County
+                          {record.company_id ? " (your override)" : " (shared)"}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Selecting a record sets the jurisdiction name and code and fills the portal
+                      link when one is recorded. The checklist profile below still controls which
+                      required documents the preparation checklist uses.
+                    </p>
+                  </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <label className={labelClass} htmlFor="permit-profile">
@@ -1107,6 +2075,10 @@ export function PermitRecords() {
                             setJurisdiction("City of Margate, Broward County");
                           else if (profileId === BROWARD_HALLANDALE_ROOFING_PROFILE.id)
                             setJurisdiction("City of Hallandale Beach, Broward County");
+                          else if (profileId === MONROE_COUNTY_ROOFING_PROFILE.id)
+                            setJurisdiction("Monroe County — unincorporated area");
+                          else if (profileId === BROWARD_HOLLYWOOD_ROOFING_PROFILE.id)
+                            setJurisdiction("City of Hollywood, Broward County");
                           else setJurisdiction("City of Hollywood, Broward County");
                         }}
                       >
@@ -1215,28 +2187,134 @@ export function PermitRecords() {
                         <option value="other">Other / mixed</option>
                       </select>
                     </div>
-                    {jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id && (
-                      <div>
-                        <label className={labelClass} htmlFor="permit-folio">
-                          Property folio
-                        </label>
-                        <Input
-                          id="permit-folio"
-                          value={propertyFolio}
-                          onChange={(event) => setPropertyFolio(event.target.value)}
-                          placeholder="Required to confirm County jurisdiction"
-                          maxLength={40}
-                        />
-                        <FolioLookup
-                          address={jobs.find((job) => job.id === jobId)?.address ?? ""}
-                          onUse={(folio) => {
-                            setPropertyFolio(folio);
-                            // A looked-up folio is a suggestion: the confirmation must be given again.
-                            setParcelAuthorityVerified(false);
-                          }}
-                        />
-                      </div>
-                    )}
+                    <div>
+                      <label className={labelClass} htmlFor="permit-folio">
+                        Property folio
+                      </label>
+                      <Input
+                        id="permit-folio"
+                        value={propertyFolio}
+                        onChange={(event) => setPropertyFolio(event.target.value)}
+                        placeholder="Parcel folio / APN for the property"
+                        maxLength={80}
+                      />
+                      <FolioLookup
+                        address={jobs.find((job) => job.id === jobId)?.address ?? ""}
+                        onUse={(folio) => {
+                          setPropertyFolio(folio);
+                          // A looked-up folio is a suggestion: the confirmation must be given again.
+                          setParcelAuthorityVerified(false);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className={labelClass} htmlFor="permit-owner-name">
+                        Property owner name
+                      </label>
+                      <Input
+                        id="permit-owner-name"
+                        value={ownerName}
+                        onChange={(event) => setOwnerName(event.target.value)}
+                        maxLength={160}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass} htmlFor="permit-owner-email">
+                        Owner email
+                      </label>
+                      <Input
+                        id="permit-owner-email"
+                        type="email"
+                        value={ownerEmail}
+                        onChange={(event) => setOwnerEmail(event.target.value)}
+                        maxLength={254}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass} htmlFor="permit-owner-phone">
+                        Owner phone
+                      </label>
+                      <Input
+                        id="permit-owner-phone"
+                        value={ownerPhone}
+                        onChange={(event) => setOwnerPhone(event.target.value)}
+                        maxLength={40}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass} htmlFor="permit-owner-mailing">
+                        Owner mailing address
+                      </label>
+                      <Input
+                        id="permit-owner-mailing"
+                        value={ownerMailingAddress}
+                        onChange={(event) => setOwnerMailingAddress(event.target.value)}
+                        maxLength={400}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass} htmlFor="permit-underlayment">
+                        Underlayment
+                      </label>
+                      <Input
+                        id="permit-underlayment"
+                        value={underlayment}
+                        onChange={(event) => setUnderlayment(event.target.value)}
+                        maxLength={300}
+                        placeholder="e.g. Polystick XFR"
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass} htmlFor="permit-attachment">
+                        Attachment method
+                      </label>
+                      <Input
+                        id="permit-attachment"
+                        value={attachmentMethod}
+                        onChange={(event) => setAttachmentMethod(event.target.value)}
+                        maxLength={300}
+                        placeholder="e.g. Mechanically fastened"
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass} htmlFor="permit-contract-value">
+                        Contract value (USD)
+                      </label>
+                      <Input
+                        id="permit-contract-value"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={contractValue}
+                        onChange={(event) => setContractValue(event.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass} htmlFor="permit-process-number">
+                        Process number (if assigned)
+                      </label>
+                      <Input
+                        id="permit-process-number"
+                        value={processNumber}
+                        onChange={(event) => setProcessNumber(event.target.value)}
+                        maxLength={120}
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className={labelClass} htmlFor="permit-legal-description">
+                        Legal description
+                      </label>
+                      <textarea
+                        id="permit-legal-description"
+                        className="min-h-16 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        value={legalDescription}
+                        onChange={(event) => setLegalDescription(event.target.value)}
+                        maxLength={4000}
+                        placeholder="Lot / block / subdivision as recorded"
+                      />
+                    </div>
                   </div>
                   {(jurisdictionProfileId === BROWARD_SUNRISE_RESIDENTIAL_PROFILE.id ||
                     jurisdictionProfileId === BROWARD_PEMBROKE_PINES_RESIDENTIAL_PROFILE.id ||
@@ -1393,6 +2471,8 @@ export function PermitRecords() {
                       !permitType.trim() ||
                       (permitFee.trim() !== "" &&
                         (!Number.isFinite(Number(permitFee)) || Number(permitFee) < 0)) ||
+                      (contractValue.trim() !== "" &&
+                        (!Number.isFinite(Number(contractValue)) || Number(contractValue) < 0)) ||
                       createApplication.isPending
                     }
                   >
@@ -1524,239 +2604,916 @@ export function PermitRecords() {
                               }
                             })()
                           : [];
+                        const readiness = getPermitReadiness(readinessInputFor(item));
+                        const requiredMissing = readiness.filter(
+                          (entry) => entry.severity === "required",
+                        );
+                        const recommendedMissing = readiness.filter(
+                          (entry) => entry.severity === "recommended",
+                        );
+                        const currentStatus = item.application_status as PermitApplicationStatus;
+                        const canGo = (to: PermitApplicationStatus) =>
+                          currentStatus !== to && canTransitionPermitApplication(currentStatus, to);
+                        const auditForItem = auditEntries.filter(
+                          (entry) =>
+                            entry.entity_type === "roof_permit_applications" &&
+                            entry.entity_id === item.id,
+                        );
                         return (
-                          <tr key={item.id} className="border-b last:border-0">
-                            <td className="py-3 pr-3">
-                              <div className="font-medium">{job?.title ?? "Roofing job"}</div>
-                              <div className="text-xs text-muted-foreground">
-                                {job?.address ?? ""}
-                              </div>
-                            </td>
-                            <td className="py-3 pr-3">
-                              {item.jurisdiction_name}
-                              <div className="text-xs text-muted-foreground">
-                                {item.permit_type}
-                              </div>
-                            </td>
-                            <td className="py-3 pr-3">
-                              <div className="flex min-w-44 flex-col gap-1">
-                                <Input
-                                  aria-label="Official permit number"
-                                  placeholder="Permit number"
-                                  value={permitNumbers[item.id] ?? item.permit_number ?? ""}
-                                  onChange={(event) =>
-                                    setPermitNumbers((current) => ({
-                                      ...current,
-                                      [item.id]: event.target.value,
-                                    }))
-                                  }
-                                  maxLength={120}
-                                />
-                                <Input
-                                  aria-label="Permit expiration date"
-                                  type="date"
-                                  value={expiryDates[item.id] ?? item.expires_at ?? ""}
-                                  onChange={(event) =>
-                                    setExpiryDates((current) => ({
-                                      ...current,
-                                      [item.id]: event.target.value,
-                                    }))
-                                  }
-                                />
+                          <Fragment key={item.id}>
+                            <tr className="border-b last:border-0">
+                              <td className="py-3 pr-3">
+                                <div className="font-medium">{job?.title ?? "Roofing job"}</div>
                                 <div className="text-xs text-muted-foreground">
-                                  {item.fee_cents == null
-                                    ? "Fee not recorded"
-                                    : new Intl.NumberFormat("en-US", {
-                                        style: "currency",
-                                        currency: "USD",
-                                      }).format(item.fee_cents / 100)}
+                                  {job?.address ?? ""}
                                 </div>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  disabled={savePermitDetails.isPending}
-                                  onClick={() =>
-                                    savePermitDetails.mutate({
-                                      id: item.id,
-                                      permitNumber:
-                                        permitNumbers[item.id] ?? item.permit_number ?? "",
-                                      expiresAt: expiryDates[item.id] ?? item.expires_at ?? "",
-                                    })
-                                  }
-                                >
-                                  Save details
-                                </Button>
-                              </div>
-                            </td>
-                            <td className="py-3 pr-3">
-                              <div className="flex flex-col items-start gap-2">
-                                <Badge
-                                  variant={
-                                    item.application_status === "issued" ? "default" : "secondary"
-                                  }
-                                >
-                                  {String(item.application_status).replaceAll("_", " ")}
-                                </Badge>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => void downloadPermitPacket(item)}
-                                >
-                                  Download merged packet
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => void submitAndOpenPortal(item)}
-                                  disabled={!item.portal_url}
-                                >
-                                  Submit &amp; Open Portal
-                                </Button>
-                                <div className="mt-2 flex flex-col gap-2">
-                                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-primary">
-                                    <Upload className="size-3.5" />{" "}
-                                    {fileBusy[item.id] ? "Uploading…" : "Upload permit document"}
-                                    <input
-                                      className="sr-only"
-                                      type="file"
-                                      accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-                                      disabled={!!fileBusy[item.id]}
-                                      onChange={(event) => {
-                                        void uploadPermitFile(item, event.target.files?.[0]);
-                                        event.currentTarget.value = "";
-                                      }}
-                                    />
-                                  </label>
+                              </td>
+                              <td className="py-3 pr-3">
+                                {item.jurisdiction_name}
+                                <div className="text-xs text-muted-foreground">
+                                  {item.permit_type}
+                                </div>
+                              </td>
+                              <td className="py-3 pr-3">
+                                <div className="flex min-w-44 flex-col gap-1">
+                                  <Input
+                                    aria-label="Official permit number"
+                                    placeholder="Permit number"
+                                    value={permitNumbers[item.id] ?? item.permit_number ?? ""}
+                                    onChange={(event) =>
+                                      setPermitNumbers((current) => ({
+                                        ...current,
+                                        [item.id]: event.target.value,
+                                      }))
+                                    }
+                                    maxLength={120}
+                                  />
+                                  <Input
+                                    aria-label="Permit expiration date"
+                                    type="date"
+                                    value={expiryDates[item.id] ?? item.expires_at ?? ""}
+                                    onChange={(event) =>
+                                      setExpiryDates((current) => ({
+                                        ...current,
+                                        [item.id]: event.target.value,
+                                      }))
+                                    }
+                                  />
+                                  <div className="text-xs text-muted-foreground">
+                                    {item.fee_cents == null
+                                      ? "Fee not recorded"
+                                      : new Intl.NumberFormat("en-US", {
+                                          style: "currency",
+                                          currency: "USD",
+                                        }).format(item.fee_cents / 100)}
+                                  </div>
                                   <Button
                                     size="sm"
                                     variant="ghost"
-                                    className="h-7 justify-start px-0"
-                                    onClick={() => void loadPermitFiles(item)}
-                                  >
-                                    <FileText className="mr-1 size-3.5" /> Load documents
-                                  </Button>
-                                  {(permitFiles[item.id] ?? []).map((file) => (
-                                    <button
-                                      key={file.path}
-                                      type="button"
-                                      className="inline-flex items-center gap-1 text-left text-xs text-primary hover:underline"
-                                      onClick={() => void openPermitFile(file.path)}
-                                    >
-                                      <Download className="size-3" /> {file.name}
-                                    </button>
-                                  ))}
-                                  {officialDocumentSources.length > 0 && (
-                                    <div className="mt-2 space-y-1 border-t pt-2">
-                                      <p className="text-xs font-semibold">
-                                        Official forms &amp; checklist sources
-                                      </p>
-                                      <p className="text-xs text-muted-foreground">
-                                        Open the authority documents, complete the applicable forms,
-                                        then upload the signed PDFs or scans here. The CRM does not
-                                        submit or auto-sign official forms.
-                                      </p>
-                                      {officialDocumentSources.map((source) => (
-                                        <a
-                                          key={source.url}
-                                          href={source.url}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="block text-left text-xs text-primary underline underline-offset-2"
-                                        >
-                                          {source.label}
-                                        </a>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            </td>
-                            <td className="py-3 pr-3">
-                              {item.application_status === "draft" ? (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={markReady.isPending}
-                                  onClick={() => markReady.mutate(item.id)}
-                                >
-                                  Mark ready
-                                </Button>
-                              ) : item.application_status === "ready_to_submit" ? (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={markSubmitted.isPending}
-                                  onClick={() => markSubmitted.mutate(item.id)}
-                                >
-                                  Record submitted
-                                </Button>
-                              ) : item.application_status === "submitted" ? (
-                                <div className="flex min-w-52 flex-col gap-2">
-                                  <Input
-                                    aria-label="Official permit issue date"
-                                    type="date"
-                                    value={issuanceDates[item.id] ?? ""}
-                                    onChange={(event) =>
-                                      setIssuanceDates((current) => ({
-                                        ...current,
-                                        [item.id]: event.target.value,
-                                      }))
+                                    disabled={savePermitDetails.isPending}
+                                    onClick={() =>
+                                      savePermitDetails.mutate({
+                                        id: item.id,
+                                        permitNumber:
+                                          permitNumbers[item.id] ?? item.permit_number ?? "",
+                                        expiresAt: expiryDates[item.id] ?? item.expires_at ?? "",
+                                      })
                                     }
-                                  />
+                                  >
+                                    Save details
+                                  </Button>
+                                </div>
+                              </td>
+                              <td className="py-3 pr-3">
+                                <div className="flex flex-col items-start gap-2">
+                                  <Badge
+                                    variant={
+                                      item.application_status === "issued" ? "default" : "secondary"
+                                    }
+                                  >
+                                    {PERMIT_STATUS_LABELS[
+                                      item.application_status as PermitApplicationStatus
+                                    ] ?? String(item.application_status).replaceAll("_", " ")}
+                                  </Badge>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => void downloadPermitPacket(item)}
+                                  >
+                                    Download merged packet
+                                  </Button>
                                   <Button
                                     size="sm"
                                     variant="outline"
-                                    disabled={
-                                      !issuanceDates[item.id] ||
-                                      !item.permit_number?.trim() ||
-                                      recordIssuance.isPending
-                                    }
-                                    onClick={() =>
-                                      recordIssuance.mutate({
-                                        id: item.id,
-                                        issuedAt: issuanceDates[item.id] ?? "",
-                                      })
-                                    }
+                                    onClick={() => void submitAndOpenPortal(item)}
+                                    disabled={!portalUrlFor(item)}
                                   >
-                                    Record issued
+                                    Submit &amp; Open Portal
                                   </Button>
-                                  <span className="text-xs text-muted-foreground">
-                                    Requires official permit number and issue date.
-                                  </span>
-                                  <Input
-                                    aria-label="Municipal rejection reason"
-                                    placeholder="Reason if rejected"
-                                    value={rejectionReasons[item.id] ?? ""}
-                                    onChange={(event) =>
-                                      setRejectionReasons((current) => ({
-                                        ...current,
-                                        [item.id]: event.target.value,
-                                      }))
-                                    }
-                                    maxLength={4000}
-                                  />
                                   <Button
                                     size="sm"
-                                    variant="destructive"
-                                    disabled={
-                                      !rejectionReasons[item.id]?.trim() ||
-                                      recordRejection.isPending
-                                    }
+                                    variant="ghost"
+                                    onClick={() => void copyPermitData(item)}
+                                  >
+                                    <Copy className="mr-1 size-3.5" /> Copy permit data
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => openPortal(item)}
+                                    disabled={!portalUrlFor(item)}
+                                  >
+                                    <ExternalLink className="mr-1 size-3.5" /> Open portal
+                                  </Button>
+                                  {!portalUrlFor(item) && (
+                                    <span className="text-xs text-muted-foreground">
+                                      No portal URL on this permit or its jurisdiction record — add
+                                      one in the permit detail to enable the portal handoff.
+                                    </span>
+                                  )}
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
                                     onClick={() =>
-                                      recordRejection.mutate({
-                                        id: item.id,
-                                        reason: rejectionReasons[item.id] ?? "",
-                                      })
+                                      setExpandedId((current) =>
+                                        current === item.id ? "" : item.id,
+                                      )
                                     }
                                   >
-                                    Record rejection
+                                    {expandedId === item.id ? "Hide details" : "Details"}
                                   </Button>
+                                  <div className="mt-2 flex flex-col gap-2">
+                                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-primary">
+                                      <Upload className="size-3.5" />{" "}
+                                      {fileBusy[item.id] ? "Uploading…" : "Upload permit document"}
+                                      <input
+                                        className="sr-only"
+                                        type="file"
+                                        accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                                        disabled={!!fileBusy[item.id]}
+                                        onChange={(event) => {
+                                          void uploadPermitFile(item, event.target.files?.[0]);
+                                          event.currentTarget.value = "";
+                                        }}
+                                      />
+                                    </label>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 justify-start px-0"
+                                      onClick={() => void loadPermitFiles(item)}
+                                    >
+                                      <FileText className="mr-1 size-3.5" /> Refresh documents
+                                    </Button>
+                                    {(permitFiles[item.id] ?? []).map((file) => (
+                                      <button
+                                        key={file.path}
+                                        type="button"
+                                        className="inline-flex items-center gap-1 text-left text-xs text-primary hover:underline"
+                                        onClick={() => void openPermitFile(file.path)}
+                                      >
+                                        <Download className="size-3" /> {file.name}
+                                      </button>
+                                    ))}
+                                    {officialDocumentSources.length > 0 && (
+                                      <div className="mt-2 space-y-1 border-t pt-2">
+                                        <p className="text-xs font-semibold">
+                                          Official forms &amp; checklist sources
+                                        </p>
+                                        <p className="text-xs text-muted-foreground">
+                                          Open the authority documents, complete the applicable
+                                          forms, then upload the signed PDFs or scans here. The CRM
+                                          does not submit or auto-sign official forms.
+                                        </p>
+                                        {officialDocumentSources.map((source) => (
+                                          <a
+                                            key={source.url}
+                                            href={source.url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="block text-left text-xs text-primary underline underline-offset-2"
+                                          >
+                                            {source.label}
+                                          </a>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-                              ) : (
-                                "—"
-                              )}
-                            </td>
-                          </tr>
+                              </td>
+                              <td className="py-3 pr-3">
+                                {item.application_status === "draft" ? (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={transitionStatus.isPending}
+                                    onClick={() => handleMarkReady(item)}
+                                  >
+                                    Mark ready
+                                  </Button>
+                                ) : item.application_status === "ready_to_submit" ? (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={markSubmitted.isPending}
+                                    onClick={() => markSubmitted.mutate(item.id)}
+                                  >
+                                    Record submitted
+                                  </Button>
+                                ) : item.application_status === "submitted" ? (
+                                  <div className="flex min-w-52 flex-col gap-2">
+                                    <Input
+                                      aria-label="Official permit issue date"
+                                      type="date"
+                                      value={issuanceDates[item.id] ?? ""}
+                                      onChange={(event) =>
+                                        setIssuanceDates((current) => ({
+                                          ...current,
+                                          [item.id]: event.target.value,
+                                        }))
+                                      }
+                                    />
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={
+                                        !issuanceDates[item.id] ||
+                                        !item.permit_number?.trim() ||
+                                        recordIssuance.isPending
+                                      }
+                                      onClick={() =>
+                                        recordIssuance.mutate({
+                                          id: item.id,
+                                          issuedAt: issuanceDates[item.id] ?? "",
+                                        })
+                                      }
+                                    >
+                                      Record issued
+                                    </Button>
+                                    <span className="text-xs text-muted-foreground">
+                                      Requires official permit number and issue date.
+                                    </span>
+                                    <Input
+                                      aria-label="Municipal rejection reason"
+                                      placeholder="Reason if rejected"
+                                      value={rejectionReasons[item.id] ?? ""}
+                                      onChange={(event) =>
+                                        setRejectionReasons((current) => ({
+                                          ...current,
+                                          [item.id]: event.target.value,
+                                        }))
+                                      }
+                                      maxLength={4000}
+                                    />
+                                    <Button
+                                      size="sm"
+                                      variant="destructive"
+                                      disabled={
+                                        !rejectionReasons[item.id]?.trim() ||
+                                        recordRejection.isPending
+                                      }
+                                      onClick={() =>
+                                        recordRejection.mutate({
+                                          id: item.id,
+                                          reason: rejectionReasons[item.id] ?? "",
+                                        })
+                                      }
+                                    >
+                                      Record rejection
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  "—"
+                                )}
+                              </td>
+                            </tr>
+                            {expandedId === item.id && (
+                              <tr className="border-b bg-muted/30">
+                                <td colSpan={5} className="py-4 pr-3">
+                                  <div className="space-y-4">
+                                    <div>
+                                      <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                        Permit pipeline
+                                      </p>
+                                      <div className="flex flex-wrap gap-1">
+                                        {PERMIT_PIPELINE_STATUSES.map((status) => (
+                                          <Badge
+                                            key={status}
+                                            variant={
+                                              status === currentStatus ? "default" : "outline"
+                                            }
+                                          >
+                                            {PERMIT_STATUS_LABELS[status]}
+                                          </Badge>
+                                        ))}
+                                        {!PERMIT_PIPELINE_STATUSES.includes(currentStatus) && (
+                                          <Badge variant="destructive">
+                                            {PERMIT_STATUS_LABELS[currentStatus] ?? currentStatus}
+                                          </Badge>
+                                        )}
+                                      </div>
+                                      <p className="mt-1 text-xs text-muted-foreground">
+                                        Owner: {item.owner_name ?? "Not recorded"} · Folio:{" "}
+                                        {item.folio_number ??
+                                          savedDetails.propertyFolio ??
+                                          "Not recorded"}{" "}
+                                        · Roof system: {item.roof_system ?? "Not recorded"} ·
+                                        Contract value:{" "}
+                                        {item.contract_value_cents == null
+                                          ? "Not recorded"
+                                          : new Intl.NumberFormat("en-US", {
+                                              style: "currency",
+                                              currency: "USD",
+                                            }).format(item.contract_value_cents / 100)}
+                                        {item.process_number
+                                          ? ` · Process #: ${item.process_number}`
+                                          : ""}
+                                      </p>
+                                      {item.corrections_note && (
+                                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                                          Corrections requested: {item.corrections_note}
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    <div className="rounded-md border p-3">
+                                      <p className="text-sm font-medium">Readiness check</p>
+                                      {readiness.length === 0 ? (
+                                        <p className="mt-1 text-sm text-emerald-700 dark:text-emerald-400">
+                                          Nothing is missing — this permit has every required field,
+                                          a linked measured drawing, a product approval, and
+                                          complete company / qualifier settings.
+                                        </p>
+                                      ) : (
+                                        <div className="mt-1 grid gap-3 sm:grid-cols-2">
+                                          <div>
+                                            <p className="text-xs font-semibold text-destructive">
+                                              Required ({requiredMissing.length})
+                                            </p>
+                                            {requiredMissing.length === 0 ? (
+                                              <p className="text-xs text-muted-foreground">
+                                                Nothing required is missing.
+                                              </p>
+                                            ) : (
+                                              <ul className="list-disc pl-5 text-xs">
+                                                {requiredMissing.map((entry) => (
+                                                  <li key={entry.key}>{entry.label}</li>
+                                                ))}
+                                              </ul>
+                                            )}
+                                          </div>
+                                          <div>
+                                            <p className="text-xs font-semibold text-muted-foreground">
+                                              Recommended ({recommendedMissing.length})
+                                            </p>
+                                            {recommendedMissing.length === 0 ? (
+                                              <p className="text-xs text-muted-foreground">
+                                                Nothing recommended is outstanding.
+                                              </p>
+                                            ) : (
+                                              <ul className="list-disc pl-5 text-xs">
+                                                {recommendedMissing.map((entry) => (
+                                                  <li key={entry.key}>{entry.label}</li>
+                                                ))}
+                                              </ul>
+                                            )}
+                                          </div>
+                                        </div>
+                                      )}
+                                      {readyConfirmId === item.id && currentStatus === "draft" && (
+                                        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
+                                          <p className="text-xs">
+                                            Required items above are still missing. Marking ready
+                                            anyway records the permit as Packet Ready with those
+                                            gaps; the packet PDF will print them in its Missing
+                                            Information section.
+                                          </p>
+                                          <Button
+                                            size="sm"
+                                            variant="destructive"
+                                            disabled={transitionStatus.isPending}
+                                            onClick={() => {
+                                              setReadyConfirmId("");
+                                              transitionStatus.mutate({
+                                                id: item.id,
+                                                to: "ready_to_submit",
+                                              });
+                                            }}
+                                          >
+                                            Mark ready anyway
+                                          </Button>
+                                          <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            onClick={() => setReadyConfirmId("")}
+                                          >
+                                            Keep editing
+                                          </Button>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div>
+                                      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                        Status actions
+                                      </p>
+                                      <div className="flex flex-wrap gap-2">
+                                        {canGo("ready_to_submit") && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={transitionStatus.isPending}
+                                            onClick={() => handleMarkReady(item)}
+                                          >
+                                            Mark ready
+                                          </Button>
+                                        )}
+                                        {canGo("submitted") && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={markSubmitted.isPending}
+                                            onClick={() => markSubmitted.mutate(item.id)}
+                                          >
+                                            {currentStatus === "corrections_needed"
+                                              ? "Resubmit"
+                                              : "Record submitted"}
+                                          </Button>
+                                        )}
+                                        {canGo("under_review") && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={transitionStatus.isPending}
+                                            onClick={() =>
+                                              transitionStatus.mutate({
+                                                id: item.id,
+                                                to: "under_review",
+                                              })
+                                            }
+                                          >
+                                            Mark under review
+                                          </Button>
+                                        )}
+                                        {canGo("dry_in_inspection") && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={transitionStatus.isPending}
+                                            onClick={() =>
+                                              transitionStatus.mutate({
+                                                id: item.id,
+                                                to: "dry_in_inspection",
+                                              })
+                                            }
+                                          >
+                                            Advance to Dry-In Inspection
+                                          </Button>
+                                        )}
+                                        {canGo("in_progress_inspection") && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={transitionStatus.isPending}
+                                            onClick={() =>
+                                              transitionStatus.mutate({
+                                                id: item.id,
+                                                to: "in_progress_inspection",
+                                              })
+                                            }
+                                          >
+                                            Advance to In-Progress Inspection
+                                          </Button>
+                                        )}
+                                        {canGo("final_inspection") && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={transitionStatus.isPending}
+                                            onClick={() =>
+                                              transitionStatus.mutate({
+                                                id: item.id,
+                                                to: "final_inspection",
+                                              })
+                                            }
+                                          >
+                                            Advance to Final Inspection
+                                          </Button>
+                                        )}
+                                        {canGo("closed") && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={transitionStatus.isPending}
+                                            onClick={() =>
+                                              transitionStatus.mutate({ id: item.id, to: "closed" })
+                                            }
+                                          >
+                                            Close permit
+                                          </Button>
+                                        )}
+                                        {canGo("expired") && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={transitionStatus.isPending}
+                                            onClick={() =>
+                                              transitionStatus.mutate({
+                                                id: item.id,
+                                                to: "expired",
+                                              })
+                                            }
+                                          >
+                                            Mark expired
+                                          </Button>
+                                        )}
+                                        {canGo("cancelled") && (
+                                          <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            disabled={transitionStatus.isPending}
+                                            onClick={() => {
+                                              if (
+                                                window.confirm(
+                                                  "Cancel this permit application? This records it as cancelled and cannot be undone here.",
+                                                )
+                                              )
+                                                transitionStatus.mutate({
+                                                  id: item.id,
+                                                  to: "cancelled",
+                                                });
+                                            }}
+                                          >
+                                            Cancel permit
+                                          </Button>
+                                        )}
+                                      </div>
+                                      {canGo("corrections_needed") && (
+                                        <div className="mt-2 flex max-w-xl flex-col gap-2">
+                                          <Input
+                                            aria-label="Correction details from the reviewer"
+                                            placeholder="Correction details from the reviewer (required)"
+                                            value={correctionNotes[item.id] ?? ""}
+                                            onChange={(event) =>
+                                              setCorrectionNotes((current) => ({
+                                                ...current,
+                                                [item.id]: event.target.value,
+                                              }))
+                                            }
+                                            maxLength={4000}
+                                          />
+                                          <div>
+                                            <Button
+                                              size="sm"
+                                              variant="outline"
+                                              disabled={
+                                                !correctionNotes[item.id]?.trim() ||
+                                                transitionStatus.isPending
+                                              }
+                                              onClick={() =>
+                                                transitionStatus.mutate({
+                                                  id: item.id,
+                                                  to: "corrections_needed",
+                                                  correctionsNote:
+                                                    correctionNotes[item.id]?.trim() ?? "",
+                                                })
+                                              }
+                                            >
+                                              Mark corrections needed
+                                            </Button>
+                                          </div>
+                                        </div>
+                                      )}
+                                      {canGo("issued") && (
+                                        <div className="mt-2 flex max-w-xl flex-col gap-2">
+                                          <Input
+                                            aria-label="Official permit issue date"
+                                            type="date"
+                                            value={issuanceDates[item.id] ?? ""}
+                                            onChange={(event) =>
+                                              setIssuanceDates((current) => ({
+                                                ...current,
+                                                [item.id]: event.target.value,
+                                              }))
+                                            }
+                                          />
+                                          <div>
+                                            <Button
+                                              size="sm"
+                                              variant="outline"
+                                              disabled={
+                                                !issuanceDates[item.id] ||
+                                                !item.permit_number?.trim() ||
+                                                !item.submitted_at ||
+                                                recordIssuance.isPending
+                                              }
+                                              onClick={() =>
+                                                recordIssuance.mutate({
+                                                  id: item.id,
+                                                  issuedAt: issuanceDates[item.id] ?? "",
+                                                })
+                                              }
+                                            >
+                                              Record issued
+                                            </Button>
+                                            <span className="ml-2 text-xs text-muted-foreground">
+                                              Requires the official permit number (saved in the
+                                              register), a recorded submission, and the issue date
+                                              from the official document.
+                                            </span>
+                                          </div>
+                                        </div>
+                                      )}
+                                      {canGo("rejected") && (
+                                        <div className="mt-2 flex max-w-xl flex-col gap-2">
+                                          <Input
+                                            aria-label="Municipal rejection reason"
+                                            placeholder="Reason if rejected"
+                                            value={rejectionReasons[item.id] ?? ""}
+                                            onChange={(event) =>
+                                              setRejectionReasons((current) => ({
+                                                ...current,
+                                                [item.id]: event.target.value,
+                                              }))
+                                            }
+                                            maxLength={4000}
+                                          />
+                                          <div>
+                                            <Button
+                                              size="sm"
+                                              variant="destructive"
+                                              disabled={
+                                                !rejectionReasons[item.id]?.trim() ||
+                                                recordRejection.isPending
+                                              }
+                                              onClick={() =>
+                                                recordRejection.mutate({
+                                                  id: item.id,
+                                                  reason: rejectionReasons[item.id] ?? "",
+                                                })
+                                              }
+                                            >
+                                              Record rejection
+                                            </Button>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div>
+                                      {editingId === item.id ? (
+                                        <form
+                                          className="grid gap-3 rounded-md border p-3 sm:grid-cols-2 lg:grid-cols-3"
+                                          onSubmit={(event) => {
+                                            event.preventDefault();
+                                            saveEdit.mutate(item.id);
+                                          }}
+                                        >
+                                          <p className="text-sm font-medium sm:col-span-2 lg:col-span-3">
+                                            Edit permit application
+                                          </p>
+                                          {(
+                                            [
+                                              [
+                                                "jurisdiction_name",
+                                                "Jurisdiction name",
+                                                "text",
+                                                160,
+                                              ],
+                                              ["permit_type", "Permit type", "text", 120],
+                                              ["permit_number", "Permit number", "text", 120],
+                                              ["process_number", "Process number", "text", 120],
+                                              ["portal_url", "Official portal URL", "url", 2048],
+                                              [
+                                                "fee_dollars",
+                                                "Permit fee (USD)",
+                                                "number",
+                                                undefined,
+                                              ],
+                                              [
+                                                "contract_value_dollars",
+                                                "Contract value (USD)",
+                                                "number",
+                                                undefined,
+                                              ],
+                                              ["owner_name", "Owner name", "text", 160],
+                                              ["owner_email", "Owner email", "text", 254],
+                                              ["owner_phone", "Owner phone", "text", 40],
+                                              [
+                                                "owner_mailing_address",
+                                                "Owner mailing address",
+                                                "text",
+                                                400,
+                                              ],
+                                              ["folio_number", "Property folio", "text", 80],
+                                              ["underlayment", "Underlayment", "text", 300],
+                                              [
+                                                "attachment_method",
+                                                "Attachment method",
+                                                "text",
+                                                300,
+                                              ],
+                                              ["expires_at", "Expiration date", "date", undefined],
+                                            ] as const
+                                          ).map(([field, label, type, maxLength]) => (
+                                            <div key={field}>
+                                              <label className={labelClass}>{label}</label>
+                                              <Input
+                                                type={type}
+                                                {...(type === "number"
+                                                  ? { min: "0", step: "0.01" }
+                                                  : {})}
+                                                value={editDraft[field] ?? ""}
+                                                onChange={(event) =>
+                                                  setEditDraft((current) => ({
+                                                    ...current,
+                                                    [field]: event.target.value,
+                                                  }))
+                                                }
+                                                {...(maxLength ? { maxLength } : {})}
+                                              />
+                                            </div>
+                                          ))}
+                                          <div>
+                                            <label className={labelClass}>
+                                              Jurisdiction record
+                                            </label>
+                                            <select
+                                              className={inputClass}
+                                              value={editDraft.jurisdiction_id ?? ""}
+                                              onChange={(event) => {
+                                                const record = jurisdictions.find(
+                                                  (entry) => entry.id === event.target.value,
+                                                );
+                                                setEditDraft((current) => ({
+                                                  ...current,
+                                                  jurisdiction_id: event.target.value,
+                                                  ...(record
+                                                    ? {
+                                                        jurisdiction_name: `${record.municipality}, ${record.county} County`,
+                                                      }
+                                                    : {}),
+                                                }));
+                                              }}
+                                            >
+                                              <option value="">None</option>
+                                              {jurisdictions.map((record) => (
+                                                <option key={record.id} value={record.id}>
+                                                  {record.municipality}, {record.county} County
+                                                  {record.company_id ? " (your override)" : ""}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
+                                          <div>
+                                            <label className={labelClass}>Roof system</label>
+                                            <select
+                                              className={inputClass}
+                                              value={editDraft.roof_system ?? ""}
+                                              onChange={(event) =>
+                                                setEditDraft((current) => ({
+                                                  ...current,
+                                                  roof_system: event.target.value,
+                                                }))
+                                              }
+                                            >
+                                              <option value="">Not recorded</option>
+                                              {DB_ROOF_SYSTEMS.map((system) => (
+                                                <option key={system} value={system}>
+                                                  {system}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
+                                          <div className="sm:col-span-2 lg:col-span-3">
+                                            <label className={labelClass}>Legal description</label>
+                                            <textarea
+                                              className="min-h-16 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                              value={editDraft.legal_description ?? ""}
+                                              onChange={(event) =>
+                                                setEditDraft((current) => ({
+                                                  ...current,
+                                                  legal_description: event.target.value,
+                                                }))
+                                              }
+                                              maxLength={4000}
+                                            />
+                                          </div>
+                                          <div className="sm:col-span-2 lg:col-span-3">
+                                            <label className={labelClass}>Corrections note</label>
+                                            <textarea
+                                              className="min-h-12 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                              value={editDraft.corrections_note ?? ""}
+                                              onChange={(event) =>
+                                                setEditDraft((current) => ({
+                                                  ...current,
+                                                  corrections_note: event.target.value,
+                                                }))
+                                              }
+                                              maxLength={4000}
+                                            />
+                                          </div>
+                                          <div className="sm:col-span-2 lg:col-span-3">
+                                            <label className={labelClass}>Notes</label>
+                                            <textarea
+                                              className="min-h-12 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                              value={editDraft.notes ?? ""}
+                                              onChange={(event) =>
+                                                setEditDraft((current) => ({
+                                                  ...current,
+                                                  notes: event.target.value,
+                                                }))
+                                              }
+                                              maxLength={10000}
+                                            />
+                                          </div>
+                                          <div className="flex gap-2 sm:col-span-2 lg:col-span-3">
+                                            <Button
+                                              type="submit"
+                                              size="sm"
+                                              disabled={saveEdit.isPending}
+                                            >
+                                              {saveEdit.isPending
+                                                ? "Saving…"
+                                                : "Save application details"}
+                                            </Button>
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              variant="ghost"
+                                              onClick={() => setEditingId("")}
+                                            >
+                                              Cancel
+                                            </Button>
+                                          </div>
+                                        </form>
+                                      ) : (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          onClick={() => startEdit(item)}
+                                        >
+                                          <Pencil className="mr-1 size-3.5" /> Edit details
+                                        </Button>
+                                      )}
+                                    </div>
+
+                                    <div>
+                                      <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                        History
+                                      </p>
+                                      <p className="text-xs text-muted-foreground">
+                                        Created {localDateTime(item.created_at)} · Last updated{" "}
+                                        {localDateTime(item.updated_at)}
+                                        {item.submitted_at
+                                          ? ` · Submitted ${localDateTime(item.submitted_at)}`
+                                          : ""}
+                                        {item.issued_at
+                                          ? ` · Issued ${localDateTime(item.issued_at)}`
+                                          : ""}
+                                      </p>
+                                      {auditForItem.length === 0 ? (
+                                        <p className="mt-1 text-xs text-muted-foreground">
+                                          No audit entries recorded for this permit yet.
+                                        </p>
+                                      ) : (
+                                        <ul className="mt-1 space-y-1 text-xs">
+                                          {auditForItem.map((entry) => (
+                                            <li key={entry.id}>
+                                              <span className="font-medium">
+                                                {auditSummary(entry)}
+                                              </span>{" "}
+                                              <span className="text-muted-foreground">
+                                                — {localDateTime(entry.created_at)}
+                                              </span>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      )}
+                                    </div>
+
+                                    <div>
+                                      <Button
+                                        size="sm"
+                                        variant="destructive"
+                                        disabled={deleteApplication.isPending}
+                                        onClick={() => {
+                                          if (
+                                            window.confirm(
+                                              "Delete this permit application? Its inspections are deleted with it. The audit history keeps a deletion record. This cannot be undone.",
+                                            )
+                                          )
+                                            deleteApplication.mutate(item.id);
+                                        }}
+                                      >
+                                        <Trash2 className="mr-1 size-3.5" /> Delete application
+                                      </Button>
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
                         );
                       })}
                     </tbody>
@@ -2046,6 +3803,21 @@ export function PermitRecords() {
                               Record verified
                             </Button>
                           )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={deleteApproval.isPending}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `Delete the product approval record ${item.approval_number} (${item.product_name})? This cannot be undone.`,
+                                )
+                              )
+                                deleteApproval.mutate(item.id);
+                            }}
+                          >
+                            <Trash2 className="mr-1 size-3.5" /> Delete
+                          </Button>
                         </div>
                       </div>
                     );
@@ -2086,7 +3858,39 @@ export function PermitRecords() {
                     id="noc-application"
                     className={inputClass}
                     value={nocApplicationId}
-                    onChange={(event) => setNocApplicationId(event.target.value)}
+                    onChange={(event) => {
+                      const applicationId = event.target.value;
+                      setNocApplicationId(applicationId);
+                      const application = applications.find((item) => item.id === applicationId);
+                      if (!application) return;
+                      const existing = nocTracking.find(
+                        (item) => item.permit_application_id === applicationId,
+                      );
+                      if (existing) {
+                        setNocAssessment(existing.assessment_status as typeof nocAssessment);
+                        setNocRecording(existing.recording_status as typeof nocRecording);
+                        setNocContractValue(centsToDollars(existing.contract_value_cents));
+                        setNocThreshold(centsToDollars(existing.threshold_amount_cents));
+                        setNocBasis(existing.assessment_basis ?? "");
+                        setNocSourceUrl(existing.threshold_source_url ?? "");
+                        setNocCounty(existing.recording_county ?? "");
+                        setNocInstrument(existing.instrument_number ?? "");
+                        setNocRecordedOn(existing.recorded_on ?? "");
+                        setNocClerkUrl(existing.clerk_receipt_url ?? "");
+                        setNocNotes(existing.notes ?? "");
+                        return;
+                      }
+                      // Prefill for a new NOC record: contract value from the
+                      // application, threshold from its jurisdiction record
+                      // (fallback $5,000), and the statutory screening basis —
+                      // all remain editable, staff-confirmed fields.
+                      if (application.contract_value_cents != null)
+                        setNocContractValue(centsToDollars(application.contract_value_cents));
+                      const record = jurisdictionRecordFor(application);
+                      setNocThreshold(record ? centsToDollars(record.noc_threshold_cents) : "5000");
+                      if (!nocBasis.trim()) setNocBasis(NOC_DEFAULT_BASIS);
+                      if (!nocSourceUrl.trim()) setNocSourceUrl(NOC_DEFAULT_SOURCE_URL);
+                    }}
                     required
                   >
                     <option value="">Choose application…</option>
@@ -2444,6 +4248,21 @@ export function PermitRecords() {
                               Cancel
                             </Button>
                           )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={deleteInspection.isPending}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `Delete the ${item.inspection_type} inspection record? This cannot be undone.`,
+                                )
+                              )
+                                deleteInspection.mutate(item.id);
+                            }}
+                          >
+                            <Trash2 className="mr-1 size-3.5" /> Delete
+                          </Button>
                         </div>
                       </div>
                     );

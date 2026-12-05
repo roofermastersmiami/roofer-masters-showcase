@@ -5,11 +5,33 @@ import type { PermitChecklistResult } from "@/lib/permit-jurisdiction-checklists
 export interface PermitPacketData {
   company?: {
     companyName?: string | null;
+    legalName?: string | null;
+    addressLine?: string | null;
+    city?: string | null;
+    state?: string | null;
+    zip?: string | null;
     qualifierName?: string | null;
     cccLicenseNumber?: string | null;
     phone?: string | null;
     email?: string | null;
+    qualifierPhone?: string | null;
+    qualifierEmail?: string | null;
   };
+  ownerName?: string | null;
+  ownerEmail?: string | null;
+  ownerPhone?: string | null;
+  ownerMailingAddress?: string | null;
+  folioNumber?: string | null;
+  legalDescription?: string | null;
+  processNumber?: string | null;
+  roofSystem?: string | null;
+  underlayment?: string | null;
+  attachmentMethod?: string | null;
+  contractValueCents?: number | null;
+  roofSquares?: number | null;
+  roofPitchSummary?: string | null;
+  /** Plain-language list of required information still missing, if computed. */
+  missingInfo?: string[];
   roofDrawing?: RoofDrawing | null;
   jurisdictionChecklist?: Pick<
     PermitChecklistResult,
@@ -171,21 +193,50 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
   );
   gap(10);
   write("ROOFING CONTRACTOR / QUALIFIER", { strong: true, size: 12 });
-  write(`Company: ${data.company?.companyName || "Roofer Masters"}`);
+  write(`Company: ${data.company?.legalName || data.company?.companyName || "Not recorded"}`);
+  const companyAddress = [
+    data.company?.addressLine,
+    [data.company?.city, data.company?.state].filter(Boolean).join(", "),
+    data.company?.zip,
+  ]
+    .filter((part) => part && part.trim())
+    .join(" ");
+  write(`Company address: ${companyAddress || "Not recorded"}`);
+  write(
+    `Company phone: ${data.company?.phone || "Not recorded"} | Company email: ${data.company?.email || "Not recorded"}`,
+  );
   write(`Qualifier: ${data.company?.qualifierName || "Not recorded"}`);
   write(`Florida CCC license: ${data.company?.cccLicenseNumber || "Not recorded"}`);
   write(
-    `Phone: ${data.company?.phone || "Not recorded"} | Email: ${data.company?.email || "Not recorded"}`,
+    `Qualifier phone: ${data.company?.qualifierPhone || "Not recorded"} | Qualifier email: ${data.company?.qualifierEmail || "Not recorded"}`,
   );
   gap();
   write("PROPERTY & JOB", { strong: true, size: 12 });
   write(`Job: ${data.jobTitle || "Not recorded"}`);
   write(`Property address: ${data.propertyAddress || "Not recorded"}`);
+  write(`Property owner: ${data.ownerName || "Not recorded"}`);
+  write(
+    `Owner phone: ${data.ownerPhone || "Not recorded"} | Owner email: ${data.ownerEmail || "Not recorded"}`,
+  );
+  write(`Owner mailing address: ${data.ownerMailingAddress || "Not recorded"}`);
+  write(`Folio number: ${data.folioNumber || "Not recorded"}`);
+  write(`Legal description: ${data.legalDescription || "Not recorded"}`);
   gap();
   write("PERMIT APPLICATION", { strong: true, size: 12 });
   write(`Jurisdiction: ${data.jurisdiction}`);
   write(`Permit type: ${data.permitType}`);
   write(`Permit number: ${data.permitNumber || "Not recorded"}`);
+  write(`Process number: ${data.processNumber || "Not recorded"}`);
+  write(`Roofing system: ${data.roofSystem || "Not recorded"}`);
+  write(`Underlayment: ${data.underlayment || "Not recorded"}`);
+  write(`Attachment method: ${data.attachmentMethod || "Not recorded"}`);
+  write(
+    `Roof squares (measured): ${data.roofSquares == null ? "Not recorded" : data.roofSquares.toFixed(2)}`,
+  );
+  write(`Roof pitch (measured): ${data.roofPitchSummary || "Not recorded"}`);
+  write(
+    `Contract value: ${data.contractValueCents == null ? "Not recorded" : (data.contractValueCents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })}`,
+  );
   write(`CRM status: ${data.status.replaceAll("_", " ")}`);
   write(`Submission recorded: ${display(data.submittedAt)}`);
   write(`Issue date recorded: ${display(data.issuedAt)}`);
@@ -271,6 +322,18 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
     for (const formName of data.officialFormNames ?? []) write(`• ${formName}`);
     for (const sourceUrl of data.officialFormSources ?? [])
       write(`Official form source: ${sourceUrl}`, { size: 8 });
+  }
+  if (data.missingInfo?.length) {
+    gap(10);
+    write("MISSING INFORMATION — COMPLETE BEFORE SUBMITTING", {
+      strong: true,
+      size: 12,
+      color: rgb(0.65, 0.16, 0.12),
+    });
+    write(
+      "The following required information was not recorded when this packet was generated. The packet lists it as missing rather than inventing it.",
+    );
+    for (const item of data.missingInfo) write(`• ${item}`);
   }
   gap(12);
   write("ROOF PLAN STATUS", { strong: true, size: 12 });

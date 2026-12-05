@@ -42,17 +42,86 @@ export type PermitApplicationStatus =
   | "draft"
   | "ready_to_submit"
   | "submitted"
+  | "under_review"
+  | "corrections_needed"
   | "issued"
+  | "dry_in_inspection"
+  | "in_progress_inspection"
+  | "final_inspection"
+  | "closed"
   | "rejected"
   | "expired"
   | "cancelled";
 export type PermitInspectionStatus = "requested" | "scheduled" | "passed" | "failed" | "cancelled";
 
+/**
+ * The ten-stage permit pipeline from the owner's spec, in order. The stored
+ * values for Packet Ready and Approved remain `ready_to_submit` and `issued`
+ * (the values the database constraints and issuance evidence checks were
+ * built on); the labels below are what the UI shows.
+ */
+export const PERMIT_PIPELINE_STATUSES: readonly PermitApplicationStatus[] = [
+  "draft",
+  "ready_to_submit",
+  "submitted",
+  "under_review",
+  "corrections_needed",
+  "issued",
+  "dry_in_inspection",
+  "in_progress_inspection",
+  "final_inspection",
+  "closed",
+] as const;
+
+export const PERMIT_STATUS_LABELS: Record<PermitApplicationStatus, string> = {
+  draft: "Draft",
+  ready_to_submit: "Packet Ready",
+  submitted: "Submitted",
+  under_review: "Under Review",
+  corrections_needed: "Corrections Needed",
+  issued: "Approved",
+  dry_in_inspection: "Dry-In Inspection",
+  in_progress_inspection: "In-Progress Inspection",
+  final_inspection: "Final Inspection",
+  closed: "Closed",
+  rejected: "Rejected",
+  expired: "Expired",
+  cancelled: "Cancelled",
+};
+
+/** Statuses that only make sense after the permit has been issued. */
+export const ISSUED_FAMILY_STATUSES: readonly PermitApplicationStatus[] = [
+  "issued",
+  "dry_in_inspection",
+  "in_progress_inspection",
+  "final_inspection",
+  "closed",
+] as const;
+
+/** Statuses that only make sense after the application has been submitted. */
+export const SUBMITTED_FAMILY_STATUSES: readonly PermitApplicationStatus[] = [
+  "submitted",
+  "under_review",
+  "corrections_needed",
+  "issued",
+  "dry_in_inspection",
+  "in_progress_inspection",
+  "final_inspection",
+  "closed",
+  "expired",
+] as const;
+
 const permitTransitions: Record<PermitApplicationStatus, readonly PermitApplicationStatus[]> = {
   draft: ["ready_to_submit", "cancelled"],
-  ready_to_submit: ["submitted", "cancelled"],
-  submitted: ["issued", "rejected", "cancelled"],
-  issued: ["expired"],
+  ready_to_submit: ["submitted", "draft", "cancelled"],
+  submitted: ["under_review", "issued", "rejected", "cancelled"],
+  under_review: ["corrections_needed", "issued", "rejected", "cancelled"],
+  corrections_needed: ["submitted", "cancelled"],
+  issued: ["dry_in_inspection", "closed", "expired"],
+  dry_in_inspection: ["in_progress_inspection", "closed"],
+  in_progress_inspection: ["final_inspection", "closed"],
+  final_inspection: ["closed"],
+  closed: [],
   rejected: [],
   expired: [],
   cancelled: [],

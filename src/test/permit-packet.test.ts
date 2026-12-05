@@ -62,7 +62,10 @@ describe("permit summary PDF", () => {
     });
 
     const loaded = await PDFDocument.load(bytes);
-    expect(loaded.getPageCount()).toBe(1);
+    // The cover sheet lists every application field (owner, folio, legal
+    // description, roof system, underlayment, attachment, contract value)
+    // so a sparse record now spans two pages instead of one.
+    expect(loaded.getPageCount()).toBe(2);
   });
 
   it("merges real uploaded PDF attachments after the CRM preparation cover sheet", async () => {
@@ -83,7 +86,7 @@ describe("permit summary PDF", () => {
       [{ name: "NOA-attachment.pdf", contentType: "application/pdf", bytes: attachmentBytes }],
     );
     const merged = await PDFDocument.load(bytes);
-    expect(merged.getPageCount()).toBe(3);
+    expect(merged.getPageCount()).toBe(4);
   });
 
   it("embeds uploaded official-form scans (PNG) as packet pages", async () => {
@@ -151,7 +154,7 @@ describe("permit summary PDF", () => {
       [],
     );
     const loaded = await PDFDocument.load(bytes);
-    expect(loaded.getPageCount()).toBe(2);
+    expect(loaded.getPageCount()).toBe(3);
   });
 
   it("rejects unsupported uploaded attachment formats", async () => {

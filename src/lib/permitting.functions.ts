@@ -32,31 +32,56 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   getHvhzInspectionMilestonesFromIssueDate,
   isHvhzJurisdiction,
+  REQUIRED_INSPECTION_TYPES,
 } from "@/lib/permit-inspection-schedule";
+import { ISSUED_FAMILY_STATUSES, SUBMITTED_FAMILY_STATUSES } from "@/lib/permitting-rules";
 
 const applicationStatuses = [
   "draft",
   "ready_to_submit",
   "submitted",
+  "under_review",
+  "corrections_needed",
   "issued",
+  "dry_in_inspection",
+  "in_progress_inspection",
+  "final_inspection",
+  "closed",
   "rejected",
   "expired",
   "cancelled",
 ] as const;
 const inspectionStatuses = ["requested", "scheduled", "passed", "failed", "cancelled"] as const;
 
+const roofSystems = ["metal", "tile", "shingle", "tpo", "flat", "other"] as const;
+
 const applicationInput = z.object({
   roof_job_id: z.string().uuid(),
   jurisdiction_name: z.string().trim().min(1).max(160),
   jurisdiction_code: z.string().trim().max(80).nullable().optional(),
+  jurisdiction_id: z.string().uuid().nullable().optional(),
   permit_type: z.string().trim().min(1).max(120),
   application_status: z.enum(applicationStatuses).default("draft"),
   permit_number: z.string().trim().max(120).nullable().optional(),
+  process_number: z.string().trim().max(120).nullable().optional(),
   portal_url: z.string().url().max(2048).nullable().optional(),
   submitted_at: z.string().datetime().nullable().optional(),
   issued_at: z.string().datetime().nullable().optional(),
   expires_at: z.string().date().nullable().optional(),
   fee_cents: z.number().int().nonnegative().nullable().optional(),
+  roof_system: z.enum(roofSystems).nullable().optional(),
+  underlayment: z.string().trim().max(300).nullable().optional(),
+  attachment_method: z.string().trim().max(300).nullable().optional(),
+  contract_value_cents: z.number().int().nonnegative().nullable().optional(),
+  owner_name: z.string().trim().max(160).nullable().optional(),
+  owner_email: z.string().trim().max(254).nullable().optional(),
+  owner_phone: z.string().trim().max(40).nullable().optional(),
+  owner_mailing_address: z.string().trim().max(400).nullable().optional(),
+  folio_number: z.string().trim().max(80).nullable().optional(),
+  legal_description: z.string().trim().max(4000).nullable().optional(),
+  parcel_source: z.string().trim().max(200).nullable().optional(),
+  parcel_reviewed_at: z.string().datetime().nullable().optional(),
+  corrections_note: z.string().trim().max(4000).nullable().optional(),
   notes: z.string().max(10000).optional(),
 });
 const inspectionInput = z.object({
@@ -88,6 +113,71 @@ async function permitContext(userId: string) {
   if (membership.role !== "owner" && membership.role !== "admin")
     throw new Error("Only company owners and administrators can manage permit records.");
   return { db, companyId: membership.company_id as string };
+}
+
+/**
+ * The generated database types predate permit_jurisdictions and
+ * permit_audit_log. Access to those two tables goes through these widened
+ * seams (the same pattern the proposal-templates data layer uses) until
+ * the generated types catch up.
+ */
+type PermitAuditInsert = {
+  company_id: string;
+  actor_id: string | null;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+};
+
+async function insertPermitAuditRow(
+  db: SupabaseClient,
+  row: PermitAuditInsert,
+): Promise<{ error: unknown }> {
+  const widened = db as unknown as {
+    from: (table: string) => {
+      insert: (value: Record<string, unknown>) => Promise<{ error: unknown }>;
+    };
+  };
+  return widened.from("permit_audit_log").insert(row);
+}
+
+type PermitJurisdictionsTable = {
+  insert: (row: Record<string, unknown>) => {
+    select: (columns: string) => {
+      single: () => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
+    };
+  };
+  update: (row: Record<string, unknown>) => {
+    eq: (
+      column: string,
+      value: string,
+    ) => {
+      eq: (
+        column: string,
+        value: string,
+      ) => {
+        select: (columns: string) => {
+          maybeSingle: () => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
+        };
+      };
+    };
+  };
+  delete: () => {
+    eq: (
+      column: string,
+      value: string,
+    ) => {
+      eq: (column: string, value: string) => Promise<{ error: unknown }>;
+    };
+  };
+};
+
+function jurisdictionsTable(db: SupabaseClient): PermitJurisdictionsTable {
+  return (db as unknown as { from: (table: string) => PermitJurisdictionsTable }).from(
+    "permit_jurisdictions",
+  );
 }
 
 type PermitApplicationRow = {
@@ -212,6 +302,43 @@ async function scheduleHvhzInspectionMilestones(
 }
 
 /**
+ * For non-HVHZ jurisdictions there is no verified dated milestone pattern,
+ * so approval creates the three required inspection records unscheduled;
+ * staff schedule each one with the authority. Idempotent by inspection
+ * type, backed by the partial unique index on (application_id,
+ * inspection_type) for non-cancelled records.
+ */
+async function createRequiredInspectionRecords(
+  db: SupabaseClient,
+  companyId: string,
+  application: PermitApplicationRow,
+): Promise<void> {
+  const { data: existingInspections, error } = await db
+    .from("roof_permit_inspections")
+    .select("inspection_type")
+    .eq("company_id", companyId)
+    .eq("application_id", application.id)
+    .neq("scheduling_status", "cancelled");
+  if (error) throw error;
+  const existingTypes = new Set((existingInspections ?? []).map((item) => item.inspection_type));
+  const rows = REQUIRED_INSPECTION_TYPES.filter((type) => !existingTypes.has(type)).map(
+    (inspectionType) => ({
+      company_id: companyId,
+      application_id: application.id,
+      inspection_type: inspectionType,
+      scheduled_at: null,
+      scheduling_status: "requested",
+      notes:
+        "Required inspection created automatically when the permit was approved. Schedule it with the permitting authority and record the official confirmation; nothing has been booked with the municipality.",
+    }),
+  );
+  if (rows.length) {
+    const { error: insertError } = await db.from("roof_permit_inspections").insert(rows);
+    if (insertError) throw insertError;
+  }
+}
+
+/**
  * Automation for an application status change: audit row, in-app
  * notification, and a best-effort customer email whose real outcome is
  * itself recorded in the activity log. Never throws.
@@ -224,19 +351,21 @@ async function onPermitStatusChanged(
   toStatus: string,
 ): Promise<void> {
   const contact = await customerContactForJob(db, companyId, application.roof_job_id);
-  if (
-    toStatus === "issued" &&
-    isHvhzJurisdiction(application.jurisdiction_name, application.jurisdiction_code)
-  ) {
+  if (toStatus === "issued") {
+    const hvhz = isHvhzJurisdiction(application.jurisdiction_name, application.jurisdiction_code);
     try {
-      await scheduleHvhzInspectionMilestones(db, companyId, application, contact.leadId);
+      if (hvhz) {
+        await scheduleHvhzInspectionMilestones(db, companyId, application, contact.leadId);
+      } else {
+        await createRequiredInspectionRecords(db, companyId, application);
+      }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Unknown database error";
       await createPermitNotification(db, {
         companyId,
         kind: "permit_status_changed",
         title: "Inspection milestone setup needs attention",
-        body: `The permit was marked issued, but automatic CRM inspection planning failed: ${detail.slice(0, 500)}. Add Roof deck/nailing, Dry-In/Tin-Cap, and Final inspection planning targets manually. No municipal appointment was booked.`,
+        body: `The permit was marked issued, but automatic CRM inspection planning failed: ${detail.slice(0, 500)}. Add the Dry-In / Tin-Cap, In-Progress, and Final inspection records manually. No municipal appointment was booked.`,
         applicationId: application.id,
       });
     }
@@ -334,6 +463,21 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     } catch {
       // Notifications are additive; ignore sweep failures on load.
     }
+    // Product-approval expiry sweep: an approval whose recorded expiration
+    // date has passed is marked expired so registers and readiness checks
+    // never present it as current. Best-effort, like the permit sweep.
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      await db
+        .from("roof_product_approvals")
+        .update({ approval_status: "expired" })
+        .eq("company_id", companyId)
+        .in("approval_status", ["unverified", "verified"])
+        .not("expires_on", "is", null)
+        .lt("expires_on", today);
+    } catch {
+      // Additive; ignore sweep failures on load.
+    }
     const { data: companyProfile, error: companyProfileError } = await db
       .from("crm_companies")
       .select("name")
@@ -343,9 +487,95 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       throw new Error("Could not load the company permit profile.");
     const { data: permitSettings } = await db
       .from("crm_company_permit_settings")
-      .select("qualifier_name,ccc_license_number,qualifier_phone,qualifier_email")
+      .select(
+        "qualifier_name,ccc_license_number,qualifier_phone,qualifier_email,company_legal_name,company_address_line,company_city,company_state,company_zip,company_phone,company_email",
+      )
       .eq("company_id", companyId)
       .maybeSingle();
+    // Jurisdiction records (shared + this company's overrides) and the
+    // trigger-written audit history. Both are additive: if their migration
+    // has not been applied yet the workspace still loads without them. The
+    // generated database types predate both tables, so rows are read
+    // through a widened client and typed explicitly here.
+    type PermitJurisdictionRow = {
+      id: string;
+      company_id: string | null;
+      code: string;
+      county: string;
+      municipality: string;
+      portal_name: string;
+      portal_url: string | null;
+      property_appraiser_url: string | null;
+      inspection_url: string | null;
+      noc_threshold_cents: number;
+      notes: string;
+      created_at: string;
+      updated_at: string;
+    };
+    type PermitAuditRow = {
+      id: string;
+      company_id: string;
+      actor_id: string | null;
+      entity_type: string;
+      entity_id: string;
+      action: string;
+      before_data: Record<string, unknown> | null;
+      after_data: Record<string, unknown> | null;
+      created_at: string;
+    };
+    const widenedDb = db as unknown as {
+      from: (table: string) => {
+        select: (columns: string) => {
+          or: (filter: string) => {
+            order: (
+              column: string,
+              options: { ascending: boolean },
+            ) => {
+              order: (
+                column: string,
+                options: { ascending: boolean },
+              ) => Promise<{ data: PermitJurisdictionRow[] | null }>;
+            };
+          };
+          eq: (
+            column: string,
+            value: string,
+          ) => {
+            order: (
+              column: string,
+              options: { ascending: boolean },
+            ) => {
+              limit: (count: number) => Promise<{ data: PermitAuditRow[] | null }>;
+            };
+          };
+          insert: (row: Record<string, unknown>) => Promise<{ error: unknown }>;
+        };
+      };
+    };
+    let jurisdictions: PermitJurisdictionRow[] = [];
+    try {
+      const { data: jurisdictionRows } = await widenedDb
+        .from("permit_jurisdictions")
+        .select("*")
+        .or(`company_id.is.null,company_id.eq.${companyId}`)
+        .order("county", { ascending: true })
+        .order("municipality", { ascending: true });
+      jurisdictions = jurisdictionRows ?? [];
+    } catch {
+      jurisdictions = [];
+    }
+    let auditEntries: PermitAuditRow[] = [];
+    try {
+      const { data: auditRows } = await widenedDb
+        .from("permit_audit_log")
+        .select("*")
+        .eq("company_id", companyId)
+        .order("created_at", { ascending: false })
+        .limit(200);
+      auditEntries = auditRows ?? [];
+    } catch {
+      auditEntries = [];
+    }
     const applicationIds = (applications ?? []).map((item) => item.id);
     const { data: inspections, error: inspectionsError } = applicationIds.length
       ? await db
@@ -406,14 +636,38 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     } catch {
       notifications = [];
     }
+    // Generated database types predate the company permit-settings columns;
+    // widen the row the same way other post-migration columns are read.
+    const settingsRow = permitSettings as {
+      qualifier_name?: string | null;
+      ccc_license_number?: string | null;
+      qualifier_phone?: string | null;
+      qualifier_email?: string | null;
+      company_legal_name?: string | null;
+      company_address_line?: string | null;
+      company_city?: string | null;
+      company_state?: string | null;
+      company_zip?: string | null;
+      company_phone?: string | null;
+      company_email?: string | null;
+    } | null;
     return {
       notifications,
+      jurisdictions,
+      auditEntries,
       permitSettings: {
         company_name: companyProfile.name,
-        qualifier_name: permitSettings?.qualifier_name ?? "",
-        ccc_license_number: permitSettings?.ccc_license_number ?? "",
-        qualifier_phone: permitSettings?.qualifier_phone ?? "",
-        qualifier_email: permitSettings?.qualifier_email ?? "",
+        company_legal_name: settingsRow?.company_legal_name ?? "",
+        company_address_line: settingsRow?.company_address_line ?? "",
+        company_city: settingsRow?.company_city ?? "",
+        company_state: settingsRow?.company_state ?? "",
+        company_zip: settingsRow?.company_zip ?? "",
+        company_phone: settingsRow?.company_phone ?? "",
+        company_email: settingsRow?.company_email ?? "",
+        qualifier_name: settingsRow?.qualifier_name ?? "",
+        ccc_license_number: settingsRow?.ccc_license_number ?? "",
+        qualifier_phone: settingsRow?.qualifier_phone ?? "",
+        qualifier_email: settingsRow?.qualifier_email ?? "",
       },
       roofDrawings: roofDrawings ?? [],
       applications: applications ?? [],
@@ -479,7 +733,7 @@ export const updatePermitApplication = createServerFn({ method: "POST" })
     const { data: current, error: currentError } = await db
       .from("roof_permit_applications")
       .select(
-        "application_status,permit_number,submitted_at,issued_at,expires_at,notes,updated_at,roof_job_id,permit_type,jurisdiction_name",
+        "application_status,permit_number,submitted_at,issued_at,expires_at,notes,corrections_note,updated_at,roof_job_id,permit_type,jurisdiction_name",
       )
       .eq("id", data.id)
       .eq("company_id", companyId)
@@ -500,7 +754,9 @@ export const updatePermitApplication = createServerFn({ method: "POST" })
     // Validate invariants against the resulting record, not only an explicit
     // status transition. Detail-only edits must not invalidate an issued permit.
     if (
-      resultingApplication.application_status === "issued" &&
+      (ISSUED_FAMILY_STATUSES as readonly string[]).includes(
+        resultingApplication.application_status,
+      ) &&
       (!(resultingApplication.permit_number ?? "").trim() || !resultingApplication.issued_at)
     ) {
       throw new Error("An issued permit must retain its official permit number and issue date.");
@@ -511,7 +767,17 @@ export const updatePermitApplication = createServerFn({ method: "POST" })
       );
     }
     if (
-      resultingApplication.application_status === "submitted" &&
+      nextStatus === "corrections_needed" &&
+      !(data.changes.corrections_note ?? current.corrections_note ?? "").trim()
+    ) {
+      throw new Error(
+        "Recording corrections needed requires the correction details from the reviewer.",
+      );
+    }
+    if (
+      (SUBMITTED_FAMILY_STATUSES as readonly string[]).includes(
+        resultingApplication.application_status,
+      ) &&
       !resultingApplication.submitted_at
     ) {
       throw new Error("A submitted application must retain its actual submission timestamp.");
@@ -572,7 +838,9 @@ export const recordPermitRejection = createServerFn({ method: "POST" })
         "rejected",
       )
     )
-      throw new Error("Only a submitted permit application can be recorded as rejected.");
+      throw new Error(
+        "Only a submitted or under-review permit application can be recorded as rejected.",
+      );
     const timestamp = new Date().toISOString();
     const existingNotes = String(current.notes ?? "").trim();
     const notes = existingNotes
@@ -966,6 +1234,21 @@ export const recordPermitDocumentUpload = createServerFn({ method: "POST" })
     const expectedPrefix = `${companyId}/${data.application_id}/`;
     if (!data.storage_path.startsWith(expectedPrefix))
       throw new Error("Document path does not match this permit application.");
+    // Best-effort audit-log row alongside the activity entry; the upload
+    // itself has already succeeded and must not fail on logging.
+    try {
+      await insertPermitAuditRow(db, {
+        company_id: companyId,
+        actor_id: context.userId,
+        entity_type: "roof_permit_applications",
+        entity_id: data.application_id,
+        action: "document_uploaded",
+        before_data: null,
+        after_data: { file_name: data.file_name, storage_path: data.storage_path },
+      });
+    } catch {
+      // Audit logging is additive here.
+    }
     const contact = await customerContactForJob(db, companyId, application.roof_job_id);
     await recordPermitActivity(db, {
       companyId,
@@ -991,6 +1274,13 @@ export const markPermitNotificationRead = createServerFn({ method: "POST" })
 
 const permitSettingsInput = z.object({
   company_name: z.string().trim().min(1).max(160).optional(),
+  company_legal_name: z.string().trim().max(200).nullable().optional(),
+  company_address_line: z.string().trim().max(300).nullable().optional(),
+  company_city: z.string().trim().max(120).nullable().optional(),
+  company_state: z.string().trim().max(60).nullable().optional(),
+  company_zip: z.string().trim().max(20).nullable().optional(),
+  company_phone: z.string().trim().max(40).nullable().optional(),
+  company_email: z.string().trim().email().max(254).or(z.literal("")).nullable().optional(),
   qualifier_name: z.string().trim().max(160).nullable().optional(),
   ccc_license_number: z.string().trim().max(64).nullable().optional(),
   qualifier_phone: z.string().trim().max(40).nullable().optional(),
@@ -1011,6 +1301,13 @@ export const saveCompanyPermitSettings = createServerFn({ method: "POST" })
     }
     const values = {
       company_id: companyId,
+      company_legal_name: data.company_legal_name?.trim() || null,
+      company_address_line: data.company_address_line?.trim() || null,
+      company_city: data.company_city?.trim() || null,
+      company_state: data.company_state?.trim() || null,
+      company_zip: data.company_zip?.trim() || null,
+      company_phone: data.company_phone?.trim() || null,
+      company_email: data.company_email?.trim() || null,
       qualifier_name: data.qualifier_name?.trim() || null,
       ccc_license_number: data.ccc_license_number?.trim() || null,
       qualifier_phone: data.qualifier_phone?.trim() || null,
@@ -1019,8 +1316,177 @@ export const saveCompanyPermitSettings = createServerFn({ method: "POST" })
     const { data: saved, error } = await db
       .from("crm_company_permit_settings")
       .upsert(values, { onConflict: "company_id" })
-      .select("qualifier_name,ccc_license_number,qualifier_phone,qualifier_email")
+      .select("*")
       .single();
-    if (error || !saved) throw new Error("Could not save company permit qualifier settings.");
+    if (error || !saved) throw new Error("Could not save company permit settings.");
+    await recordPermitActivity(db, {
+      companyId,
+      leadId: null,
+      body: "Company permit settings (company identity and qualifier of record) were updated.",
+    });
     return saved;
+  });
+
+const jurisdictionInput = z.object({
+  id: z.string().uuid().nullable().optional(),
+  code: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .regex(/^[a-z0-9][a-z0-9-_]*$/, "Use a lowercase code with letters, numbers, dashes."),
+  county: z.enum(["Miami-Dade", "Broward", "Monroe"]),
+  municipality: z.string().trim().min(1).max(160),
+  portal_name: z.string().trim().max(200).optional(),
+  portal_url: z.string().url().max(2048).nullable().optional(),
+  property_appraiser_url: z.string().url().max(2048).nullable().optional(),
+  inspection_url: z.string().url().max(2048).nullable().optional(),
+  noc_threshold_cents: z.number().int().nonnegative(),
+  notes: z.string().max(5000).optional(),
+});
+
+/**
+ * Create or update a company-specific jurisdiction record. Shared
+ * (company_id NULL) jurisdiction records are seeded reference data and can
+ * never be written through this function; a company override carries the
+ * same code as the shared record it refines and wins in the UI.
+ */
+export const savePermitJurisdiction = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) => jurisdictionInput.parse(raw))
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    const values = {
+      company_id: companyId,
+      code: data.code,
+      county: data.county,
+      municipality: data.municipality,
+      portal_name: data.portal_name ?? "",
+      portal_url: data.portal_url ?? null,
+      property_appraiser_url: data.property_appraiser_url ?? null,
+      inspection_url: data.inspection_url ?? null,
+      noc_threshold_cents: data.noc_threshold_cents,
+      notes: data.notes ?? "",
+      created_by: context.userId,
+    };
+    if (data.id) {
+      const { data: saved, error } = await jurisdictionsTable(db)
+        .update(values)
+        .eq("id", data.id)
+        .eq("company_id", companyId)
+        .select("*")
+        .maybeSingle();
+      if (error) throw new Error("Could not update the jurisdiction record.");
+      if (!saved)
+        throw new Error("Jurisdiction record was not found among your company's records.");
+      return saved;
+    }
+    const { data: saved, error } = await jurisdictionsTable(db).insert(values).select("*").single();
+    if (error || !saved) throw new Error("Could not save the jurisdiction record.");
+    return saved;
+  });
+
+export const deletePermitJurisdiction = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) => z.object({ id: z.string().uuid() }).parse(raw))
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    const { error } = await jurisdictionsTable(db)
+      .delete()
+      .eq("id", data.id)
+      .eq("company_id", companyId);
+    if (error) throw new Error("Could not delete the jurisdiction record.");
+    return { ok: true };
+  });
+
+export const deletePermitApplication = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) => z.object({ id: z.string().uuid() }).parse(raw))
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    const application = await loadApplicationSummary(db, companyId, data.id);
+    if (!application) throw new Error("Permit application was not found in your company.");
+    const { error } = await db
+      .from("roof_permit_applications")
+      .delete()
+      .eq("id", data.id)
+      .eq("company_id", companyId);
+    if (error) throw new Error("Could not delete this permit application.");
+    const contact = await customerContactForJob(db, companyId, application.roof_job_id);
+    await recordPermitActivity(db, {
+      companyId,
+      leadId: contact.leadId,
+      body: `Permit application deleted: ${describePermit(application)}. Its inspections were removed with it; the audit history retains the deletion record.`,
+    });
+    return { ok: true };
+  });
+
+export const deletePermitInspection = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) => z.object({ id: z.string().uuid() }).parse(raw))
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    const { error } = await db
+      .from("roof_permit_inspections")
+      .delete()
+      .eq("id", data.id)
+      .eq("company_id", companyId);
+    if (error) throw new Error("Could not delete this inspection.");
+    return { ok: true };
+  });
+
+export const deleteRoofProductApproval = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) => z.object({ id: z.string().uuid() }).parse(raw))
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    const { error } = await db
+      .from("roof_product_approvals")
+      .delete()
+      .eq("id", data.id)
+      .eq("company_id", companyId);
+    if (error) throw new Error("Could not delete this product approval record.");
+    return { ok: true };
+  });
+
+/**
+ * Record a client-side permit event (packet generation, portal handoff) in
+ * the append-only audit log. These actions change no permit table, so the
+ * audit triggers cannot see them; this is the one deliberate application
+ * write path into the log, and it accepts only the two event actions.
+ */
+export const recordPermitEvent = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) =>
+    z
+      .object({
+        application_id: z.string().uuid(),
+        action: z.enum(["packet_generated", "portal_handoff"]),
+      })
+      .parse(raw),
+  )
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    const application = await loadApplicationSummary(db, companyId, data.application_id);
+    if (!application) throw new Error("Permit application was not found in your company.");
+    const { error } = await insertPermitAuditRow(db, {
+      company_id: companyId,
+      actor_id: context.userId,
+      entity_type: "roof_permit_applications",
+      entity_id: data.application_id,
+      action: data.action,
+      before_data: null,
+      after_data: { permit_number: application.permit_number ?? null },
+    });
+    if (error) throw new Error("Could not record the permit event.");
+    const contact = await customerContactForJob(db, companyId, application.roof_job_id);
+    await recordPermitActivity(db, {
+      companyId,
+      leadId: contact.leadId,
+      body:
+        data.action === "packet_generated"
+          ? `Permit packet PDF generated for ${describePermit(application)}.`
+          : `Portal handoff started for ${describePermit(application)}: packet downloaded and permit data copied for manual submission in the official portal.`,
+    });
+    return { recorded: true };
   });
