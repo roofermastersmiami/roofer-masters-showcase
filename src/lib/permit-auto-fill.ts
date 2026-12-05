@@ -281,6 +281,8 @@ export interface JurisdictionRecordLike {
   municipality: string;
   county: string;
   portal_url?: string | null;
+  /** Shared seed records use the linked checklist profile id as the code. */
+  code?: string | null;
 }
 
 export interface JurisdictionSuggestion {
@@ -290,6 +292,8 @@ export interface JurisdictionSuggestion {
   label: string;
   /** Why this is suggested — shown to the human, who always confirms. */
   reason: string;
+  /** What the suggestion rests on: the address city, or a folio prefix clue. */
+  basis: "city" | "folio";
 }
 
 /** "2602 W 71st Pl, Hialeah, FL 33012" → "hialeah". */
@@ -325,6 +329,7 @@ export function suggestJurisdiction(input: {
         record,
         label: `${record.municipality}, ${record.county} County`,
         reason: `the address city matches this jurisdiction record`,
+        basis: "city",
       };
   }
   const folio = (input.folio ?? "").replace(/\D/g, "");
@@ -336,6 +341,7 @@ export function suggestJurisdiction(input: {
         ) ?? null,
       label: "Miami-Dade County — unincorporated area",
       reason: `folio begins with 30, the unincorporated Miami-Dade prefix`,
+      basis: "folio",
     };
   if (folio.startsWith("01"))
     return {
@@ -344,6 +350,83 @@ export function suggestJurisdiction(input: {
         null,
       label: "City of Miami, Miami-Dade County",
       reason: `folio begins with 01, the City of Miami prefix`,
+      basis: "folio",
     };
   return null;
+}
+
+/** True when a jurisdiction's municipality names an unincorporated county area. */
+export function isUnincorporatedMunicipality(municipality?: string | null): boolean {
+  return (municipality ?? "").toLowerCase().includes("unincorporated");
+}
+
+export interface ParcelConfirmationInput {
+  /** Display name of the selected jurisdiction, e.g. "City of Hialeah, Miami-Dade County". */
+  jurisdictionLabel: string;
+  /** The selected jurisdiction record, when one is picked. */
+  municipality?: string | null;
+  county?: string | null;
+  /** Unincorporated-county filing when NO jurisdiction record is picked. */
+  profileUnincorporated?: boolean;
+  /** Checklist profile in effect (its id names the unincorporated Miami-Dade profile). */
+  profileId?: string | null;
+}
+
+export type ParcelConfirmationKind = "folio_prefix" | "unincorporated" | "city";
+
+/**
+ * Which confirmation the selected jurisdiction calls for. The
+ * folio-prefix check is Miami-Dade's own published rule for its
+ * unincorporated process, so it applies only there — a city folio (a
+ * Hialeah folio starts with 04) must never be confirmed against it.
+ */
+export function parcelConfirmationKind(input: ParcelConfirmationInput): ParcelConfirmationKind {
+  const unincorporated =
+    input.municipality != null
+      ? isUnincorporatedMunicipality(input.municipality)
+      : !!input.profileUnincorporated;
+  if (!unincorporated) return "city";
+  const miamiDade =
+    (input.county ?? "").trim().toLowerCase() === "miami-dade" ||
+    input.profileId === "miami-dade-unincorporated";
+  return miamiDade ? "folio_prefix" : "unincorporated";
+}
+
+/**
+ * The parcel-confirmation checkbox text for the jurisdiction actually
+ * selected, generated from the jurisdiction record — never hard-coded per
+ * city. City jurisdictions confirm the folio against the county property
+ * record and the address against the city's own boundaries.
+ */
+export function parcelConfirmationText(input: ParcelConfirmationInput): string {
+  const kind = parcelConfirmationKind(input);
+  if (kind === "folio_prefix")
+    return "I checked the property record: the folio starts with 30 and this address is in unincorporated Miami-Dade (not inside a city). Checking this box is our own record — it is not County approval.";
+  if (kind === "unincorporated")
+    return `I checked the property record: the folio matches the county property record and this address is in ${input.jurisdictionLabel} (not inside a city). Checking this box is our own record — it is not County approval.`;
+  return `I checked the property record: the folio matches the county property record and this address is inside ${input.jurisdictionLabel}. Checking this box is our own record — it is not the city's approval.`;
+}
+
+/**
+ * Plain "no source on file" notes for auto-fill fields that stayed empty
+ * after a property match: the field is blank because nothing is on file,
+ * not because the form is broken. One note per unsourced field; a field
+ * the extractor could fill never appears here.
+ */
+export function missingSourceNotes(fill: PermitAutoFill): {
+  fields: Partial<Record<AutoFillField, string>>;
+  contractValue: string | null;
+} {
+  const fields: Partial<Record<AutoFillField, string>> = {};
+  if (!fill.ownerName) fields.ownerName = "No owner name on file for this property yet";
+  if (!fill.ownerEmail) fields.ownerEmail = "No email on file for this property yet";
+  if (!fill.ownerPhone) fields.ownerPhone = "No phone on file for this property yet";
+  if (!fill.ownerMailingAddress)
+    fields.ownerMailingAddress = "No mailing address on file for this property yet";
+  return {
+    fields,
+    contractValue: fill.contractValueCents
+      ? null
+      : "No proposal or budget on file — enter the contract value",
+  };
 }
