@@ -10,6 +10,7 @@ const completeInput: PermitReadinessInput = {
     jurisdiction_name: "Miami-Dade County",
     permit_type: "Roof replacement",
     roof_system: "metal",
+    assembly_id: "assembly-metal-xfr",
     underlayment: "Polystick XFR",
     attachment_method: "Mechanically fastened",
     folio_number: "30-1234-001-0010",
