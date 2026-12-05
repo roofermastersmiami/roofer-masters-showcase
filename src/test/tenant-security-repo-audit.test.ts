@@ -11,9 +11,7 @@ const ROOT = resolve(__dirname, "../..");
  * note, and remove it here. Never add a file to this list to make CI pass.
  */
 const REVIEW_NEEDED = [
-  "src/lib/building-footprint.functions.ts",
   "src/lib/invoice-payments.server.ts",
-  "src/lib/public-aerial.functions.ts",
   "src/lib/roof-address.functions.ts",
   "src/lib/roof-report.functions.ts",
   "src/lib/team.functions.ts",
