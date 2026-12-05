@@ -74,8 +74,7 @@ export function getPermitReadiness(input: PermitReadinessInput): PermitMissingIt
   // The named roof assembly (material stack) is what ties the permit to
   // the proposal and the material order; recommended, not required — a
   // jurisdiction never asks for our internal stack name.
-  if (blank(application.assembly_id))
-    recommended("assembly", "Roof assembly (material stack)");
+  if (blank(application.assembly_id)) recommended("assembly", "Roof assembly (material stack)");
   if (blank(application.underlayment)) required("underlayment", "Underlayment");
   if (blank(application.attachment_method)) required("attachment_method", "Attachment method");
   if (blank(application.folio_number)) required("folio_number", "Property folio number");
