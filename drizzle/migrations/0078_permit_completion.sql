@@ -98,6 +98,32 @@ VALUES
   (NULL, 'monroe-county-unincorporated-roofing', 'Monroe', 'Unincorporated Monroe County', 'Monroe County Online Permitting', 'https://www.monroecounty-fl.gov/onlinepermitting', NULL, NULL, 500000, 'Online permit application; no paper application required for online filing. Not an HVHZ county.')
 ON CONFLICT DO NOTHING;
 
+-- Additional municipalities researched 2026-12-04 against official
+-- city/county pages only. A portal URL is seeded only where it was
+-- resolved from, or printed on, an official page/document; systems known
+-- by name but whose entry URL could not be verified carry the name with
+-- a NULL URL and an explanatory note — never a guessed address.
+INSERT INTO public.permit_jurisdictions (company_id, code, county, municipality, portal_name, portal_url, property_appraiser_url, inspection_url, noc_threshold_cents, notes)
+VALUES
+  (NULL, 'miami-homestead-roofing', 'Miami-Dade', 'City of Homestead', 'Tyler EPL (EPL-B.U.I.L.D)', NULL, 'https://www.miamidadepa.gov/', NULL, 500000, 'The city documents its Tyler EPL platform (EPL-B.U.I.L.D) on homesteadfl.gov, but the portal host URL was not exposed on the official pages checked 2026-12-04; add the verified URL when confirmed. Inspections move into EPL in the city''s Phase 2.'),
+  (NULL, 'miami-cutler-bay-roofing', 'Miami-Dade', 'Town of Cutler Bay', '', NULL, 'https://www.miamidadepa.gov/', NULL, 500000, 'Permitting is provided by the Town''s contractor, CAP Government, Inc. (per the Town Building Division page). No online application portal; the Town''s legacy web services cover permit history and inspection requests only.'),
+  (NULL, 'miami-palmetto-bay-roofing', 'Miami-Dade', 'Village of Palmetto Bay', 'CivicPlus Citizen Portal', NULL, 'https://www.miamidadepa.gov/', NULL, 500000, 'Contractors register through the Village''s CivicPlus Citizen Portal (per the Village contractor guide); the portal entry URL was not resolvable from the official Building Permits page checked 2026-12-04.'),
+  (NULL, 'miami-pinecrest-roofing', 'Miami-Dade', 'Village of Pinecrest', 'eTRAKiT', 'https://pine-trk.aspgov.com/eTRAKiT/', 'https://www.miamidadepa.gov/', NULL, 500000, 'Portal URL printed on the Village''s official Apply for a Permit page.'),
+  (NULL, 'miami-coral-gables-roofing', 'Miami-Dade', 'City of Coral Gables', 'Tyler Citizen Self Service (CSS)', 'https://coralgablesfl-energovpub.tylerhost.net/Apps/SelfService#/home', 'https://www.miamidadepa.gov/', 'https://cggisw.coralgables.com/cginspectionstracker/', 500000, 'Portal and inspection tracker links resolved from the City''s official Development Services FAQ.'),
+  (NULL, 'miami-hialeah-roofing', 'Miami-Dade', 'City of Hialeah', 'Tyler Citizen Self Service (CSS)', 'https://hialeahfl-energovpub.tylerhost.net/apps/selfservice#/home', 'https://www.miamidadepa.gov/', NULL, 500000, 'Portal link resolved from an official City of Hialeah page referencing the Tyler CSS portal.'),
+  (NULL, 'miami-doral-roofing', 'Miami-Dade', 'City of Doral', 'Tyler Citizen Self Service (CSS)', NULL, 'https://www.miamidadepa.gov/', NULL, 500000, 'City documents name the Tyler CSS portal, but two host spellings appear across City-derived documents; confirm the exact host from the City Building page before relying on a URL.'),
+  (NULL, 'miami-beach-roofing', 'Miami-Dade', 'City of Miami Beach', 'Tyler Civic Access', 'https://energovcss.miamibeachfl.gov/energovprod/selfservice#/home', 'https://www.miamidadepa.gov/', NULL, 500000, 'Portal link resolved from the City''s official Building Permits page (also aliased as mbselfservice.com in city documents).'),
+  (NULL, 'miami-sweetwater-roofing', 'Miami-Dade', 'City of Sweetwater', '', NULL, 'https://www.miamidadepa.gov/', NULL, 500000, 'No online application portal found; applications are submitted by email to the Building & Zoning Department per the city''s electronic-submittal instructions.'),
+  (NULL, 'miami-florida-city-roofing', 'Miami-Dade', 'City of Florida City', '', NULL, 'https://www.miamidadepa.gov/', NULL, 500000, 'Secondary sources report mandatory eTRAKiT filing from Jan 1, 2026, but no official city page confirming the portal was found 2026-12-04; treat the portal as unverified.'),
+  (NULL, 'miami-aventura-roofing', 'Miami-Dade', 'City of Aventura', 'e-Permits / eTRAKiT', NULL, 'https://www.miamidadepa.gov/', NULL, 500000, 'The City''s official Customer Service page names e-Permits (applications) and eTRAKiT (status, payments, inspection scheduling), but its links did not resolve to URLs in the check on 2026-12-04.'),
+  (NULL, 'miami-lakes-roofing', 'Miami-Dade', 'Town of Miami Lakes', 'eTRAKiT Web Portal', 'https://trakit.miamilakes-fl.gov/etrakit/', 'https://www.miamidadepa.gov/', NULL, 500000, 'Portal links resolved from the Town''s official Building page; inspection requests run through the same portal.'),
+  (NULL, 'monroe-key-west-roofing', 'Monroe', 'City of Key West', 'eTRAKiT', 'https://etrakit.cityofkeywest-fl.gov/eTRAKiT/', 'https://mcpafl.org/', NULL, 500000, 'Portal URL printed in the City''s official contractor instructions. Not an HVHZ county.'),
+  (NULL, 'monroe-marathon-roofing', 'Monroe', 'City of Marathon', 'Viewpoint (OpenGov)', 'https://marathonfl.viewpointcloud.com', 'https://mcpafl.org/', NULL, 500000, 'Portal URL printed on the City''s official Building page. Not an HVHZ county.'),
+  (NULL, 'monroe-islamorada-roofing', 'Monroe', 'Village of Islamorada', 'CityView Portal', 'https://cvportal.us/CityViewPortal', 'https://mcpafl.org/', NULL, 500000, 'Portal link resolved from the Village''s official Building Services page; applications and inspection requests are electronic-only. Not an HVHZ county.'),
+  (NULL, 'monroe-key-colony-beach-roofing', 'Monroe', 'City of Key Colony Beach', '', NULL, 'https://mcpafl.org/', NULL, 500000, 'The City runs its own building department (official permit application forms), but no official page naming its online portal was found 2026-12-04; portal unverified. Not an HVHZ county.'),
+  (NULL, 'monroe-layton-roofing', 'Monroe', 'City of Layton', '', NULL, 'https://mcpafl.org/', NULL, 500000, 'No official building-department page or portal was found 2026-12-04; secondary sources suggest building-code work is contracted out — unverified. Not an HVHZ county.')
+ON CONFLICT DO NOTHING;
+
 -- ---------------------------------------------------------------------------
 -- 2. Application detail fields (previously encoded in free-text notes or
 --    not stored at all) + jurisdiction link.
