@@ -94,7 +94,14 @@ export function RoofReports({
               customers.data?.find((customer) => customer.id === row.customer_id)?.name ??
               "Customer property";
             const autoState = autoFinish.get(row.id);
-            const reportDate = new Date(row.created_at).toLocaleDateString();
+            // In-progress states are dated by when the order was
+            // created; a finished report is dated by when its
+            // current PDF was attached (updated_at). created_at
+            // never moves, so dating the PDF line by it made a
+            // regenerated report keep showing its original date
+            // even though the PDF itself was new (2875, Dec 2026).
+            const orderDate = new Date(row.created_at).toLocaleDateString();
+            const reportDate = new Date(row.updated_at).toLocaleDateString();
             // The automatic-refresh sweep's durable verdict for
             // this report (see src/lib/report-refresh.ts): shown
             // when no live run is in flight, so a report kept
@@ -164,7 +171,7 @@ export function RoofReports({
                   <h2 className="mt-3 break-words font-bold">{customerName}</h2>
                   <p className="mt-1 break-words text-sm text-muted-foreground">{row.address}</p>
                   {autoState ? (
-                    <AutoFinishStatus state={autoState} date={reportDate} />
+                    <AutoFinishStatus state={autoState} date={orderDate} />
                   ) : (
                     <p className="mt-3 text-xs text-muted-foreground">
                       {pdfStale
