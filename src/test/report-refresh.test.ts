@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MEASUREMENT_PIPELINE_VERSION,
   REPORT_PIPELINE_GENERATION,
+  aerialCoverFromAffectedFetch,
   drawingFacts,
   drawingProvenance,
   evaluateRemeasure,
@@ -236,6 +237,46 @@ describe("planReportRefresh", () => {
     expect(plan).toEqual({ action: "remeasure", reason: "stale-measurement" });
   });
 
+  it("redraws first when the generation AND the measurement version are both stale", () => {
+    // The generation-2 case (the aerial extent fix): the cheap
+    // local redraw lands the corrected cover photo at once, and
+    // the still-stale measurement version re-measures on the next
+    // sweep — a "verified" re-measure verdict alone would mark the
+    // report current without ever regenerating its PDF.
+    const bothStale = makeOrderFacts({
+      refresh_generation: REPORT_PIPELINE_GENERATION - 1,
+      refresh_measurement_version: 0,
+    });
+    expect(
+      planReportRefresh({ order: bothStale, drawing: LEGACY_PIPELINE_DRAWING, now: NOW }).action,
+    ).toBe("redraw");
+    const redrawn = makeOrderFacts({ refresh_measurement_version: 0 });
+    expect(
+      planReportRefresh({ order: redrawn, drawing: LEGACY_PIPELINE_DRAWING, now: NOW }),
+    ).toEqual({ action: "remeasure", reason: "stale-measurement" });
+  });
+
+  it("keeps the failed-refresh backoff ahead of the both-stale redraw", () => {
+    const failedRecent = makeOrderFacts({
+      refresh_state: "failed",
+      refresh_generation: REPORT_PIPELINE_GENERATION - 1,
+      refresh_measurement_version: 0,
+      refresh_attempted_at: new Date(NOW - 1 * HOUR).toISOString(),
+    });
+    expect(
+      planReportRefresh({ order: failedRecent, drawing: LEGACY_PIPELINE_DRAWING, now: NOW }).action,
+    ).toBe("none");
+    const failedDue = makeOrderFacts({
+      refresh_state: "failed",
+      refresh_generation: REPORT_PIPELINE_GENERATION - 1,
+      refresh_measurement_version: 0,
+      refresh_attempted_at: new Date(NOW - 7 * HOUR).toISOString(),
+    });
+    expect(
+      planReportRefresh({ order: failedDue, drawing: LEGACY_PIPELINE_DRAWING, now: NOW }).action,
+    ).toBe("redraw");
+  });
+
   it("re-measures a drawing the pipeline itself marked not ready", () => {
     const notReady = makeDrawing({
       pipeline: {
@@ -348,6 +389,47 @@ describe("planReportRefresh", () => {
       now: NOW,
     });
     expect(plan.action).toBe("note-kept");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// aerialCoverFromAffectedFetch — the generation-2 extent fix
+// ---------------------------------------------------------------------------
+
+describe("aerialCoverFromAffectedFetch", () => {
+  function drawingAt(latitude: number, longitude: number): RoofDrawing {
+    return makeDrawing({
+      geo_reference: {
+        addressLatitude: latitude,
+        addressLongitude: longitude,
+        originLatitude: latitude,
+        originLongitude: longitude,
+      },
+    });
+  }
+
+  it("flags the Miami-Dade exportImage chain (Woolpert2025 / FPAC fallback)", () => {
+    // 2875 NW 4th St, Miami and 2602 W 71st Pl, Hialeah — the two
+    // live reports whose covers the owner saw stretched.
+    expect(aerialCoverFromAffectedFetch(drawingAt(25.7764444, -80.2427649))).toBe(true);
+    expect(aerialCoverFromAffectedFetch(drawingAt(25.8870924, -80.3359667))).toBe(true);
+    // 18100 SW 139th Ct, Miami (southern Miami-Dade).
+    expect(aerialCoverFromAffectedFetch(drawingAt(25.5990956, -80.4181262))).toBe(true);
+  });
+
+  it("flags any non-Broward point — its chain is exportImage-only (FPAC)", () => {
+    expect(aerialCoverFromAffectedFetch(drawingAt(30.3322, -81.6557))).toBe(true);
+  });
+
+  it("spares the Broward tile stitch — square-Mercator tiles were never stretched", () => {
+    // 3062 SW 189th Ave, Miramar and 4311 SW 32nd Dr, West Park:
+    // both inside the county tile service's published extent.
+    expect(aerialCoverFromAffectedFetch(drawingAt(25.9802281, -80.3997821))).toBe(false);
+    expect(aerialCoverFromAffectedFetch(drawingAt(25.9792824, -80.1867282))).toBe(false);
+  });
+
+  it("spares a drawing with no geographic origin — no server cover was fetched for it", () => {
+    expect(aerialCoverFromAffectedFetch(makeDrawing())).toBe(false);
   });
 });
 

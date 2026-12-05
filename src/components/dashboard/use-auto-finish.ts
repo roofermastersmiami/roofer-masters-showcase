@@ -20,9 +20,11 @@ import { isReportPdfStale } from "@/lib/roof-report-pdf";
 import {
   KEPT_OWNER_EDITED_NOTE,
   REPORT_PIPELINE_GENERATION,
+  aerialCoverFromAffectedFetch,
   planReportRefresh,
   refreshFieldsOf,
 } from "@/lib/report-refresh";
+import { supabase } from "@/integrations/supabase/client";
 import { drawingSchema } from "@/lib/roof-geometry";
 import { loadReportAerial } from "@/lib/report-aerial.functions";
 import type { RoofOrder } from "./roof-orders-data";
@@ -327,6 +329,37 @@ const pendingRedrawGenerations = new Map<string, number>();
  * sessions. */
 const keptNoteAttempts = new Set<string>();
 
+/**
+ * Drop the workspace's cached cover photo of a report whose PDF a
+ * refresh just regenerated, when the stored photo came from the
+ * aerial fetch path the generation-2 extent fix repaired (see
+ * aerialCoverFromAffectedFetch in src/lib/report-refresh.ts). The
+ * cache (roofing-proposals/roof-report/<id>/aerial-cover.jpg) is
+ * written by the workspace's House photo view from a successful
+ * server fetch and is never invalidated by anything else, so a
+ * photo fetched before the fix would keep serving its stretched
+ * copy even after the PDF self-corrects. Removing it makes the
+ * view re-fetch through the fixed code and re-cache the corrected
+ * photo. Best-effort by design: a failed removal leaves the
+ * existing photo (and the regenerated PDF) fully intact, exactly
+ * as a failed re-fetch would.
+ */
+async function invalidateAffectedAerialCover(
+  orderId: string,
+  drawingRow: DrawingRow | null,
+): Promise<void> {
+  try {
+    const parsed = drawingRow ? drawingSchema.safeParse(drawingRow.geometry) : null;
+    if (!parsed?.success || !aerialCoverFromAffectedFetch(parsed.data)) return;
+    await supabase.storage
+      .from("roofing-proposals")
+      .remove([`roof-report/${orderId}/aerial-cover.jpg`]);
+  } catch {
+    // The cached photo is a view convenience; never let its
+    // cleanup fail a refresh that already landed.
+  }
+}
+
 function pumpRefresh() {
   if (engineSuppressed || !engineRuntime) return;
   const runtime = engineRuntime;
@@ -368,6 +401,11 @@ function pumpRefresh() {
             order.address,
             outcome.filePath ? `${order.id}:${outcome.filePath}` : attemptKey(order),
           );
+          // The refresh regenerated the PDF with a freshly fetched
+          // cover: drop the workspace's cached copy too when it
+          // came from the pre-fix fetch, so the House photo view
+          // re-fetches the corrected photo.
+          await invalidateAffectedAerialCover(order.id, drawingRow);
           await runtime.invalidate();
         } else if (outcome.kind === "superseded") {
           // A newer drawing replaced the one this refresh worked
@@ -511,6 +549,11 @@ function pump() {
               refresh_state: "current",
               refresh_note: null,
             });
+            // The redraw regenerated the PDF with a freshly
+            // fetched cover: drop the workspace's cached copy too
+            // when it came from the pre-fix fetch, so the House
+            // photo view re-fetches the corrected photo.
+            await invalidateAffectedAerialCover(id, drawingRow);
           }
           await runtime.invalidate();
         } else if (outcome.kind === "superseded") {

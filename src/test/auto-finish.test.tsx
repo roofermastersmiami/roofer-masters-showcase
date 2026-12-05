@@ -25,7 +25,8 @@ import {
   type MeasurementNotice,
 } from "@/lib/measurement-activity";
 import { drawingSchema, measureDrawing, roofPreset } from "@/lib/roof-geometry";
-import { attachRoofOrderPdf } from "@/lib/roof-orders.functions";
+import { attachRoofOrderPdf, recordReportRefresh } from "@/lib/roof-orders.functions";
+import { REPORT_PIPELINE_GENERATION } from "@/lib/report-refresh";
 import { roofDrawingPdf } from "@/lib/roof-drawing-pdf";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
 
@@ -49,12 +50,10 @@ type OrderRowReadResult = {
   error: null;
 };
 const orderRowRead = vi.hoisted(() =>
-  vi.fn(
-    async (): Promise<OrderRowReadResult> => ({
-      data: { updated_at: "2026-11-27T12:00:00.000Z", file_path: null, status: "requested" },
-      error: null,
-    }),
-  ),
+  vi.fn(async (): Promise<OrderRowReadResult> => ({
+    data: { updated_at: "2026-11-27T12:00:00.000Z", file_path: null, status: "requested" },
+    error: null,
+  })),
 );
 
 /** Queue the order rows successive state re-reads will observe;
@@ -1150,5 +1149,131 @@ describe("the open workspace's claim on its report", () => {
     // The workspace never attaches a report PDF itself any more —
     // the background engine is the only finisher.
     expect(workspace).not.toContain("attachRoofOrderPdf");
+  });
+});
+
+describe("useAutoFinishReports sweep — generation-2 aerial self-correction", () => {
+  // Generation 2 is the report-aerial extent fix: a finished report
+  // whose bookkeeping predates it redraws locally (PDF regenerated
+  // from the stored drawing, its cover re-fetched through the fixed
+  // fetch), and when the stored cover came from the affected
+  // exportImage chain the workspace's cached copy of the photo is
+  // dropped so the House photo view re-fetches the corrected one.
+  function SweepHarness({
+    orders,
+    drawings,
+  }: {
+    orders: RoofReportOrderRow[];
+    drawings: RoofDrawingRow[];
+  }) {
+    useAutoFinishReports(orders, drawings, []);
+    return null;
+  }
+
+  function pipelineDrawingRow(id: string, latitude: number, longitude: number) {
+    const geometry = drawingSchema.parse({
+      roof_type: "Metal Roof",
+      waste: 10,
+      condition: "good",
+      notes: "",
+      verified: false,
+      penetrations: [],
+      planes: [
+        {
+          id: "p1",
+          name: "p1",
+          points: [
+            { x: 0, y: 10, z: 0 },
+            { x: 20, y: 10, z: 0 },
+            { x: 20, y: 10, z: 20 },
+            { x: 0, y: 10, z: 20 },
+          ],
+          edges: ["eave", "rake", "eave", "rake"],
+        },
+      ],
+      geo_reference: {
+        addressLatitude: latitude,
+        addressLongitude: longitude,
+        originLatitude: latitude,
+        originLongitude: longitude,
+      },
+      pipeline: { version: 1, origin: "auto_measurement", drawing_ready: true },
+    });
+    return { id, geometry, media: [] } as unknown as RoofDrawingRow;
+  }
+
+  function finishedOrder(id: string, drawingId: string) {
+    return makeOrder({
+      id,
+      status: "received",
+      updated_at: "2026-11-27T12:00:00.000Z",
+      drawing_id: drawingId,
+      file_path: `roof-report/${id}/${drawingId}-12345678-1234-4234-8234-123456789abc.pdf`,
+      refresh_generation: REPORT_PIPELINE_GENERATION - 1,
+      refresh_measurement_version: 1,
+      refresh_state: "current",
+      refresh_attempted_at: null,
+    });
+  }
+
+  function renderSweep(order: RoofReportOrderRow, drawing: RoofDrawingRow) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <SweepHarness orders={[order]} drawings={[drawing]} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("redraws a generation-stale Miami-Dade report and drops its stretched cached cover", async () => {
+    const orderId = "55555555-5555-4555-8555-555555555501";
+    const drawingId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const order = finishedOrder(orderId, drawingId);
+    // 2875 NW 4th St, Miami — Woolpert2025 exportImage chain.
+    renderSweep(order, pipelineDrawingRow(drawingId, 25.7764444, -80.2427649));
+
+    await waitFor(() => expect(vi.mocked(attachRoofOrderPdf)).toHaveBeenCalledTimes(1));
+    // The redraw records the generation it brought the report
+    // current under, so the sweep stops re-planning it.
+    await waitFor(() =>
+      expect(vi.mocked(recordReportRefresh)).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ refresh_generation: REPORT_PIPELINE_GENERATION }),
+        }),
+      ),
+    );
+    // And the workspace's cached cover — fetched before the fix —
+    // is removed so the House photo re-fetches the corrected one.
+    await waitFor(() =>
+      expect(storageRemove).toHaveBeenCalledWith([`roof-report/${orderId}/aerial-cover.jpg`]),
+    );
+    // A redraw is local: no measurement was submitted, no drawing
+    // was re-saved.
+    expect(fetch).not.toHaveBeenCalled();
+    expect(vi.mocked(saveRoofDrawing)).not.toHaveBeenCalled();
+  });
+
+  it("redraws a generation-stale Broward report but keeps its cached cover (tile stitch, unaffected)", async () => {
+    const orderId = "55555555-5555-4555-8555-555555555502";
+    const drawingId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+    const order = finishedOrder(orderId, drawingId);
+    // 3062 SW 189th Ave, Miramar — inside the Broward tile extent.
+    renderSweep(order, pipelineDrawingRow(drawingId, 25.9802281, -80.3997821));
+
+    await waitFor(() => expect(vi.mocked(attachRoofOrderPdf)).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(vi.mocked(recordReportRefresh)).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ refresh_generation: REPORT_PIPELINE_GENERATION }),
+        }),
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    for (const call of storageRemove.mock.calls) {
+      const paths = (call as unknown as [string[]])[0];
+      expect(paths).not.toContain(`roof-report/${orderId}/aerial-cover.jpg`);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(vi.mocked(saveRoofDrawing)).not.toHaveBeenCalled();
   });
 });
