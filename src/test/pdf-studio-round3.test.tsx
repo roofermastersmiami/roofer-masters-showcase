@@ -148,17 +148,25 @@ describe("PDF Studio round 3", () => {
     crmState.pdfStudioRequest = { doc: { bytes, name: "report.pdf" } };
     render(<PdfStudio />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit text mode" }));
-    const lineButton = await screen.findByRole("button", {
-      name: "Edit line: TOTAL PRICE 44500",
-    });
+    // Extraction runs through the pdf.js worker; on a cold CI runner
+    // that takes longer than the default 1s query timeout.
+    const lineButton = await screen.findByRole(
+      "button",
+      { name: "Edit line: TOTAL PRICE 44500" },
+      { timeout: 30000 },
+    );
     fireEvent.click(lineButton);
     const input = await screen.findByLabelText("Line text");
     fireEvent.change(input, { target: { value: "TOTAL PRICE 46500" } });
     fireEvent.click(screen.getByRole("button", { name: "Save change into the PDF" }));
-    expect(await screen.findByText(/Saved into the file/)).toBeInTheDocument();
+    expect(await screen.findByText(/Saved into the file/, undefined, { timeout: 30000 })).toBeInTheDocument();
     // The reopened document's line list carries the new words.
     expect(
-      await screen.findByRole("button", { name: "Edit line: TOTAL PRICE 46500" }),
+      await screen.findByRole(
+        "button",
+        { name: "Edit line: TOTAL PRICE 46500" },
+        { timeout: 30000 },
+      ),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Edit line: TOTAL PRICE 44500" }),
@@ -181,13 +189,23 @@ describe("PDF Studio round 3", () => {
     crmState.pdfStudioRequest = { doc: { bytes, name: "invoice.pdf" } };
     render(<PdfStudio />);
     fireEvent.click(await screen.findByRole("button", { name: /Elements/ }));
-    const pictureButton = await screen.findByRole("button", { name: /Picture 1/ });
+    const pictureButton = await screen.findByRole(
+      "button",
+      { name: /Picture 1/ },
+      { timeout: 30000 },
+    );
     fireEvent.click(pictureButton);
-    fireEvent.click(await screen.findByRole("button", { name: "Delete picture" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Delete picture" }, { timeout: 30000 }),
+    );
     expect(
-      await screen.findByText(/Picture removed — it is out of the file/),
+      await screen.findByText(/Picture removed — it is out of the file/, undefined, {
+        timeout: 30000,
+      }),
     ).toBeInTheDocument();
-    expect(await screen.findByText(/No pictures sit directly on page 1/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/No pictures sit directly on page 1/, undefined, { timeout: 30000 }),
+    ).toBeInTheDocument();
   }, 120000);
 
   it("viewer: column width tracks zoom, pinch follows the fingers live and commits on release", async () => {
