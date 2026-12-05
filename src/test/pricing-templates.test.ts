@@ -37,15 +37,20 @@ const migration0078 = readFileSync(
   "utf8",
 );
 const migration0080 = readFileSync(
-  resolve(process.cwd(), "drizzle/migrations/0080_catalog_candidates.sql"),
+  resolve(process.cwd(), "drizzle/migrations/0080_xfr_net_coverage_rename.sql"),
+  "utf8",
+);
+const migration0081 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0081_catalog_candidates.sql"),
   "utf8",
 );
 // Catalog seeds live in 0071 (the original stacks), 0073 (the
 // underlayment expansion), 0075 (the owner-approved extras), 0076
-// (TAMKO + brand completeness) and 0079 (the owner-approved candidate
-// list); 0077 renames the 0071-seeded XFR row to its product name.
-// Together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0080}`;
+// (TAMKO + brand completeness) and 0081 (the owner-approved candidate
+// list); 0077 renames the 0071-seeded XFR row to its product name, and
+// 0080 corrects that name to the roll's true net coverage (1.5
+// squares). Together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0080}\n${migration0081}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -137,7 +142,7 @@ describe("materials templates — measured import auto-prices from the seeds", (
 
   it("seeds the XFR underlayment Fredy specified for metal roofs", () => {
     const xfr = materialSeedsFor("Metal Roof").find(
-      (seed) => seed.item === "Polystick XFR Underlayment (2 Sq)",
+      (seed) => seed.item === "Polystick XFR Underlayment (1.5 Sq)",
     );
     expect(xfr).toBeDefined();
     expect(xfr!.description).toContain("Polystick XFR");
@@ -253,6 +258,22 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     expect(migration0077).toContain("'Polystick XFR Underlayment (2 Sq)'");
   });
 
+  it("registers the XFR net-coverage rename at index 80 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0080_xfr_net_coverage_rename",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 78);
+    expect(entry).toMatchObject({ idx: 80, tag: "0080_xfr_net_coverage_rename" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+    // Same in-place UPDATE pattern as 0077 — the row id never changes,
+    // so catalog_id references in proposal templates keep resolving —
+    // and the "(2 Sq)" name 0077 set was wrong on both numbers: the
+    // roll is 1.6 squares gross, 1.5 net (0078 / Polyglass PDS).
+    expect(migration0080).toContain("UPDATE public.roof_cost_catalog");
+    expect(migration0080).toContain("'Polystick XFR Underlayment (2 Sq)'");
+    expect(migration0080).toContain("'Polystick XFR Underlayment (1.5 Sq)'");
+  });
+
   it("registers the underlayment expansion at index 73 in the journal", () => {
     const entry = journal.entries.find(
       (candidate: { tag: string }) => candidate.tag === "0073_catalog_underlayment_expansion",
@@ -289,12 +310,12 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     expect(entry.when).toBeGreaterThan(previous.when);
   });
 
-  it("registers the catalog candidates at index 80 in the journal", () => {
+  it("registers the catalog candidates at index 81 in the journal", () => {
     const entry = journal.entries.find(
-      (candidate: { tag: string }) => candidate.tag === "0080_catalog_candidates",
+      (candidate: { tag: string }) => candidate.tag === "0081_catalog_candidates",
     );
-    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 79);
-    expect(entry).toMatchObject({ idx: 80, tag: "0080_catalog_candidates" });
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 80);
+    expect(entry).toMatchObject({ idx: 81, tag: "0081_catalog_candidates" });
     expect(entry.when).toBeGreaterThan(previous.when);
   });
 
