@@ -8,7 +8,7 @@ import {
 } from "@/lib/proposal-templates";
 
 /**
- * Data access for proposal_templates (migration 0073). The generated
+ * Data access for proposal_templates (migration 0074). The generated
  * Supabase types predate the table — the same lag as the 0071 catalog
  * columns — so rows are typed locally here and payloads are cast to the
  * generated shapes, exactly like MaterialsTemplates handles

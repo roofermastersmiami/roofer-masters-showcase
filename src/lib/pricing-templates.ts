@@ -115,6 +115,26 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   },
   {
     system: "Metal Roof",
+    item: "GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)",
+    description:
+      "GAF VersaShield — non-asphaltic fiberglass fire-resistant roof deck protection that doubles as underlayment and slip sheet, helping assemblies reach UL 790 Class A under metal. ASTM D226 Type II; Miami-Dade NOA 26-0807.06. Mechanically fastened; pairs with #30 felt in the VersaShield assembly — the alternative to full peel-and-stick under metal. 42-in x 100-ft roll, about 3.5 squares per roll.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 20500,
+    photo: "versashield.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "ASTM #30 Felt Underlayment — D226 Type II (2 Sq)",
+    description:
+      "ASTM D226 Type II #30 asphalt-saturated felt, 36-in x 72-ft roll, about 2 squares per roll. The felt ply under VersaShield in the mechanically fastened metal assembly, fastened with tin caps and ring-shank nails.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 3900,
+    photo: "felt-30.jpg",
+  },
+  {
+    system: "Metal Roof",
     item: "Standing seam metal panels",
     description:
       "24-gauge Galvalume standing-seam panels, 16-in net coverage, Kynar 500 PVDF finish. HVHZ approved. Measured cut lists are priced per plane in the takeoff.",
@@ -219,6 +239,26 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   },
   {
     system: "Shingle Roof",
+    item: "Polystick IR-Xe Ice & Water Shield (2 Sq)",
+    description:
+      "Polystick IR-Xe by Polyglass — self-adhered ice & water protection underlayment made for shingle roofs. Fiberglass-reinforced rubberized asphalt with a granular skid-resistant surface; ASTM D1970 nail sealability, 90-day exposure. The Polystick full-deck secondary water barrier under shingles. About 2 squares per roll.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 8900,
+    photo: "polystick-ir-xe.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Synthetic Underlayment — GAF FeltBuster (10 Sq)",
+    description:
+      "GAF FeltBuster synthetic roofing underlayment — mechanically fastened synthetic upgrade over asphalt felt for shingle decks. Lightweight 48-in x 250-ft roll, 10 squares per roll. Secondary wind-driven rain protection for decks not specified full peel-and-stick.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 10900,
+    photo: "synthetic-underlayment.jpg",
+  },
+  {
+    system: "Shingle Roof",
     item: '1-1/4" Galvanized Ring-Shank Coil Nails (7.2k)',
     description: "1-1/4 in galvanized ring-shank coil nails, 7,200 per box.",
     category: "fasteners",
@@ -318,6 +358,16 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit: "roll",
     unit_cents: 8500,
     photo: "sbs-cap-sheet.jpg",
+  },
+  {
+    system: "Tile Roof",
+    item: "Polystick TU Plus Tile Underlayment (2 Sq)",
+    description:
+      "Polystick TU PLUS by Polyglass — 80-mil self-adhered tile underlayment with ADESO dual-compound self-adhered technology. Dual reinforced (fiberglass mat plus polyester surface fabric) with SEALLap factory lap treatment; rated to 265°F, up to 360-day exposure. For foam-set and mechanically fastened tile. About 2 squares per roll.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 16500,
+    photo: "polystick-tu-plus.jpg",
   },
   {
     system: "Tile Roof",

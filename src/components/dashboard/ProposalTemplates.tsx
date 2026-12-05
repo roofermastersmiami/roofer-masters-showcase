@@ -63,7 +63,7 @@ const selectClass =
   "h-9 w-full rounded-md border border-input bg-background px-2 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
- * Proposal templates by roof system (migration 0073). One template per
+ * Proposal templates by roof system (migration 0074). One template per
  * system: ordered scope sections whose line items reference catalog
  * materials with quantity rules. The owner edits everything here; the
  * fill contract (fillProposalFromTemplate) turns a template + a

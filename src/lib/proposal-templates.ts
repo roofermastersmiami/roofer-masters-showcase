@@ -324,7 +324,7 @@ export function fillProposalFromTemplate(input: {
 // ---------------------------------------------------------------------------
 // Starter seed content. Items reference catalog materials BY NAME (the
 // names seeded by migration 0071 from pricing-templates.ts MATERIAL_SEEDS);
-// resolveSeedTemplate turns names into live catalog ids. Migration 0073
+// resolveSeedTemplate turns names into live catalog ids. Migration 0074
 // seeds the same content into the database for every existing company.
 // ---------------------------------------------------------------------------
 
