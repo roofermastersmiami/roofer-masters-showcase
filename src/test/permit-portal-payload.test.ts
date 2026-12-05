@@ -242,6 +242,74 @@ describe("permit portal handoff payload", () => {
     );
   });
 
+  it("populates owner, legal, assembly, and company fields when the record carries them", () => {
+    const payload = buildPermitPortalPayload({
+      jurisdiction: "Miami-Dade County",
+      profileId: null,
+      portalUrl: "https://www.miamidade.gov/global/economy/building/how-to-apply-for-permit.page",
+      permitType: "Roof replacement",
+      propertyAddress: "123 Example St, Miami, FL",
+      propertyFolio: "30-1234-001-0010",
+      projectKind: null,
+      roofingSystem: null,
+      applicationNotes: "",
+      permitFeeCents: null,
+      companyName: "Roofer Masters",
+      ownerName: "Example Owner",
+      ownerPhone: "305-555-0100",
+      ownerEmail: "owner@example.com",
+      ownerMailingAddress: "123 Example St, Miami, FL 33101",
+      legalDescription: "LOT 1 BLK 2 EXAMPLE SUBDIVISION",
+      underlayment: "Polystick XFR",
+      attachmentMethod: "Mechanically fastened",
+      contractValueCents: 4_500_000,
+      company: {
+        legalName: "Roofer Masters LLC",
+        addressLine: "26620 SW 138th Ct",
+        city: "Homestead",
+        state: "FL",
+        zip: "33032",
+        phone: "305-942-3093",
+        email: "roofermasters@gmail.com",
+      },
+      qualifier: {
+        qualifier_name: "Qualifier Example",
+        ccc_license_number: "CCC0000000",
+        qualifier_phone: null,
+        qualifier_email: null,
+      },
+      productApprovals: [],
+      noticeOfCommencement: null,
+      roofDrawing: null,
+      checklist: null,
+    });
+    expect(payload.property.ownerName).toBe("Example Owner");
+    expect(payload.property.legalDescription).toBe("LOT 1 BLK 2 EXAMPLE SUBDIVISION");
+    expect(payload.project.underlayment).toBe("Polystick XFR");
+    expect(payload.project.attachmentMethod).toBe("Mechanically fastened");
+    expect(payload.project.jobValueCents).toBe(4_500_000);
+    expect(payload.contractor.businessAddress).toBe("26620 SW 138th Ct");
+    expect(payload.contractor.companyName).toBe("Roofer Masters LLC");
+    for (const field of [
+      "property.ownerName",
+      "property.ownerPhone",
+      "property.ownerEmail",
+      "property.ownerAddress",
+      "property.legalDescription",
+      "project.underlayment",
+      "project.attachmentMethod",
+      "project.jobValueCents",
+      "contractor.businessAddress",
+      "contractor.businessCity",
+      "contractor.businessState",
+      "contractor.businessZip",
+    ]) {
+      expect(payload.missingFields).not.toContain(field);
+    }
+    // Fields the CRM still does not record stay honestly missing.
+    expect(payload.missingFields).toContain("property.floodZone");
+  });
+
   it("marks roof geometry as missing instead of inventing measurements", () => {
     const payload = buildPermitPortalPayload({
       jurisdiction: "Unresolved authority",
