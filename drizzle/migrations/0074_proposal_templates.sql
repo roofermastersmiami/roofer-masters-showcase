@@ -29,7 +29,11 @@
 -- same boundary as crm_notifications (0068). No server function reads
 -- or writes this table; the browser client goes through RLS.
 
-CREATE TABLE public.proposal_templates (
+-- Re-runnable like every post-baseline migration: the guarded
+-- production runner (scripts/migrate-production.mjs) re-applies
+-- migrations after the 0068 baseline against databases that may
+-- already carry them, so every CREATE below is guarded.
+CREATE TABLE IF NOT EXISTS public.proposal_templates (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id uuid NOT NULL REFERENCES public.crm_companies(id) ON DELETE CASCADE,
   system text NOT NULL
@@ -43,7 +47,7 @@ CREATE TABLE public.proposal_templates (
   CONSTRAINT proposal_templates_company_system_unique UNIQUE (company_id, system)
 );
 
-CREATE INDEX proposal_templates_company_idx ON public.proposal_templates(company_id);
+CREATE INDEX IF NOT EXISTS proposal_templates_company_idx ON public.proposal_templates(company_id);
 
 ALTER TABLE public.proposal_templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.proposal_templates FORCE ROW LEVEL SECURITY;
@@ -51,20 +55,25 @@ REVOKE ALL ON public.proposal_templates FROM PUBLIC, anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.proposal_templates TO authenticated;
 GRANT ALL ON public.proposal_templates TO service_role;
 
+DROP POLICY IF EXISTS "Company admins read proposal templates" ON public.proposal_templates;
 CREATE POLICY "Company admins read proposal templates"
   ON public.proposal_templates FOR SELECT TO authenticated
   USING (public.is_crm_company_admin(company_id));
+DROP POLICY IF EXISTS "Company admins create proposal templates" ON public.proposal_templates;
 CREATE POLICY "Company admins create proposal templates"
   ON public.proposal_templates FOR INSERT TO authenticated
   WITH CHECK (public.is_crm_company_admin(company_id));
+DROP POLICY IF EXISTS "Company admins update proposal templates" ON public.proposal_templates;
 CREATE POLICY "Company admins update proposal templates"
   ON public.proposal_templates FOR UPDATE TO authenticated
   USING (public.is_crm_company_admin(company_id))
   WITH CHECK (public.is_crm_company_admin(company_id));
+DROP POLICY IF EXISTS "Company admins delete proposal templates" ON public.proposal_templates;
 CREATE POLICY "Company admins delete proposal templates"
   ON public.proposal_templates FOR DELETE TO authenticated
   USING (public.is_crm_company_admin(company_id));
 
+DROP TRIGGER IF EXISTS proposal_templates_updated_at ON public.proposal_templates;
 CREATE TRIGGER proposal_templates_updated_at BEFORE UPDATE ON public.proposal_templates
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
