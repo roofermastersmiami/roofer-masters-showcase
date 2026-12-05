@@ -189,15 +189,64 @@ export function startAppUpdateChecker(
   };
 }
 
+export type ManualUpdateCheckResult =
+  | "reloading"
+  | "current"
+  | "deferred-dialog"
+  | "deferred-cooldown"
+  | "already-reloaded"
+  | "unavailable";
+
+function attemptManualReload(env: AppUpdateEnv, servedBuildId: string): ManualUpdateCheckResult {
+  if (env.hasBlockingDialog()) {
+    // Same stance as the periodic checker: never yank a modal away
+    // mid-use — retry shortly and reload once it has closed.
+    env.setTimeout(() => {
+      attemptManualReload(env, servedBuildId);
+    }, UPDATE_DEFER_RETRY_MS);
+    return "deferred-dialog";
+  }
+  const claim = claimUpdateReload(env.storage, servedBuildId, env.now());
+  if (claim === "cooldown") {
+    env.setTimeout(() => {
+      attemptManualReload(env, servedBuildId);
+    }, UPDATE_DEFER_RETRY_MS);
+    return "deferred-cooldown";
+  }
+  if (claim === "already-reloaded") return "already-reloaded";
+  env.onBeforeReload?.();
+  env.setTimeout(() => {
+    env.reload();
+  }, UPDATE_RELOAD_DELAY_MS);
+  return "reloading";
+}
+
 /**
- * Production wiring: checks /version.json with no-store so neither the
- * browser cache nor the service worker can hand back a stale stamp.
- * The service worker deliberately never intercepts /version.json.
+ * One-shot update check for the manual Refresh control. It runs the
+ * exact same claim/cooldown/dialog guards as the periodic checker —
+ * a hand refresh can never loop the app or interrupt a dialog — it
+ * just doesn't wait for the next poll, visibility change, or focus.
  */
-export function installAppUpdateChecker(): () => void {
-  if (!import.meta.env.PROD) return () => {};
-  if (typeof window === "undefined") return () => {};
-  return startAppUpdateChecker({
+export async function checkAppUpdateOnce(
+  env: AppUpdateEnv,
+  runningBuildId: string = RUNNING_BUILD_ID,
+): Promise<ManualUpdateCheckResult> {
+  let servedBuildId: string | null;
+  try {
+    const response = await env.fetchVersion();
+    if (!response.ok) return "unavailable";
+    servedBuildId = parseServedBuildId(await response.json());
+  } catch {
+    // Offline, or no stamp (dev server): report and let the caller
+    // carry on with the data refresh it already did.
+    return "unavailable";
+  }
+  if (!isUpdateAvailable(runningBuildId, servedBuildId)) return "current";
+  return attemptManualReload(env, servedBuildId as string);
+}
+
+function productionAppUpdateEnv(): AppUpdateEnv {
+  return {
     fetchVersion: () => fetch(VERSION_JSON_URL, { cache: "no-store" }),
     reload: () => window.location.reload(),
     storage: window.sessionStorage,
@@ -217,5 +266,23 @@ export function installAppUpdateChecker(): () => void {
     onBeforeReload: () => {
       toast("Updating to the latest version…");
     },
-  });
+  };
+}
+
+/** Production one-shot check, wired exactly like the periodic checker. */
+export function checkForAppUpdateNow(): Promise<ManualUpdateCheckResult> {
+  if (!import.meta.env.PROD) return Promise.resolve("unavailable");
+  if (typeof window === "undefined") return Promise.resolve("unavailable");
+  return checkAppUpdateOnce(productionAppUpdateEnv());
+}
+
+/**
+ * Production wiring: checks /version.json with no-store so neither the
+ * browser cache nor the service worker can hand back a stale stamp.
+ * The service worker deliberately never intercepts /version.json.
+ */
+export function installAppUpdateChecker(): () => void {
+  if (!import.meta.env.PROD) return () => {};
+  if (typeof window === "undefined") return () => {};
+  return startAppUpdateChecker(productionAppUpdateEnv());
 }

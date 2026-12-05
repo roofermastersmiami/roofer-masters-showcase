@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  checkAppUpdateOnce,
   claimUpdateReload,
   hasBlockingDialog,
   isUpdateAvailable,
@@ -287,5 +288,82 @@ describe("startAppUpdateChecker", () => {
     harness.emit("focus");
     await flush();
     expect(harness.fetchCount()).toBe(fetches);
+  });
+});
+
+describe("checkAppUpdateOnce (manual refresh)", () => {
+  it("reloads once when a newer build is served", async () => {
+    const harness = createHarness({ servedBuild: "build-b" });
+    const result = await checkAppUpdateOnce(harness.env, "build-a");
+    expect(result).toBe("reloading");
+    expect(harness.onBeforeReload).toHaveBeenCalledTimes(1);
+    expect(harness.timeouts).toHaveLength(1);
+    expect(harness.timeouts[0]?.ms).toBe(UPDATE_RELOAD_DELAY_MS);
+    harness.runTimeout(0);
+    expect(harness.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("is a no-op when the running build is already current", async () => {
+    const harness = createHarness({ servedBuild: "build-a" });
+    const result = await checkAppUpdateOnce(harness.env, "build-a");
+    expect(result).toBe("current");
+    expect(harness.onBeforeReload).not.toHaveBeenCalled();
+    expect(harness.timeouts).toHaveLength(0);
+    expect(harness.reload).not.toHaveBeenCalled();
+  });
+
+  it("reports unavailable when the stamp cannot be fetched", async () => {
+    const harness = createHarness({ fetchFails: true });
+    const result = await checkAppUpdateOnce(harness.env, "build-a");
+    expect(result).toBe("unavailable");
+    expect(harness.reload).not.toHaveBeenCalled();
+  });
+
+  it("defers while a dialog is open, then reloads once it closes", async () => {
+    const harness = createHarness({ servedBuild: "build-b", dialogOpen: true });
+    const result = await checkAppUpdateOnce(harness.env, "build-a");
+    expect(result).toBe("deferred-dialog");
+    expect(harness.reload).not.toHaveBeenCalled();
+    expect(harness.onBeforeReload).not.toHaveBeenCalled();
+    expect(harness.timeouts).toHaveLength(1);
+    expect(harness.timeouts[0]?.ms).toBe(UPDATE_DEFER_RETRY_MS);
+    harness.setDialogOpen(false);
+    harness.runTimeout(0);
+    expect(harness.onBeforeReload).toHaveBeenCalledTimes(1);
+    expect(harness.timeouts).toHaveLength(2);
+    expect(harness.timeouts[1]?.ms).toBe(UPDATE_RELOAD_DELAY_MS);
+    harness.runTimeout(1);
+    expect(harness.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("respects a reload already claimed for the same build", async () => {
+    const storage = memoryStorage({
+      "rm-app-update:reloaded-for": "build-b",
+      "rm-app-update:reloaded-at": "500",
+    });
+    const harness = createHarness({ servedBuild: "build-b", storage, now: 10_000_000 });
+    const result = await checkAppUpdateOnce(harness.env, "build-a");
+    expect(result).toBe("already-reloaded");
+    expect(harness.onBeforeReload).not.toHaveBeenCalled();
+    expect(harness.reload).not.toHaveBeenCalled();
+  });
+
+  it("defers inside the reload cooldown instead of looping", async () => {
+    const storage = memoryStorage({
+      "rm-app-update:reloaded-for": "build-x",
+      "rm-app-update:reloaded-at": "999000",
+    });
+    const harness = createHarness({ servedBuild: "build-b", storage, now: 1_000_000 });
+    const result = await checkAppUpdateOnce(harness.env, "build-a");
+    expect(result).toBe("deferred-cooldown");
+    expect(harness.reload).not.toHaveBeenCalled();
+    expect(harness.timeouts).toHaveLength(1);
+    expect(harness.timeouts[0]?.ms).toBe(UPDATE_DEFER_RETRY_MS);
+    // Once the cooldown has passed, the deferred retry claims and reloads.
+    harness.advanceNow(UPDATE_RELOAD_COOLDOWN_MS + 1);
+    harness.runTimeout(0);
+    expect(harness.onBeforeReload).toHaveBeenCalledTimes(1);
+    harness.runTimeout(1);
+    expect(harness.reload).toHaveBeenCalledTimes(1);
   });
 });

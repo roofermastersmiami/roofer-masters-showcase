@@ -13,7 +13,8 @@ import { CRM_ACCENT_COLORS, getCrmAccent, isCrmAccentId } from "@/lib/crm-accent
 import { canOpen } from "@/lib/team-roles";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   LayoutDashboard,
   KanbanSquare,
@@ -37,6 +38,7 @@ import {
   Bell,
   Sun,
   Moon,
+  RefreshCw,
   ExternalLink,
   LogOut,
   ChevronRight,
@@ -67,6 +69,9 @@ import { InstallAppButton } from "./InstallAppButton";
 import { MeasurementActivityButton } from "./MeasurementActivity";
 import { useMeasurementRunner } from "./use-measurement-runner";
 import { setMeasurementReadyAction } from "@/lib/measurement-activity";
+import { PullToRefresh } from "./PullToRefresh";
+import { refreshCrmData } from "@/lib/manual-refresh";
+import { checkForAppUpdateNow } from "@/lib/app-update";
 import { leadsQuery, formatWhen } from "./data";
 import { tasksQuery } from "./operations-data";
 import { customersQuery, propertiesQuery } from "./foundation-data";
@@ -198,6 +203,35 @@ export function CrmShell({
   // (the workspace registers the claim itself — see
   // use-auto-finish's claim registry), so the runner never races it.
   useMeasurementRunner();
+  const queryClient = useQueryClient();
+  const [refreshing, setRefreshing] = useState(false);
+  // The one manual-refresh routine, shared by the header Refresh
+  // button and pull-to-refresh: refetch every query, then run the
+  // one-shot app-update check (which reloads under the same
+  // loop guards as the periodic checker when a newer build is live).
+  const runManualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await refreshCrmData(queryClient);
+      const update = await checkForAppUpdateNow();
+      if (update !== "reloading" && update !== "deferred-dialog" && update !== "deferred-cooldown")
+        toast.success("Refreshed — everything is up to date.");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  // Foreground convergence: an installed webview can sit in memory
+  // for days, and iOS standalone webviews do not reliably fire
+  // window focus on resume — visibilitychange is the dependable
+  // signal, so returning to the app refetches everything.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refreshCrmData(queryClient);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [queryClient]);
   useEffect(() => {
     let cancelled = false;
     const loadBranding = async () => {
@@ -916,6 +950,17 @@ export function CrmShell({
             <Button
               variant="ghost"
               size="icon"
+              className="size-11"
+              title="Refresh"
+              aria-label="Refresh"
+              disabled={refreshing}
+              onClick={() => void runManualRefresh()}
+            >
+              <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
               title={dark ? "Light mode" : "Dark mode"}
               aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
               onClick={() => {
@@ -970,15 +1015,17 @@ export function CrmShell({
             </p>
           )}
           <main className="mx-auto max-w-[1600px] p-4 sm:p-7 lg:p-9">
-            {error ? (
-              <p role="alert" className="text-destructive">
-                Customer records could not load. Refresh to try again.
-              </p>
-            ) : isPending ? (
-              <p className="py-20 text-center text-muted-foreground">Loading your workspace…</p>
-            ) : (
-              children
-            )}
+            <PullToRefresh onRefresh={runManualRefresh}>
+              {error ? (
+                <p role="alert" className="text-destructive">
+                  Customer records could not load. Refresh to try again.
+                </p>
+              ) : isPending ? (
+                <p className="py-20 text-center text-muted-foreground">Loading your workspace…</p>
+              ) : (
+                children
+              )}
+            </PullToRefresh>
           </main>
         </div>
       </div>
