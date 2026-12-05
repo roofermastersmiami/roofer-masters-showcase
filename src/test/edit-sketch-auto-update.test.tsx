@@ -1,7 +1,9 @@
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditSketchButton } from "@/components/dashboard/EditSketchButton";
+import { RoofMeasurements } from "@/components/dashboard/RoofMeasurements";
 import { useAutoFinishReports } from "@/components/dashboard/use-auto-finish";
 import type { RoofOrder } from "@/components/dashboard/roof-orders-data";
 import type { Database } from "@/integrations/supabase/types";
@@ -213,9 +215,39 @@ vi.mock("@tanstack/react-start", () => ({
   useServerFn: (fn: unknown) => fn,
 }));
 
+vi.mock("@/components/dashboard/foundation-data", () => ({
+  propertiesQuery: {
+    queryKey: ["properties"],
+    queryFn: async () => [
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        customer_id: "customer-1",
+        address: "4311 SW 32nd Dr, West Park, FL 33023",
+      },
+    ],
+  },
+  customersQuery: {
+    queryKey: ["customers"],
+    queryFn: async () => [{ id: "customer-1", name: "West Park Owner", source_lead_id: "lead-1" }],
+  },
+}));
+
+vi.mock("@/components/dashboard/AutomatedRoofReport", () => ({
+  AutomatedRoofReport: () => null,
+}));
+
+vi.mock("@/components/dashboard/RoofScene", () => ({
+  default: ({ view }: { view: string }) => <div data-testid="roof-scene">scene-{view}</div>,
+}));
+
 /** One list surface: the finisher hook plus the report's card
  * controls, both fed by the same shared queries the real surfaces
- * use — so the editor save's invalidations are what refresh them. */
+ * use — so the editor save's invalidations are what refresh them.
+ * The card's Edit sketch action navigates into the report's
+ * workspace (rendered here in place of the card, the way the real
+ * tab swaps the grid for the workspace) with the editor open; the
+ * finisher hook stays mounted throughout, exactly as it does in
+ * the real tab while a workspace is open. */
 function Surface() {
   const ordersQuery = useQuery({
     queryKey: ["roof-report-orders"],
@@ -228,13 +260,22 @@ function Surface() {
   const orders = ordersQuery.data;
   const drawings = drawingsQuery.data;
   useAutoFinishReports(orders, drawings, []);
+  const [workspaceReportId, setWorkspaceReportId] = useState<string | null>(null);
   const order = orders?.[0];
   const drawingRow = drawings?.find((row) => row.id === order?.drawing_id) ?? null;
   if (!order) return null;
   const totals = drawingRow ? measureDrawing(drawingRow.geometry as unknown as RoofDrawing) : null;
   return (
     <div>
-      <EditSketchButton report={order} drawingRow={drawingRow} />
+      {workspaceReportId === order.id ? (
+        <RoofMeasurements report={order} initialDrawing={drawingRow} startInSketchEditor />
+      ) : (
+        <EditSketchButton
+          report={order}
+          drawingRow={drawingRow}
+          onEditSketch={(target) => setWorkspaceReportId(target.id)}
+        />
+      )}
       {totals && (
         <output data-testid="card-totals">
           {`area ${totals.area.toFixed(1)} · ridge ${totals.edges.ridge.toFixed(1)} · valley ${totals.edges.valley.toFixed(1)} · eave ${totals.edges.eave.toFixed(1)}`}

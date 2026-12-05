@@ -1,5 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditSketchButton } from "@/components/dashboard/EditSketchButton";
 import type { Database } from "@/integrations/supabase/types";
@@ -8,35 +7,13 @@ import type { RoofOrder } from "@/components/dashboard/roof-orders-data";
 
 type RoofDrawingRow = Database["public"]["Tables"]["roof_drawings"]["Row"];
 
-const SAVED_ROW_ID = "44444444-4444-4444-8444-444444444444";
-
-const saveMock = vi.fn(
-  async (_input: {
-    data: {
-      property_id: string;
-      title: string;
-      geometry: RoofDrawing;
-      parent_id: string | null;
-      media: unknown[];
-      report_order_id?: string;
-    };
-  }) => ({ id: SAVED_ROW_ID, revision: 4 }),
-);
-
-const refreshMock = vi.fn((_reportId: string, _drawingId: string) => {});
-
-vi.mock("@/lib/roof-drawing.functions", () => ({
-  saveRoofDrawing: (input: unknown) => saveMock(input as never),
-}));
-
-vi.mock("@/components/dashboard/use-auto-finish", () => ({
-  requestReportPdfRefresh: (reportId: string, drawingId: string) =>
-    refreshMock(reportId, drawingId),
-}));
-
-vi.mock("@tanstack/react-start", () => ({
-  useServerFn: (fn: unknown) => fn,
-}));
+// The measurements-list "Edit sketch" action is a navigation action:
+// it takes the owner into the report's measurement workspace with
+// the sketch editor open there (the workspace owns the editor and
+// its save — see edit-sketch-workspace.test.tsx). It used to mount
+// the editor as a bare overlay over the list, which is exactly what
+// Fredy reported broken on 2026-12-04 ("it opens in the same tab
+// and I can't do anything since it is not a workspace").
 
 const drawing: RoofDrawing = {
   planes: [
@@ -50,17 +27,6 @@ const drawing: RoofDrawing = {
         { x: 0, y: 16, z: 15 },
       ],
       edges: ["eave", "rake", "ridge", "rake"],
-    },
-    {
-      id: "back-slope",
-      name: "Back slope",
-      points: [
-        { x: 0, y: 16, z: 15 },
-        { x: 40, y: 16, z: 15 },
-        { x: 40, y: 10, z: 30 },
-        { x: 0, y: 10, z: 30 },
-      ],
-      edges: ["ridge", "rake", "eave", "rake"],
     },
   ],
   penetrations: [],
@@ -89,160 +55,32 @@ const drawingRow = {
 
 afterEach(() => {
   cleanup();
-  saveMock.mockClear();
-  refreshMock.mockClear();
 });
 
-function renderButton(row: RoofDrawingRow | null = drawingRow) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
-      <EditSketchButton report={report} drawingRow={row} />
-    </QueryClientProvider>,
-  );
-}
-
 describe("EditSketchButton (report list)", () => {
-  it("renders an Edit sketch action whether or not the report has a saved drawing", () => {
-    const { unmount } = renderButton();
+  it("renders an Edit sketch action when the report has a saved drawing, and nothing when it does not", () => {
+    const { unmount } = render(
+      <EditSketchButton report={report} drawingRow={drawingRow} onEditSketch={vi.fn()} />,
+    );
     expect(screen.getByRole("button", { name: /edit sketch/i })).toBeTruthy();
     unmount();
-    const empty = renderButton(null);
-    expect(empty.container.querySelector("button")).not.toBeNull();
+    const empty = render(
+      <EditSketchButton report={report} drawingRow={null} onEditSketch={vi.fn()} />,
+    );
+    expect(empty.container.querySelector("button")).toBeNull();
   });
 
-  it("opens onto an empty canvas anchored on the measurement pin when the report has no saved drawing", () => {
-    // Miramar: the measurement failed validation, so the report has
-    // no drawing row at all — the action must still open the editor
-    // instead of hiding, with the canvas anchored on the pin the
-    // operator placed on the house.
-    const miramarReport = {
-      ...report,
-      notes: "Measurement pin: 25.980217, -80.399783",
-    } as unknown as RoofOrder;
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { container } = render(
-      <QueryClientProvider client={client}>
-        <EditSketchButton report={miramarReport} drawingRow={null} />
-      </QueryClientProvider>,
+  it("asks the tab to open the report's workspace instead of mounting the editor over the list", () => {
+    const onEditSketch = vi.fn();
+    render(
+      <EditSketchButton report={report} drawingRow={drawingRow} onEditSketch={onEditSketch} />,
     );
     fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
-    // The full sketch editor is mounted (its toolbar Done/Cancel show).
-    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
-    // The empty canvas shows its no-facets state in the Facets panel.
-    fireEvent.click(screen.getByRole("button", { name: "Facets" }));
-    expect(screen.getByText("No facets yet — draw one.")).toBeTruthy();
-    // The pin seeded the canvas's geo reference, so the editor's
-    // satellite backdrop is the Broward tiles over the property.
-    const tileImages = [...container.querySelectorAll("img")].filter((img) =>
-      (img.getAttribute("src") ?? "").includes("/MapServer/tile/"),
-    );
-    expect(tileImages.length).toBeGreaterThan(0);
-    // Cancel closes without saving a revision.
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    // The tab receives the exact report to open in its workspace…
+    expect(onEditSketch).toHaveBeenCalledTimes(1);
+    expect(onEditSketch).toHaveBeenCalledWith(report);
+    // …and no editor is mounted here: the sketch editor's Done
+    // button never appears on the list surface.
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
-    expect(saveMock).not.toHaveBeenCalled();
-  });
-
-  it("opens the editor from the list and Cancel closes it without saving", () => {
-    renderButton();
-    fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
-    // The full sketch editor is mounted (its toolbar Done/Cancel show).
-    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
-    expect(saveMock).not.toHaveBeenCalled();
-  });
-
-  it("Done with no edits closes without saving a revision", () => {
-    renderButton();
-    fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(saveMock).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
-  });
-
-  it("saves an edit as a new unreviewed revision of the same report, through saveRoofDrawing", async () => {
-    const { container } = renderButton();
-    fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Edges" }));
-    const hitLines = [...container.querySelectorAll("line")].filter(
-      (line) => line.getAttribute("stroke") === "transparent",
-    );
-    expect(hitLines.length).toBe(8);
-    fireEvent.pointerDown(hitLines[0]!);
-    fireEvent.click(screen.getByRole("button", { name: "Valley" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-
-    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1));
-    const input = saveMock.mock.calls[0]![0] as {
-      data: {
-        property_id: string;
-        title: string;
-        geometry: RoofDrawing;
-        parent_id: string | null;
-        media: unknown[];
-        report_order_id?: string;
-      };
-    };
-    expect(input.data.property_id).toBe(report.property_id);
-    expect(input.data.title).toBe(report.title);
-    expect(input.data.report_order_id).toBe(report.id);
-    // New revision hangs off the drawing the list opened.
-    expect(input.data.parent_id).toBe(drawingRow.id);
-    // Measurement edits clear review state.
-    expect(input.data.geometry.verified).toBe(false);
-    expect(input.data.geometry.planes[0]?.edges[0]).toBe("valley");
-    // This report carries no PDF yet, so no refresh hand-off is
-    // registered — the normal auto-finish picks the report up.
-    expect(refreshMock).not.toHaveBeenCalled();
-    // Editor closed after the successful save.
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Done" })).toBeNull());
-  });
-
-  it("hands the PDF refresh to the engine and retires the service edge totals when the report already has a PDF", async () => {
-    const serviceTotals = {
-      ridge: 111,
-      hip: 222,
-      valley: 333,
-      eave: 444,
-      rake: 55,
-      pitch_change: 0,
-    };
-    const detectedRow = {
-      ...drawingRow,
-      geometry: { ...drawing, service_edge_lengths_lf: serviceTotals },
-    } as unknown as RoofDrawingRow;
-    const finishedReport = {
-      ...report,
-      file_path: `roof-report/${report.id}/original.pdf`,
-      status: "received",
-    } as unknown as RoofOrder;
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { container } = render(
-      <QueryClientProvider client={client}>
-        <EditSketchButton report={finishedReport} drawingRow={detectedRow} />
-      </QueryClientProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Edges" }));
-    const hitLines = [...container.querySelectorAll("line")].filter(
-      (line) => line.getAttribute("stroke") === "transparent",
-    );
-    fireEvent.pointerDown(hitLines[0]!);
-    fireEvent.click(screen.getByRole("button", { name: "Valley" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-
-    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1));
-    const input = saveMock.mock.calls[0]![0] as { data: { geometry: RoofDrawing } };
-    // The hand edit supersedes the detection's seam classification:
-    // the saved revision no longer carries the service edge totals,
-    // so the material list and the regenerated PDF derive their edge
-    // totals from the edited geometry.
-    expect(input.data.geometry.service_edge_lengths_lf).toBeUndefined();
-    expect(input.data.geometry.planes[0]?.edges[0]).toBe("valley");
-    // The one finisher regenerates the PDF from the new revision.
-    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1));
-    expect(refreshMock).toHaveBeenCalledWith(report.id, SAVED_ROW_ID);
   });
 });
