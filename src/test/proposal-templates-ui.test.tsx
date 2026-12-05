@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProposalTemplates } from "@/components/dashboard/ProposalTemplates";
 import { MATERIAL_SEEDS } from "@/lib/pricing-templates";
@@ -218,7 +218,7 @@ describe("ProposalTemplates", () => {
     // under full-suite jsdom load this legitimately exceeds the 5s default.
   }, 60000);
 
-  it("shows the linked assembly's stack read-only and prices proposals from it", async () => {
+  it("shows the linked assembly's stack read-only in the template editor", async () => {
     templateRows = [{ ...baseTemplateRow, assembly_id: "asm-xfr" }];
     renderView();
     // The picker is set to the linked assembly and its stack is shown
@@ -229,25 +229,37 @@ describe("ProposalTemplates", () => {
     await waitFor(() => expect(picker.value).toBe("asm-xfr"));
     expect(await screen.findByText(/Material stack from the assembly — read-only here/)).toBeTruthy();
     expect(screen.getByText(/Polystick XFR Underlayment \(1\.5 Sq\) \(roll\)/)).toBeTruthy();
+    // Full editor render under jsdom load legitimately exceeds the 5s default.
+  }, 60000);
+
+  it("prices a proposal from the linked assembly's stack, not the template's own lines", async () => {
+    templateRows = [{ ...baseTemplateRow, assembly_id: "asm-xfr" }];
+    renderView();
     // Creating from the linked template resolves the assembly's stack:
     // the preview carries the assembly materials section, and the
     // assembly's fixed-4 sealant replaces the template's per-square line.
+    // Queries are scoped to the dialog — the editor behind it renders
+    // hundreds of catalog options, and screen-wide role queries over
+    // that tree are what make this flow slow under jsdom load.
     fireEvent.click(await screen.findByRole("button", { name: /New proposal from template/ }));
-    expect(await screen.findByText(/linked to the/)).toBeTruthy();
-    fireEvent.change(await screen.findByLabelText("Roof area (sq ft)"), {
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText(/linked to the/)).toBeTruthy();
+    fireEvent.change(await dialog.findByLabelText("Roof area (sq ft)"), {
       target: { value: "2000" },
     });
-    fireEvent.change(screen.getByLabelText("Eaves (LF)"), { target: { value: "100" } });
-    fireEvent.change(screen.getByLabelText("Rakes (LF)"), { target: { value: "60" } });
-    fireEvent.change(screen.getByLabelText("Ridge (LF)"), { target: { value: "40" } });
-    fireEvent.change(screen.getByLabelText("Valleys (LF)"), { target: { value: "30" } });
-    expect(await screen.findByText("Materials — Metal — Polyglass XFR")).toBeTruthy();
-    expect(screen.getByText(/Polyurethane Roof Sealant Tubes — 4 tube/)).toBeTruthy();
-    expect(screen.queryByText(/Polyurethane Roof Sealant Tubes — 5 tube/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Create proposal draft/ }));
+    fireEvent.change(dialog.getByLabelText("Eaves (LF)"), { target: { value: "100" } });
+    fireEvent.change(dialog.getByLabelText("Rakes (LF)"), { target: { value: "60" } });
+    fireEvent.change(dialog.getByLabelText("Ridge (LF)"), { target: { value: "40" } });
+    fireEvent.change(dialog.getByLabelText("Valleys (LF)"), { target: { value: "30" } });
+    expect(await dialog.findByText("Materials — Metal — Polyglass XFR")).toBeTruthy();
+    expect(dialog.getByText(/Polyurethane Roof Sealant Tubes — 4 tube/)).toBeTruthy();
+    expect(dialog.queryByText(/Polyurethane Roof Sealant Tubes — 5 tube/)).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: /Create proposal draft/ }));
     await waitFor(() => expect(proposalInsertPayloads.length).toBe(1));
     const payload = proposalInsertPayloads[0]!;
     expect(String(payload["scope"])).toContain("Materials — Metal — Polyglass XFR");
     expect(String(payload["scope"])).toContain("Polyurethane Roof Sealant Tubes — 4 tube");
-  }, 60000);
+    // Editor render + the full dialog flow on top of the linked fill;
+    // the heaviest flow in this file, so it gets the longest budget.
+  }, 120000);
 });
