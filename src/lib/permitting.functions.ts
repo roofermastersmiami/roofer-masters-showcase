@@ -115,6 +115,62 @@ async function permitContext(userId: string) {
   return { db, companyId: membership.company_id as string };
 }
 
+/**
+ * The generated database types predate permit_jurisdictions and
+ * permit_audit_log. Access to those two tables goes through these widened
+ * seams (the same pattern the proposal-templates data layer uses) until
+ * the generated types catch up.
+ */
+type PermitAuditInsert = {
+  company_id: string;
+  actor_id: string | null;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+};
+
+async function insertPermitAuditRow(
+  db: SupabaseClient,
+  row: PermitAuditInsert,
+): Promise<{ error: unknown }> {
+  const widened = db as unknown as {
+    from: (table: string) => {
+      insert: (value: Record<string, unknown>) => Promise<{ error: unknown }>;
+    };
+  };
+  return widened.from("permit_audit_log").insert(row);
+}
+
+type PermitJurisdictionsTable = {
+  insert: (row: Record<string, unknown>) => {
+    select: (columns: string) => {
+      single: () => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
+    };
+  };
+  update: (row: Record<string, unknown>) => {
+    eq: (column: string, value: string) => {
+      eq: (column: string, value: string) => {
+        select: (columns: string) => {
+          maybeSingle: () => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
+        };
+      };
+    };
+  };
+  delete: () => {
+    eq: (column: string, value: string) => {
+      eq: (column: string, value: string) => Promise<{ error: unknown }>;
+    };
+  };
+};
+
+function jurisdictionsTable(db: SupabaseClient): PermitJurisdictionsTable {
+  return (db as unknown as { from: (table: string) => PermitJurisdictionsTable }).from(
+    "permit_jurisdictions",
+  );
+}
+
 type PermitApplicationRow = {
   id: string;
   roof_job_id: string;
@@ -429,10 +485,64 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       .maybeSingle();
     // Jurisdiction records (shared + this company's overrides) and the
     // trigger-written audit history. Both are additive: if their migration
-    // has not been applied yet the workspace still loads without them.
-    let jurisdictions: unknown[] = [];
+    // has not been applied yet the workspace still loads without them. The
+    // generated database types predate both tables, so rows are read
+    // through a widened client and typed explicitly here.
+    type PermitJurisdictionRow = {
+      id: string;
+      company_id: string | null;
+      code: string;
+      county: string;
+      municipality: string;
+      portal_name: string;
+      portal_url: string | null;
+      property_appraiser_url: string | null;
+      inspection_url: string | null;
+      noc_threshold_cents: number;
+      notes: string;
+      created_at: string;
+      updated_at: string;
+    };
+    type PermitAuditRow = {
+      id: string;
+      company_id: string;
+      actor_id: string | null;
+      entity_type: string;
+      entity_id: string;
+      action: string;
+      before_data: Record<string, unknown> | null;
+      after_data: Record<string, unknown> | null;
+      created_at: string;
+    };
+    const widenedDb = db as unknown as {
+      from: (table: string) => {
+        select: (columns: string) => {
+          or: (filter: string) => {
+            order: (
+              column: string,
+              options: { ascending: boolean },
+            ) => {
+              order: (
+                column: string,
+                options: { ascending: boolean },
+              ) => Promise<{ data: PermitJurisdictionRow[] | null }>;
+            };
+          };
+          eq: (column: string, value: string) => {
+            order: (
+              column: string,
+              options: { ascending: boolean },
+            ) => {
+              limit: (count: number) => Promise<{ data: PermitAuditRow[] | null }>;
+            };
+          };
+          insert: (row: Record<string, unknown>) => Promise<{ error: unknown }>;
+        };
+      };
+    };
+    let jurisdictions: PermitJurisdictionRow[] = [];
     try {
-      const { data: jurisdictionRows } = await db
+      const { data: jurisdictionRows } = await widenedDb
         .from("permit_jurisdictions")
         .select("*")
         .or(`company_id.is.null,company_id.eq.${companyId}`)
@@ -442,9 +552,9 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     } catch {
       jurisdictions = [];
     }
-    let auditEntries: unknown[] = [];
+    let auditEntries: PermitAuditRow[] = [];
     try {
-      const { data: auditRows } = await db
+      const { data: auditRows } = await widenedDb
         .from("permit_audit_log")
         .select("*")
         .eq("company_id", companyId)
@@ -1115,7 +1225,7 @@ export const recordPermitDocumentUpload = createServerFn({ method: "POST" })
     // Best-effort audit-log row alongside the activity entry; the upload
     // itself has already succeeded and must not fail on logging.
     try {
-      await db.from("permit_audit_log").insert({
+      await insertPermitAuditRow(db, {
         company_id: companyId,
         actor_id: context.userId,
         entity_type: "roof_permit_applications",
@@ -1248,8 +1358,7 @@ export const savePermitJurisdiction = createServerFn({ method: "POST" })
       created_by: context.userId,
     };
     if (data.id) {
-      const { data: saved, error } = await db
-        .from("permit_jurisdictions")
+      const { data: saved, error } = await jurisdictionsTable(db)
         .update(values)
         .eq("id", data.id)
         .eq("company_id", companyId)
@@ -1260,8 +1369,7 @@ export const savePermitJurisdiction = createServerFn({ method: "POST" })
         throw new Error("Jurisdiction record was not found among your company's records.");
       return saved;
     }
-    const { data: saved, error } = await db
-      .from("permit_jurisdictions")
+    const { data: saved, error } = await jurisdictionsTable(db)
       .insert(values)
       .select("*")
       .single();
@@ -1274,8 +1382,7 @@ export const deletePermitJurisdiction = createServerFn({ method: "POST" })
   .inputValidator((raw: unknown) => z.object({ id: z.string().uuid() }).parse(raw))
   .handler(async ({ data, context }) => {
     const { db, companyId } = await permitContext(context.userId);
-    const { error } = await db
-      .from("permit_jurisdictions")
+    const { error } = await jurisdictionsTable(db)
       .delete()
       .eq("id", data.id)
       .eq("company_id", companyId);
@@ -1353,7 +1460,7 @@ export const recordPermitEvent = createServerFn({ method: "POST" })
     const { db, companyId } = await permitContext(context.userId);
     const application = await loadApplicationSummary(db, companyId, data.application_id);
     if (!application) throw new Error("Permit application was not found in your company.");
-    const { error } = await db.from("permit_audit_log").insert({
+    const { error } = await insertPermitAuditRow(db, {
       company_id: companyId,
       actor_id: context.userId,
       entity_type: "roof_permit_applications",

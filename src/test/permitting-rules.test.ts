@@ -92,13 +92,31 @@ describe("inspection status transitions", () => {
 describe("complete permitting transition matrix", () => {
   it("keeps every application status limited to its explicitly supported next states", () => {
     const allowed: Record<
-      "draft" | "ready_to_submit" | "submitted" | "issued" | "rejected" | "expired" | "cancelled",
+      | "draft"
+      | "ready_to_submit"
+      | "submitted"
+      | "under_review"
+      | "corrections_needed"
+      | "issued"
+      | "dry_in_inspection"
+      | "in_progress_inspection"
+      | "final_inspection"
+      | "closed"
+      | "rejected"
+      | "expired"
+      | "cancelled",
       string[]
     > = {
       draft: ["draft", "ready_to_submit", "cancelled"],
-      ready_to_submit: ["ready_to_submit", "submitted", "cancelled"],
-      submitted: ["submitted", "issued", "rejected", "cancelled"],
-      issued: ["issued", "expired"],
+      ready_to_submit: ["ready_to_submit", "submitted", "draft", "cancelled"],
+      submitted: ["submitted", "under_review", "issued", "rejected", "cancelled"],
+      under_review: ["under_review", "corrections_needed", "issued", "rejected", "cancelled"],
+      corrections_needed: ["corrections_needed", "submitted", "cancelled"],
+      issued: ["issued", "dry_in_inspection", "closed", "expired"],
+      dry_in_inspection: ["dry_in_inspection", "in_progress_inspection", "closed"],
+      in_progress_inspection: ["in_progress_inspection", "final_inspection", "closed"],
+      final_inspection: ["final_inspection", "closed"],
+      closed: ["closed"],
       rejected: ["rejected"],
       expired: ["expired"],
       cancelled: ["cancelled"],
