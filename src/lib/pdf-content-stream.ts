@@ -36,7 +36,16 @@ export function latin1ToBytes(text: string): Uint8Array {
 }
 
 export type ContentToken = {
-  kind: "number" | "name" | "string" | "hexstring" | "arrayStart" | "arrayEnd" | "dictStart" | "dictEnd" | "op";
+  kind:
+    | "number"
+    | "name"
+    | "string"
+    | "hexstring"
+    | "arrayStart"
+    | "arrayEnd"
+    | "dictStart"
+    | "dictEnd"
+    | "op";
   /** Byte offset of the token's first character in the decoded stream. */
   start: number;
   /** Byte offset just past the token's last character. */
@@ -126,7 +135,8 @@ export function tokenizeContentStream(text: string): ContentToken[] {
     }
     if (ch === "/") {
       let cursor = index + 1;
-      while (cursor < length && !isWhitespace(text[cursor]!) && !DELIMITERS.has(text[cursor]!)) cursor++;
+      while (cursor < length && !isWhitespace(text[cursor]!) && !DELIMITERS.has(text[cursor]!))
+        cursor++;
       tokens.push({ kind: "name", start: index, end: cursor, raw: text.slice(index + 1, cursor) });
       index = cursor;
       continue;
@@ -136,7 +146,8 @@ export function tokenizeContentStream(text: string): ContentToken[] {
       continue;
     }
     let cursor = index;
-    while (cursor < length && !isWhitespace(text[cursor]!) && !DELIMITERS.has(text[cursor]!)) cursor++;
+    while (cursor < length && !isWhitespace(text[cursor]!) && !DELIMITERS.has(text[cursor]!))
+      cursor++;
     if (cursor === index) {
       index++;
       continue;
@@ -245,7 +256,11 @@ export function getPageResources(context: PDFContext, page: PDFPage): PDFDict | 
  * orphaned copy of the old content remains. (pdf-lib recomputes the
  * stream Length from the contents when serializing.)
  */
-export function rewriteStreamContents(doc: PDFDocument, stream: PDFRawStream, decoded: Uint8Array): void {
+export function rewriteStreamContents(
+  doc: PDFDocument,
+  stream: PDFRawStream,
+  decoded: Uint8Array,
+): void {
   const compressed = doc.context.flateStream(decoded);
   (stream as unknown as { contents: Uint8Array }).contents = compressed.getContents();
   stream.dict.set(PDFName.of("Filter"), PDFName.of("FlateDecode"));
@@ -256,7 +271,10 @@ export function rewriteStreamContents(doc: PDFDocument, stream: PDFRawStream, de
  * Excise byte ranges from a byte array. Ranges are [start, end)
  * offsets; they may arrive in any order and must not overlap.
  */
-export function exciseRanges(bytes: Uint8Array, ranges: Array<{ start: number; end: number }>): Uint8Array {
+export function exciseRanges(
+  bytes: Uint8Array,
+  ranges: Array<{ start: number; end: number }>,
+): Uint8Array {
   if (ranges.length === 0) return bytes;
   const sorted = [...ranges].sort((a, b) => a.start - b.start);
   const parts: Uint8Array[] = [];

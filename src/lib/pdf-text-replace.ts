@@ -100,10 +100,38 @@ export type PdfLineStyle = {
 /* ------------------------------------------------------------------ */
 
 const WINANSI_80_9F = [
-  "€", "", "‚", "ƒ", "„", "…", "†", "‡",
-  "ˆ", "‰", "Š", "‹", "Œ", "", "Ž", "",
-  "", "‘", "’", "“", "”", "•", "–", "—",
-  "˜", "™", "š", "›", "œ", "", "ž", "Ÿ",
+  "€",
+  "",
+  "‚",
+  "ƒ",
+  "„",
+  "…",
+  "†",
+  "‡",
+  "ˆ",
+  "‰",
+  "Š",
+  "‹",
+  "Œ",
+  "",
+  "Ž",
+  "",
+  "",
+  "‘",
+  "’",
+  "“",
+  "”",
+  "•",
+  "–",
+  "—",
+  "˜",
+  "™",
+  "š",
+  "›",
+  "œ",
+  "",
+  "ž",
+  "Ÿ",
 ];
 
 function winAnsiDecode(bytes: Uint8Array): string {
@@ -628,8 +656,13 @@ export async function replacePdfTextLine(
     if (!standard) fontSubstituted = true;
     const font = await embed(standard ?? StandardFonts.Helvetica);
     const size =
-      isTarget && options.size ? options.size : primary && primary.fontSize > 0 ? primary.fontSize : affected.size;
-    const color = isTarget && options.color ? options.color : (primary?.color ?? { r: 0, g: 0, b: 0 });
+      isTarget && options.size
+        ? options.size
+        : primary && primary.fontSize > 0
+          ? primary.fontSize
+          : affected.size;
+    const color =
+      isTarget && options.color ? options.color : (primary?.color ?? { r: 0, g: 0, b: 0 });
     const text = isTarget ? cleanText : affected.text;
     if (text) {
       page.drawText(text, {

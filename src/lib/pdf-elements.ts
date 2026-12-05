@@ -248,7 +248,11 @@ export async function removePdfImage(
   const stream = streams[placement.streamIndex];
   if (!stream) throw new Error("That image's placement could not be found again.");
   const decoded = decodePDFRawStream(stream).decode();
-  rewriteStreamContents(doc, stream, exciseRanges(decoded, [{ start: placement.start, end: placement.end }]));
+  rewriteStreamContents(
+    doc,
+    stream,
+    exciseRanges(decoded, [{ start: placement.start, end: placement.end }]),
+  );
   return doc.save();
 }
 
@@ -362,7 +366,8 @@ export async function addPdfImage(
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.load(bytes);
   const page = doc.getPage(pageIndex);
-  const embedded = image.kind === "png" ? await doc.embedPng(image.bytes) : await doc.embedJpg(image.bytes);
+  const embedded =
+    image.kind === "png" ? await doc.embedPng(image.bytes) : await doc.embedJpg(image.bytes);
   page.drawImage(embedded, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
   return doc.save();
 }

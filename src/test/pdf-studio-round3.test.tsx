@@ -5,11 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PdfStudio, StudioViewer } from "@/components/dashboard/PdfStudio";
-import {
-  setPdfCanvasFactory,
-  setPdfWorkerSource,
-  type PdfCanvas,
-} from "@/lib/pdf-tools-browser";
+import { setPdfCanvasFactory, setPdfWorkerSource, type PdfCanvas } from "@/lib/pdf-tools-browser";
 
 /**
  * PDF Studio round 3 (2026-12-04): the studio opens in View mode (a
@@ -159,7 +155,9 @@ describe("PDF Studio round 3", () => {
     const input = await screen.findByLabelText("Line text");
     fireEvent.change(input, { target: { value: "TOTAL PRICE 46500" } });
     fireEvent.click(screen.getByRole("button", { name: "Save change into the PDF" }));
-    expect(await screen.findByText(/Saved into the file/, undefined, { timeout: 30000 })).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Saved into the file/, undefined, { timeout: 30000 }),
+    ).toBeInTheDocument();
     // The reopened document's line list carries the new words.
     expect(
       await screen.findByRole(

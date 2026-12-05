@@ -89,11 +89,7 @@ import {
   zoomIn,
   zoomOut,
 } from "@/lib/pdf-zoom";
-import {
-  getPdfLineStyle,
-  replacePdfTextLine,
-  type PdfRgb,
-} from "@/lib/pdf-text-replace";
+import { getPdfLineStyle, replacePdfTextLine, type PdfRgb } from "@/lib/pdf-text-replace";
 import {
   addPdfImage,
   addPdfRect,
@@ -995,8 +991,8 @@ export function StudioViewer({
         )}
       </div>
       <p className="text-xs text-muted-foreground">
-        Scroll to move through the pages — pinch with two fingers (or Ctrl + scroll) to zoom in
-        and out, just like zooming a photo.
+        Scroll to move through the pages — pinch with two fingers (or Ctrl + scroll) to zoom in and
+        out, just like zooming a photo.
       </p>
       <div className="relative flex gap-2">
         {pageCount > 1 && (
@@ -1364,8 +1360,8 @@ function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps
       <p className="text-sm text-muted-foreground">
         Click on the page in the viewer where the text should go, type it, then add it. Add text
         places NEW text on top of the page (with an optional white cover box) — it does not change
-        the words already in the file. To change existing words, use{" "}
-        <strong>Edit text</strong>; to remove content permanently, use <strong>Redact</strong>.
+        the words already in the file. To change existing words, use <strong>Edit text</strong>; to
+        remove content permanently, use <strong>Redact</strong>.
       </p>
       <div className="flex flex-wrap items-end gap-2">
         <Label className="grow">
@@ -1455,8 +1451,8 @@ function ViewPanel({ doc, pageCount, onSelectTool }: PanelProps) {
   return (
     <PanelShell error="" needsDoc doc={doc}>
       <p className="text-sm text-muted-foreground">
-        You're just looking. Scrolling, zooming and turning the view never change the file — the
-        PDF only changes when you pick a tool below and save from it.
+        You're just looking. Scrolling, zooming and turning the view never change the file — the PDF
+        only changes when you pick a tool below and save from it.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" onClick={() => onSelectTool("edittext")}>
@@ -1497,9 +1493,10 @@ function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectT
   const { busy, error, run } = useRun();
   const [extraction, setExtraction] = useState<PdfTextExtraction | null>(null);
   const [extractError, setExtractError] = useState("");
-  const [selection, setSelection] = useState<{ line: PdfTextLine; pageLines: PdfTextLine[] } | null>(
-    null,
-  );
+  const [selection, setSelection] = useState<{
+    line: PdfTextLine;
+    pageLines: PdfTextLine[];
+  } | null>(null);
   const [draft, setDraft] = useState("");
   const [font, setFont] = useState<StandardFonts | "">("");
   const [size, setSize] = useState("12");
@@ -1733,7 +1730,9 @@ function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectT
                 colorHex={colorHex}
                 onColorChange={setColorHex}
                 matchLabel={
-                  matchedFont ? `Keep the line's own font (${matchedFont})` : "Keep the line's own font"
+                  matchedFont
+                    ? `Keep the line's own font (${matchedFont})`
+                    : "Keep the line's own font"
                 }
               />
               {coverWarning && (
@@ -1746,7 +1745,12 @@ function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectT
               {moveTarget && (
                 <p className="flex items-center gap-2 text-sm text-muted-foreground">
                   The line will move to the spot you dragged it to when you save.
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setMoveTarget(null)}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setMoveTarget(null)}
+                  >
                     Undo move
                   </Button>
                 </p>
@@ -1755,12 +1759,7 @@ function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectT
                 <Button type="button" disabled={busy} onClick={() => save(draft)}>
                   Save change into the PDF
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => save("")}
-                >
+                <Button type="button" variant="outline" disabled={busy} onClick={() => save("")}>
                   Delete this line
                 </Button>
               </div>
@@ -1882,7 +1881,10 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
   runRef.current = run;
 
   const moveImage = useCallback(
-    (placement: PdfImagePlacement, rect: { x: number; y: number; width: number; height: number }) => {
+    (
+      placement: PdfImagePlacement,
+      rect: { x: number; y: number; width: number; height: number },
+    ) => {
       if (!doc) return;
       runRef.current(async () => {
         const extracted = await extractPdfImage(doc.bytes, placement);
@@ -1949,10 +1951,20 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
           const height = width / pendingAdd.aspect;
           const target = dragged
             ? { x: rect.x, y: rect.y + rect.height - height, width, height }
-            : { x: Math.max(0, start.x - width / 2), y: Math.max(0, start.y - height / 2), width, height };
+            : {
+                x: Math.max(0, start.x - width / 2),
+                y: Math.max(0, start.y - height / 2),
+                width,
+                height,
+              };
           const adding = pendingAdd;
           runRef.current(async () => {
-            const bytes = await addPdfImage(doc.bytes, page, { kind: adding.kind, bytes: adding.bytes }, target);
+            const bytes = await addPdfImage(
+              doc.bytes,
+              page,
+              { kind: adding.kind, bytes: adding.bytes },
+              target,
+            );
             openDoc({ bytes, name: doc.name });
             setPendingAdd(null);
             setNotice(`Added ${adding.name} on page ${page + 1} and saved it into the file.`);
@@ -2037,12 +2049,19 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
             const prepared = await prepareImageFile(file);
             setPendingAdd(prepared);
             setRectMode(false);
-            setNotice(`Ready to place ${prepared.name} — drag a box on page ${pageIndex + 1}, or tap where it should go.`);
+            setNotice(
+              `Ready to place ${prepared.name} — drag a box on page ${pageIndex + 1}, or tap where it should go.`,
+            );
           });
         }}
       />
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" disabled={busy} onClick={() => imageInput.current?.click()}>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={() => imageInput.current?.click()}
+        >
           <ImagePlus className="mr-2 size-4" /> Add a picture
         </Button>
         <Button
@@ -2052,9 +2071,16 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
           onClick={() =>
             run(async () => {
               const logo = await loadCompanyLogo();
-              setPendingAdd({ bytes: logo.bytes, kind: "png", name: "the company logo", aspect: logo.aspect });
+              setPendingAdd({
+                bytes: logo.bytes,
+                kind: "png",
+                name: "the company logo",
+                aspect: logo.aspect,
+              });
               setRectMode(false);
-              setNotice(`Ready to place the company logo — drag a box on page ${pageIndex + 1}, or tap where it should go.`);
+              setNotice(
+                `Ready to place the company logo — drag a box on page ${pageIndex + 1}, or tap where it should go.`,
+              );
             })
           }
         >
@@ -2074,7 +2100,9 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
       </div>
       {rectMode && (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm text-muted-foreground">Box color — then drag a box on the page:</span>
+          <span className="text-sm text-muted-foreground">
+            Box color — then drag a box on the page:
+          </span>
           {BOX_COLORS.map((color) => (
             <button
               key={color}
@@ -2097,8 +2125,8 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
       )}
       {pendingAdd && (
         <p className="text-sm text-muted-foreground">
-          Placing {pendingAdd.name}: drag on page {pageIndex + 1} to size it, or tap to drop it at
-          a standard size.{" "}
+          Placing {pendingAdd.name}: drag on page {pageIndex + 1} to size it, or tap to drop it at a
+          standard size.{" "}
           <Button type="button" variant="ghost" size="sm" onClick={() => setPendingAdd(null)}>
             Cancel
           </Button>
@@ -3236,7 +3264,11 @@ export function PdfStudio() {
         </div>
 
         <div className="grid content-start gap-4">
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="PDF Studio mode">
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="group"
+            aria-label="PDF Studio mode"
+          >
             {(
               [
                 { id: "view", label: "View", ariaLabel: "View mode", icon: Eye },

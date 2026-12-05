@@ -1,16 +1,16 @@
 import { Blob as NodeBlob } from "node:buffer";
 import { resolve } from "node:path";
 import { createCanvas, DOMMatrix, ImageData, Path2D } from "@napi-rs/canvas";
-import {
-  PDFArray,
-  PDFDict,
-  PDFDocument,
-  PDFName,
-  StandardFonts,
-  degrees,
-} from "pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFName, StandardFonts, degrees } from "pdf-lib";
 import { describe, expect, it } from "vitest";
-import { detectPdfImages, extractPdfImage, movePdfImage, removePdfImage, addPdfImage, addPdfRect } from "@/lib/pdf-elements";
+import {
+  detectPdfImages,
+  extractPdfImage,
+  movePdfImage,
+  removePdfImage,
+  addPdfImage,
+  addPdfRect,
+} from "@/lib/pdf-elements";
 import {
   extractPdfTextLines,
   exportPdfToText,
@@ -204,7 +204,8 @@ async function pageLines(bytes: Uint8Array, page = 0): Promise<PdfTextLine[]> {
 
 function findLine(lines: PdfTextLine[], text: string): PdfTextLine {
   const line = lines.find((entry) => entry.text === text);
-  if (!line) throw new Error(`Line not found: ${text} in ${JSON.stringify(lines.map((l) => l.text))}`);
+  if (!line)
+    throw new Error(`Line not found: ${text} in ${JSON.stringify(lines.map((l) => l.text))}`);
   return line;
 }
 
@@ -491,14 +492,24 @@ describe("page elements: images and rectangles", () => {
   it("adds an image and a colored rectangle that are really in the file", async () => {
     const doc = await PDFDocument.create();
     const page = doc.addPage([612, 792]);
-    page.drawText("BLANK PAGE", { x: 56, y: 720, size: 12, font: await doc.embedFont(StandardFonts.Helvetica) });
-    const base = await doc.save();
-    const withImage = await addPdfImage(base, 0, { kind: "jpg", bytes: await jpegBytes() }, {
-      x: 50,
-      y: 500,
-      width: 80,
-      height: 40,
+    page.drawText("BLANK PAGE", {
+      x: 56,
+      y: 720,
+      size: 12,
+      font: await doc.embedFont(StandardFonts.Helvetica),
     });
+    const base = await doc.save();
+    const withImage = await addPdfImage(
+      base,
+      0,
+      { kind: "jpg", bytes: await jpegBytes() },
+      {
+        x: 50,
+        y: 500,
+        width: 80,
+        height: 40,
+      },
+    );
     const placements = await detectPdfImages(withImage, 0);
     expect(placements).toHaveLength(1);
     expect(placements[0]?.x).toBeCloseTo(50, 0);
