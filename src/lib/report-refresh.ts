@@ -71,7 +71,7 @@ import { BROWARD_AERIAL_EXTENT } from "@/lib/satellite-map";
  *    aerialCoverFromAffectedFetch).
  */
 
-export const MEASUREMENT_PIPELINE_VERSION = 1;
+export const MEASUREMENT_PIPELINE_VERSION = 2;
 export const REPORT_PIPELINE_GENERATION = 2;
 
 /** How long the sweep waits before retrying a report whose last

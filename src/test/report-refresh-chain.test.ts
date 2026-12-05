@@ -365,7 +365,7 @@ describe("refreshRoofReport", () => {
       data: { refresh_state: string; refresh_measurement_version: number };
     };
     expect(bookkeeping.data.refresh_state).toBe("current");
-    expect(bookkeeping.data.refresh_measurement_version).toBe(1);
+    expect(bookkeeping.data.refresh_measurement_version).toBe(MEASUREMENT_PIPELINE_VERSION);
   });
 
   it("never measures an owner-edited drawing — it keeps it and records the note", async () => {
