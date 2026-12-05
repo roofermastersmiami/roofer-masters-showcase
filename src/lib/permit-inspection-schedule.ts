@@ -22,12 +22,25 @@ export function getHvhzInspectionMilestones(approvedAt: Date): HvhzInspectionMil
   return [
     { inspectionType: "Roof deck / nailing", businessDaysAfterApproval: 2 },
     { inspectionType: "Dry-In / Tin-Cap", businessDaysAfterApproval: 3 },
+    { inspectionType: "In-Progress", businessDaysAfterApproval: 4 },
     { inspectionType: "Final roof inspection", businessDaysAfterApproval: 5 },
   ].map((milestone) => ({
     ...milestone,
     scheduledAt: addBusinessDays(approvedAt, milestone.businessDaysAfterApproval).toISOString(),
   }));
 }
+
+/**
+ * The three inspections every approved roofing permit must track, per the
+ * owner's spec. HVHZ jurisdictions get dated planning milestones above;
+ * other jurisdictions get these as unscheduled records on approval and the
+ * user schedules each one with the authority.
+ */
+export const REQUIRED_INSPECTION_TYPES: readonly string[] = [
+  "Dry-In / Tin-Cap",
+  "In-Progress",
+  "Final roof inspection",
+] as const;
 
 /** HVHZ milestone automation applies to Miami-Dade and Broward AHJs, not Monroe County. */
 export function isHvhzJurisdiction(

@@ -17,6 +17,24 @@ export interface PermitPortalPayloadInput {
   applicationNotes: string;
   permitFeeCents: number | null;
   companyName: string | null;
+  /** Recorded application detail fields (owner, legal, roof assembly). */
+  ownerName?: string | null;
+  ownerPhone?: string | null;
+  ownerEmail?: string | null;
+  ownerMailingAddress?: string | null;
+  legalDescription?: string | null;
+  underlayment?: string | null;
+  attachmentMethod?: string | null;
+  contractValueCents?: number | null;
+  company?: {
+    legalName?: string | null;
+    addressLine?: string | null;
+    city?: string | null;
+    state?: string | null;
+    zip?: string | null;
+    phone?: string | null;
+    email?: string | null;
+  } | null;
   qualifier: {
     qualifier_name?: string | null;
     ccc_license_number?: string | null;
@@ -72,7 +90,11 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
   }
 
   const qualifier = input.qualifier ?? {};
-  const jobValueCents = input.noticeOfCommencement?.contractValueCents ?? null;
+  const companyContact = input.company ?? {};
+  const companyPhone = companyContact.phone || qualifier.qualifier_phone || null;
+  const companyEmail = companyContact.email || qualifier.qualifier_email || null;
+  const jobValueCents =
+    input.contractValueCents ?? input.noticeOfCommencement?.contractValueCents ?? null;
   const miamiDadeSections =
     input.checklist?.requiredRoofingSections ??
     (input.roofingSystem === "low_slope"
@@ -99,21 +121,21 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     "Present Use": null,
     "Proposed Use": null,
     "Description of Work": null,
-    "Legal Description": null,
-    "Property Owner": null,
-    "Property Owner — Phone": null,
-    "Property Owner — Email": null,
-    "Owner's Address": null,
+    "Legal Description": input.legalDescription || null,
+    "Property Owner": input.ownerName || null,
+    "Property Owner — Phone": input.ownerPhone || null,
+    "Property Owner — Email": input.ownerEmail || null,
+    "Owner's Address": input.ownerMailingAddress || null,
     "Owner's City": null,
     "Owner's State": null,
     "Owner's Zip": null,
     "Contracting Co.": input.companyName,
-    "Contracting Co. — Phone": qualifier.qualifier_phone || null,
-    "Contracting Co. — Email": qualifier.qualifier_email || null,
-    "Company Address": null,
-    "Company City": null,
-    "Company State": null,
-    "Company Zip": null,
+    "Contracting Co. — Phone": companyPhone,
+    "Contracting Co. — Email": companyEmail,
+    "Company Address": companyContact.addressLine || null,
+    "Company City": companyContact.city || null,
+    "Company State": companyContact.state || null,
+    "Company Zip": companyContact.zip || null,
     "Qualifier's Name": qualifier.qualifier_name || null,
     "Owner-Builder": null,
     "License Number": qualifier.ccc_license_number || null,
@@ -237,8 +259,8 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
             fields: {
               "Property folio": input.propertyFolio,
               "Contractor name": input.companyName,
-              "Contractor phone": qualifier.qualifier_phone || null,
-              "Contractor email": qualifier.qualifier_email || null,
+              "Contractor phone": companyPhone,
+              "Contractor email": companyEmail,
               "Qualifier name": qualifier.qualifier_name || null,
               "CCC license number": qualifier.ccc_license_number || null,
               "Roof plans / drawings": roofMeasurement
@@ -323,13 +345,13 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
                   fields: {},
                 };
   const missingFieldValues: Array<[string, unknown]> = [
-    ["property.ownerName", null],
-    ["property.ownerPhone", null],
-    ["property.ownerEmail", null],
-    ["property.ownerAddress", null],
+    ["property.ownerName", input.ownerName || null],
+    ["property.ownerPhone", input.ownerPhone || null],
+    ["property.ownerEmail", input.ownerEmail || null],
+    ["property.ownerAddress", input.ownerMailingAddress || null],
     ["property.city", null],
     ["property.zip", null],
-    ["property.legalDescription", null],
+    ["property.legalDescription", input.legalDescription || null],
     ["property.unit", null],
     ["property.floodZone", null],
     ["property.baseFloodElevation", null],
@@ -341,14 +363,16 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     ["project.presentUse", null],
     ["project.proposedUse", null],
     ["project.description", null],
+    ["project.underlayment", input.underlayment || null],
+    ["project.attachmentMethod", input.attachmentMethod || null],
     ["contractor.companyName", input.companyName || null],
-    ["contractor.businessAddress", null],
-    ["contractor.businessCity", null],
-    ["contractor.businessState", null],
-    ["contractor.businessZip", null],
+    ["contractor.businessAddress", companyContact.addressLine || null],
+    ["contractor.businessCity", companyContact.city || null],
+    ["contractor.businessState", companyContact.state || null],
+    ["contractor.businessZip", companyContact.zip || null],
     ["contractor.businessTaxReceiptNumber", null],
-    ["contractor.phone", qualifier.qualifier_phone || null],
-    ["contractor.email", qualifier.qualifier_email || null],
+    ["contractor.phone", companyPhone],
+    ["contractor.email", companyEmail],
     ["qualifier.name", qualifier.qualifier_name || null],
     ["qualifier.cccLicenseNumber", qualifier.ccc_license_number || null],
     ["roof.measuredGeometry", roofMeasurement],
@@ -391,14 +415,15 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
     property: {
       address: input.propertyAddress || null,
       folio: input.propertyFolio,
-      ownerName: null,
-      ownerPhone: null,
-      ownerEmail: null,
+      ownerName: input.ownerName || null,
+      ownerPhone: input.ownerPhone || null,
+      ownerEmail: input.ownerEmail || null,
+      ownerMailingAddress: input.ownerMailingAddress || null,
       unit: null,
       city: null,
       state: "FL",
       zip: null,
-      legalDescription: null,
+      legalDescription: input.legalDescription || null,
       floodZone: null,
       baseFloodElevation: null,
       floorAreaSqFt: null,
@@ -407,6 +432,8 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
       permitType: input.permitType,
       projectKind: input.projectKind,
       roofingSystem: input.roofingSystem,
+      underlayment: input.underlayment || null,
+      attachmentMethod: input.attachmentMethod || null,
       description: null,
       buildingUse: null,
       constructionType: null,
@@ -418,11 +445,14 @@ export function buildPermitPortalPayload(input: PermitPortalPayloadInput) {
       permitFeeCents: input.permitFeeCents,
     },
     contractor: {
-      companyName: input.companyName || null,
-      businessAddress: null,
+      companyName: companyContact.legalName || input.companyName || null,
+      businessAddress: companyContact.addressLine || null,
+      businessCity: companyContact.city || null,
+      businessState: companyContact.state || null,
+      businessZip: companyContact.zip || null,
       businessTaxReceiptNumber: null,
-      phone: qualifier.qualifier_phone || null,
-      email: qualifier.qualifier_email || null,
+      phone: companyPhone,
+      email: companyEmail,
       qualifierName: qualifier.qualifier_name || null,
       cccLicenseNumber: qualifier.ccc_license_number || null,
     },
