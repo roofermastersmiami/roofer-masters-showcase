@@ -17,6 +17,19 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { assemblePermitPacketPdf } from "@/lib/permit-packet";
+import {
+  assemblePermitDocumentsPackagePdf,
+  createNailingAffidavitPdf,
+  createNoticeOfCommencementPdf,
+  nocDocumentStatus,
+  AFFIDAVIT_DOCUMENT_STEPS,
+  NOC_DOCUMENT_STEPS,
+  PERMIT_DOCUMENT_FILE_NAMES,
+  type AffidavitDocumentStatus,
+  type PermitDocumentData,
+} from "@/lib/permit-documents";
+import { officialLinksFor } from "@/lib/permit-official-links";
+import { catalogApprovalsForJob } from "@/lib/permit-catalog-approvals";
 import { buildPermitPortalPayload } from "@/lib/permit-portal-payload";
 import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
 import { getPacketMissingInfo, getPermitReadiness } from "@/lib/permit-readiness";
@@ -78,6 +91,7 @@ import {
   createRoofProductApproval,
   verifyRoofProductApproval,
   savePermitNocTracking,
+  savePermitAffidavitTracking,
   saveCompanyPermitSettings,
 } from "@/lib/permitting.functions";
 
@@ -376,6 +390,16 @@ export function PermitRecords() {
   const [nocRecordedOn, setNocRecordedOn] = useState("");
   const [nocClerkUrl, setNocClerkUrl] = useState("");
   const [nocNotes, setNocNotes] = useState("");
+  const [nocPaperDates, setNocPaperDates] = useState<
+    Record<string, { signed_on: string; notarized_on: string }>
+  >({});
+  const [affidavitDrafts, setAffidavitDrafts] = useState<
+    Record<
+      string,
+      { status: AffidavitDocumentStatus; signed_on: string; notarized_on: string; filed_on: string }
+    >
+  >({});
+  const [packageBusy, setPackageBusy] = useState<Record<string, boolean>>({});
   const [qualifierSettings, setQualifierSettings] = useState({
     company_name: "",
     company_legal_name: "",
@@ -607,6 +631,79 @@ export function PermitRecords() {
     },
     onError: (error) => toast.error(error.message || "Could not save NOC tracking."),
   });
+  const saveAffidavit = useMutation({
+    mutationFn: (variables: {
+      applicationId: string;
+      status: AffidavitDocumentStatus;
+      signed_on: string;
+      notarized_on: string;
+      filed_on: string;
+      notes: string;
+    }) =>
+      savePermitAffidavitTracking({
+        data: {
+          permit_application_id: variables.applicationId,
+          status: variables.status,
+          signed_on: variables.signed_on || null,
+          notarized_on: variables.notarized_on || null,
+          filed_on: variables.filed_on || null,
+          notes: variables.notes,
+        },
+      }),
+    onSuccess: async () => {
+      toast.success("Nailing affidavit status saved.");
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not save affidavit status."),
+  });
+  const saveNocPaperDates = useMutation({
+    mutationFn: (variables: {
+      applicationId: string;
+      signed_on: string;
+      notarized_on: string;
+      existing?: {
+        assessment_status: string;
+        recording_status: string;
+        contract_value_cents: number | null;
+        threshold_amount_cents: number | null;
+        assessment_basis: string;
+        threshold_source_url: string | null;
+        recording_county: string;
+        instrument_number: string | null;
+        recorded_on: string | null;
+        clerk_receipt_url: string | null;
+        notes: string;
+      };
+    }) => {
+      const existing = variables.existing;
+      return savePermitNocTracking({
+        data: {
+          permit_application_id: variables.applicationId,
+          assessment_status:
+            (existing?.assessment_status as "not_assessed" | "required" | "not_required") ??
+            "not_assessed",
+          recording_status:
+            (existing?.recording_status as "not_started" | "draft" | "recorded") ?? "not_started",
+          contract_value_cents: existing?.contract_value_cents ?? null,
+          threshold_amount_cents: existing?.threshold_amount_cents ?? null,
+          assessment_basis: existing?.assessment_basis ?? "",
+          threshold_source_url: existing?.threshold_source_url ?? null,
+          recording_county: existing?.recording_county ?? "",
+          instrument_number: existing?.instrument_number ?? null,
+          recorded_on: existing?.recorded_on ?? null,
+          clerk_receipt_url: existing?.clerk_receipt_url ?? null,
+          notes: existing?.notes ?? "",
+          signed_on: variables.signed_on || null,
+          notarized_on: variables.notarized_on || null,
+        },
+      });
+    },
+    onSuccess: async () => {
+      toast.success("NOC signing dates saved.");
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not save NOC signing dates."),
+  });
   const createInspection = useMutation({
     mutationFn: () =>
       createPermitInspection({
@@ -629,6 +726,8 @@ export function PermitRecords() {
   const inspections = workspace.data?.inspections ?? [];
   const approvals = workspace.data?.approvals ?? [];
   const nocTracking = workspace.data?.nocTracking ?? [];
+  const affidavitTracking = workspace.data?.affidavitTracking ?? [];
+  const materialCatalog = workspace.data?.materialCatalog ?? [];
   const jobs = workspace.data?.jobs ?? [];
   const jurisdictions = (workspace.data?.jurisdictions ?? []) as PermitJurisdictionRecord[];
   const auditEntries = workspace.data?.auditEntries ?? [];
@@ -644,6 +743,106 @@ export function PermitRecords() {
   /** Portal URL resolution: application → jurisdiction record → none. */
   const portalUrlFor = (application: PermitApplication): string =>
     application.portal_url?.trim() || jurisdictionRecordFor(application)?.portal_url?.trim() || "";
+
+  /** The documents package counts as generated once one of its files was
+   * uploaded for this application (the upload audit entries are evidence). */
+  const packageGeneratedFor = (application: PermitApplication): boolean =>
+    auditEntries.some(
+      (entry) =>
+        entry.entity_type === "roof_permit_applications" &&
+        entry.entity_id === application.id &&
+        entry.action === "document_uploaded" &&
+        typeof entry.after_data?.["file_name"] === "string" &&
+        (Object.values(PERMIT_DOCUMENT_FILE_NAMES) as string[]).includes(
+          entry.after_data["file_name"] as string,
+        ),
+    );
+
+  const nocRowFor = (application: PermitApplication) =>
+    nocTracking.find((item) => item.permit_application_id === application.id);
+
+  /** signed_on / notarized_on postdate the generated DB types; read them
+   * through this widened view of the NOC row. */
+  const nocPaperDatesOf = (
+    noc: { signed_on?: string | null; notarized_on?: string | null } | undefined,
+  ) => ({
+    signed_on: noc?.signed_on ?? null,
+    notarized_on: noc?.notarized_on ?? null,
+  });
+
+  const nocStatusFor = (application: PermitApplication) => {
+    const noc = nocRowFor(application);
+    return nocDocumentStatus(
+      noc
+        ? { recording_status: noc.recording_status, ...nocPaperDatesOf(noc) }
+        : null,
+      packageGeneratedFor(application),
+    );
+  };
+
+  const affidavitRowFor = (application: PermitApplication) =>
+    affidavitTracking.find((item) => item.permit_application_id === application.id);
+
+  const affidavitStatusFor = (application: PermitApplication): AffidavitDocumentStatus =>
+    (affidavitRowFor(application)?.status as AffidavitDocumentStatus | undefined) ??
+    "not_prepared";
+
+  const catalogApprovalsFor = (application: PermitApplication) => {
+    const legacy = parseSavedPermitDetails(application.notes);
+    // When the permit names an assembly, its bill of materials references
+    // catalog rows by id — those rows' approval references win over the
+    // system + underlayment text match.
+    const assemblyRows = (workspace.data?.assemblies ?? []) as unknown as Array<{
+      id: string;
+      items?: Array<{ catalog_id?: string | null }>;
+    }>;
+    const assembly = application.assembly_id
+      ? assemblyRows.find((row) => row.id === application.assembly_id)
+      : undefined;
+    const catalogIds = (assembly?.items ?? [])
+      .map((item) => item.catalog_id)
+      .filter((id): id is string => Boolean(id));
+    return catalogApprovalsForJob(materialCatalog, {
+      roofSystem:
+        application.roof_system ??
+        (legacy.roofingSystem ? dbRoofSystemFromChecklist(legacy.roofingSystem) : null),
+      underlayment: application.underlayment ?? null,
+      catalogIds: catalogIds.length ? catalogIds : undefined,
+    });
+  };
+
+  const officialLinksForApplication = (application: PermitApplication) => {
+    const record = jurisdictionRecordFor(application);
+    return officialLinksFor({
+      portalUrl: portalUrlFor(application) || null,
+      county: record?.county ?? null,
+      municipality: record?.municipality ?? null,
+    });
+  };
+
+  const nocStatusLabelFor = (application: PermitApplication): string => {
+    const status = nocStatusFor(application);
+    if (status === "recorded") {
+      const noc = nocRowFor(application);
+      return `Recorded with the Clerk (${noc?.recording_county || "county not recorded"}, instrument ${noc?.instrument_number || "not recorded"}, ${noc?.recorded_on || "date not recorded"})`;
+    }
+    return {
+      not_started: "Not prepared yet",
+      prepared: "Prepared — waiting for the owner's signature",
+      signed: "Signed — waiting for notarization",
+      notarized: "Notarized — waiting to be recorded with the Clerk",
+      recorded: "Recorded",
+    }[status];
+  };
+
+  const affidavitStatusLabelFor = (application: PermitApplication): string =>
+    ({
+      not_prepared: "Not prepared yet",
+      prepared: "Prepared — waiting for the qualifier's signature",
+      signed: "Signed — waiting for notarization",
+      notarized: "Notarized — give it to the roofing inspector at the first inspection",
+      filed: "Filed with the inspector",
+    })[affidavitStatusFor(application)];
 
   /** The measured drawing the packet code resolves for an application: the
    * job's linked drawing for its property, else the property's latest. */
@@ -709,6 +908,11 @@ export function PermitRecords() {
             recorded: noc.recording_status === "recorded",
           }
         : null,
+      documents: {
+        packageGenerated: packageGeneratedFor(application),
+        nocStatus: nocStatusFor(application),
+        affidavitStatus: affidavitStatusFor(application),
+      },
     };
   };
 
@@ -1351,6 +1555,25 @@ export function PermitRecords() {
                 }
               : null;
           })(),
+          catalogApprovals: catalogApprovalsFor(application).map((reference) => ({
+            kind: reference.kind,
+            number: reference.number,
+            item: reference.item,
+            system: reference.system,
+          })),
+          officialLinks: (() => {
+            const links = officialLinksForApplication(application);
+            return {
+              portalUrl: links.portalUrl,
+              floridaProductApprovalSearchUrl: links.floridaProductApprovalSearchUrl,
+              miamiDadeNoaSearchUrl: links.miamiDadeNoaSearchUrl,
+              recordsSearch: links.recordsSearch,
+            };
+          })(),
+          documentStatuses: {
+            noticeOfCommencement: nocStatusLabelFor(application),
+            nailingAffidavit: affidavitStatusLabelFor(application),
+          },
           inspections: relatedInspections.map((item) => ({
             type: item.inspection_type,
             status: item.scheduling_status,
@@ -1391,6 +1614,111 @@ export function PermitRecords() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not generate permit summary.");
       return false;
+    }
+  };
+
+  const documentDataFor = (application: PermitApplication): PermitDocumentData => {
+    const { job } = resolveDrawing(application);
+    const record = jurisdictionRecordFor(application);
+    const settings = permitSettings;
+    const companyAddress =
+      [
+        settings?.company_address_line,
+        settings?.company_city,
+        settings?.company_state,
+        settings?.company_zip,
+      ]
+        .filter(Boolean)
+        .join(", ") || null;
+    const legacy = parseSavedPermitDetails(application.notes);
+    return {
+      companyName: settings?.company_legal_name || settings?.company_name || null,
+      companyAddress,
+      companyPhone: settings?.company_phone || settings?.qualifier_phone || null,
+      companyEmail: settings?.company_email || settings?.qualifier_email || null,
+      qualifierName: settings?.qualifier_name || null,
+      cccLicenseNumber: settings?.ccc_license_number || null,
+      ownerName: application.owner_name ?? null,
+      ownerMailingAddress: application.owner_mailing_address ?? null,
+      propertyAddress: job?.address ?? null,
+      legalDescription: application.legal_description ?? null,
+      folioNumber: application.folio_number ?? legacy.propertyFolio ?? null,
+      permitNumber: application.permit_number ?? null,
+      jurisdictionName: application.jurisdiction_name ?? null,
+      county: record?.county ?? null,
+      permitType: application.permit_type ?? null,
+      roofSystem: application.roof_system ?? null,
+      underlayment: application.underlayment ?? null,
+    };
+  };
+
+  const generateDocumentsPackage = async (application: PermitApplication) => {
+    setPackageBusy((current) => ({ ...current, [application.id]: true }));
+    try {
+      const data = documentDataFor(application);
+      const [nocBytes, affidavitBytes, packageBytes] = await Promise.all([
+        createNoticeOfCommencementPdf(data),
+        createNailingAffidavitPdf(data),
+        assemblePermitDocumentsPackagePdf(data),
+      ]);
+      const folder = `${application.company_id}/${application.id}`;
+      const uploads: Array<{ name: string; bytes: Uint8Array }> = [
+        { name: PERMIT_DOCUMENT_FILE_NAMES.noticeOfCommencement, bytes: nocBytes },
+        { name: PERMIT_DOCUMENT_FILE_NAMES.nailingAffidavit, bytes: affidavitBytes },
+        { name: PERMIT_DOCUMENT_FILE_NAMES.package, bytes: packageBytes },
+      ];
+      for (const upload of uploads) {
+        const path = `${folder}/${upload.name}`;
+        const buffer = new ArrayBuffer(upload.bytes.byteLength);
+        new Uint8Array(buffer).set(upload.bytes);
+        const { error } = await supabase.storage
+          .from("permit-documents")
+          .upload(path, new Blob([buffer], { type: "application/pdf" }), {
+            contentType: "application/pdf",
+            upsert: true,
+          });
+        if (error) throw error;
+        // Audit trail (best-effort; the file is stored, so a logging
+        // failure must not fail the generation).
+        void recordPermitDocumentUpload({
+          data: {
+            application_id: application.id,
+            file_name: upload.name,
+            storage_path: path,
+          },
+        }).catch(() => undefined);
+      }
+      // Generation marks the affidavit "prepared" only when it has not been
+      // prepared before — a later status (signed/notarized/filed) is never
+      // downgraded by regenerating the papers.
+      if (affidavitStatusFor(application) === "not_prepared") {
+        await savePermitAffidavitTracking({
+          data: { permit_application_id: application.id, status: "prepared", notes: "" },
+        }).catch(() => undefined);
+      }
+      // Download the merged package for printing.
+      const packageBuffer = new ArrayBuffer(packageBytes.byteLength);
+      new Uint8Array(packageBuffer).set(packageBytes);
+      const blob = new Blob([packageBuffer], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = PERMIT_DOCUMENT_FILE_NAMES.package;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success(
+        "Documents package ready: Notice of Commencement + nailing affidavit, filled in from this permit. Print, sign, and get them notarized.",
+      );
+      await loadPermitFiles(application);
+      await refresh();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not generate the documents package.",
+      );
+    } finally {
+      setPackageBusy((current) => ({ ...current, [application.id]: false }));
     }
   };
 
@@ -3186,6 +3514,357 @@ export function PermitRecords() {
                                           >
                                             Keep editing
                                           </Button>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div className="rounded-md border p-3">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <p className="text-sm font-medium">Permit documents</p>
+                                        <Button
+                                          size="sm"
+                                          disabled={packageBusy[item.id]}
+                                          onClick={() => void generateDocumentsPackage(item)}
+                                        >
+                                          {packageBusy[item.id]
+                                            ? "Generating…"
+                                            : packageGeneratedFor(item)
+                                              ? "Regenerate documents package"
+                                              : "Generate documents package"}
+                                        </Button>
+                                      </div>
+                                      <p className="mt-1 text-xs text-muted-foreground">
+                                        The package fills in the Notice of Commencement and the
+                                        roof deck nailing affidavit from this permit, saves both
+                                        PDFs to the documents list below, and downloads the merged
+                                        package ready to print and sign.
+                                      </p>
+                                      {(() => {
+                                        const links = officialLinksForApplication(item);
+                                        return (
+                                          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                                            {links.portalUrl && (
+                                              <a
+                                                className="inline-flex items-center gap-1 text-primary underline"
+                                                href={links.portalUrl}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                              >
+                                                Official portal <ExternalLink className="h-3 w-3" />
+                                              </a>
+                                            )}
+                                            <a
+                                              className="inline-flex items-center gap-1 text-primary underline"
+                                              href={links.floridaProductApprovalSearchUrl}
+                                              target="_blank"
+                                              rel="noreferrer"
+                                            >
+                                              Florida Product Approval search{" "}
+                                              <ExternalLink className="h-3 w-3" />
+                                            </a>
+                                            <a
+                                              className="inline-flex items-center gap-1 text-primary underline"
+                                              href={links.miamiDadeNoaSearchUrl}
+                                              target="_blank"
+                                              rel="noreferrer"
+                                            >
+                                              Miami-Dade NOA search{" "}
+                                              <ExternalLink className="h-3 w-3" />
+                                            </a>
+                                            {links.recordsSearch && (
+                                              <a
+                                                className="inline-flex items-center gap-1 text-primary underline"
+                                                href={links.recordsSearch.url}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                              >
+                                                {links.recordsSearch.label}{" "}
+                                                <ExternalLink className="h-3 w-3" />
+                                              </a>
+                                            )}
+                                          </div>
+                                        );
+                                      })()}
+                                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                                        <div>
+                                          <p className="text-xs font-semibold">
+                                            Notice of Commencement
+                                          </p>
+                                          <div className="mt-1 flex flex-wrap gap-1">
+                                            {NOC_DOCUMENT_STEPS.map((step) => {
+                                              const currentIndex = NOC_DOCUMENT_STEPS.findIndex(
+                                                (entry) => entry.status === nocStatusFor(item),
+                                              );
+                                              const stepIndex = NOC_DOCUMENT_STEPS.indexOf(step);
+                                              const reached =
+                                                nocStatusFor(item) !== "not_started" &&
+                                                stepIndex <= currentIndex;
+                                              return (
+                                                <Badge
+                                                  key={step.status}
+                                                  variant={reached ? "default" : "outline"}
+                                                >
+                                                  {step.label}
+                                                </Badge>
+                                              );
+                                            })}
+                                          </div>
+                                          <p className="mt-1 text-xs text-muted-foreground">
+                                            {nocStatusLabelFor(item)}
+                                          </p>
+                                          {(() => {
+                                            const nocRow = nocRowFor(item);
+                                            const saved = nocPaperDatesOf(nocRow);
+                                            const draft = nocPaperDates[item.id] ?? {
+                                              signed_on: saved.signed_on ?? "",
+                                              notarized_on: saved.notarized_on ?? "",
+                                            };
+                                            return (
+                                              <div className="mt-2 grid gap-2">
+                                                <label className="text-xs">
+                                                  Owner signed on
+                                                  <Input
+                                                    type="date"
+                                                    className="mt-1"
+                                                    value={draft.signed_on}
+                                                    onChange={(event) =>
+                                                      setNocPaperDates((current) => ({
+                                                        ...current,
+                                                        [item.id]: {
+                                                          ...draft,
+                                                          signed_on: event.target.value,
+                                                        },
+                                                      }))
+                                                    }
+                                                  />
+                                                </label>
+                                                <label className="text-xs">
+                                                  Notarized on
+                                                  <Input
+                                                    type="date"
+                                                    className="mt-1"
+                                                    value={draft.notarized_on}
+                                                    onChange={(event) =>
+                                                      setNocPaperDates((current) => ({
+                                                        ...current,
+                                                        [item.id]: {
+                                                          ...draft,
+                                                          notarized_on: event.target.value,
+                                                        },
+                                                      }))
+                                                    }
+                                                  />
+                                                </label>
+                                                <Button
+                                                  size="sm"
+                                                  variant="outline"
+                                                  disabled={saveNocPaperDates.isPending}
+                                                  onClick={() =>
+                                                    saveNocPaperDates.mutate({
+                                                      applicationId: item.id,
+                                                      signed_on: draft.signed_on,
+                                                      notarized_on: draft.notarized_on,
+                                                      existing: nocRow
+                                                        ? {
+                                                            assessment_status:
+                                                              nocRow.assessment_status,
+                                                            recording_status:
+                                                              nocRow.recording_status,
+                                                            contract_value_cents:
+                                                              nocRow.contract_value_cents,
+                                                            threshold_amount_cents:
+                                                              nocRow.threshold_amount_cents,
+                                                            assessment_basis:
+                                                              nocRow.assessment_basis,
+                                                            threshold_source_url:
+                                                              nocRow.threshold_source_url,
+                                                            recording_county:
+                                                              nocRow.recording_county,
+                                                            instrument_number:
+                                                              nocRow.instrument_number,
+                                                            recorded_on: nocRow.recorded_on,
+                                                            clerk_receipt_url:
+                                                              nocRow.clerk_receipt_url,
+                                                            notes: nocRow.notes,
+                                                          }
+                                                        : undefined,
+                                                    })
+                                                  }
+                                                >
+                                                  Save NOC signing dates
+                                                </Button>
+                                                <p className="text-xs text-muted-foreground">
+                                                  Recording (county, instrument number, date) is
+                                                  set in the Notice of Commencement card below —
+                                                  only after the Clerk records it.
+                                                </p>
+                                              </div>
+                                            );
+                                          })()}
+                                        </div>
+                                        <div>
+                                          <p className="text-xs font-semibold">
+                                            Roof deck nailing affidavit
+                                          </p>
+                                          <div className="mt-1 flex flex-wrap gap-1">
+                                            {AFFIDAVIT_DOCUMENT_STEPS.map((step) => {
+                                              const order = [
+                                                "prepared",
+                                                "signed",
+                                                "notarized",
+                                                "filed",
+                                              ];
+                                              const currentIndex = order.indexOf(
+                                                affidavitStatusFor(item),
+                                              );
+                                              const reached =
+                                                affidavitStatusFor(item) !== "not_prepared" &&
+                                                order.indexOf(step.status) <= currentIndex;
+                                              return (
+                                                <Badge
+                                                  key={step.status}
+                                                  variant={reached ? "default" : "outline"}
+                                                >
+                                                  {step.label}
+                                                </Badge>
+                                              );
+                                            })}
+                                          </div>
+                                          <p className="mt-1 text-xs text-muted-foreground">
+                                            {affidavitStatusLabelFor(item)}
+                                          </p>
+                                          {(() => {
+                                            const row = affidavitRowFor(item);
+                                            const draft = affidavitDrafts[item.id] ?? {
+                                              status: affidavitStatusFor(item),
+                                              signed_on: row?.signed_on ?? "",
+                                              notarized_on: row?.notarized_on ?? "",
+                                              filed_on: row?.filed_on ?? "",
+                                            };
+                                            const setDraft = (
+                                              patch: Partial<typeof draft>,
+                                            ) =>
+                                              setAffidavitDrafts((current) => ({
+                                                ...current,
+                                                [item.id]: { ...draft, ...patch },
+                                              }));
+                                            return (
+                                              <div className="mt-2 grid gap-2">
+                                                <label className="text-xs">
+                                                  Status
+                                                  <select
+                                                    className={`${inputClass} mt-1`}
+                                                    value={draft.status}
+                                                    onChange={(event) =>
+                                                      setDraft({
+                                                        status: event.target
+                                                          .value as AffidavitDocumentStatus,
+                                                      })
+                                                    }
+                                                  >
+                                                    <option value="not_prepared">
+                                                      Not prepared
+                                                    </option>
+                                                    <option value="prepared">Prepared</option>
+                                                    <option value="signed">Signed</option>
+                                                    <option value="notarized">Notarized</option>
+                                                    <option value="filed">
+                                                      Filed with inspector
+                                                    </option>
+                                                  </select>
+                                                </label>
+                                                <label className="text-xs">
+                                                  Qualifier signed on
+                                                  <Input
+                                                    type="date"
+                                                    className="mt-1"
+                                                    value={draft.signed_on}
+                                                    onChange={(event) =>
+                                                      setDraft({
+                                                        signed_on: event.target.value,
+                                                      })
+                                                    }
+                                                  />
+                                                </label>
+                                                <label className="text-xs">
+                                                  Notarized on
+                                                  <Input
+                                                    type="date"
+                                                    className="mt-1"
+                                                    value={draft.notarized_on}
+                                                    onChange={(event) =>
+                                                      setDraft({
+                                                        notarized_on: event.target.value,
+                                                      })
+                                                    }
+                                                  />
+                                                </label>
+                                                <label className="text-xs">
+                                                  Given to inspector on
+                                                  <Input
+                                                    type="date"
+                                                    className="mt-1"
+                                                    value={draft.filed_on}
+                                                    onChange={(event) =>
+                                                      setDraft({ filed_on: event.target.value })
+                                                    }
+                                                  />
+                                                </label>
+                                                <Button
+                                                  size="sm"
+                                                  variant="outline"
+                                                  disabled={saveAffidavit.isPending}
+                                                  onClick={() =>
+                                                    saveAffidavit.mutate({
+                                                      applicationId: item.id,
+                                                      status: draft.status,
+                                                      signed_on: draft.signed_on,
+                                                      notarized_on: draft.notarized_on,
+                                                      filed_on: draft.filed_on,
+                                                      notes: row?.notes ?? "",
+                                                    })
+                                                  }
+                                                >
+                                                  Save affidavit status
+                                                </Button>
+                                              </div>
+                                            );
+                                          })()}
+                                        </div>
+                                      </div>
+                                      <p className="mt-3 rounded-md bg-muted p-2 text-xs">
+                                        How notarizing works: a licensed Florida notary watches
+                                        the owner sign the Notice of Commencement and the
+                                        qualifier sign the affidavit — in person, or by video with
+                                        a Florida remote online notary. The CRM fills in the
+                                        papers and tracks each step; it cannot notarize. After
+                                        notarizing, record the Notice of Commencement with the
+                                        Clerk of Court and post a certified copy at the job site
+                                        before the first inspection.
+                                      </p>
+                                      {catalogApprovalsFor(item).length > 0 && (
+                                        <div className="mt-3">
+                                          <p className="text-xs font-semibold">
+                                            Approval numbers from your materials catalog
+                                          </p>
+                                          <ul className="mt-1 list-disc pl-5 text-xs">
+                                            {catalogApprovalsFor(item).map((reference) => (
+                                              <li
+                                                key={`${reference.kind}-${reference.number}-${reference.item}`}
+                                              >
+                                                {reference.kind === "miami_dade_noa"
+                                                  ? "Miami-Dade NOA"
+                                                  : "Florida approval"}{" "}
+                                                {reference.number} — {reference.item} (
+                                                {reference.system})
+                                              </li>
+                                            ))}
+                                          </ul>
+                                          <p className="mt-1 text-xs text-muted-foreground">
+                                            These come from the catalog, not the official register.
+                                            Check the number in the official search above, then add
+                                            it to the product approvals below to verify it.
+                                          </p>
                                         </div>
                                       )}
                                     </div>

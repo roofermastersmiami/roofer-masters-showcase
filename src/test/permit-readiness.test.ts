@@ -99,4 +99,54 @@ describe("permit readiness", () => {
     expect(missing.every((item) => item.severity === "recommended")).toBe(true);
     expect(getPacketMissingInfo({ ...completeInput, noc: null })).toEqual([]);
   });
+
+  it("flags an ungenerated documents package and an unprepared affidavit as recommended", () => {
+    const missing = getPermitReadiness({
+      ...completeInput,
+      documents: {
+        packageGenerated: false,
+        nocStatus: "not_started",
+        affidavitStatus: "not_prepared",
+      },
+    });
+    const keys = missing.map((item) => item.key);
+    expect(keys).toContain("documents_package");
+    expect(keys).toContain("affidavit_prepared");
+    expect(missing.every((item) => item.severity === "recommended")).toBe(true);
+    // Recommended document items never block the packet's missing-info list.
+    expect(
+      getPacketMissingInfo({
+        ...completeInput,
+        documents: {
+          packageGenerated: false,
+          nocStatus: "not_started",
+          affidavitStatus: "not_prepared",
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it("walks the affidavit and NOC paper steps as they advance", () => {
+    const affidavitSigned = getPermitReadiness({
+      ...completeInput,
+      documents: { packageGenerated: true, nocStatus: "notarized", affidavitStatus: "signed" },
+    });
+    expect(affidavitSigned.map((item) => item.key)).toEqual(["affidavit_notarized"]);
+
+    const nocPrepared = getPermitReadiness({
+      ...completeInput,
+      documents: { packageGenerated: true, nocStatus: "prepared", affidavitStatus: "filed" },
+    });
+    expect(nocPrepared.map((item) => item.key)).toEqual(["noc_signed"]);
+
+    const allDone = getPermitReadiness({
+      ...completeInput,
+      documents: { packageGenerated: true, nocStatus: "recorded", affidavitStatus: "filed" },
+    });
+    expect(allDone).toEqual([]);
+  });
+
+  it("stays silent about documents when no document state is supplied", () => {
+    expect(getPermitReadiness(completeInput)).toEqual([]);
+  });
 });

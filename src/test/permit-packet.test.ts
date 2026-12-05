@@ -36,6 +36,41 @@ describe("permit summary PDF", () => {
     expect(loaded.getPageCount()).toBeGreaterThan(0);
   });
 
+  it("renders catalog approval references, official links, and document statuses", async () => {
+    const bytes = await createPermitPacketPdf({
+      jobTitle: "Roof replacement",
+      propertyAddress: "100 Example Street, Miami, FL",
+      jurisdiction: "Miami-Dade County",
+      permitType: "Roof replacement",
+      status: "draft",
+      inspections: [],
+      catalogApprovals: [
+        {
+          kind: "miami_dade_noa",
+          number: "23-1115.06",
+          item: "Polystick XFR Underlayment (1.5 Sq)",
+          system: "Metal Roof",
+        },
+      ],
+      officialLinks: {
+        portalUrl: "https://www.miamidade.gov/Apps/RER/ePermittingMenu/Home/Permits",
+        floridaProductApprovalSearchUrl: "https://www.floridabuilding.org/pr/pr_app_srch.aspx",
+        miamiDadeNoaSearchUrl: "https://www.miamidade.gov/building/pc-search_app.asp",
+        recordsSearch: {
+          label: "Miami-Dade permit records search",
+          url: "https://www.miamidade.gov/Apps/RER/ePermittingMenu/Home/Permits",
+        },
+      },
+      documentStatuses: {
+        noticeOfCommencement: "Prepared — waiting for the owner's signature",
+        nailingAffidavit: "Not prepared yet",
+      },
+    });
+    expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
+    const loaded = await PDFDocument.load(bytes);
+    expect(loaded.getPageCount()).toBeGreaterThan(0);
+  });
+
   it("creates a multi-page packet for long notes and unbroken portal values", async () => {
     const bytes = await createPermitPacketPdf({
       jobTitle: "Roof replacement",
