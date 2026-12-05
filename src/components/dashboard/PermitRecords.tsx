@@ -81,6 +81,14 @@ import {
   saveCompanyPermitSettings,
 } from "@/lib/permitting.functions";
 
+import {
+  assembliesForPermitSystem,
+  formatBomQtyRule,
+  resolveAssemblyBom,
+  type AssemblyCatalogEntry,
+  type RoofAssemblyRow,
+} from "@/lib/roof-assemblies";
+
 import { FolioLookup } from "./FolioLookup";
 const inputClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
 const labelClass = "mb-1 block text-xs font-medium text-muted-foreground";
@@ -143,6 +151,7 @@ function parseSavedPermitDetails(notes?: string | null) {
  * real columns.
  */
 type PermitApplication = Database["public"]["Tables"]["roof_permit_applications"]["Row"] & {
+  assembly_id?: string | null;
   jurisdiction_id?: string | null;
   roof_system?: string | null;
   underlayment?: string | null;
@@ -315,6 +324,7 @@ export function PermitRecords() {
   const [propertyFolio, setPropertyFolio] = useState("");
   const [parcelAuthorityVerified, setParcelAuthorityVerified] = useState(false);
   const [roofingSystem, setRoofingSystem] = useState<RoofingSystem>("metal");
+  const [assemblyId, setAssemblyId] = useState("");
   const [projectKind, setProjectKind] = useState<PermitProjectKind>("reroof");
   const [permitType, setPermitType] = useState("Roof replacement");
   const [portalUrl, setPortalUrl] = useState("");
@@ -492,6 +502,7 @@ export function PermitRecords() {
           parcel_reviewed_at:
             propertyFolio.trim() && parcelAuthorityVerified ? new Date().toISOString() : null,
           process_number: processNumber.trim() || null,
+          assembly_id: assemblyId || null,
           notes: [
             `Project type: ${projectKind}`,
             parcelAuthorityVerified
@@ -519,6 +530,7 @@ export function PermitRecords() {
       setAttachmentMethod("");
       setContractValue("");
       setProcessNumber("");
+      setAssemblyId("");
       setParcelAuthorityVerified(false);
       await refresh();
     },
@@ -663,6 +675,7 @@ export function PermitRecords() {
         jurisdiction_name: application.jurisdiction_name,
         jurisdiction_id: application.jurisdiction_id ?? null,
         permit_type: application.permit_type,
+        assembly_id: application.assembly_id ?? null,
         roof_system:
           application.roof_system ??
           (legacy.roofingSystem ? dbRoofSystemFromChecklist(legacy.roofingSystem) : null),
@@ -973,6 +986,11 @@ export function PermitRecords() {
     // loadPermitFiles is stable enough for this effect; re-run on expansion only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expandedId]);
+  const assemblies = (workspace.data?.assemblies ?? []) as unknown as RoofAssemblyRow[];
+  const catalog = (workspace.data?.catalog ?? []) as unknown as AssemblyCatalogEntry[];
+  const pickerAssemblies = assembliesForPermitSystem(assemblies, roofingSystem);
+  const selectedAssembly = pickerAssemblies.find((assembly) => assembly.id === assemblyId);
+
   const jurisdictionChecklist = getPermitChecklist({
     profileId: jurisdictionProfileId,
     roofingSystem,
@@ -1026,6 +1044,17 @@ export function PermitRecords() {
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not save permit details."),
+  });
+  const saveAssembly = useMutation({
+    mutationFn: ({ id, assemblyId }: { id: string; assemblyId: string }) =>
+      updatePermitApplication({
+        data: { id, changes: { assembly_id: assemblyId || null } },
+      }),
+    onSuccess: async () => {
+      toast.success("Roof assembly saved on the application.");
+      await refresh();
+    },
+    onError: (error) => toast.error(error.message || "Could not save the roof assembly."),
   });
   const recordRejection = useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) =>
@@ -1224,6 +1253,24 @@ export function PermitRecords() {
           roofPitchSummary = null;
         }
       }
+      const applicationAssembly = application.assembly_id
+        ? assemblies.find((assembly) => assembly.id === application.assembly_id)
+        : undefined;
+      const packetAssembly = applicationAssembly
+        ? {
+            name: applicationAssembly.name,
+            system: applicationAssembly.system,
+            description: applicationAssembly.description,
+            items: resolveAssemblyBom(applicationAssembly, catalog).map((line) => ({
+              item: line.item,
+              unit: line.unit,
+              qtyRule: formatBomQtyRule(line),
+              waste: line.waste,
+              note: line.note || null,
+              approvalInfo: line.description || null,
+            })),
+          }
+        : null;
       const mergedBytes = await assemblePermitPacketPdf(
         {
           company: {
@@ -1267,6 +1314,7 @@ export function PermitRecords() {
           expiresAt: application.expires_at,
           feeCents: application.fee_cents,
           applicationNotes: application.notes,
+          assembly: packetAssembly,
           roofDrawing,
           jurisdictionChecklist,
           officialFormNames: portalPreparation.jurisdiction.officialFormMap.formNames,
@@ -2177,7 +2225,19 @@ export function PermitRecords() {
                         id="permit-roof-system"
                         className={inputClass}
                         value={roofingSystem}
-                        onChange={(event) => setRoofingSystem(event.target.value as RoofingSystem)}
+                        onChange={(event) => {
+                          const next = event.target.value as RoofingSystem;
+                          setRoofingSystem(next);
+                          // An assembly belongs to one roof system: changing
+                          // the system clears a now-mismatched selection.
+                          if (
+                            assemblyId &&
+                            !assembliesForPermitSystem(assemblies, next).some(
+                              (assembly) => assembly.id === assemblyId,
+                            )
+                          )
+                            setAssemblyId("");
+                        }}
                       >
                         <option value="low_slope">Low slope / flat</option>
                         <option value="asphalt_shingle">Asphalt shingles</option>
@@ -2315,6 +2375,52 @@ export function PermitRecords() {
                         placeholder="Lot / block / subdivision as recorded"
                       />
                     </div>
+                  </div>
+                  <div>
+                    <label className={labelClass} htmlFor="permit-assembly">
+                      Roof assembly
+                    </label>
+                    <select
+                      id="permit-assembly"
+                      className={inputClass}
+                      value={assemblyId}
+                      onChange={(event) => setAssemblyId(event.target.value)}
+                    >
+                      <option value="">No assembly — decide later</option>
+                      {pickerAssemblies.map((assembly) => (
+                        <option key={assembly.id} value={assembly.id}>
+                          {assembly.name}
+                        </option>
+                      ))}
+                    </select>
+                    {pickerAssemblies.length === 0 ? (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        No assemblies for this roof system yet — create them under Pricing &amp;
+                        materials in the dashboard settings.
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        The assembly names the exact material stack being installed; its bill of
+                        materials prints in the permit packet.
+                      </p>
+                    )}
+                    {selectedAssembly ? (
+                      <div className="mt-2 max-h-44 overflow-y-auto rounded-md border border-input p-3">
+                        <p className="text-xs font-medium">
+                          {selectedAssembly.name} — bill of materials
+                        </p>
+                        <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
+                          {resolveAssemblyBom(selectedAssembly, catalog).map((line, index) => (
+                            <li key={`${line.catalogId ?? "missing"}-${index}`}>
+                              {line.item}
+                              {line.unit ? ` (${line.unit})` : ""} — {formatBomQtyRule(line)}
+                              {line.waste ? " + waste" : ""}
+                              {line.note ? ` · ${line.note}` : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                   </div>
                   {(jurisdictionProfileId === BROWARD_SUNRISE_RESIDENTIAL_PROFILE.id ||
                     jurisdictionProfileId === BROWARD_PEMBROKE_PINES_RESIDENTIAL_PROFILE.id ||
@@ -2585,6 +2691,12 @@ export function PermitRecords() {
                       {applications.map((item) => {
                         const job = jobs.find((candidate) => candidate.id === item.roof_job_id);
                         const savedDetails = parseSavedPermitDetails(item.notes);
+                        const rowAssembly = item.assembly_id
+                          ? assemblies.find((assembly) => assembly.id === item.assembly_id)
+                          : undefined;
+                        const rowAssemblies = savedDetails.roofingSystem
+                          ? assembliesForPermitSystem(assemblies, savedDetails.roofingSystem)
+                          : assemblies;
                         const officialDocumentSources = item.jurisdiction_code
                           ? (() => {
                               try {
@@ -2626,6 +2738,69 @@ export function PermitRecords() {
                                 <div className="font-medium">{job?.title ?? "Roofing job"}</div>
                                 <div className="text-xs text-muted-foreground">
                                   {job?.address ?? ""}
+                                </div>
+                              </td>
+                              <td className="py-3 pr-3">
+                                {item.jurisdiction_name}
+                                <div className="text-xs text-muted-foreground">
+                                  {item.permit_type}
+                                </div>
+                                <div className="mt-2 min-w-44">
+                                  <label
+                                    className={labelClass}
+                                    htmlFor={`permit-row-assembly-${item.id}`}
+                                  >
+                                    Roof assembly
+                                  </label>
+                                  <select
+                                    id={`permit-row-assembly-${item.id}`}
+                                    className={inputClass}
+                                    value={item.assembly_id ?? ""}
+                                    disabled={saveAssembly.isPending}
+                                    onChange={(event) =>
+                                      saveAssembly.mutate({
+                                        id: item.id,
+                                        assemblyId: event.target.value,
+                                      })
+                                    }
+                                  >
+                                    <option value="">No assembly</option>
+                                    {rowAssemblies.map((assembly) => (
+                                      <option key={assembly.id} value={assembly.id}>
+                                        {assembly.name}
+                                      </option>
+                                    ))}
+                                    {rowAssembly &&
+                                    !rowAssemblies.some(
+                                      (assembly) => assembly.id === rowAssembly.id,
+                                    ) ? (
+                                      <option value={rowAssembly.id}>{rowAssembly.name}</option>
+                                    ) : null}
+                                  </select>
+                                  {rowAssembly ? (
+                                    <details className="mt-1 text-xs text-muted-foreground">
+                                      <summary className="cursor-pointer">
+                                        {rowAssembly.name} — bill of materials (
+                                        {rowAssembly.items.length})
+                                      </summary>
+                                      <ul className="mt-1 space-y-1">
+                                        {resolveAssemblyBom(rowAssembly, catalog).map(
+                                          (line, index) => (
+                                            <li key={`${line.catalogId ?? "missing"}-${index}`}>
+                                              {line.item}
+                                              {line.unit ? ` (${line.unit})` : ""} —{" "}
+                                              {formatBomQtyRule(line)}
+                                              {line.waste ? " + waste" : ""}
+                                              {line.note ? ` · ${line.note}` : ""}
+                                              {line.description ? (
+                                                <span className="block">{line.description}</span>
+                                              ) : null}
+                                            </li>
+                                          ),
+                                        )}
+                                      </ul>
+                                    </details>
+                                  ) : null}
                                 </div>
                               </td>
                               <td className="py-3 pr-3">
