@@ -1066,16 +1066,21 @@ export function PermitRecords() {
   /** The documents package counts as generated once one of its files was
    * uploaded for this application (the upload audit entries are evidence). */
   const packageGeneratedFor = (application: PermitApplication): boolean =>
-    auditEntries.some(
-      (entry) =>
-        entry.entity_type === "roof_permit_applications" &&
-        entry.entity_id === application.id &&
-        entry.action === "document_uploaded" &&
-        typeof entry.after_data?.["file_name"] === "string" &&
-        (Object.values(PERMIT_DOCUMENT_FILE_NAMES) as string[]).includes(
-          entry.after_data["file_name"] as string,
-        ),
-    );
+    auditEntries.some((entry) => {
+      if (
+        entry.entity_type !== "roof_permit_applications" ||
+        entry.entity_id !== application.id ||
+        entry.action !== "document_uploaded"
+      )
+        return false;
+      // The uploaded file name comes from the audit snapshot; read it
+      // through auditDataField so the Json union is narrowed first.
+      const fileName = auditDataField(entry.after_data, "file_name");
+      return (
+        typeof fileName === "string" &&
+        (Object.values(PERMIT_DOCUMENT_FILE_NAMES) as string[]).includes(fileName)
+      );
+    });
 
   const nocRowFor = (application: PermitApplication) =>
     nocTracking.find((item) => item.permit_application_id === application.id);
@@ -1123,7 +1128,9 @@ export function PermitRecords() {
         application.roof_system ??
         (legacy.roofingSystem ? dbRoofSystemFromChecklist(legacy.roofingSystem) : null),
       underlayment: application.underlayment ?? null,
-      catalogIds: catalogIds.length ? catalogIds : undefined,
+      // Omit the key when empty: the callee treats a missing key
+      // exactly like an empty list (exactOptionalPropertyTypes).
+      ...(catalogIds.length ? { catalogIds } : {}),
     });
   };
 
@@ -4178,30 +4185,36 @@ export function PermitRecords() {
                                                       applicationId: item.id,
                                                       signed_on: draft.signed_on,
                                                       notarized_on: draft.notarized_on,
-                                                      existing: nocRow
+                                                      // Omit the key when there is no NOC row:
+                                                      // the mutation treats a missing key
+                                                      // exactly like undefined
+                                                      // (exactOptionalPropertyTypes).
+                                                      ...(nocRow
                                                         ? {
-                                                            assessment_status:
-                                                              nocRow.assessment_status,
-                                                            recording_status:
-                                                              nocRow.recording_status,
-                                                            contract_value_cents:
-                                                              nocRow.contract_value_cents,
-                                                            threshold_amount_cents:
-                                                              nocRow.threshold_amount_cents,
-                                                            assessment_basis:
-                                                              nocRow.assessment_basis,
-                                                            threshold_source_url:
-                                                              nocRow.threshold_source_url,
-                                                            recording_county:
-                                                              nocRow.recording_county,
-                                                            instrument_number:
-                                                              nocRow.instrument_number,
-                                                            recorded_on: nocRow.recorded_on,
-                                                            clerk_receipt_url:
-                                                              nocRow.clerk_receipt_url,
-                                                            notes: nocRow.notes,
+                                                            existing: {
+                                                              assessment_status:
+                                                                nocRow.assessment_status,
+                                                              recording_status:
+                                                                nocRow.recording_status,
+                                                              contract_value_cents:
+                                                                nocRow.contract_value_cents,
+                                                              threshold_amount_cents:
+                                                                nocRow.threshold_amount_cents,
+                                                              assessment_basis:
+                                                                nocRow.assessment_basis,
+                                                              threshold_source_url:
+                                                                nocRow.threshold_source_url,
+                                                              recording_county:
+                                                                nocRow.recording_county,
+                                                              instrument_number:
+                                                                nocRow.instrument_number,
+                                                              recorded_on: nocRow.recorded_on,
+                                                              clerk_receipt_url:
+                                                                nocRow.clerk_receipt_url,
+                                                              notes: nocRow.notes,
+                                                            },
                                                           }
-                                                        : undefined,
+                                                        : {}),
                                                     })
                                                   }
                                                 >
