@@ -48,14 +48,19 @@ const migration0082 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0082_catalog_hotmop_singleply_coatings.sql"),
   "utf8",
 );
+const migration0083 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0083_catalog_round4.sql"),
+  "utf8",
+);
 // Catalog seeds live in 0071 (the original stacks), 0073 (the
 // underlayment expansion), 0075 (the owner-approved extras), 0076
 // (TAMKO + brand completeness), 0081 (the owner-approved candidate
-// list) and 0082 (hot-mop, tapered, single-ply and coatings); 0077
+// list), 0082 (hot-mop, tapered, single-ply and coatings) and 0083
+// (round-4 membrane variants, waterproofing sweep and gap hunt); 0077
 // renames the 0071-seeded XFR row to its product name, and 0080
 // corrects that name to the roll's true net coverage (1.5 squares).
 // Together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0080}\n${migration0081}\n${migration0082}`;
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0080}\n${migration0081}\n${migration0082}\n${migration0083}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -277,6 +282,19 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     expect(migration0080).toContain("UPDATE public.roof_cost_catalog");
     expect(migration0080).toContain("'Polystick XFR Underlayment (2 Sq)'");
     expect(migration0080).toContain("'Polystick XFR Underlayment (1.5 Sq)'");
+  });
+
+  it("registers the round-4 expansion at index 83 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0083_catalog_round4",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 82);
+    expect(entry).toMatchObject({ idx: 83, tag: "0083_catalog_round4" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+    // Round 4 is insert-only: membrane variants, the waterproofing
+    // sweep and the gap hunt — never an overwrite of an existing row.
+    expect(migration0083).not.toContain("UPDATE public.roof_cost_catalog");
+    expect(migration0083).not.toContain("DELETE FROM public.roof_cost_catalog");
   });
 
   it("registers the underlayment expansion at index 73 in the journal", () => {

@@ -35,6 +35,7 @@ import {
   REQUIRED_INSPECTION_TYPES,
 } from "@/lib/permit-inspection-schedule";
 import { ISSUED_FAMILY_STATUSES, SUBMITTED_FAMILY_STATUSES } from "@/lib/permitting-rules";
+import type { RoofAssemblyRow } from "@/lib/roof-assemblies";
 
 const applicationStatuses = [
   "draft",
@@ -83,6 +84,7 @@ const applicationInput = z.object({
   parcel_reviewed_at: z.string().datetime().nullable().optional(),
   corrections_note: z.string().trim().max(4000).nullable().optional(),
   notes: z.string().max(10000).optional(),
+  assembly_id: z.string().uuid().nullable().optional(),
 });
 const inspectionInput = z.object({
   application_id: z.string().uuid(),
@@ -274,6 +276,25 @@ async function loadApplicationSummary(
     .eq("company_id", companyId)
     .maybeSingle();
   return (data as PermitApplicationRow | null) ?? null;
+}
+
+/**
+ * The assembly_id column is a single-column FK (ON DELETE SET NULL), so
+ * same-company integrity is enforced here: any assembly an application
+ * references must belong to the caller's membership-derived company.
+ */
+async function assertAssemblyBelongsToCompany(
+  db: SupabaseClient,
+  companyId: string,
+  assemblyId: string,
+): Promise<void> {
+  const { data } = await db
+    .from("roof_assemblies")
+    .select("id")
+    .eq("id", assemblyId)
+    .eq("company_id", companyId)
+    .maybeSingle();
+  if (!data) throw new Error("Select a roof assembly belonging to your company.");
 }
 
 /** Resolve the customer contact for a job through its company-scoped lead. */
@@ -727,6 +748,26 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     } catch {
       notifications = [];
     }
+    // Roof assemblies + the material catalog they reference. Best-effort
+    // like notifications: the assemblies table arrives with migration
+    // 0084, and a workspace load must not fail before it is applied.
+    let assemblies: RoofAssemblyRow[] = [];
+    try {
+      const { data: assemblyRows } = await db
+        .from("roof_assemblies")
+        .select("*")
+        .eq("company_id", companyId)
+        .order("system", { ascending: true })
+        .order("name", { ascending: true });
+      assemblies = (assemblyRows ?? []) as unknown as RoofAssemblyRow[];
+    } catch {
+      assemblies = [];
+    }
+    const { data: catalogRows } = await db
+      .from("roof_cost_catalog")
+      .select("id,system,item,unit,unit_cents,description")
+      .order("system", { ascending: true })
+      .order("item", { ascending: true });
     // Generated database types predate the company permit-settings columns;
     // widen the row the same way other post-migration columns are read.
     const settingsRow = permitSettings as {
@@ -746,6 +787,8 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       notifications,
       jurisdictions,
       auditEntries,
+      assemblies,
+      catalog: catalogRows ?? [],
       permitSettings: {
         company_name: companyProfile.name,
         company_legal_name: settingsRow?.company_legal_name ?? "",
@@ -797,6 +840,7 @@ export const createPermitApplication = createServerFn({ method: "POST" })
       .eq("company_id", companyId)
       .maybeSingle();
     if (!job) throw new Error("Select a roofing job belonging to your company.");
+    if (data.assembly_id) await assertAssemblyBelongsToCompany(db, companyId, data.assembly_id);
     const { data: saved, error } = await db
       .from("roof_permit_applications")
       .insert({ ...data, company_id: companyId, created_by: context.userId })
@@ -833,6 +877,8 @@ export const updatePermitApplication = createServerFn({ method: "POST" })
       .maybeSingle();
     if (currentError || !current)
       throw new Error("Permit application was not found in your company.");
+    if (data.changes.assembly_id)
+      await assertAssemblyBelongsToCompany(db, companyId, data.changes.assembly_id);
     const nextStatus = data.changes.application_status;
     if (
       nextStatus &&

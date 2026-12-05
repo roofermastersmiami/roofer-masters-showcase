@@ -68,6 +68,12 @@ export function RoofMeasurementsTab({
   const create = useServerFn(createRoofOrder);
   const lookup = useServerFn(lookupRoofAddress);
   const [activeId, setActiveId] = useState<string | null>(selectedReportId);
+  // A pending "Edit sketch" request from a measurements card: the
+  // named report's workspace opens with its sketch editor already
+  // open, and the workspace clears the request once it has consumed
+  // it (see RoofMeasurements' startInSketchEditor), so plain
+  // workspace visits never reopen the editor unasked.
+  const [editSketchReportId, setEditSketchReportId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [lookupBusy, setLookupBusy] = useState(false);
@@ -423,6 +429,7 @@ export function RoofMeasurementsTab({
           <div className="flex flex-wrap gap-2">
             <Button
               onClick={() => {
+                setEditSketchReportId(null);
                 setActiveId(null);
                 onSelectReport(null);
                 openOrderDialog();
@@ -433,6 +440,7 @@ export function RoofMeasurementsTab({
             <Button
               variant="outline"
               onClick={() => {
+                setEditSketchReportId(null);
                 setActiveId(null);
                 onSelectReport(null);
               }}
@@ -456,7 +464,15 @@ export function RoofMeasurementsTab({
             Saved measurements could not load. Refresh before editing.
           </p>
         ) : (
-          <RoofMeasurements key={report.id} report={report} initialDrawing={drawing} />
+          <RoofMeasurements
+            key={report.id}
+            report={report}
+            initialDrawing={drawing}
+            startInSketchEditor={editSketchReportId === report.id}
+            onSketchEditorRequestHandled={() =>
+              setEditSketchReportId((current) => (current === report.id ? null : current))
+            }
+          />
         )}
       </div>
     );
@@ -572,13 +588,22 @@ export function RoofMeasurementsTab({
                     <Button
                       variant="outline"
                       onClick={() => {
+                        setEditSketchReportId(null);
                         setActiveId(row.id);
                         onSelectReport(row.id);
                       }}
                     >
                       <MapPin /> Workspace
                     </Button>
-                    <EditSketchButton report={row} drawingRow={savedDrawing ?? null} />
+                    <EditSketchButton
+                      report={row}
+                      drawingRow={savedDrawing ?? null}
+                      onEditSketch={(target) => {
+                        setEditSketchReportId(target.id);
+                        setActiveId(target.id);
+                        onSelectReport(target.id);
+                      }}
+                    />
                     <DeleteRoofReportButton reportId={row.id} address={row.address} />
                   </div>
                 </article>

@@ -62,6 +62,23 @@ export interface PermitPacketData {
     hvhzStatus?: string | null;
     codeEdition?: string | null;
   }>;
+  /** The roof assembly named on the application (roof_assemblies), with its
+   *  bill of materials resolved against the material catalog. Absent for
+   *  applications that carry no assembly — those packets render as before. */
+  assembly?: {
+    name: string;
+    system: string;
+    description?: string | null;
+    items: Array<{
+      item: string;
+      unit: string;
+      qtyRule: string;
+      waste: boolean;
+      note?: string | null;
+      /** Product-approval / NOA text carried in the catalog description. */
+      approvalInfo?: string | null;
+    }>;
+  } | null;
   noticeOfCommencement?: {
     assessmentStatus: string;
     recordingStatus: string;
@@ -286,6 +303,19 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
         `${reference.kind.replaceAll("_", " ")} — ${reference.number} · ${reference.item} (${reference.system})`,
       );
     }
+  }
+  if (data.assembly) {
+    gap();
+    write("ROOF ASSEMBLY — BILL OF MATERIALS", { strong: true, size: 12 });
+    write(`Assembly: ${data.assembly.name} (${data.assembly.system})`, { strong: true });
+    if (data.assembly.description) write(data.assembly.description);
+    for (const line of data.assembly.items) {
+      write(`• ${line.item}${line.unit ? ` (${line.unit})` : ""}`, { strong: true });
+      write(`Quantity rule: ${line.qtyRule}${line.waste ? " + waste" : ""}`);
+      if (line.note) write(`Note: ${line.note}`);
+      if (line.approvalInfo) write(`Product information: ${line.approvalInfo}`);
+    }
+    if (!data.assembly.items.length) write("No materials are listed on this assembly yet.");
   }
   gap();
   write("NOTICE OF COMMENCEMENT", { strong: true, size: 12 });

@@ -5,6 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { ROOF_TYPES, rateSchema } from "@/lib/instant-estimate-schema";
 import { SUGGESTED_RATES } from "@/lib/pricing-templates";
 import { MaterialsTemplates } from "./MaterialsTemplates";
+import { RoofAssemblies } from "./RoofAssemblies";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -51,6 +52,7 @@ export function InstantEstimateSettings() {
         </div>
       )}
       <MaterialsTemplates />
+      <RoofAssemblies />
       <section className="mt-10 border-t border-border pt-6">
         <h3 className="flex items-center gap-2 text-xl font-bold">
           <PhoneOff className="size-5" /> AI receptionist — not connected
