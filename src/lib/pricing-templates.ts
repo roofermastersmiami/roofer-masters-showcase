@@ -1059,7 +1059,8 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     photo: "gaf-tapered-polyiso.jpg",
   },
   {
-    system: "TPO",    item: "GAF EverGuard TPO Walkway Roll",
+    system: "TPO",
+    item: "GAF EverGuard TPO Walkway Roll",
     description:
       "GAF EverGuard TPO Walkway Roll — 125-mil TPO walkway protection for service paths on TPO roofs: 34 in x 50 ft roll with a 30 in raised diamond tread pattern and 2 in smooth edges for heat welding around the perimeter. Made from EverGuard TPO; rolls are spaced at least 6 in apart so the field still drains. Gray (safety yellow also made). Protects the membrane from foot traffic and dropped tools around rooftop equipment.",
     category: "accessories",
@@ -1294,7 +1295,8 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     photo: "sikagard-flexcoat.jpg",
   },
   {
-    system: "Flat Roof",    item: "Retrofit Roof Drain 3 in",
+    system: "Flat Roof",
+    item: "Retrofit Roof Drain 3 in",
     description:
       "OMG Hercules RetroDrain (HDAL3A), 3 in — one-piece spun-aluminum retrofit drain for re-roofing: inserts into the existing leader and seals with the U-Flow mechanical seal, so the old drain bowl stays in place. Cast aluminum strainer dome. Also stocked in 4, 5 and 6 in, with TPO/PVC-coated flange variants for single-ply tie-ins.",
     category: "materials",
