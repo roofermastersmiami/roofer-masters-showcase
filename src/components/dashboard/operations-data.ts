@@ -81,3 +81,14 @@ export const allSharesQuery = queryOptions({
     return data ?? [];
   },
 });
+export const permitApplicationsQuery = queryOptions({
+  queryKey: ["roof-permit-applications"],
+  queryFn: async () => {
+    const { data, error } = await supabase
+      .from("roof_permit_applications")
+      .select("id, permit_type, jurisdiction_name, application_status, created_at, updated_at")
+      .order("updated_at", { ascending: false });
+    if (error) throw error;
+    return data ?? [];
+  },
+});

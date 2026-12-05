@@ -30,6 +30,7 @@ import {
   allSharesQuery,
 } from "./operations-data";
 import { activityQuery } from "./foundation-data";
+import { ProcessOverview } from "./ProcessOverview";
 import { Choice } from "./CrmControls";
 import { useCrm } from "./CrmContext";
 import { formatWhen } from "./data";
@@ -375,6 +376,7 @@ export function CrmOverview() {
           </div>
         </div>
       </div>
+      <ProcessOverview />
       {customize && (
         <section
           className="mb-6 rounded-xl border border-border bg-card p-5"

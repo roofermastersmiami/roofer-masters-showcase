@@ -8,9 +8,15 @@ if (!base) {
   process.exit(0);
 }
 
-const changed = execFileSync("git", ["diff", "--name-only", `origin/${base}...HEAD`], {
-  encoding: "utf8",
-})
+const changed = execFileSync(
+  "git",
+  // --diff-filter=d excludes deleted files: they are gone, so they cannot
+  // carry unreviewed privileged code (and reading them would crash).
+  ["diff", "--name-only", "--diff-filter=d", `origin/${base}...HEAD`],
+  {
+    encoding: "utf8",
+  },
+)
   .split("\n")
   .filter(Boolean);
 
