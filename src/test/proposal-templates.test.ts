@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MATERIAL_SEEDS } from "@/lib/pricing-templates";
+import { ASSEMBLY_SEEDS, resolveAssemblySeed, type AssemblyCatalogEntry } from "@/lib/roof-assemblies";
 import {
   PROPOSAL_TEMPLATE_SEEDS,
   fillProposalFromTemplate,
@@ -8,6 +9,7 @@ import {
   resolveSeedTemplate,
   type ProposalCatalogEntry,
   type ProposalMeasurement,
+  type ProposalTemplateContent,
 } from "@/lib/proposal-templates";
 
 /** Fixture catalog built from the same MATERIAL_SEEDS migration 0071
@@ -249,6 +251,117 @@ describe("fillProposalFromTemplate — other systems", () => {
     expect(lineFor(filled, "SBS Smooth / Fiberglass Base Sheet (1.5 Sq)")?.qty).toBe(15);
     // Cap sheet nets 0.98 square/roll: 20 × 1.0204 × 1.10 = 22.4488 → 23 rolls
     expect(lineFor(filled, "SBS Granulated Torch Cap Sheet (1 Sq)")?.qty).toBe(23);
+  });
+});
+
+describe("fillProposalFromTemplate — linked assembly (migration 0087)", () => {
+  const assemblyCatalog: AssemblyCatalogEntry[] = catalog.map((entry) => ({
+    ...entry,
+    description: "",
+  }));
+  const xfrSeed = ASSEMBLY_SEEDS.find((seed) => seed.name === "Metal — Polyglass XFR")!;
+  const resolved = resolveAssemblySeed(xfrSeed, assemblyCatalog);
+  const assembly = { name: xfrSeed.name, items: resolved.items };
+  const metalTemplate = () => resolveSeedTemplate(proposalTemplateSeedFor("Metal Roof"), catalog);
+  const fillLinked = (asm: typeof assembly) =>
+    fillProposalFromTemplate({
+      system: "Metal Roof",
+      template: metalTemplate(),
+      catalog,
+      measurement,
+      rate: LIVE_RATES["Metal Roof"],
+      assembly: asm,
+    });
+
+  it("resolves the seeded XFR assembly against the catalog with nothing missing", () => {
+    expect(resolved.missing).toEqual([]);
+    expect(resolved.items).toHaveLength(8);
+  });
+
+  it("prices the assembly stack as the materials section — hand-computed", () => {
+    const filled = fillLinked(assembly);
+    // The XFR assembly alone on the standard measurement (20 squares,
+    // 10% waste, perimeter 160 LF, eaves 100, valleys 30, 4 pipes):
+    //   XFR underlayment  15 rolls × 18,900  =   283,500  (20 × 0.6667 × 1.10 → 15)
+    //   Metal panels      22 squares × 47,500 = 1,045,000  (per-square unit, no round-up)
+    //   Trim              16 sticks × 2,800  =    44,800  (160 LF perimeter × 0.1)
+    //   Drip edge         10 sticks × 1,400  =    14,000  (100 LF EAVES × 0.1 — the
+    //                                                        assembly reads eaves only)
+    //   Valley metal       3 sticks × 2,200  =     6,600
+    //   Panel fasteners    1 box × 9,500     =     9,500  (20 × 0.05)
+    //   Pipe boots         4 × 1,800         =     7,200
+    //   Sealant            4 tubes × 900     =     3,600  (the assembly's FIXED 4)
+    //   Total materials                        1,414,200  ($14,142)
+    expect(filled.assembly).toEqual({ name: "Metal — Polyglass XFR" });
+    expect(filled.materials_cents).toBe(1414200);
+    const stack = filled.sections.find((section) => section.id === "assembly-materials");
+    expect(stack?.title).toBe("Materials — Metal — Polyglass XFR");
+    expect(stack?.lines).toHaveLength(8);
+    // The assembly's fixed-4 sealant line wins; the template's own
+    // per-square sealant line (which alone would be 5 tubes) is not priced.
+    expect(lineFor(filled, "Polyurethane Roof Sealant Tubes")?.qty).toBe(4);
+    expect(lineFor(filled, "Polystick XFR Underlayment (1.5 Sq)")).toMatchObject({
+      qty: 15,
+      line_cents: 283500,
+    });
+    expect(filled.scope_text).toContain("Materials — Metal — Polyglass XFR");
+    expect(filled.scope_text).toContain("Polystick XFR Underlayment (1.5 Sq) — 15 roll");
+    expect(filled.missing_items).toEqual([]);
+  });
+
+  it("matches the total the same items produce as a plain template — the chain adds no math", () => {
+    const bare: ProposalTemplateContent = {
+      name: "Assembly items only",
+      waste_pct: 10,
+      terms: "",
+      sections: [
+        {
+          id: "stack",
+          title: "Stack",
+          body: "",
+          items: resolved.items.map((item) => ({ ...item, optional: false })),
+        },
+      ],
+    };
+    const alone = fillProposalFromTemplate({
+      system: "Metal Roof",
+      template: bare,
+      catalog,
+      measurement,
+      rate: LIVE_RATES["Metal Roof"],
+    });
+    expect(alone.assembly).toBeNull();
+    expect(fillLinked(assembly).materials_cents).toBe(alone.materials_cents);
+  });
+
+  it("reports the template's own priced lines as superseded instead of pricing both stacks", () => {
+    const filled = fillLinked(assembly);
+    // The metal seed template carries 8 priced lines of its own plus the
+    // felt/VersaShield alternatives; linked, none of them are priced or
+    // quantified — the warning says so, with the count.
+    expect(filled.alternatives).toEqual([]);
+    expect(
+      filled.rate_check.warnings.some((w) =>
+        w.includes("8 material lines in the template's own sections were not priced"),
+      ),
+    ).toBe(true);
+  });
+
+  it("an assembly edit flows into the next fill — the chain is live, not a copy", () => {
+    const edited = {
+      name: assembly.name,
+      items: resolved.items.map((item, index) =>
+        index === 0 ? { ...item, qty_factor: 1.3334 } : item,
+      ),
+    };
+    const filled = fillLinked(edited);
+    // XFR at the doubled factor: 20 × 1.3334 × 1.10 = 29.3348 → 30 rolls
+    // × 18,900 = 567,000; total 1,414,200 − 283,500 + 567,000 = 1,697,700.
+    expect(lineFor(filled, "Polystick XFR Underlayment (1.5 Sq)")).toMatchObject({
+      qty: 30,
+      line_cents: 567000,
+    });
+    expect(filled.materials_cents).toBe(1697700);
   });
 });
 
