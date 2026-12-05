@@ -72,6 +72,25 @@ export interface PermitPacketData {
     recordedOn?: string | null;
     assessmentBasis?: string | null;
   } | null;
+  /** Approval references the materials catalog carries for this job's products. */
+  catalogApprovals?: Array<{
+    kind: string;
+    number: string;
+    item: string;
+    system: string;
+  }>;
+  /** Verified official links for this permit (portal only when recorded). */
+  officialLinks?: {
+    portalUrl?: string | null;
+    floridaProductApprovalSearchUrl: string;
+    miamiDadeNoaSearchUrl: string;
+    recordsSearch?: { label: string; url: string } | null;
+  } | null;
+  /** Human-confirmed status lines for the two signable papers. */
+  documentStatuses?: {
+    noticeOfCommencement: string;
+    nailingAffidavit: string;
+  } | null;
   inspections: Array<{
     type: string;
     status: string;
@@ -247,7 +266,8 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
   write(`Portal URL entered: ${data.portalUrl || "Not recorded"}`);
   gap();
   write("PRODUCT APPROVAL EVIDENCE", { strong: true, size: 12 });
-  if (!data.productApprovals?.length) write("No product approval references attached.");
+  if (!data.productApprovals?.length && !data.catalogApprovals?.length)
+    write("No product approval references attached.");
   for (const approval of data.productApprovals ?? []) {
     write(`${approval.kind.replaceAll("_", " ")} — ${approval.number}`, { strong: true });
     write(`Product: ${approval.manufacturer} ${approval.productName}`);
@@ -255,6 +275,17 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
       `Recorded status: ${approval.status.replaceAll("_", " ")} | HVHZ: ${approval.hvhzStatus || "Not recorded"} | Code edition: ${approval.codeEdition || "Not recorded"}`,
     );
     write(`Expiration: ${displayPermitDate(approval.expiresOn)}`);
+  }
+  if (data.catalogApprovals?.length) {
+    gap(4);
+    write("From the materials catalog (check against the official search before filing):", {
+      strong: true,
+    });
+    for (const reference of data.catalogApprovals) {
+      write(
+        `${reference.kind.replaceAll("_", " ")} — ${reference.number} · ${reference.item} (${reference.system})`,
+      );
+    }
   }
   gap();
   write("NOTICE OF COMMENCEMENT", { strong: true, size: 12 });
@@ -274,6 +305,16 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
       `County: ${noc.recordingCounty || "Not recorded"} | Instrument: ${noc.instrumentNumber || "Not recorded"} | Recorded: ${displayPermitDate(noc.recordedOn)}`,
     );
     if (noc.assessmentBasis) write(`Assessment basis: ${noc.assessmentBasis}`);
+  }
+  if (data.documentStatuses) {
+    gap();
+    write("SIGNABLE DOCUMENTS — STATUS", { strong: true, size: 12 });
+    write(`Notice of Commencement: ${data.documentStatuses.noticeOfCommencement}`);
+    write(`Roof deck nailing affidavit: ${data.documentStatuses.nailingAffidavit}`);
+    write(
+      "Statuses are recorded only when staff confirm them. The CRM prepares and tracks these papers; it does not sign, notarize, or record them.",
+      { size: 9 },
+    );
   }
   gap();
   write("ATTACHED DOCUMENTS", { strong: true, size: 12 });
@@ -322,6 +363,19 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
     for (const formName of data.officialFormNames ?? []) write(`• ${formName}`);
     for (const sourceUrl of data.officialFormSources ?? [])
       write(`Official form source: ${sourceUrl}`, { size: 8 });
+  }
+  if (data.officialLinks) {
+    gap(10);
+    write("OFFICIAL LINKS", { strong: true, size: 12 });
+    write(`Official portal: ${data.officialLinks.portalUrl || "Not recorded"}`, { size: 9 });
+    write(`Florida Product Approval search: ${data.officialLinks.floridaProductApprovalSearchUrl}`, {
+      size: 9,
+    });
+    write(`Miami-Dade NOA search: ${data.officialLinks.miamiDadeNoaSearchUrl}`, { size: 9 });
+    if (data.officialLinks.recordsSearch)
+      write(`${data.officialLinks.recordsSearch.label}: ${data.officialLinks.recordsSearch.url}`, {
+        size: 9,
+      });
   }
   if (data.missingInfo?.length) {
     gap(10);

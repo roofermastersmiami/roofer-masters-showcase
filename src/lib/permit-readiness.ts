@@ -39,6 +39,13 @@ export interface PermitReadinessNoc {
   recorded: boolean;
 }
 
+export interface PermitReadinessDocuments {
+  /** True once the documents package (NOC + nailing affidavit) was generated. */
+  packageGenerated: boolean;
+  nocStatus: "not_started" | "prepared" | "signed" | "notarized" | "recorded";
+  affidavitStatus: "not_prepared" | "prepared" | "signed" | "notarized" | "filed";
+}
+
 export interface PermitReadinessInput {
   application: PermitReadinessApplication;
   settings: PermitReadinessSettings;
@@ -46,6 +53,8 @@ export interface PermitReadinessInput {
   approvalCount: number;
   verifiedApprovalCount: number;
   noc: PermitReadinessNoc | null;
+  /** Optional: the signable papers' state, when the caller tracks it. */
+  documents?: PermitReadinessDocuments;
 }
 
 export interface PermitMissingItem {
@@ -104,6 +113,31 @@ export function getPermitReadiness(input: PermitReadinessInput): PermitMissingIt
       "noc_recorded",
       "Recorded Notice of Commencement (required before the first inspection)",
     );
+
+  if (input.documents) {
+    const documents = input.documents;
+    if (!documents.packageGenerated)
+      recommended(
+        "documents_package",
+        "Documents package not generated yet (Notice of Commencement + nailing affidavit)",
+      );
+    if (documents.affidavitStatus === "not_prepared")
+      recommended("affidavit_prepared", "Roof deck nailing affidavit not prepared yet");
+    else if (documents.affidavitStatus === "prepared")
+      recommended(
+        "affidavit_signed",
+        "Nailing affidavit prepared — still needs the qualifier's signature and a notary",
+      );
+    else if (documents.affidavitStatus === "signed")
+      recommended("affidavit_notarized", "Nailing affidavit signed — still needs notarization");
+    if (documents.nocStatus === "prepared")
+      recommended(
+        "noc_signed",
+        "Notice of Commencement prepared — still needs the owner's signature and a notary",
+      );
+    else if (documents.nocStatus === "signed")
+      recommended("noc_notarized", "Notice of Commencement signed — still needs notarization");
+  }
 
   return missing;
 }

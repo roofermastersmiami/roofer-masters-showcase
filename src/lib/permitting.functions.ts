@@ -180,6 +180,74 @@ function jurisdictionsTable(db: SupabaseClient): PermitJurisdictionsTable {
   );
 }
 
+/**
+ * The generated database types also predate roof_permit_affidavit_tracking
+ * (migration 0083) and the description column on roof_cost_catalog
+ * (migration 0071); both are read/written through widened seams.
+ */
+export type PermitAffidavitTrackingRow = {
+  id: string;
+  company_id: string;
+  permit_application_id: string;
+  status: string;
+  signed_on: string | null;
+  notarized_on: string | null;
+  filed_on: string | null;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+};
+
+type PermitAffidavitTable = {
+  select: (columns: string) => {
+    eq: (
+      column: string,
+      value: string,
+    ) => {
+      order: (
+        column: string,
+        options: { ascending: boolean },
+      ) => Promise<{ data: PermitAffidavitTrackingRow[] | null; error: unknown }>;
+    };
+  };
+  upsert: (
+    row: Record<string, unknown>,
+    options: { onConflict: string },
+  ) => {
+    select: (columns: string) => {
+      single: () => Promise<{ data: PermitAffidavitTrackingRow | null; error: unknown }>;
+    };
+  };
+};
+
+function affidavitTable(db: SupabaseClient): PermitAffidavitTable {
+  return (db as unknown as { from: (table: string) => PermitAffidavitTable }).from(
+    "roof_permit_affidavit_tracking",
+  );
+}
+
+export type MaterialCatalogApprovalRow = {
+  id: string;
+  system: string;
+  item: string;
+  description: string | null;
+};
+
+type MaterialCatalogTable = {
+  select: (columns: string) => {
+    order: (
+      column: string,
+      options: { ascending: boolean },
+    ) => Promise<{ data: MaterialCatalogApprovalRow[] | null; error: unknown }>;
+  };
+};
+
+function materialCatalogTable(db: SupabaseClient): MaterialCatalogTable {
+  return (db as unknown as { from: (table: string) => MaterialCatalogTable }).from(
+    "roof_cost_catalog",
+  );
+}
+
 type PermitApplicationRow = {
   id: string;
   roof_job_id: string;
@@ -598,6 +666,29 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       .eq("company_id", companyId)
       .order("updated_at", { ascending: false });
     if (nocError) throw new Error("Could not load Notice of Commencement tracking records.");
+    // Affidavit tracking and the materials catalog (for the approval
+    // references its descriptions carry) are additive: if either read
+    // fails — e.g. the migration has not been applied yet — the workspace
+    // still loads without them.
+    let affidavitTracking: PermitAffidavitTrackingRow[] = [];
+    try {
+      const { data: affidavitRows } = await affidavitTable(db)
+        .select("*")
+        .eq("company_id", companyId)
+        .order("updated_at", { ascending: false });
+      affidavitTracking = affidavitRows ?? [];
+    } catch {
+      affidavitTracking = [];
+    }
+    let materialCatalog: MaterialCatalogApprovalRow[] = [];
+    try {
+      const { data: catalogRows } = await materialCatalogTable(db)
+        .select("id,system,item,description")
+        .order("item", { ascending: true });
+      materialCatalog = catalogRows ?? [];
+    } catch {
+      materialCatalog = [];
+    }
     const propertyIds = [...new Set((jobs ?? []).map((job) => job.property_id).filter(Boolean))];
     const { data: properties, error: propertiesError } = propertyIds.length
       ? await db.from("crm_properties").select("id,address").in("id", propertyIds)
@@ -674,6 +765,8 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       inspections: inspections ?? [],
       approvals: approvals ?? [],
       nocTracking: nocTracking ?? [],
+      affidavitTracking,
+      materialCatalog,
       jobs: (jobs ?? []).map((job) => ({
         ...job,
         address: properties?.find((property) => property.id === job.property_id)?.address ?? "",
@@ -1141,6 +1234,8 @@ const permitNocInput = z
     recording_county: z.string().trim().max(100).optional(),
     instrument_number: z.string().trim().max(120).nullable().optional(),
     recorded_on: z.string().date().nullable().optional(),
+    signed_on: z.string().date().nullable().optional(),
+    notarized_on: z.string().date().nullable().optional(),
     clerk_receipt_url: z.string().url().max(2048).nullable().optional(),
     notes: z.string().max(4000).optional(),
   })
@@ -1207,6 +1302,43 @@ export const savePermitNocTracking = createServerFn({ method: "POST" })
       .select("*")
       .single();
     if (error || !saved) throw new Error("Could not save the NOC tracking record.");
+    return saved;
+  });
+
+const affidavitTrackingInput = z.object({
+  permit_application_id: z.string().uuid(),
+  status: z.enum(["not_prepared", "prepared", "signed", "notarized", "filed"]),
+  signed_on: z.string().date().nullable().optional(),
+  notarized_on: z.string().date().nullable().optional(),
+  filed_on: z.string().date().nullable().optional(),
+  notes: z.string().max(4000).optional(),
+});
+
+/**
+ * Save the nailing affidavit's paper status. Every step is a human
+ * confirmation recorded by staff — this function only stores what staff
+ * enter; nothing advances an affidavit automatically.
+ */
+export const savePermitAffidavitTracking = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((raw: unknown) => affidavitTrackingInput.parse(raw))
+  .handler(async ({ data, context }) => {
+    const { db, companyId } = await permitContext(context.userId);
+    const { data: application } = await db
+      .from("roof_permit_applications")
+      .select("id")
+      .eq("id", data.permit_application_id)
+      .eq("company_id", companyId)
+      .maybeSingle();
+    if (!application) throw new Error("Select a permit application belonging to your company.");
+    const { data: saved, error } = await affidavitTable(db)
+      .upsert(
+        { ...data, company_id: companyId, created_by: context.userId },
+        { onConflict: "permit_application_id,company_id" },
+      )
+      .select("*")
+      .single();
+    if (error || !saved) throw new Error("Could not save the affidavit tracking record.");
     return saved;
   });
 
