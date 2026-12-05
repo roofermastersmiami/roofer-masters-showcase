@@ -38,7 +38,6 @@ export function isHvhzJurisdiction(
   return /miami-dade|broward|hvhz|miami-city|city-of-miami|miami-gardens/.test(authority);
 }
 
-
 /** Anchor permit inspection planning to the municipality's recorded issue date. */
 export function getHvhzInspectionMilestonesFromIssueDate(
   issuedAt: string | null | undefined,

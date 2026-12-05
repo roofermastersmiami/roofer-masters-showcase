@@ -29,7 +29,10 @@ import {
   type PermitEmailTransport,
 } from "@/lib/permit-notifications";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { getHvhzInspectionMilestonesFromIssueDate, isHvhzJurisdiction } from "@/lib/permit-inspection-schedule";
+import {
+  getHvhzInspectionMilestonesFromIssueDate,
+  isHvhzJurisdiction,
+} from "@/lib/permit-inspection-schedule";
 
 const applicationStatuses = [
   "draft",
