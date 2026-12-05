@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { measureDrawing } from "@/lib/roof-geometry";
+import { auditRoofReport, measureDrawing } from "@/lib/roof-geometry";
 import {
   detectedFacetsToDrawing,
   roofAnalysisJobSchema,
@@ -366,6 +366,164 @@ describe("LiDAR edge classification for automatic reports", () => {
     expect(edges.ridge).toBeCloseTo(40, 0);
     expect(edges.eave).toBeCloseTo(80, 0);
     expect(edges.other).toBe(0);
+  });
+});
+
+describe("LiDAR service edge classes and area assertion (5j)", () => {
+  const origin = response.location;
+  const lonScale = 111320 * Math.cos((origin.lat * Math.PI) / 180) * (1 / 0.3048);
+  const latScale = 110540 * (1 / 0.3048);
+  const ring = (points: [number, number, number][]) =>
+    points.map(([x, z, elevation]) => [
+      origin.lat - z / latScale,
+      origin.lon + x / lonScale,
+      elevation,
+    ]) as [number, number, number][];
+  const facet = (
+    id: string,
+    pitchRise: number,
+    points: [number, number, number][],
+    edgeClasses?: string[],
+  ) => ({
+    id,
+    point_count: 500,
+    pitch_degrees: (Math.atan(pitchRise / 12) * 180) / Math.PI,
+    pitch_rise_per_12: pitchRise,
+    azimuth_degrees: 180,
+    area_sqft: 600,
+    squares: 6,
+    boundary_latlon: ring([...points, points[0]!]),
+    ...(edgeClasses ? { edge_classes: edgeClasses } : {}),
+  });
+  const makeResponse = (facets: ReturnType<typeof facet>[]): RoofDetectionResponse => ({
+    ...response,
+    roof: {
+      ...response.roof,
+      facet_count: facets.length,
+      facets: facets as RoofDetectionResponse["roof"]["facets"],
+    },
+  });
+  const EAVE_M = 10;
+  const RIDGE_M = 12.286;
+
+  it("stamps the service's per-segment classes onto the drawing verbatim", () => {
+    // The shared seam is classed "hip" by the service although the
+    // converter's own chord test would call the level seam a
+    // ridge, and facet-1's low edge carries the service's
+    // cover_junction, which the drawing taxonomy renders as a
+    // pitch change. Both prove the classes pass through instead
+    // of being re-derived.
+    const drawing = detectedFacetsToDrawing(
+      makeResponse([
+        facet(
+          "facet-1",
+          6,
+          [
+            [0, 0, EAVE_M],
+            [40, 0, EAVE_M],
+            [40, 15, RIDGE_M],
+            [0, 15, RIDGE_M],
+          ],
+          ["cover_junction", "rake", "hip", "rake"],
+        ),
+        facet(
+          "facet-2",
+          6,
+          [
+            [0, 15, RIDGE_M],
+            [40, 15, RIDGE_M],
+            [40, 30, EAVE_M],
+            [0, 30, EAVE_M],
+          ],
+          ["hip", "rake", "eave", "rake"],
+        ),
+      ]),
+      "Metal Roof",
+    );
+    const plane1 = drawing.planes.find((p) => p.id === "lidar-facet-1")!;
+    const plane2 = drawing.planes.find((p) => p.id === "lidar-facet-2")!;
+    expect(plane1.edges).toEqual(["pitch_change", "rake", "hip", "rake"]);
+    expect(plane2.edges).toEqual(["hip", "rake", "eave", "rake"]);
+    const edges = measureDrawing(drawing).edges;
+    expect(edges.hip).toBeCloseTo(40, 0);
+    expect(edges.ridge).toBe(0);
+  });
+
+  it("ignores service classes that do not align with the rings", () => {
+    const drawing = detectedFacetsToDrawing(
+      makeResponse([
+        facet(
+          "facet-1",
+          6,
+          [
+            [0, 0, EAVE_M],
+            [40, 0, EAVE_M],
+            [40, 15, RIDGE_M],
+            [0, 15, RIDGE_M],
+          ],
+          ["valley", "valley", "valley"], // 3 classes for 4 segments
+        ),
+        facet("facet-2", 6, [
+          [0, 15, RIDGE_M],
+          [40, 15, RIDGE_M],
+          [40, 30, EAVE_M],
+          [0, 30, EAVE_M],
+        ]),
+      ]),
+      "Metal Roof",
+    );
+    // Misaligned classes are dropped whole: the geometric
+    // derivation classifies the level seam as a ridge, as before.
+    const edges = measureDrawing(drawing).edges;
+    expect(edges.ridge).toBeCloseTo(40, 0);
+    expect(edges.valley).toBe(0);
+  });
+
+  it("records the service-vs-drawing area check, flagging a breach", () => {
+    // The gable facets measure ~1,341.6 sq ft from their rings
+    // while the response headline says 1,200 — an 11.8% gap, far
+    // beyond the 1% tolerance: the drawing must carry the flag.
+    const drawing = detectedFacetsToDrawing(
+      makeResponse([
+        facet("facet-1", 6, [
+          [0, 0, EAVE_M],
+          [40, 0, EAVE_M],
+          [40, 15, RIDGE_M],
+          [0, 15, RIDGE_M],
+        ]),
+        facet("facet-2", 6, [
+          [0, 15, RIDGE_M],
+          [40, 15, RIDGE_M],
+          [40, 30, EAVE_M],
+          [0, 30, EAVE_M],
+        ]),
+      ]),
+      "Metal Roof",
+    );
+    expect(drawing.service_area_check).toBeDefined();
+    expect(drawing.service_area_check?.service_area_sqft).toBe(1200);
+    expect(drawing.service_area_check?.converted_area_sqft).toBeCloseTo(1341.6, 0);
+    expect(drawing.service_area_check?.within_tolerance).toBe(false);
+    const audit = auditRoofReport(drawing);
+    expect(
+      audit.warnings.some((warning) => warning.includes("differs from the detection service total")),
+    ).toBe(true);
+  });
+
+  it("records a passing area check when the drawing matches the headline", () => {
+    const drawing = detectedFacetsToDrawing(
+      makeResponse([
+        facet("facet-1", 0, [
+          [0, 0, EAVE_M],
+          [40, 0, EAVE_M],
+          [40, 30, EAVE_M],
+          [0, 30, EAVE_M],
+        ]),
+      ]),
+      "Flat Roof",
+    );
+    expect(drawing.service_area_check?.within_tolerance).toBe(true);
+    expect(drawing.service_area_check?.delta_pct).toBeCloseTo(0, 1);
   });
 });
 

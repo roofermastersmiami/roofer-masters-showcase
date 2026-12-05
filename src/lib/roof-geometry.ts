@@ -210,6 +210,28 @@ const baseDrawingSchema = z.object({
       eave: z.number().finite().nonnegative(),
       rake: z.number().finite().nonnegative(),
       pitch_change: z.number().finite().nonnegative(),
+      // Phase 5j: patio-cover tie-in seams, kept separate from
+      // pitch_change in the service's totals. Absent on drawings
+      // converted from pre-5j payloads.
+      cover_junction: z.number().finite().nonnegative().optional(),
+    })
+    .optional(),
+  /** Phase 5j assertion (benchmark P10): the converted drawing's
+   * own measured area against the detection service's headline
+   * area for the same measurement. The two used to diverge
+   * silently (2875 NW 4th St: drawing 2,180.9 sq ft vs service
+   * 2,021.3, +7.9%). The converter records the comparison on
+   * every service drawing; a breach of the 1% tolerance is a
+   * loud quality flag on the report (see auditRoofReport and the
+   * report's SERVICE TOTAL CHECK section), never a silent
+   * substitution of one number for the other. Absent on
+   * hand-made drawings and on drawings converted before 5j. */
+  service_area_check: z
+    .object({
+      service_area_sqft: z.number().finite().positive(),
+      converted_area_sqft: z.number().finite().positive(),
+      delta_pct: z.number().finite(),
+      within_tolerance: z.boolean(),
     })
     .optional(),
   /** Provenance stamp for the automatic-refresh sweep (see
@@ -1086,6 +1108,16 @@ export function auditRoofReport(raw: RoofDrawing): RoofReportAudit {
       blockers.push("One or more roof planes have missing edge classifications.");
     if (unclassifiedEdges > 0)
       warnings.push(`${unclassifiedEdges} roof boundary edge(s) remain unclassified.`);
+    if (drawing.service_area_check && !drawing.service_area_check.within_tolerance)
+      warnings.push(
+        `Drawing area differs from the detection service total by ${Math.abs(
+          drawing.service_area_check.delta_pct,
+        ).toFixed(1)}% (service ${drawing.service_area_check.service_area_sqft.toFixed(
+          1,
+        )} sq ft vs drawing ${drawing.service_area_check.converted_area_sqft.toFixed(
+          1,
+        )} sq ft) — verify before use.`,
+      );
     if (!drawing.geo_reference) warnings.push("No geographic origin is saved with this drawing.");
     if (drawing.accuracy !== "site_verified")
       warnings.push("Measurements are not marked as site verified.");

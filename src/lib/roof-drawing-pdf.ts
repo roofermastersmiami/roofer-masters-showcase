@@ -1428,6 +1428,30 @@ export async function roofDrawingPdf(
       );
     }
   }
+  // Service total check (Phase 5j, benchmark P10): the drawing's
+  // measured area against the detection service's headline area
+  // for the same measurement, recorded by the converter on every
+  // service drawing. A breach of the 1% tolerance prints as a
+  // flag here — the two numbers are shown, never silently merged.
+  if (d.service_area_check) {
+    section("SERVICE TOTAL CHECK");
+    const check = d.service_area_check;
+    if (check.within_tolerance) {
+      paragraph(
+        `Drawing area ${check.converted_area_sqft.toFixed(1)} sq ft matches the detection service total ${check.service_area_sqft.toFixed(1)} sq ft within 1% (${check.delta_pct.toFixed(2)}%).`,
+        8,
+        false,
+        INK,
+      );
+    } else {
+      paragraph(
+        `FLAGGED — drawing area ${check.converted_area_sqft.toFixed(1)} sq ft differs from the detection service total ${check.service_area_sqft.toFixed(1)} sq ft by ${check.delta_pct.toFixed(2)}%, beyond the 1% tolerance. Verify the measurement before ordering from these numbers.`,
+        8,
+        true,
+        INK,
+      );
+    }
+  }
   section("ROOF DETAILS");
   row("Number of penetrations", String(d.penetrations.length));
   if (d.penetrations.length) {
