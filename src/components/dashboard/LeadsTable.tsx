@@ -16,6 +16,7 @@ import {
   LEAD_STATUS_LABELS,
 } from "@/lib/lead-schema";
 import { formatWhen, type Lead } from "./data";
+import { AddLeadButton } from "./AddLead";
 import { SourceBadge, StatusBadge } from "./StatusBadge";
 import { SwipeToDelete } from "./SwipeToDelete";
 import { DeleteLeadDialog } from "./DeleteRecord";
@@ -41,6 +42,10 @@ export function LeadsTable({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead)
 
   return (
     <div>
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h3 className="text-lg font-bold text-foreground">Submissions</h3>
+        <AddLeadButton onOpen={onOpen} />
+      </div>
       <div className="grid gap-2 sm:grid-cols-[1fr_180px_200px]">
         <div className="relative">
           <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />

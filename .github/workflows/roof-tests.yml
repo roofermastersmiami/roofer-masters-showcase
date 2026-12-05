@@ -97,6 +97,12 @@ jobs:
         run: |
           createdb -h localhost -U postgres crm_customer_delete_test
           psql "postgresql://postgres@localhost:5432/crm_customer_delete_test" -v ON_ERROR_STOP=1 -f scripts/test-company-scoped-customer-delete.sql
+      - name: Run company-scoped manual lead PostgreSQL integration test
+        env:
+          PGPASSWORD: postgres
+        run: |
+          createdb -h localhost -U postgres crm_manual_lead_test
+          psql "postgresql://postgres@localhost:5432/crm_manual_lead_test" -v ON_ERROR_STOP=1 -f scripts/test-company-scoped-manual-lead.sql
       - name: Run company-scoped permit records PostgreSQL RLS integration test
         env:
           PGPASSWORD: postgres

@@ -17,6 +17,7 @@ import {
   stageOf,
   type PipelineStage,
 } from "@/lib/crm-foundation";
+import { AddLeadButton } from "./AddLead";
 import { formatWhen, type Lead } from "./data";
 import { SourceBadge } from "./StatusBadge";
 import { useMoveStage } from "./foundation-data";
@@ -139,12 +140,17 @@ export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) =
   }
 
   return (
-    <DndContext
-      sensors={sensors}
-      onDragStart={handleDragStart}
-      onDragEnd={handleDragEnd}
-      onDragCancel={() => setActiveLead(null)}
-    >
+    <>
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h3 className="text-lg font-bold text-foreground">Pipeline</h3>
+        <AddLeadButton onOpen={onOpen} />
+      </div>
+      <DndContext
+        sensors={sensors}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+        onDragCancel={() => setActiveLead(null)}
+      >
       <div
         ref={chipBarRef}
         data-testid="pipeline-stage-chips"
@@ -196,7 +202,8 @@ export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) =
         ))}
       </div>
       <DragOverlay>{activeLead ? <LeadCardContent lead={activeLead} overlay /> : null}</DragOverlay>
-    </DndContext>
+      </DndContext>
+    </>
   );
 }
 
