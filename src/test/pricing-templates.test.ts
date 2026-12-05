@@ -16,6 +16,13 @@ const migration = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0071_pricing_materials_templates.sql"),
   "utf8",
 );
+const migration0073 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0073_catalog_underlayment_expansion.sql"),
+  "utf8",
+);
+// Catalog seeds live in 0071 (the original stacks) and 0073 (the
+// underlayment expansion); together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -199,12 +206,22 @@ describe("migration 0071 — templates are seeded as editable data", () => {
 
   it("seeds every material exactly once, guarded against duplicates", () => {
     const guards =
-      migration.match(/WHERE NOT EXISTS \(SELECT 1 FROM public\.roof_cost_catalog/g) ?? [];
+      catalogSeedMigrations.match(/WHERE NOT EXISTS \(SELECT 1 FROM public\.roof_cost_catalog/g) ??
+      [];
     expect(guards.length).toBe(MATERIAL_SEEDS.length);
     for (const seed of MATERIAL_SEEDS) {
-      expect(migration).toContain(sqlQuote(seed.item));
-      expect(migration).toContain(sqlQuote(templatePhotoPath(seed.photo)));
-      expect(migration).toContain(String(seed.unit_cents));
+      expect(catalogSeedMigrations).toContain(sqlQuote(seed.item));
+      expect(catalogSeedMigrations).toContain(sqlQuote(templatePhotoPath(seed.photo)));
+      expect(catalogSeedMigrations).toContain(String(seed.unit_cents));
     }
+  });
+
+  it("registers the underlayment expansion at index 73 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0073_catalog_underlayment_expansion",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 72);
+    expect(entry).toMatchObject({ idx: 73, tag: "0073_catalog_underlayment_expansion" });
+    expect(entry.when).toBeGreaterThan(previous.when);
   });
 });
