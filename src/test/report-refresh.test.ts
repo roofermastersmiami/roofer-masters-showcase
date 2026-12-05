@@ -69,6 +69,7 @@ function makeOrderFacts(overrides: Partial<RefreshOrderFacts> = {}): RefreshOrde
     refresh_state: "current",
     refresh_note: null,
     refresh_attempted_at: null,
+    refresh_claimed_at: null,
     ...overrides,
   };
 }
@@ -88,6 +89,7 @@ describe("refreshFieldsOf", () => {
       refresh_state: "current",
       refresh_note: null,
       refresh_attempted_at: null,
+      refresh_claimed_at: null,
     });
   });
 
@@ -106,6 +108,7 @@ describe("refreshFieldsOf", () => {
       refresh_state: "awaiting_pipeline",
       refresh_note: "waiting",
       refresh_attempted_at: "2026-12-04T10:00:00.000Z",
+      refresh_claimed_at: null,
     });
   });
 
@@ -307,6 +310,43 @@ describe("planReportRefresh", () => {
       refresh_attempted_at: new Date(NOW - 7 * HOUR).toISOString(),
     });
     expect(planReportRefresh({ order: due, drawing: notReady, now: NOW }).action).toBe("remeasure");
+  });
+
+  it("plans no re-measure while another session's refresh claim is fresh, and re-plans once it expires", () => {
+    // The cross-session claim (migration 0087): while a claim is
+    // inside the retry interval, some other session is refreshing
+    // this report — planning a second re-measure is exactly the
+    // 2026-12-04 double-save race. Once the claim is older than
+    // the interval it is stale (its session died, or finished
+    // without bookkeeping) and the normal rules resume.
+    const claimedFresh = makeOrderFacts({
+      refresh_measurement_version: 0,
+      refresh_claimed_at: new Date(NOW - 1 * HOUR).toISOString(),
+    });
+    expect(
+      planReportRefresh({ order: claimedFresh, drawing: LEGACY_PIPELINE_DRAWING, now: NOW }).action,
+    ).toBe("none");
+    const claimedStale = makeOrderFacts({
+      refresh_measurement_version: 0,
+      refresh_claimed_at: new Date(NOW - 7 * HOUR).toISOString(),
+    });
+    expect(
+      planReportRefresh({ order: claimedStale, drawing: LEGACY_PIPELINE_DRAWING, now: NOW }),
+    ).toEqual({ action: "remeasure", reason: "stale-measurement" });
+    // The deficient lane is gated the same way.
+    const notReady = makeDrawing({
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: false,
+      },
+    });
+    const deficientClaimed = makeOrderFacts({
+      refresh_claimed_at: new Date(NOW - 1 * HOUR).toISOString(),
+    });
+    expect(planReportRefresh({ order: deficientClaimed, drawing: notReady, now: NOW }).action).toBe(
+      "none",
+    );
   });
 
   it("retries a report parked as awaiting the pipeline once the backoff lapses", () => {

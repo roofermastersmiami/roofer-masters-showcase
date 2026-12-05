@@ -15,7 +15,11 @@ import {
   recordMeasurementTerminal,
 } from "@/lib/measurement-activity";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
-import { attachRoofOrderPdf, recordReportRefresh } from "@/lib/roof-orders.functions";
+import {
+  attachRoofOrderPdf,
+  claimReportRefresh,
+  recordReportRefresh,
+} from "@/lib/roof-orders.functions";
 import { isReportPdfStale } from "@/lib/roof-report-pdf";
 import {
   KEPT_OWNER_EDITED_NOTE,
@@ -88,6 +92,7 @@ type EngineRuntime = {
   attachPdf: Parameters<typeof finishRoofReport>[0]["attachPdf"];
   loadAerial: Parameters<typeof finishRoofReport>[0]["loadAerial"];
   recordRefresh: Parameters<typeof refreshRoofReport>[0]["recordRefresh"];
+  claimRefresh: Parameters<typeof refreshRoofReport>[0]["claimRefresh"];
   invalidate: () => Promise<void>;
 };
 let engineRuntime: EngineRuntime | null = null;
@@ -384,6 +389,7 @@ function pumpRefresh() {
             attachPdf: runtime.attachPdf,
             loadAerial: runtime.loadAerial,
             recordRefresh: runtime.recordRefresh,
+            claimRefresh: runtime.claimRefresh,
             onProgress: (update) => {
               if (!controller.signal.aborted) applyState(order, progressToUiState(update));
             },
@@ -733,6 +739,7 @@ export function useAutoFinishReports(
   const attachPdfFn = useServerFn(attachRoofOrderPdf);
   const aerialFn = useServerFn(loadReportAerial);
   const recordRefreshFn = useServerFn(recordReportRefresh);
+  const claimRefreshFn = useServerFn(claimReportRefresh);
   const mountRef = useRef<EngineMount | null>(null);
   if (mountRef.current === null) mountRef.current = { enabled };
 
@@ -771,6 +778,7 @@ export function useAutoFinishReports(
       attachPdf: (args) => attachPdfFn(args),
       loadAerial: (args) => aerialFn(args),
       recordRefresh: (args) => recordRefreshFn(args),
+      claimRefresh: (args) => claimRefreshFn(args),
       invalidate: async () => {
         await Promise.all([
           qc.invalidateQueries({ queryKey: ["roof-report-orders"] }),
@@ -779,7 +787,7 @@ export function useAutoFinishReports(
       },
     };
     syncQueue();
-  }, [saveFn, attachPdfFn, aerialFn, recordRefreshFn, qc]);
+  }, [saveFn, attachPdfFn, aerialFn, recordRefreshFn, claimRefreshFn, qc]);
 
   // Feed this surface's view of the reports into the shared engine.
   useEffect(() => {

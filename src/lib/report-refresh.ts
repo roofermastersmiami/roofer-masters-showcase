@@ -93,6 +93,13 @@ export type ReportRefreshFields = {
   refresh_state: RefreshState;
   refresh_note: string | null;
   refresh_attempted_at: string | null;
+  /** When another session claimed this report for a refresh that
+   * is (as far as anyone can tell) still running — migration
+   * 0087. The claim is taken atomically in the database (see
+   * claimReportRefresh) and expires on REFRESH_RETRY_INTERVAL_MS,
+   * so a crashed session never locks a report forever; while a
+   * claim is fresh the sweep plans nothing for the report. */
+  refresh_claimed_at: string | null;
 };
 
 const REFRESH_STATES: readonly RefreshState[] = [
@@ -117,6 +124,7 @@ export function refreshFieldsOf(order: Record<string, unknown>): ReportRefreshFi
   const state = order["refresh_state"];
   const note = order["refresh_note"];
   const attemptedAt = order["refresh_attempted_at"];
+  const claimedAt = order["refresh_claimed_at"];
   return {
     refresh_generation:
       typeof generation === "number" && Number.isFinite(generation) ? generation : 0,
@@ -130,6 +138,7 @@ export function refreshFieldsOf(order: Record<string, unknown>): ReportRefreshFi
         : "current",
     refresh_note: typeof note === "string" && note.trim() ? note : null,
     refresh_attempted_at: typeof attemptedAt === "string" && attemptedAt ? attemptedAt : null,
+    refresh_claimed_at: typeof claimedAt === "string" && claimedAt ? claimedAt : null,
   };
 }
 
@@ -265,6 +274,14 @@ export function planReportRefresh(input: {
   const attemptedAtMs = order.refresh_attempted_at ? Date.parse(order.refresh_attempted_at) : NaN;
   const backoffActive =
     Number.isFinite(attemptedAtMs) && now - attemptedAtMs < REFRESH_RETRY_INTERVAL_MS;
+  // A fresh claim means another session is refreshing this report
+  // right now (migration 0087): plan no re-measure for it. The
+  // claim expires on the same interval as the retry backoff, so a
+  // session that died mid-refresh only ever delays the report by
+  // one interval. The redraw lane needs no gate — it saves no
+  // drawing, and its attach reconciles against fresh reads.
+  const claimedAtMs = order.refresh_claimed_at ? Date.parse(order.refresh_claimed_at) : NaN;
+  const claimActive = Number.isFinite(claimedAtMs) && now - claimedAtMs < REFRESH_RETRY_INTERVAL_MS;
 
   if (isOwnerAuthoritative(order, drawing)) {
     // Nothing to do while the report is current; once the pipeline
@@ -281,12 +298,16 @@ export function planReportRefresh(input: {
     // re-measure until the pipeline produces a complete drawing,
     // backing off between attempts so an unfixed service is retried
     // later instead of being hammered.
-    return backoffActive ? { action: "none" } : { action: "remeasure", reason: "deficient" };
+    return backoffActive || claimActive
+      ? { action: "none" }
+      : { action: "remeasure", reason: "deficient" };
   }
   if (order.refresh_state === "awaiting_pipeline") {
     // A previous attempt (often the legacy probe) found this roof
     // still not fully drawable; retry on the same backoff.
-    return backoffActive ? { action: "none" } : { action: "remeasure", reason: "awaiting-retry" };
+    return backoffActive || claimActive
+      ? { action: "none" }
+      : { action: "remeasure", reason: "awaiting-retry" };
   }
   if (staleMeasurement) {
     // The drawing predates the current fitting/converter version:
@@ -300,6 +321,7 @@ export function planReportRefresh(input: {
     // without ever regenerating its PDF.
     if (order.refresh_state === "failed" && backoffActive) return { action: "none" };
     if (staleGeneration) return { action: "redraw" };
+    if (claimActive) return { action: "none" };
     return { action: "remeasure", reason: "stale-measurement" };
   }
   if (staleGeneration) {
