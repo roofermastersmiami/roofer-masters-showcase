@@ -444,6 +444,10 @@ export function PermitRecords() {
   // Per-application detail expansion, edit form, and status-action state.
   const [expandedId, setExpandedId] = useState("");
   const [deleteConfirmId, setDeleteConfirmId] = useState("");
+  const [cancelConfirmId, setCancelConfirmId] = useState("");
+  const [deleteJurisdictionConfirmId, setDeleteJurisdictionConfirmId] = useState("");
+  const [deleteApprovalConfirmId, setDeleteApprovalConfirmId] = useState("");
+  const [deleteInspectionConfirmId, setDeleteInspectionConfirmId] = useState("");
   const [editingId, setEditingId] = useState("");
   const [editDraft, setEditDraft] = useState<EditDraft>(emptyEditDraft);
   const [readyConfirmId, setReadyConfirmId] = useState("");
@@ -1032,6 +1036,7 @@ export function PermitRecords() {
       }),
     onSuccess: async () => {
       toast.success("Permit status updated.");
+      setCancelConfirmId("");
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not update application."),
@@ -1098,6 +1103,7 @@ export function PermitRecords() {
     mutationFn: (id: string) => deletePermitInspection({ data: { id } }),
     onSuccess: async () => {
       toast.success("Inspection deleted.");
+      setDeleteInspectionConfirmId("");
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not delete inspection."),
@@ -1106,6 +1112,7 @@ export function PermitRecords() {
     mutationFn: (id: string) => deleteRoofProductApproval({ data: { id } }),
     onSuccess: async () => {
       toast.success("Product approval record deleted.");
+      setDeleteApprovalConfirmId("");
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not delete approval."),
@@ -1148,6 +1155,7 @@ export function PermitRecords() {
     mutationFn: (id: string) => deletePermitJurisdiction({ data: { id } }),
     onSuccess: async () => {
       toast.success("Jurisdiction record deleted.");
+      setDeleteJurisdictionConfirmId("");
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not delete jurisdiction record."),
@@ -2084,14 +2092,7 @@ export function PermitRecords() {
                             size="sm"
                             variant="ghost"
                             disabled={deleteJurisdiction.isPending}
-                            onClick={() => {
-                              if (
-                                window.confirm(
-                                  `Delete your jurisdiction override for ${record.municipality}, ${record.county} County? Shared records are not affected.`,
-                                )
-                              )
-                                deleteJurisdiction.mutate(record.id);
-                            }}
+                            onClick={() => setDeleteJurisdictionConfirmId(record.id)}
                           >
                             <Trash2 className="mr-1 size-3.5" /> Delete
                           </Button>
@@ -4015,17 +4016,7 @@ export function PermitRecords() {
                                             size="sm"
                                             variant="ghost"
                                             disabled={transitionStatus.isPending}
-                                            onClick={() => {
-                                              if (
-                                                window.confirm(
-                                                  "Cancel this permit application? This records it as cancelled and cannot be undone here.",
-                                                )
-                                              )
-                                                transitionStatus.mutate({
-                                                  id: item.id,
-                                                  to: "cancelled",
-                                                });
-                                            }}
+                                            onClick={() => setCancelConfirmId(item.id)}
                                           >
                                             Cancel permit
                                           </Button>
@@ -4683,14 +4674,7 @@ export function PermitRecords() {
                             size="sm"
                             variant="ghost"
                             disabled={deleteApproval.isPending}
-                            onClick={() => {
-                              if (
-                                window.confirm(
-                                  `Delete the product approval record ${item.approval_number} (${item.product_name})? This cannot be undone.`,
-                                )
-                              )
-                                deleteApproval.mutate(item.id);
-                            }}
+                            onClick={() => setDeleteApprovalConfirmId(item.id)}
                           >
                             <Trash2 className="mr-1 size-3.5" /> Delete
                           </Button>
@@ -5129,14 +5113,7 @@ export function PermitRecords() {
                             size="sm"
                             variant="ghost"
                             disabled={deleteInspection.isPending}
-                            onClick={() => {
-                              if (
-                                window.confirm(
-                                  `Delete the ${item.inspection_type} inspection record? This cannot be undone.`,
-                                )
-                              )
-                                deleteInspection.mutate(item.id);
-                            }}
+                            onClick={() => setDeleteInspectionConfirmId(item.id)}
                           >
                             <Trash2 className="mr-1 size-3.5" /> Delete
                           </Button>
@@ -5194,6 +5171,160 @@ export function PermitRecords() {
             >
               <Trash2 className="mr-1 size-3.5" />
               {deleteApplication.isPending ? "Deleting…" : "Delete application"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      {/* The confirmations below are in-app dialogs for the same reason as
+          the delete confirmation above: window.confirm never appears in
+          embedded webviews, so every control that relied on it was a dead
+          end there. */}
+      <Dialog
+        open={cancelConfirmId !== ""}
+        onOpenChange={(open) => {
+          if (!open && !transitionStatus.isPending) setCancelConfirmId("");
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Cancel this permit application?</DialogTitle>
+            <DialogDescription>
+              {(() => {
+                const target = applications.find((item) => item.id === cancelConfirmId);
+                const label = target
+                  ? `${target.permit_type} — ${target.jurisdiction_name ?? "jurisdiction not recorded"}${target.permit_number ? ` — permit ${target.permit_number}` : ""}`
+                  : "This permit application";
+                return `${label} will be recorded as cancelled. This cannot be undone here.`;
+              })()}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={transitionStatus.isPending}
+              onClick={() => setCancelConfirmId("")}
+            >
+              Keep permit
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={transitionStatus.isPending || cancelConfirmId === ""}
+              onClick={() => transitionStatus.mutate({ id: cancelConfirmId, to: "cancelled" })}
+            >
+              {transitionStatus.isPending ? "Cancelling…" : "Cancel permit"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={deleteJurisdictionConfirmId !== ""}
+        onOpenChange={(open) => {
+          if (!open && !deleteJurisdiction.isPending) setDeleteJurisdictionConfirmId("");
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete this jurisdiction override?</DialogTitle>
+            <DialogDescription>
+              {(() => {
+                const target = jurisdictions.find(
+                  (record) => record.id === deleteJurisdictionConfirmId,
+                );
+                return target
+                  ? `Your jurisdiction override for ${target.municipality}, ${target.county} County will be deleted. Shared records are not affected.`
+                  : "This jurisdiction override will be deleted. Shared records are not affected.";
+              })()}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={deleteJurisdiction.isPending}
+              onClick={() => setDeleteJurisdictionConfirmId("")}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleteJurisdiction.isPending || deleteJurisdictionConfirmId === ""}
+              onClick={() => deleteJurisdiction.mutate(deleteJurisdictionConfirmId)}
+            >
+              <Trash2 className="mr-1 size-3.5" />
+              {deleteJurisdiction.isPending ? "Deleting…" : "Delete override"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={deleteApprovalConfirmId !== ""}
+        onOpenChange={(open) => {
+          if (!open && !deleteApproval.isPending) setDeleteApprovalConfirmId("");
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete this product approval record?</DialogTitle>
+            <DialogDescription>
+              {(() => {
+                const target = approvals.find((item) => item.id === deleteApprovalConfirmId);
+                return target
+                  ? `The product approval record ${target.approval_number} (${target.product_name}) will be permanently deleted. This cannot be undone.`
+                  : "This product approval record will be permanently deleted. This cannot be undone.";
+              })()}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={deleteApproval.isPending}
+              onClick={() => setDeleteApprovalConfirmId("")}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleteApproval.isPending || deleteApprovalConfirmId === ""}
+              onClick={() => deleteApproval.mutate(deleteApprovalConfirmId)}
+            >
+              <Trash2 className="mr-1 size-3.5" />
+              {deleteApproval.isPending ? "Deleting…" : "Delete approval record"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={deleteInspectionConfirmId !== ""}
+        onOpenChange={(open) => {
+          if (!open && !deleteInspection.isPending) setDeleteInspectionConfirmId("");
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete this inspection record?</DialogTitle>
+            <DialogDescription>
+              {(() => {
+                const target = inspections.find((item) => item.id === deleteInspectionConfirmId);
+                return target
+                  ? `The ${target.inspection_type} inspection record will be permanently deleted. This cannot be undone.`
+                  : "This inspection record will be permanently deleted. This cannot be undone.";
+              })()}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={deleteInspection.isPending}
+              onClick={() => setDeleteInspectionConfirmId("")}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleteInspection.isPending || deleteInspectionConfirmId === ""}
+              onClick={() => deleteInspection.mutate(deleteInspectionConfirmId)}
+            >
+              <Trash2 className="mr-1 size-3.5" />
+              {deleteInspection.isPending ? "Deleting…" : "Delete inspection record"}
             </Button>
           </div>
         </DialogContent>

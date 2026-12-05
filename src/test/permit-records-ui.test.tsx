@@ -8,6 +8,9 @@ import { PermitRecords } from "@/components/dashboard/PermitRecords";
  * permitting walkthrough:
  *  - "Delete application" relied on window.confirm, which never appeared,
  *    so the click was a dead end (no prompt, no deletion, no feedback).
+ *    The same applied to "Cancel permit" and the jurisdiction-override,
+ *    product-approval, and inspection delete controls, which shared the
+ *    window.confirm mechanism and dead-ended the same way.
  *  - Status actions did not refresh the register until a manual reload.
  */
 
@@ -213,6 +216,53 @@ describe("PermitRecords walkthrough regressions", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(h.deleteApp).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("TEST-2026-0001")).toBeTruthy();
+  }, 60000);
+
+  it("cancels an application through the in-app confirmation dialog, without window.confirm", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderRecords();
+
+    const permitCell = await screen.findByDisplayValue("TEST-2026-0001");
+    const row = permitCell.closest("tr");
+    expect(row?.textContent).toContain("Submitted");
+    expect(row?.textContent).not.toContain("Cancelled");
+
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel permit" }));
+
+    // The confirmation is an in-app dialog; the native confirm is never used
+    // and nothing changes until the dialog is confirmed.
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Cancel this permit application?")).toBeTruthy();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(h.updateApp).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel permit" }));
+    await waitFor(() => expect(h.updateApp).toHaveBeenCalledTimes(1));
+    expect(h.updateApp).toHaveBeenCalledWith({
+      data: { id: "app-1", changes: { application_status: "cancelled" } },
+    });
+
+    // The dialog closes on success and the register shows the new status
+    // without a reload or remount.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(row?.textContent).toContain("Cancelled"));
+  }, 60000);
+
+  it("does not cancel when the cancel-permit dialog is dismissed", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderRecords();
+
+    await screen.findByDisplayValue("TEST-2026-0001");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel permit" }));
+
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep permit" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(h.updateApp).not.toHaveBeenCalled();
     expect(screen.getByDisplayValue("TEST-2026-0001")).toBeTruthy();
   }, 60000);
 
