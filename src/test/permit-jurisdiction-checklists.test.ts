@@ -61,7 +61,7 @@ describe("Miami-Dade unincorporated roofing checklist", () => {
     });
     expect(result.authorityConfirmed).toBe(false);
     expect(
-      result.warnings.some((warning) => warning.includes("Enter and verify the property folio")),
+      result.warnings.some((warning) => warning.includes("Enter the property folio and check it")),
     ).toBe(true);
   });
 
@@ -73,7 +73,7 @@ describe("Miami-Dade unincorporated roofing checklist", () => {
       folio: "30-1234567",
     });
     expect(result.authorityConfirmed).toBe(false);
-    expect(result.warnings.join(" ")).toContain("Confirm the folio against the property record");
+    expect(result.warnings.join(" ")).toContain("Check the folio against the property record");
   });
 
   it("flags a folio that does not match the County's unincorporated-property guidance", () => {
@@ -101,7 +101,7 @@ describe("Miami-Dade unincorporated roofing checklist", () => {
     expect(result.authorityConfirmed).toBe(false);
     expect(result.items).toHaveLength(0);
     expect(result.requiredRoofingSections).toHaveLength(0);
-    expect(result.warnings.join(" ")).toContain("verify the current code edition");
+    expect(result.warnings.join(" ")).toContain("Check the current code edition");
   });
 
   it("uses the attachment matrix to include structural calculations where listed", () => {
@@ -127,7 +127,7 @@ describe("Broward authority routing", () => {
     const result = getPermitChecklist({ profileId: BROWARD_COUNTY_PROFILE.id });
     expect(result.authorityConfirmed).toBe(false);
     expect(result.items).toHaveLength(0);
-    expect(result.warnings.join(" ")).toContain("exact municipality");
+    expect(result.warnings.join(" ")).toContain("exact city");
   });
 
   it("keeps the Sunrise checklist limited to residential reroof projects", () => {
@@ -697,7 +697,7 @@ describe("City of Miami residential roofing profile", () => {
     });
     expect(unverified.authorityConfirmed).toBe(false);
     expect(unverified.warnings.join(" ")).toContain(
-      "verify the address is inside City of Miami limits",
+      "make sure the address is inside City of Miami limits",
     );
 
     const flat = getPermitChecklist({

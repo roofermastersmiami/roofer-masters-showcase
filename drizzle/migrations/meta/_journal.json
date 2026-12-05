@@ -601,7 +601,14 @@
       "idx": 85,
       "version": "7",
       "when": 1797278400000,
-      "tag": "0085_permit_documents_package",
+      "tag": "0085_permit_plain_language_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797364800000,
+      "tag": "0086_permit_documents_package",
       "breakpoints": true
     }
   ]
