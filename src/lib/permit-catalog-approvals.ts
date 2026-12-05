@@ -48,7 +48,11 @@ export function extractApprovalReferences(
   }
   // "FL" numbers count only when the text ties them to a Florida approval,
   // so a stray "FL" token (e.g. a size or a state abbreviation) is ignored.
-  if (/florida product approval|florida approval|\bFL\s?#|approval\s+(?:no\.?\s*)?FL/i.test(description)) {
+  if (
+    /florida product approval|florida approval|\bFL\s?#|approval\s+(?:no\.?\s*)?FL/i.test(
+      description,
+    )
+  ) {
     for (const match of description.matchAll(FL_PATTERN)) {
       const number = `FL${match[1]}`;
       const key = `fl:${number}`;

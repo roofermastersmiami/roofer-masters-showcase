@@ -64,7 +64,12 @@ async function createWriter(pdf: PDFDocument) {
   };
   const write = (
     value: string,
-    options: { strong?: boolean; size?: number; center?: boolean; color?: ReturnType<typeof rgb> } = {},
+    options: {
+      strong?: boolean;
+      size?: number;
+      center?: boolean;
+      color?: ReturnType<typeof rgb>;
+    } = {},
   ) => {
     const size = options.size ?? 10;
     const font = options.strong ? bold : regular;
@@ -141,9 +146,7 @@ function notarySealLine(write: DocumentWrite) {
  * signed, notarized original is recorded with the Clerk of Court and a
  * certified copy is posted at the job site before the first inspection.
  */
-export async function createNoticeOfCommencementPdf(
-  data: PermitDocumentData,
-): Promise<Uint8Array> {
+export async function createNoticeOfCommencementPdf(data: PermitDocumentData): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
   const { write, gap, rule } = await createWriter(pdf);
 
@@ -210,7 +213,9 @@ export async function createNoticeOfCommencementPdf(
   );
   gap(14);
   write(`${BLANK}`);
-  write("Signature of Owner or Lessee, or Owner's or Lessee's Authorized Officer/Director/Partner/Manager");
+  write(
+    "Signature of Owner or Lessee, or Owner's or Lessee's Authorized Officer/Director/Partner/Manager",
+  );
   gap(8);
   write(`${fill(data.ownerName)}    Title/Office: ${SHORT_BLANK}`);
   write("Printed name of signatory");

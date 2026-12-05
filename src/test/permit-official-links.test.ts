@@ -15,7 +15,9 @@ describe("permit official links", () => {
       "https://www.floridabuilding.org/pr/pr_app_srch.aspx",
     );
     expect(links.miamiDadeNoaSearchUrl).toBe(MIAMI_DADE_NOA_SEARCH_URL);
-    expect(links.miamiDadeNoaSearchUrl).toBe("https://www.miamidade.gov/building/pc-search_app.asp");
+    expect(links.miamiDadeNoaSearchUrl).toBe(
+      "https://www.miamidade.gov/building/pc-search_app.asp",
+    );
   });
 
   it("passes through only a recorded portal URL", () => {
@@ -43,7 +45,11 @@ describe("permit official links", () => {
     expect(
       officialLinksFor({ county: "Miami-Dade", municipality: "City of Hialeah" }).recordsSearch,
     ).toBeNull();
-    expect(officialLinksFor({ county: "Broward", municipality: "City of Hollywood" }).recordsSearch).toBeNull();
-    expect(officialLinksFor({ county: "Monroe", municipality: "City of Key West" }).recordsSearch).toBeNull();
+    expect(
+      officialLinksFor({ county: "Broward", municipality: "City of Hollywood" }).recordsSearch,
+    ).toBeNull();
+    expect(
+      officialLinksFor({ county: "Monroe", municipality: "City of Key West" }).recordsSearch,
+    ).toBeNull();
   });
 });

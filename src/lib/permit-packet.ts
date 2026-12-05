@@ -398,9 +398,12 @@ export async function createPermitPacketPdf(data: PermitPacketData): Promise<Uin
     gap(10);
     write("OFFICIAL LINKS", { strong: true, size: 12 });
     write(`Official portal: ${data.officialLinks.portalUrl || "Not recorded"}`, { size: 9 });
-    write(`Florida Product Approval search: ${data.officialLinks.floridaProductApprovalSearchUrl}`, {
-      size: 9,
-    });
+    write(
+      `Florida Product Approval search: ${data.officialLinks.floridaProductApprovalSearchUrl}`,
+      {
+        size: 9,
+      },
+    );
     write(`Miami-Dade NOA search: ${data.officialLinks.miamiDadeNoaSearchUrl}`, { size: 9 });
     if (data.officialLinks.recordsSearch)
       write(`${data.officialLinks.recordsSearch.label}: ${data.officialLinks.recordsSearch.url}`, {

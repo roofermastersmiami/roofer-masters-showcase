@@ -773,9 +773,7 @@ export function PermitRecords() {
   const nocStatusFor = (application: PermitApplication) => {
     const noc = nocRowFor(application);
     return nocDocumentStatus(
-      noc
-        ? { recording_status: noc.recording_status, ...nocPaperDatesOf(noc) }
-        : null,
+      noc ? { recording_status: noc.recording_status, ...nocPaperDatesOf(noc) } : null,
       packageGeneratedFor(application),
     );
   };
@@ -784,8 +782,7 @@ export function PermitRecords() {
     affidavitTracking.find((item) => item.permit_application_id === application.id);
 
   const affidavitStatusFor = (application: PermitApplication): AffidavitDocumentStatus =>
-    (affidavitRowFor(application)?.status as AffidavitDocumentStatus | undefined) ??
-    "not_prepared";
+    (affidavitRowFor(application)?.status as AffidavitDocumentStatus | undefined) ?? "not_prepared";
 
   const catalogApprovalsFor = (application: PermitApplication) => {
     const legacy = parseSavedPermitDetails(application.notes);
@@ -3534,10 +3531,10 @@ export function PermitRecords() {
                                         </Button>
                                       </div>
                                       <p className="mt-1 text-xs text-muted-foreground">
-                                        The package fills in the Notice of Commencement and the
-                                        roof deck nailing affidavit from this permit, saves both
-                                        PDFs to the documents list below, and downloads the merged
-                                        package ready to print and sign.
+                                        The package fills in the Notice of Commencement and the roof
+                                        deck nailing affidavit from this permit, saves both PDFs to
+                                        the documents list below, and downloads the merged package
+                                        ready to print and sign.
                                       </p>
                                       {(() => {
                                         const links = officialLinksForApplication(item);
@@ -3694,9 +3691,9 @@ export function PermitRecords() {
                                                   Save NOC signing dates
                                                 </Button>
                                                 <p className="text-xs text-muted-foreground">
-                                                  Recording (county, instrument number, date) is
-                                                  set in the Notice of Commencement card below —
-                                                  only after the Clerk records it.
+                                                  Recording (county, instrument number, date) is set
+                                                  in the Notice of Commencement card below — only
+                                                  after the Clerk records it.
                                                 </p>
                                               </div>
                                             );
@@ -3741,9 +3738,7 @@ export function PermitRecords() {
                                               notarized_on: row?.notarized_on ?? "",
                                               filed_on: row?.filed_on ?? "",
                                             };
-                                            const setDraft = (
-                                              patch: Partial<typeof draft>,
-                                            ) =>
+                                            const setDraft = (patch: Partial<typeof draft>) =>
                                               setAffidavitDrafts((current) => ({
                                                 ...current,
                                                 [item.id]: { ...draft, ...patch },
@@ -3833,14 +3828,13 @@ export function PermitRecords() {
                                         </div>
                                       </div>
                                       <p className="mt-3 rounded-md bg-muted p-2 text-xs">
-                                        How notarizing works: a licensed Florida notary watches
-                                        the owner sign the Notice of Commencement and the
-                                        qualifier sign the affidavit — in person, or by video with
-                                        a Florida remote online notary. The CRM fills in the
-                                        papers and tracks each step; it cannot notarize. After
-                                        notarizing, record the Notice of Commencement with the
-                                        Clerk of Court and post a certified copy at the job site
-                                        before the first inspection.
+                                        How notarizing works: a licensed Florida notary watches the
+                                        owner sign the Notice of Commencement and the qualifier sign
+                                        the affidavit — in person, or by video with a Florida remote
+                                        online notary. The CRM fills in the papers and tracks each
+                                        step; it cannot notarize. After notarizing, record the
+                                        Notice of Commencement with the Clerk of Court and post a
+                                        certified copy at the job site before the first inspection.
                                       </p>
                                       {catalogApprovalsFor(item).length > 0 && (
                                         <div className="mt-3">

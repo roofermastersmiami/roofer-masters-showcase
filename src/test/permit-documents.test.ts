@@ -76,9 +76,9 @@ describe("nocDocumentStatus", () => {
   });
 
   it("advances only on human-confirmed dates", () => {
-    expect(
-      nocDocumentStatus({ recording_status: "draft", signed_on: "2026-12-05" }, true),
-    ).toBe("signed");
+    expect(nocDocumentStatus({ recording_status: "draft", signed_on: "2026-12-05" }, true)).toBe(
+      "signed",
+    );
     expect(
       nocDocumentStatus(
         { recording_status: "draft", signed_on: "2026-12-05", notarized_on: "2026-12-06" },
