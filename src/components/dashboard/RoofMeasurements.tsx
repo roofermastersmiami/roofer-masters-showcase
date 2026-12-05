@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import {
   Play,
   Pause,
+  Pencil,
   RotateCcw,
   RotateCw,
   Compass,
@@ -33,6 +34,7 @@ import { automaticMaterialList, type AutomaticMaterialList } from "@/lib/materia
 import type { RoofOrder } from "./roof-orders-data";
 import type { Database } from "@/integrations/supabase/types";
 import { AutomatedRoofReport } from "./AutomatedRoofReport";
+import { SketchEditor } from "./SketchEditor";
 import { requestReportPdfRefresh, useAutoFinishClaim } from "./use-auto-finish";
 import { parseIncludeOutbuilding, parseMeasurementPin } from "@/lib/roof-order-notes";
 import {
@@ -76,9 +78,24 @@ type Media = RoofDrawingMedia;
 export function RoofMeasurements({
   report,
   initialDrawing = null,
+  startInSketchEditor = false,
+  onSketchEditorRequestHandled,
 }: {
   report?: RoofOrder;
   initialDrawing?: Database["public"]["Tables"]["roof_drawings"]["Row"] | null;
+  /**
+   * Open the sketch editor as soon as the workspace mounts — the
+   * measurements list's "Edit sketch" action lands here with this
+   * set, so the action takes the owner into the workspace with the
+   * editor open on this report's drawing instead of mounting the
+   * editor as a bare overlay over the list (Fredy, 2026-12-04:
+   * "it opens in the same tab and I can't do anything since it is
+   * not a workspace"). The parent clears the request through
+   * onSketchEditorRequestHandled so later plain workspace visits
+   * do not reopen the editor.
+   */
+  startInSketchEditor?: boolean;
+  onSketchEditorRequestHandled?: () => void;
 }) {
   const stored = drawingSchema.safeParse(initialDrawing?.geometry);
   const starting = stored.success ? stored.data : { ...initial, notes: report?.notes ?? "" };
@@ -97,6 +114,21 @@ export function RoofMeasurements({
   // attaches into terminal errors for finished reports.
   const releaseFinishClaim = useAutoFinishClaim(report?.id ?? null);
   const userEditedDrawing = useRef(false);
+  // The sketch editor lives in the workspace: it opens over the
+  // workspace (never over the measurements list), edits the
+  // workspace's own drawing state, and its Done saves through the
+  // workspace's save path below. It starts open when the list's
+  // "Edit sketch" action requested it for this report.
+  const [sketchEditorOpen, setSketchEditorOpen] = useState(
+    () => Boolean(startInSketchEditor && initialDrawing),
+  );
+  useEffect(() => {
+    if (startInSketchEditor) onSketchEditorRequestHandled?.();
+    // Consumed once on mount: the parent clears its pending request
+    // so a later plain visit to this workspace does not reopen the
+    // editor unasked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Hands-off flow: when the automated measurement applies a drawing
   // inside a report workspace, the revision save runs by itself and
   // the material list is built from the saved drawing — no Save
@@ -456,12 +488,18 @@ export function RoofMeasurements({
   // can be the CRM-entered form ("2875 NW 4th St, Miami, FL 33125"),
   // and a plain substring check misses that match.
   const addressInTitle = titleCarriesAddress(title, workspaceAddress);
-  async function save(): Promise<boolean> {
+  async function persistDrawing(drawingToSave: RoofDrawing): Promise<boolean> {
     if (report && !initialDrawing && !parent && !userEditedDrawing.current) {
       toast.error("Run the automatic measurement before saving this report");
       return false;
     }
-    if (!measurement || !property) {
+    let nextMeasurement: ReturnType<typeof measureDrawing> | null = null;
+    try {
+      nextMeasurement = measureDrawing(drawingToSave);
+    } catch {
+      nextMeasurement = null;
+    }
+    if (!nextMeasurement || !property) {
       toast.error("Choose a property and correct the drawing first");
       return false;
     }
@@ -471,7 +509,7 @@ export function RoofMeasurements({
         data: {
           property_id: property,
           title,
-          geometry: d,
+          geometry: drawingToSave,
           parent_id: parent,
           media,
           ...(report ? { report_order_id: report.id } : {}),
@@ -500,6 +538,30 @@ export function RoofMeasurements({
     } finally {
       setBusy(false);
     }
+  }
+  async function save(): Promise<boolean> {
+    return persistDrawing(d);
+  }
+  // Sketch editor Done: the edited drawing becomes the workspace's
+  // drawing and is saved through the exact same path as every other
+  // workspace save (a new immutable revision, the query
+  // invalidations, and the PDF hand-off to the one finisher). A hand
+  // edit also retires the detection service's edge totals
+  // (service_edge_lengths_lf): they classified the seams of the
+  // drawing as detected, so once a person changes the geometry the
+  // edited drawing is the only truth, and the material list and the
+  // report PDF derive their edge totals from it. Cancel and
+  // Done-with-no-edits just close the editor.
+  async function handleSketchEditorDone(next: RoofDrawing, changed: boolean) {
+    setSketchEditorOpen(false);
+    if (!changed) return;
+    const { service_edge_lengths_lf: _serviceTotals, ...editedGeometry } = next;
+    const editedDrawing: RoofDrawing = { ...editedGeometry, verified: false };
+    userEditedDrawing.current = true;
+    setD(editedDrawing);
+    setSelected(editedDrawing.planes[0]?.id ?? "");
+    setDirty(true);
+    await persistDrawing(editedDrawing);
   }
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -604,6 +666,15 @@ export function RoofMeasurements({
             {reportDate && <span>· {reportDate}</span>}
           </p>
         </div>
+        {parent && (
+          <Button
+            variant="outline"
+            title="Edit sketch in the workspace"
+            onClick={() => setSketchEditorOpen(true)}
+          >
+            <Pencil /> Edit sketch
+          </Button>
+        )}
       </div>
       <div className="min-w-0 border-b border-border">
         {entries.length > 1 && (
@@ -1150,6 +1221,13 @@ export function RoofMeasurements({
             </>
           ) : null}
         </section>
+      )}
+      {sketchEditorOpen && (
+        <SketchEditor
+          drawing={d}
+          onCancel={() => setSketchEditorOpen(false)}
+          onDone={(next, changed) => void handleSketchEditorDone(next, changed)}
+        />
       )}
     </div>
   );
