@@ -64,6 +64,26 @@ describe("address → property matching", () => {
     expect(matchPropertyByAddress(properties, "no address")).toBeNull();
   });
 
+  it("matches the geocoder-format stored address used by live records", () => {
+    const live = [
+      {
+        id: "p-live",
+        address: "2602, West 71st Place, Hialeah, Miami-Dade County, Florida, 33016, United States",
+        customer_id: "c-live",
+      },
+    ];
+    expect(matchPropertyByAddress(live, "2602 W 71st Pl, Hialeah, FL 33012")?.id).toBe("p-live");
+    expect(matchPropertyByAddress(live, "2602 W 71st Pl")?.id).toBe("p-live");
+    expect(matchPropertyByAddress(live, "2875 NW 4th St, Miami, FL 33125")).toBeNull();
+    // The placeholder guard also sees through the geocoder format.
+    expect(
+      isPlaceholderCustomerName(
+        "2602, West 71st Place, Hialeah, Miami-Dade County, Florida, 33016, United States",
+        "2602 W 71st Pl, Hialeah, FL 33012",
+      ),
+    ).toBe(true);
+  });
+
   it("finds the existing job for a property", () => {
     const jobs = [{ id: "j-1", property_id: "p-other" }];
     expect(jobForProperty(jobs, "p-2602")).toBeNull();

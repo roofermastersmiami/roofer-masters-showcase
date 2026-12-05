@@ -94,21 +94,76 @@ export interface PermitJobRecord {
 const normalizeText = (value?: string | null) =>
   (value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
 
+const STREET_WORDS: Record<string, string> = {
+  NORTH: "N",
+  SOUTH: "S",
+  EAST: "E",
+  WEST: "W",
+  NORTHWEST: "NW",
+  NORTHEAST: "NE",
+  SOUTHWEST: "SW",
+  SOUTHEAST: "SE",
+  STREET: "ST",
+  AVENUE: "AVE",
+  AV: "AVE",
+  ROAD: "RD",
+  DRIVE: "DR",
+  COURT: "CT",
+  PLACE: "PL",
+  TERRACE: "TER",
+  BOULEVARD: "BLVD",
+  LANE: "LN",
+  CIRCLE: "CIR",
+  HIGHWAY: "HWY",
+  PARKWAY: "PKWY",
+};
+
+/**
+ * First-four-token street key for an address in ANY stored format.
+ * Saved property addresses include the geocoder's comma format
+ * ("2602, West 71st Place, Hialeah, Miami-Dade County, Florida, 33016,
+ * United States"), where the street line spans the first two comma
+ * segments and parseSiteAddress cannot read it; the key normalizes both
+ * spellings to "2602 W 71 PL".
+ */
+export function streetKey(address: string): string | null {
+  const tokens = address
+    .toUpperCase()
+    .replace(/[^A-Z0-9 ]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => {
+      const ordinal = token.match(/^(\d+)(?:ST|ND|RD|TH)$/);
+      const base = ordinal?.[1] ?? token;
+      return STREET_WORDS[base] ?? base;
+    });
+  const first = tokens[0];
+  if (!first || !/^\d+[A-Z]?$/.test(first) || tokens.length < 3) return null;
+  return tokens.slice(0, 4).join(" ");
+}
+
 /**
  * Match a typed/selected property address to a company property record.
  * Compares the normalized street line (house number + street, via
  * parseSiteAddress) so "2602 W 71st Place, Hialeah, FL 33012" matches the
- * stored "2602 W 71st Pl". Returns null when nothing matches — no guess.
+ * stored "2602 W 71st Pl", with a street-key fallback for geocoder-format
+ * stored addresses. Returns null when nothing matches — no guess.
  */
 export function matchPropertyByAddress<T extends PermitPropertyRecord>(
   properties: readonly T[],
   address: string,
 ): T | null {
   const target = parseSiteAddress(address);
-  if (!target) return null;
+  if (target) {
+    for (const property of properties) {
+      const parsed = parseSiteAddress(property.address);
+      if (parsed && parsed.street === target.street) return property;
+    }
+  }
+  const key = streetKey(address);
+  if (!key) return null;
   for (const property of properties) {
-    const parsed = parseSiteAddress(property.address);
-    if (parsed && parsed.street === target.street) return property;
+    if (streetKey(property.address) === key) return property;
   }
   return null;
 }
@@ -137,7 +192,10 @@ export function isPlaceholderCustomerName(
   if (address && candidate === address) return true;
   const parsedName = parseSiteAddress(name ?? "");
   const parsedAddress = propertyAddress ? parseSiteAddress(propertyAddress) : null;
-  return !!parsedName && !!parsedAddress && parsedName.street === parsedAddress.street;
+  if (!!parsedName && !!parsedAddress && parsedName.street === parsedAddress.street) return true;
+  const nameKey = streetKey(name ?? "");
+  const addressKey = propertyAddress ? streetKey(propertyAddress) : null;
+  return !!nameKey && !!addressKey && nameKey === addressKey;
 }
 
 /** Latest proposal for a lead/property pair (either link is enough). */
