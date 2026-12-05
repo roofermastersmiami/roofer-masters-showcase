@@ -461,4 +461,147 @@ describe("refreshRoofReport", () => {
     });
     expect(plan.action).toBe("none");
   });
+
+  // ------------------------------------------------------------------
+  // Cross-session concurrency guard (migration 0087). Two sessions
+  // refreshing the same report at once — 2875 NW 4th St, 2026-12-04:
+  // each saved its own revision-3 child of the same parent 20 ms
+  // apart. The claim (one conditional update in the database) plus
+  // the (parent_id, revision) unique index now make that
+  // impossible, and the loser stands down quietly.
+  // ------------------------------------------------------------------
+
+  /** A claim store mirroring claimReportRefresh's conditional
+   * update: the first claim inside the retry window wins; later
+   * ones lose until the stored claim is older than the window. */
+  function makeClaimStore(startClaimedAtMs: number | null = null) {
+    let claimedAtMs = startClaimedAtMs;
+    return {
+      claimRefresh: vi.fn(async () => {
+        const now = Date.now();
+        if (claimedAtMs !== null && now - claimedAtMs < 6 * 60 * 60 * 1000) {
+          return { claimed: false };
+        }
+        claimedAtMs = now;
+        return { claimed: true };
+      }),
+    };
+  }
+
+  it("lets exactly one of two concurrent refreshes of the same report save a revision", async () => {
+    mockDetectionService(COMPLETE_PAYLOAD);
+    const store = makeClaimStore();
+    const sharedSave = vi.fn(async () => ({ id: "drawing-new" }));
+    const depsA = { ...makeDeps(), saveDrawing: sharedSave, claimRefresh: store.claimRefresh };
+    const depsB = { ...makeDeps(), saveDrawing: sharedSave, claimRefresh: store.claimRefresh };
+    stubOrderRowReads([
+      REFRESH_ROW,
+      {
+        updated_at: "2026-12-04T12:05:00.000Z",
+        file_path: OLD_PDF,
+        status: "received",
+        drawing_id: "drawing-new",
+      },
+    ]);
+    const input = {
+      order: makeOrder(),
+      drawingRow: storedRow(storedDrawingFrom(DEFICIENT_PAYLOAD)),
+      customerName: "Hialeah Owner",
+    };
+
+    const [outcomeA, outcomeB] = await Promise.all([
+      refreshRoofReport(depsA, input, new AbortController().signal),
+      refreshRoofReport(depsB, input, new AbortController().signal),
+    ]);
+
+    // One refresh ran end to end; the other stood down before
+    // measuring or saving anything — exactly one new revision.
+    expect([outcomeA.kind, outcomeB.kind].sort()).toEqual(["done", "superseded"]);
+    expect(sharedSave).toHaveBeenCalledTimes(1);
+    expect(storageUpload).toHaveBeenCalledTimes(1);
+    // Neither session recorded a failure against the order.
+    for (const deps of [depsA, depsB]) {
+      for (const call of deps.recordRefresh.mock.calls) {
+        const data = (call[0] as { data: { refresh_state: string } }).data;
+        expect(data.refresh_state).not.toBe("failed");
+      }
+    }
+  });
+
+  it("stands down without measuring when the claim is already held", async () => {
+    const calls = mockDetectionService(COMPLETE_PAYLOAD);
+    const deps = { ...makeDeps(), claimRefresh: vi.fn(async () => ({ claimed: false })) };
+    stubOrderRowReads([REFRESH_ROW]);
+
+    const outcome = await refreshRoofReport(
+      deps,
+      {
+        order: makeOrder(),
+        drawingRow: storedRow(storedDrawingFrom(DEFICIENT_PAYLOAD)),
+        customerName: "Hialeah Owner",
+      },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("superseded");
+    expect(calls.submits).toBe(0);
+    expect(deps.saveDrawing).not.toHaveBeenCalled();
+    expect(deps.recordRefresh).not.toHaveBeenCalled();
+  });
+
+  it("refreshes normally when the stored claim is older than the retry window", async () => {
+    mockDetectionService(COMPLETE_PAYLOAD);
+    const store = makeClaimStore(Date.now() - 7 * 60 * 60 * 1000);
+    const deps = { ...makeDeps(), claimRefresh: store.claimRefresh };
+    stubOrderRowReads([
+      REFRESH_ROW,
+      {
+        updated_at: "2026-12-04T12:05:00.000Z",
+        file_path: OLD_PDF,
+        status: "received",
+        drawing_id: "drawing-new",
+      },
+    ]);
+
+    const outcome = await refreshRoofReport(
+      deps,
+      {
+        order: makeOrder(),
+        drawingRow: storedRow(storedDrawingFrom(DEFICIENT_PAYLOAD)),
+        customerName: "Hialeah Owner",
+      },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("done");
+    expect(deps.saveDrawing).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats a unique-violation on the revision save as a stand-down, not a failure", async () => {
+    mockDetectionService(COMPLETE_PAYLOAD);
+    const deps = { ...makeDeps(), claimRefresh: vi.fn(async () => ({ claimed: true })) };
+    deps.saveDrawing.mockRejectedValue(
+      new Error(
+        'Database rejected the roof drawing/report save: duplicate key value violates unique constraint "roof_drawings_parent_revision_unique" (code 23505)',
+      ),
+    );
+    stubOrderRowReads([REFRESH_ROW]);
+
+    const outcome = await refreshRoofReport(
+      deps,
+      {
+        order: makeOrder(),
+        drawingRow: storedRow(storedDrawingFrom(DEFICIENT_PAYLOAD)),
+        customerName: "Hialeah Owner",
+      },
+      new AbortController().signal,
+    );
+
+    // The other session's revision won; this one stands down and —
+    // crucially — writes NO failed bookkeeping, so a healthy,
+    // just-refreshed report is not parked behind the retry backoff
+    // with a false "update stopped" note.
+    expect(outcome.kind).toBe("superseded");
+    expect(deps.recordRefresh).not.toHaveBeenCalled();
+  });
 });

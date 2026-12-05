@@ -114,6 +114,15 @@ export type AutoFinishDeps = {
         };
       }) => Promise<unknown>)
     | undefined;
+  /** Bound claimReportRefresh server function (the cross-session
+   * refresh claim, migration 0087). Optional like recordRefresh:
+   * the finish chain never uses it, and a missing binding means
+   * "claims unavailable" — the refresh then proceeds on the
+   * planner's stored-state gates alone, with the database's
+   * (parent_id, revision) unique index still guarding the save. */
+  claimRefresh?:
+    | ((args: { data: { id: string } }) => Promise<{ claimed: boolean }>)
+    | undefined;
   onProgress?: (update: AutoFinishProgress) => void;
 };
 
@@ -258,6 +267,26 @@ const STALE_ATTACH_MESSAGE = "Reload the report request before attaching this PD
 
 function isStaleAttachError(cause: unknown): boolean {
   return cause instanceof Error && cause.message.includes(STALE_ATTACH_MESSAGE);
+}
+
+/**
+ * The drawing save's rejection when the database's unique index on
+ * roof_drawings (parent_id, revision) (migration 0087) refuses the
+ * insert: another session saved this exact revision first. The
+ * save server function wraps the PostgREST/RPC error with its code,
+ * so the conflict is recognisable by the constraint name or by the
+ * 23505 code on a duplicate-key message. It is a race outcome, not
+ * a failure — the other session's revision is the one the report
+ * keeps, and the loser stands down quietly (no error surfaced, no
+ * failed refresh bookkeeping: from the sweep's point of view the
+ * refresh DID happen, just not in this session).
+ */
+export function isDrawingRevisionConflict(cause: unknown): boolean {
+  if (!(cause instanceof Error)) return false;
+  return (
+    cause.message.includes("roof_drawings_parent_revision_unique") ||
+    (cause.message.includes("23505") && cause.message.includes("duplicate key"))
+  );
 }
 
 type OrderState = {
@@ -480,6 +509,10 @@ export async function finishRoofReport(
     return await runFinish(deps, input, signal);
   } catch (cause) {
     if (signal.aborted) throw cause;
+    // Another finisher saved this drawing revision first (the
+    // unique index refused ours): the report is being finished by
+    // that chain, so this one stands down instead of erroring.
+    if (isDrawingRevisionConflict(cause)) return { kind: "superseded" };
     return {
       kind: "error",
       message:
@@ -815,7 +848,7 @@ async function readRefreshOrderState(orderId: string): Promise<RefreshOrderState
   const { data, error } = await supabase
     .from("roof_report_orders")
     .select(
-      "updated_at, file_path, status, drawing_id, refresh_generation, refresh_measurement_version, refresh_state, refresh_note, refresh_attempted_at",
+      "updated_at, file_path, status, drawing_id, refresh_generation, refresh_measurement_version, refresh_state, refresh_note, refresh_attempted_at, refresh_claimed_at",
     )
     .eq("id", orderId)
     .maybeSingle();
@@ -896,6 +929,13 @@ export async function refreshRoofReport(
     return await runRefresh(deps, input, signal);
   } catch (cause) {
     if (signal.aborted) throw cause;
+    // The save raced another session's refresh and the database
+    // kept theirs (unique index on (parent_id, revision),
+    // migration 0087): stand down WITHOUT the failed bookkeeping
+    // below — the refresh happened, the report is updated, and
+    // recording a failure here would park a healthy report behind
+    // the retry backoff and greet the owner with a false note.
+    if (isDrawingRevisionConflict(cause)) return { kind: "superseded" };
     const message =
       cause instanceof Error ? cause.message : "Automatic report update could not be completed.";
     // A failure that escapes the chain (a conversion the geometry
@@ -935,6 +975,29 @@ async function runRefresh(
   const attemptedAt = new Date().toISOString();
   const bookkeep = (patch: Partial<ReportRefreshFields>) =>
     writeReportRefreshBookkeeping(deps.recordRefresh, order.id, patch);
+
+  // Claim the report before any work (migration 0087): the sweep
+  // is serial within a session, but two signed-in sessions used to
+  // refresh the same report concurrently and each save its own
+  // copy of the same revision (2875 NW 4th St, 2026-12-04). The
+  // claim is one conditional update in the database, so exactly
+  // one session wins it; the loser stands down as "superseded" —
+  // quietly, with no bookkeeping, because the winner's refresh is
+  // the one the report gets. A claim error stands down too: the
+  // sweep re-plans from stored state on a later pass, and a
+  // duplicate measurement is the worse outcome. The claim expires
+  // on the retry interval (see claimReportRefresh), so this
+  // session crashing mid-refresh never locks the report.
+  if (deps.claimRefresh) {
+    let claimed = false;
+    try {
+      const result = await deps.claimRefresh({ data: { id: order.id } });
+      claimed = result?.claimed === true;
+    } catch {
+      claimed = false;
+    }
+    if (!claimed) return { kind: "superseded" };
+  }
 
   // Fresh reads before any work, the finish chain's discipline: the
   // caller's snapshot can predate a save that changed what this

@@ -32,6 +32,7 @@ vi.mock("@/lib/roof-drawing.functions", () => ({
 
 vi.mock("@/lib/roof-orders.functions", () => ({
   attachRoofOrderPdf: vi.fn(async () => ({})),
+  claimReportRefresh: vi.fn(async () => ({ claimed: true })),
 }));
 
 vi.mock("@/integrations/supabase/client", () => ({
