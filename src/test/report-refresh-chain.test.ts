@@ -41,10 +41,12 @@ type OrderRow = {
   refresh_attempted_at?: string | null;
 };
 const orderRowRead = vi.hoisted(() =>
-  vi.fn(async (): Promise<{ data: OrderRow; error: null }> => ({
-    data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
-    error: null,
-  })),
+  vi.fn(
+    async (): Promise<{ data: OrderRow; error: null }> => ({
+      data: { updated_at: "2026-12-04T12:00:00.000Z", file_path: null, status: "received" },
+      error: null,
+    }),
+  ),
 );
 
 /** Queue the order rows successive state re-reads will observe;
