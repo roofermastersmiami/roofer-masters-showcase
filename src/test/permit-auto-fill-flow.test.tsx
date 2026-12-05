@@ -10,6 +10,9 @@ import { roofPreset } from "@/lib/roof-geometry";
  * named with the property address itself, and NO job exists yet.
  */
 const ADDRESS = "2602 W 71st Pl, Hialeah, FL 33012";
+/** The property's stored address, in the geocoder format the live record uses. */
+const STORED_ADDRESS =
+  "2602, West 71st Place, Hialeah, Miami-Dade County, Florida, 33016, United States";
 const PROPERTY_ID = "26020000-0000-4000-8000-000000000001";
 const CUSTOMER_ID = "26020000-0000-4000-8000-000000000002";
 const LEAD_ID = "26020000-0000-4000-8000-000000000003";
@@ -65,12 +68,13 @@ const workspaceFixture = {
   approvals: [],
   nocTracking: [],
   jobs: [],
-  properties: [{ id: PROPERTY_ID, address: ADDRESS, customer_id: CUSTOMER_ID }],
+  properties: [{ id: PROPERTY_ID, address: STORED_ADDRESS, customer_id: CUSTOMER_ID }],
   customers: [
     {
       id: CUSTOMER_ID,
-      // Placeholder customer: its "name" is the property address itself.
-      name: ADDRESS,
+      // Placeholder customer: its "name" is the property address itself
+      // (exactly what the live 2602 customer record carries).
+      name: STORED_ADDRESS,
       email: null,
       phone: null,
       billing_address: null,
