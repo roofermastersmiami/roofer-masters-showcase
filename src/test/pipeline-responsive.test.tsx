@@ -55,15 +55,9 @@ describe("leads pipeline responsive board", () => {
       expect(chip?.textContent).toContain(PIPELINE_LABELS[stage]);
     }
     // Counts: two leads in "new", one in "paid", none in "lost".
-    expect(
-      chipBar.querySelector('[data-chip="new"]')?.textContent,
-    ).toContain("2");
-    expect(
-      chipBar.querySelector('[data-chip="paid"]')?.textContent,
-    ).toContain("1");
-    expect(
-      chipBar.querySelector('[data-chip="lost"]')?.textContent,
-    ).toContain("0");
+    expect(chipBar.querySelector('[data-chip="new"]')?.textContent).toContain("2");
+    expect(chipBar.querySelector('[data-chip="paid"]')?.textContent).toContain("1");
+    expect(chipBar.querySelector('[data-chip="lost"]')?.textContent).toContain("0");
     // The chip bar is hidden once the desktop layout takes over at 1200px.
     expect(chipBar.className).toContain("min-[1200px]:hidden");
   });
