@@ -75,6 +75,7 @@ vi.mock("@/lib/roof-drawing.functions", () => ({
 vi.mock("@/lib/roof-orders.functions", () => ({
   attachRoofOrderPdf: (input: unknown) => attachPdfMock(input),
   recordReportRefresh: vi.fn(async () => ({ id: "order-1" })),
+  claimReportRefresh: vi.fn(async () => ({ claimed: true })),
 }));
 
 vi.mock("@/lib/roof-drawing-pdf", () => ({
