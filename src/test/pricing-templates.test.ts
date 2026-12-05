@@ -36,11 +36,16 @@ const migration0078 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0078_net_coverage_factors.sql"),
   "utf8",
 );
+const migration0079 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0079_catalog_candidates.sql"),
+  "utf8",
+);
 // Catalog seeds live in 0071 (the original stacks), 0073 (the
-// underlayment expansion), 0075 (the owner-approved extras) and 0076
-// (TAMKO + brand completeness); 0077 renames the 0071-seeded XFR row
-// to its product name. Together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}`;
+// underlayment expansion), 0075 (the owner-approved extras), 0076
+// (TAMKO + brand completeness) and 0079 (the owner-approved candidate
+// list); 0077 renames the 0071-seeded XFR row to its product name.
+// Together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}\n${migration0079}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -281,6 +286,15 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     );
     const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 77);
     expect(entry).toMatchObject({ idx: 78, tag: "0078_net_coverage_factors" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the catalog candidates at index 79 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0079_catalog_candidates",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 78);
+    expect(entry).toMatchObject({ idx: 79, tag: "0079_catalog_candidates" });
     expect(entry.when).toBeGreaterThan(previous.when);
   });
 

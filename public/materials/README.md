@@ -70,6 +70,23 @@ reference them as `/materials/<file>`.
 | gutter-hanger.jpg            | Amerimax 6 in. hidden gutter hanger with screw (47814)     | Home Depot product image           |
 | gutter-end-cap.jpg           | Amerimax 6 in. K-style aluminum gutter end cap             | Home Depot product image           |
 | gutter-outlet.jpg            | Amerimax 6 in. gutter end with 3x4 drop outlet (47080)     | Home Depot product image           |
+| tamko-titan-xt.jpg           | TAMKO Titan XT premium architectural shingle bundles        | Sharpless Auctions mailer image    |
+| tpo-walkway-roll.jpg         | GAF EverGuard TPO walkway roll, diamond tread               | Builders Warehouse product image   |
+| tpo-primer.jpg               | GAF EverGuard TPO Primer 1 gal can                          | Lakefront Supply product image     |
+| tpo-membrane-cleaner.jpg     | Carlisle Weathered Membrane Cleaner 1 gal can               | QXO / BECN product image           |
+| retrofit-drain.jpg           | OMG Hercules aluminum RetroDrain with strainer dome         | Johns Manville product image       |
+| scupper-drain.jpg            | Portals Plus cast aluminum scupper drain, 3 in              | BECN product image                 |
+| cant-strip.jpg               | Perlite cant strip bundles                                  | BECN product image                 |
+| tile-battens.jpg             | Treated timber batten bundle                                | Trade in Timber product image      |
+| tile-screws.jpg              | Simpson Quik Drive collated roofing tile screw box + strip  | Madison Township Lumber image      |
+| touch-up-paint.jpg           | Precision Color (Raabe) touch-up aerosol, Dark Bronze       | Flags Express product image        |
+| counter-flashing.jpg         | Gibraltar CF5G-26 galvanized counter flashing               | Home Depot product image           |
+| flashing-coil.jpg            | Amerimax aluminum roll flashing coil                        | Sim Supply product image           |
+| solar-attic-fan.jpg          | QuietCool AFR SLR-25 solar attic fan                        | QuietCool store product image      |
+| gutter-guard.jpg             | Raptor Gutter Guard Super 48 ft kit                         | Amazon product image               |
+| gutter-coil.jpg              | Aluminum gutter coil roll, 15 in                            | City Sheet Metal product image     |
+| gutter-half-round.jpg        | Amerimax 6 in. half-round aluminum gutter (L10HG6)          | Home Depot product image           |
+| gutter-copper.jpg            | 6 in. K-style copper gutter section                         | Old World Distributors image       |
 
 Photos are illustrative product references for the CRM's internal
 templates. Owners can replace any photo URL per material in the
