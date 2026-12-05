@@ -150,7 +150,7 @@ describe("ProposalTemplates", () => {
     };
     expect(payload.system).toBe("Shingle Roof");
     const underlayment = payload.sections.find((s) => s.title === "Underlayment");
-    expect(underlayment?.items.length).toBe(2);
+    expect(underlayment?.items.length).toBe(4);
     expect(underlayment?.items.every((i) => i.catalog_id)).toBe(true);
   });
 

@@ -83,6 +83,8 @@ WITH sections(sec_pos, sec_id, title, body) AS (VALUES
 ),
 items(sec_id, item_pos, item_name, qty_kind, qty_factor, edge, waste, note) AS (VALUES
   ('underlayment', 1, 'Metal-roof approved underlayment', 'per_square', 0.5, NULL, true, 'About 2 squares per roll'),
+  ('underlayment', 2, 'ASTM #30 Felt Underlayment — D226 Type II (2 Sq)', 'per_square', 0.5, NULL, true, 'Alternative assembly (with VersaShield below) — price INSTEAD of the metal-approved underlayment above, not in addition to it'),
+  ('underlayment', 3, 'GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)', 'per_square', 0.2857, NULL, true, 'About 3.5 squares per roll. Alternative assembly with the #30 felt above — price instead of the metal-approved underlayment, not in addition to it'),
   ('covering', 1, 'Standing seam metal panels', 'per_square', 1, NULL, true, ''),
   ('covering', 2, 'Manufacturer-approved panel fasteners', 'per_square', 0.1, NULL, false, 'Clips and screws, about 1 box per 10 squares'),
   ('flashing', 1, 'Metal roof perimeter and transition trim', 'per_lf', 0.1, 'perimeter', false, '10-ft sticks'),
@@ -99,7 +101,8 @@ built_items AS (
       'qty_factor', i.qty_factor,
       'edge', i.edge,
       'waste', i.waste,
-      'note', i.note
+      'note', i.note,
+      'optional', i.item_name IN ('ASTM #30 Felt Underlayment — D226 Type II (2 Sq)', 'GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)')
     ) ORDER BY i.item_pos) AS items
   FROM items i
   JOIN public.roof_cost_catalog c ON c.system = 'Metal Roof' AND c.item = i.item_name
@@ -145,6 +148,8 @@ WITH sections(sec_pos, sec_id, title, body) AS (VALUES
 items(sec_id, item_pos, item_name, qty_kind, qty_factor, edge, waste, note) AS (VALUES
   ('underlayment', 1, 'Self-Adhered Peel & Stick Underlayment (2 Sq)', 'per_square', 0.5, NULL, true, ''),
   ('underlayment', 2, '1-5/8" Tin Caps + Ring Shank Nails', 'per_square', 0.1, NULL, false, ''),
+  ('underlayment', 3, 'Polystick IR-Xe Ice & Water Shield (2 Sq)', 'per_square', 0.5, NULL, true, 'Branded peel-and-stick — the named-product alternative to the generic peel-and-stick line above; use one or the other'),
+  ('underlayment', 4, 'Synthetic Underlayment — GAF FeltBuster (10 Sq)', 'per_square', 0.1, NULL, true, 'Mechanically fastened field option for decks not specified full peel-and-stick. About 10 squares per roll'),
   ('covering', 1, 'Architectural Shingles (HVHZ Rated)', 'per_square', 3, NULL, true, '3 bundles per square'),
   ('covering', 2, 'Starter Strip Shingles', 'per_lf', 0.01, 'perimeter', false, ''),
   ('covering', 3, '1-1/4" Galvanized Ring-Shank Coil Nails (7.2k)', 'per_square', 0.0625, NULL, false, 'About 1 box per 16 squares'),
@@ -163,7 +168,8 @@ built_items AS (
       'qty_factor', i.qty_factor,
       'edge', i.edge,
       'waste', i.waste,
-      'note', i.note
+      'note', i.note,
+      'optional', i.item_name IN ('Polystick IR-Xe Ice & Water Shield (2 Sq)', 'Synthetic Underlayment — GAF FeltBuster (10 Sq)')
     ) ORDER BY i.item_pos) AS items
   FROM items i
   JOIN public.roof_cost_catalog c ON c.system = 'Shingle Roof' AND c.item = i.item_name
@@ -208,6 +214,7 @@ WITH sections(sec_pos, sec_id, title, body) AS (VALUES
 items(sec_id, item_pos, item_name, qty_kind, qty_factor, edge, waste, note) AS (VALUES
   ('underlayment', 1, 'ASTM #30 / Anchor Base Sheet (2 Sq)', 'per_square', 0.5, NULL, true, ''),
   ('underlayment', 2, 'HVHZ Tile Cap Sheet Underlayment (1 Sq)', 'per_square', 1, NULL, true, ''),
+  ('underlayment', 3, 'Polystick TU Plus Tile Underlayment (2 Sq)', 'per_square', 0.5, NULL, true, 'Single-ply alternative to the base sheet + cap sheet pair above — use instead of them, not in addition'),
   ('covering', 1, 'Concrete Roof Field Tiles', 'per_square', 92, NULL, true, 'About 92 pieces per square'),
   ('covering', 2, '2-Component Polyurethane Tile Adhesive Kit', 'per_square', 0.2857, NULL, false, 'About 1 kit per 3.5 squares'),
   ('covering', 3, 'Color-Matched Roof Tile Mortar (50lb)', 'per_lf', 0.05, 'ridge_hip', false, 'About 1 bag per 20 linear ft'),
@@ -226,7 +233,8 @@ built_items AS (
       'qty_factor', i.qty_factor,
       'edge', i.edge,
       'waste', i.waste,
-      'note', i.note
+      'note', i.note,
+      'optional', i.item_name = 'Polystick TU Plus Tile Underlayment (2 Sq)'
     ) ORDER BY i.item_pos) AS items
   FROM items i
   JOIN public.roof_cost_catalog c ON c.system = 'Tile Roof' AND c.item = i.item_name
@@ -285,7 +293,8 @@ built_items AS (
       'qty_factor', i.qty_factor,
       'edge', i.edge,
       'waste', i.waste,
-      'note', i.note
+      'note', i.note,
+      'optional', false
     ) ORDER BY i.item_pos) AS items
   FROM items i
   JOIN public.roof_cost_catalog c ON c.system = 'TPO' AND c.item = i.item_name
@@ -346,7 +355,8 @@ built_items AS (
       'qty_factor', i.qty_factor,
       'edge', i.edge,
       'waste', i.waste,
-      'note', i.note
+      'note', i.note,
+      'optional', false
     ) ORDER BY i.item_pos) AS items
   FROM items i
   JOIN public.roof_cost_catalog c ON c.system = 'Flat Roof' AND c.item = i.item_name

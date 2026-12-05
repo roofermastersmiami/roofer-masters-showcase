@@ -451,6 +451,17 @@ function TemplateEditor({
                     />
                     Waste
                   </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      aria-label="Alternative assembly line, not priced into proposals"
+                      checked={item.optional ?? false}
+                      onChange={(e) =>
+                        patchItem(section.id, item.id, { optional: e.target.checked })
+                      }
+                    />
+                    Alternative (not priced)
+                  </label>
                   <Button
                     type="button"
                     size="icon"
@@ -491,6 +502,7 @@ function TemplateEditor({
                         edge: null,
                         waste: false,
                         note: "",
+                        optional: false,
                       },
                     ],
                   })
@@ -736,6 +748,16 @@ function CreateFromTemplateDialog({
                   </div>
                 ))}
               </div>
+              {filled.alternatives.length > 0 && (
+                <p className="text-sm text-muted-foreground">
+                  Alternative assembly lines in this template are not priced in:{" "}
+                  {filled.alternatives
+                    .map((line) => `${line.item} — ${line.qty} ${line.unit}`)
+                    .join("; ")}
+                  . To price one, open the template, untick "Alternative (not priced)" on it and
+                  tick it on the line it replaces.
+                </p>
+              )}
               {filled.rate_check.warnings.map((warning) => (
                 <p key={warning} className="flex gap-2 text-sm text-amber-600 dark:text-amber-500">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" /> {warning}

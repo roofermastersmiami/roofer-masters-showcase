@@ -64,6 +64,13 @@ export const proposalTemplateItemSchema = z.object({
   edge: z.enum(EDGE_KINDS).nullable(),
   waste: z.boolean(),
   note: z.string().max(300),
+  /** Alternative-assembly line (e.g. the VersaShield + felt stack next to
+   *  the XFR line): carried in the template with its quantity rule, but
+   *  NOT priced into a filled proposal — an assembly choice is one or
+   *  the other, never both. The fill returns these under `alternatives`
+   *  so a caller can show what the other assembly would take. Absent =
+   *  a regular priced line (all pre-existing stored content). */
+  optional: z.boolean().optional(),
 });
 export type ProposalTemplateItem = z.infer<typeof proposalTemplateItemSchema>;
 
@@ -147,6 +154,10 @@ export type FilledProposal = {
   };
   /** Template items whose catalog row no longer exists (deleted material). */
   missing_items: string[];
+  /** Alternative-assembly lines (item.optional): quantities computed the
+   *  same way, but excluded from materials_cents, the priced sections and
+   *  the customer scope — the other assembly choice, shown for reference. */
+  alternatives: FilledLine[];
   /** Customer-facing scope text (quantities shown, unit costs never shown —
    *  the repo rule for customer proposal projections). */
   scope_text: string;
@@ -222,6 +233,7 @@ export function fillProposalFromTemplate(input: {
   const squares = measurement.area_sqft / 100;
   const byId = new Map(catalog.map((row) => [row.id, row]));
   const missing: string[] = [];
+  const alternatives: FilledLine[] = [];
   const sections: FilledSection[] = template.sections.map((section) => {
     const lines: FilledLine[] = [];
     for (const item of section.items) {
@@ -232,7 +244,7 @@ export function fillProposalFromTemplate(input: {
       }
       const qty = templateItemQuantity(item, measurement, squares, template.waste_pct, entry.unit);
       if (qty <= 0) continue; // e.g. valley metal on a roof with no valleys
-      lines.push({
+      const line: FilledLine = {
         catalog_id: entry.id,
         item: entry.item,
         unit: entry.unit,
@@ -240,7 +252,11 @@ export function fillProposalFromTemplate(input: {
         unit_cents: entry.unit_cents,
         line_cents: roundMoney(qty * entry.unit_cents),
         note: item.note,
-      });
+      };
+      // Alternative-assembly lines are quantified for reference but never
+      // priced in alongside the standard assembly (one or the other).
+      if (item.optional) alternatives.push(line);
+      else lines.push(line);
     }
     return { id: section.id, title: section.title, body: section.body, lines };
   });
@@ -315,6 +331,7 @@ export function fillProposalFromTemplate(input: {
       warnings,
     },
     missing_items: missing,
+    alternatives,
     scope_text: scopeLines.join("\n").trim(),
     terms_text: template.terms,
     amount_cents: suggested_total_cents,
@@ -336,6 +353,9 @@ export type ProposalTemplateSeedItem = {
   edge?: EdgeKind;
   waste: boolean;
   note?: string;
+  /** Alternative-assembly line — quantified for reference, never priced
+   *  into a proposal alongside the standard assembly. */
+  optional?: boolean;
 };
 export type ProposalTemplateSeedSection = {
   id: string;
@@ -385,6 +405,8 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
         body: "Install a self-adhered, metal-approved underlayment over the full deck as the secondary water barrier, lapped and sealed to the manufacturer's specification for metal roofing in the High-Velocity Hurricane Zone.",
         items: [
           { item: "Metal-roof approved underlayment", qty_kind: "per_square", qty_factor: 0.5, waste: true, note: "About 2 squares per roll" },
+          { item: "ASTM #30 Felt Underlayment — D226 Type II (2 Sq)", qty_kind: "per_square", qty_factor: 0.5, waste: true, optional: true, note: "Alternative assembly (with VersaShield below) — price INSTEAD of the metal-approved underlayment above, not in addition to it" },
+          { item: "GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)", qty_kind: "per_square", qty_factor: 0.2857, waste: true, optional: true, note: "About 3.5 squares per roll. Alternative assembly with the #30 felt above — price instead of the metal-approved underlayment, not in addition to it" },
         ],
       },
       {
@@ -425,6 +447,8 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
         items: [
           { item: "Self-Adhered Peel & Stick Underlayment (2 Sq)", qty_kind: "per_square", qty_factor: 0.5, waste: true },
           { item: '1-5/8" Tin Caps + Ring Shank Nails', qty_kind: "per_square", qty_factor: 0.1, waste: false },
+          { item: "Polystick IR-Xe Ice & Water Shield (2 Sq)", qty_kind: "per_square", qty_factor: 0.5, waste: true, optional: true, note: "Branded peel-and-stick — the named-product alternative to the generic peel-and-stick line above; use one or the other" },
+          { item: "Synthetic Underlayment — GAF FeltBuster (10 Sq)", qty_kind: "per_square", qty_factor: 0.1, waste: true, optional: true, note: "Mechanically fastened field option for decks not specified full peel-and-stick. About 10 squares per roll" },
         ],
       },
       {
@@ -474,6 +498,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
         items: [
           { item: "ASTM #30 / Anchor Base Sheet (2 Sq)", qty_kind: "per_square", qty_factor: 0.5, waste: true },
           { item: "HVHZ Tile Cap Sheet Underlayment (1 Sq)", qty_kind: "per_square", qty_factor: 1, waste: true },
+          { item: "Polystick TU Plus Tile Underlayment (2 Sq)", qty_kind: "per_square", qty_factor: 0.5, waste: true, optional: true, note: "Single-ply alternative to the base sheet + cap sheet pair above — use instead of them, not in addition" },
         ],
       },
       {
@@ -618,6 +643,7 @@ export function resolveSeedTemplate(
         edge: item.edge ?? null,
         waste: item.waste,
         note: item.note ?? "",
+        optional: item.optional ?? false,
       })),
     })),
   };

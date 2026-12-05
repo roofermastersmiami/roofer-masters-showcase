@@ -143,6 +143,26 @@ describe("fillProposalFromTemplate — metal", () => {
     expect(filled.terms_text).toContain("Payment schedule");
   });
 
+  it("quantifies the VersaShield + felt alternative assembly without pricing it in", () => {
+    // Assembly choice, not both: the alternative lines never join the
+    // priced sections or the customer scope (the $13,574 total above is
+    // the XFR assembly alone), but their quantities are computed so the
+    // other assembly's take-off is visible.
+    expect(lineFor(filled, "ASTM #30 Felt Underlayment — D226 Type II (2 Sq)")).toBeUndefined();
+    expect(lineFor(filled, "GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)")).toBeUndefined();
+    expect(filled.scope_text).not.toContain("VersaShield");
+    const felt = filled.alternatives.find(
+      (l) => l.item === "ASTM #30 Felt Underlayment — D226 Type II (2 Sq)",
+    );
+    // 20 squares × 0.5 rolls/square × 1.10 waste = 11 rolls
+    expect(felt).toMatchObject({ qty: 11, unit_cents: 3900, line_cents: 42900 });
+    const shield = filled.alternatives.find(
+      (l) => l.item === "GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)",
+    );
+    // 20 × 0.2857 × 1.10 = 6.2854 → 7 rolls
+    expect(shield).toMatchObject({ qty: 7, unit_cents: 20500, line_cents: 143500 });
+  });
+
   it("honours a template waste override", () => {
     const template = resolveSeedTemplate(proposalTemplateSeedFor("Metal Roof"), catalog);
     template.waste_pct = 0;
