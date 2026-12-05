@@ -290,7 +290,7 @@ describe("PDF Studio click-to-place wiring (live defect 2026-12-04)", () => {
   }, 180000);
 
   it("edit: clicking a page records the point for the text tool", async () => {
-    const { images } = await openStudioWithTool(/Edit a PDF/);
+    const { images } = await openStudioWithTool(/Add text/);
     const page2 = images[1]!;
     mockPageRect(page2);
     fireEvent.mouseDown(page2, { clientX: 60, clientY: 80 });
