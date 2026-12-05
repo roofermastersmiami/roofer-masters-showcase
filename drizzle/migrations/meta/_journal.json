@@ -512,6 +512,13 @@
       "when": 1796323200000,
       "tag": "0072_report_auto_refresh",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1796409600000,
+      "tag": "0073_proposal_templates",
+      "breakpoints": true
     }
   ]
 }
