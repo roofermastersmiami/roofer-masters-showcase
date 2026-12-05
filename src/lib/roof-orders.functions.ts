@@ -1,8 +1,9 @@
-// tenant-audit: reviewed — report mutations are authorized through the authenticated Supabase client and company membership; the service-role operations are (a) inside deleteRoofOrder, the delete of the exact report row proven visible by the preceding RLS-scoped read (the live database carries no DELETE RLS policy on roof_report_orders — verified 2026-11-27, only the legacy SELECT policies exist — so an authenticated delete can never match a row) plus the post-authorization cleanups, which touch solely the drawing revisions, drawing_id references, and storage files collected through the tenant-scoped reads of the report being deleted; (b) inside attachRoofOrderPdf, the version-guarded update of the exact report row proven visible by the preceding RLS-scoped proof read in roof-order-write.server.ts (the live database likewise carries no UPDATE policy on roof_report_orders, so an authenticated attach update silently matched zero rows and every automatic finish failed as a false stale-version error); (c) inside updateRoofOrder, the version-guarded update of the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason; and (d) inside recordReportRefresh, the version-guarded update of ONLY the refresh bookkeeping columns (migration 0072) on the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason — it cannot touch status, files, drawings or any customer data; and (e) inside claimReportRefresh, the conditional update of ONLY the refresh_claimed_at column (migration 0087) on the exact report row its preceding RLS-scoped read just loaded, which lands only when no fresh claim exists — it cannot touch status, files, drawings or any customer data either.
+// tenant-audit: reviewed — report mutations are authorized through the authenticated Supabase client and company membership; the service-role operations are (a) inside deleteRoofOrder, the delete of the exact report row proven visible by the preceding RLS-scoped read (the live database carries no DELETE RLS policy on roof_report_orders — verified 2026-11-27, only the legacy SELECT policies exist — so an authenticated delete can never match a row) plus the post-authorization cleanups, which touch solely the drawing revisions, drawing_id references, and storage files collected through the tenant-scoped reads of the report being deleted; (b) inside attachRoofOrderPdf, the version-guarded update of the exact report row proven visible by the preceding RLS-scoped proof read in roof-order-write.server.ts (the live database likewise carries no UPDATE policy on roof_report_orders, so an authenticated attach update silently matched zero rows and every automatic finish failed as a false stale-version error); (c) inside updateRoofOrder, the version-guarded update of the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason; and (d) inside recordReportRefresh, the version-guarded update of ONLY the refresh bookkeeping columns (migration 0072) on the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason — it cannot touch status, files, drawings or any customer data; and (e) inside claimReportRefresh, the conditional update of ONLY the refresh_claimed_at column (migration 0087) on the exact report row its preceding RLS-scoped read just loaded, which lands only when no fresh claim exists — it cannot touch status, files, drawings or any customer data either; and (f) inside claimReportFinish, the conditional update of ONLY the finish_claimed_at column (migration 0091) on the exact report row its preceding RLS-scoped read just loaded, which lands only when no fresh claim exists — it cannot touch status, files, drawings or any customer data either; and (g) inside retryRoofOrder, the version-guarded reset of ONLY the finish/refresh failure bookkeeping (finish_state, finish_claimed_at, refresh_state, refresh_note, refresh_attempted_at) on the exact report row its preceding RLS-scoped read just loaded — it cannot touch status, files, drawings or any customer data either.
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database } from "@/integrations/supabase/types";
+import { FINISH_CLAIM_TTL_MS } from "./finish-core";
 import {
   ownRoofReportSchema,
   updateRoofOrderSchema,
@@ -307,7 +308,7 @@ export const deleteRoofOrder = createServerFn({ method: "POST" })
         getReport: async (reportId) => {
           const { data: current, error } = await auth
             .from("roof_report_orders")
-            .select("id,file_path")
+            .select("id,file_path,address,title")
             .eq("id", reportId)
             .maybeSingle();
           if (error) throw new Error("Could not load roof report");
@@ -376,6 +377,20 @@ export const deleteRoofOrder = createServerFn({ method: "POST" })
           // Fail closed: when the check itself fails, keep the file.
           if (error) return true;
           return (rows?.length ?? 0) > 0;
+        },
+        recordDeletionAudit: async (entry) => {
+          // Service-role on purpose: crm_activity is an audit trail,
+          // and the delete is already authorized by the membership/
+          // role gate and the RLS-scoped proof read above. The entry
+          // records who deleted which report, when — Dec 5 an order
+          // vanished with no trace, and the audit is what answers
+          // that question next time.
+          await supabaseAdmin.from("crm_activity").insert({
+            company_id: entry.companyId,
+            kind: "roof_report_deleted",
+            lead_id: null,
+            body: entry.body,
+          });
         },
       },
       { userId: context.userId, reportId: data.id },
@@ -510,4 +525,120 @@ export const claimReportRefresh = createServerFn({ method: "POST" })
       .maybeSingle();
     if (error) throw new Error("Could not claim the report for its automatic update");
     return { claimed: !!claimed };
+  });
+
+/**
+ * Claim one report for an automatic finish (migration 0091). The
+ * browser engine and the server-side finisher tick share this
+ * claim, first claim wins, the loser stands down as "superseded"
+ * before submitting anything — so an order created on a wedged
+ * phone (ca80cc8d, 2026-12-05: created, never submitted, provider
+ * reference empty) is picked up by the tick exactly once, and a
+ * browser session that later wakes up does not measure it a
+ * second time. The claim is a single conditional update — it sets
+ * finish_claimed_at only when the stored claim is absent or older
+ * than FINISH_CLAIM_TTL_MS — so exactly one runner wins it. A
+ * claim left by a crashed session expires on that same interval,
+ * so a report can never be locked forever. Guarded like
+ * claimReportRefresh: membership/role gate, an RLS-scoped proof
+ * read of the exact row, then the service-role update (the live
+ * database has no UPDATE RLS policy on roof_report_orders).
+ * Returns only whether the caller holds the claim.
+ */
+export const claimReportFinish = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
+  .handler(async ({ data, context }) => {
+    const { data: membership, error: membershipError } = await context.supabase
+      .from("crm_company_memberships")
+      .select("company_id,role")
+      .eq("user_id", context.userId)
+      .maybeSingle();
+    if (membershipError || !membership) throw new Error("A single company membership is required");
+    if (!["owner", "admin", "office", "sales", "production_manager"].includes(membership.role))
+      throw new Error("You do not have access to this action");
+
+    const { data: current, error: currentError } = await context.supabase
+      .from("roof_report_orders")
+      .select("id")
+      .eq("id", data.id)
+      .maybeSingle();
+    if (currentError) throw new Error("Could not load report request");
+    if (!current) throw new Error("Report request not found");
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const now = new Date();
+    const staleBefore = new Date(now.getTime() - FINISH_CLAIM_TTL_MS).toISOString();
+    // The finish_claimed_at column is added by migration 0091; the
+    // generated client types predate it, so cast to the generated
+    // shape (the same pattern as 0072's bookkeeping columns).
+    const patch = {
+      finish_claimed_at: now.toISOString(),
+    } as unknown as Database["public"]["Tables"]["roof_report_orders"]["Update"];
+    const { data: claimed, error } = await supabaseAdmin
+      .from("roof_report_orders")
+      .update(patch)
+      .eq("id", data.id)
+      .or(`finish_claimed_at.is.null,finish_claimed_at.lte.${staleBefore}`)
+      .select("id")
+      .maybeSingle();
+    if (error) throw new Error("Could not claim the report for its automatic measurement");
+    return { claimed: !!claimed };
+  });
+
+/**
+ * Retry a loud-failed report order (the card's Retry button). The
+ * server-side finisher stops auto-retrying an order after
+ * FINISH_MAX_FAILURES terminal failures and leaves it failed with
+ * a plain-language note; this resets ONLY that failure
+ * bookkeeping — the finish state (including its failure count),
+ * the finish claim, and the refresh failure note — so the next
+ * tick picks the order up again. The drawing, PDF, status and
+ * every customer field are untouched. Guarded like the other
+ * report mutations: membership/role gate, an RLS-scoped proof read
+ * of the exact row, then the version-guarded service-role update
+ * (the live database has no UPDATE RLS policy on
+ * roof_report_orders).
+ */
+export const retryRoofOrder = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
+  .handler(async ({ data, context }) => {
+    const { data: membership, error: membershipError } = await context.supabase
+      .from("crm_company_memberships")
+      .select("company_id,role")
+      .eq("user_id", context.userId)
+      .maybeSingle();
+    if (membershipError || !membership) throw new Error("A single company membership is required");
+    if (!["owner", "admin", "office", "sales", "production_manager"].includes(membership.role))
+      throw new Error("You do not have access to this action");
+
+    const { data: current, error: currentError } = await context.supabase
+      .from("roof_report_orders")
+      .select("id, updated_at")
+      .eq("id", data.id)
+      .maybeSingle();
+    if (currentError) throw new Error("Could not load report request");
+    if (!current) throw new Error("Report request not found");
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // finish_state / finish_claimed_at are added by migration
+    // 0091; the generated client types predate them, so cast to
+    // the generated shape (the same pattern as 0072's columns).
+    const patch = {
+      finish_state: {},
+      finish_claimed_at: null,
+      refresh_state: "awaiting_pipeline",
+      refresh_note: null,
+      refresh_attempted_at: null,
+    } as unknown as Database["public"]["Tables"]["roof_report_orders"]["Update"];
+    const { data: saved, error } = await supabaseAdmin
+      .from("roof_report_orders")
+      .update(patch)
+      .eq("id", data.id)
+      .eq("updated_at", current.updated_at)
+      .select("id")
+      .maybeSingle();
+    if (error || !saved) throw new Error("This report changed. Reload it before retrying");
+    return saved;
   });

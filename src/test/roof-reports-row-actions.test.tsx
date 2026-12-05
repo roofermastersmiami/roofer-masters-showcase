@@ -97,6 +97,7 @@ vi.mock("@/lib/roof-orders.functions", () => ({
     fileCleanupPending: false,
     drawingsCleanupPending: false,
   })),
+  retryRoofOrder: vi.fn(async () => ({ id: "report-1" })),
 }));
 
 afterEach(() => {

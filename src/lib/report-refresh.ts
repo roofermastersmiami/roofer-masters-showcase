@@ -271,6 +271,15 @@ export function planReportRefresh(input: {
   } & ReportRefreshFields;
   drawing: RoofDrawing | null;
   now: number;
+  /**
+   * The server-side finisher tick resumes its own multi-tick
+   * refresh past its own claim: a fresh refresh claim means
+   * another session is refreshing, unless the caller proves the
+   * claim is the tick's own in-flight refresh. The browser engine
+   * never passes this — its chain runs in one session and the
+   * claim gate must keep applying to it.
+   */
+  ignoreClaim?: boolean;
 }): RefreshPlan {
   const { order, drawing, now } = input;
   if (order.provider !== "manual") return { action: "none" };
@@ -292,7 +301,10 @@ export function planReportRefresh(input: {
   // one interval. The redraw lane needs no gate — it saves no
   // drawing, and its attach reconciles against fresh reads.
   const claimedAtMs = order.refresh_claimed_at ? Date.parse(order.refresh_claimed_at) : NaN;
-  const claimActive = Number.isFinite(claimedAtMs) && now - claimedAtMs < REFRESH_RETRY_INTERVAL_MS;
+  const claimActive =
+    !input.ignoreClaim &&
+    Number.isFinite(claimedAtMs) &&
+    now - claimedAtMs < REFRESH_RETRY_INTERVAL_MS;
 
   if (isOwnerAuthoritative(order, drawing)) {
     // Nothing to do while the report is current; once the pipeline

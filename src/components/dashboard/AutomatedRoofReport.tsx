@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
 import {
   Activity,
   AlertTriangle,
@@ -23,10 +24,16 @@ import {
   type AnalysisProgress,
   type BuildingCandidate,
 } from "@/lib/roof-analysis";
+import { claimReportFinish } from "@/lib/roof-orders.functions";
 import type { DetachedStructure, RoofDrawing } from "@/lib/roof-geometry";
 
 type Props = {
   address: string;
+  /** The linked report order id, when the workspace is measuring
+   * a saved report. The workspace holds the report's DB finish
+   * claim while it measures, so the server-side finisher tick
+   * does not submit a second job for the same order. */
+  reportId?: string | null;
   /** The measurement-order pin recorded on the report, when the
    * order form placed one. Sent to the detection service as
    * pin_lat/pin_lon so footprint selection measures the building
@@ -100,12 +107,14 @@ const STAGE_LABELS: Record<string, string> = {
 
 export function AutomatedRoofReport({
   address,
+  reportId,
   pointHint,
   includeOutbuilding,
   roofType,
   retrySignal = 0,
   onApply,
 }: Props) {
+  const claimFinishFn = useServerFn(claimReportFinish);
   const [result, setResult] = useState<RoofDetectionResponse | null>(null);
   const [candidates, setCandidates] = useState<BuildingCandidate[]>([]);
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
@@ -241,6 +250,26 @@ export function AutomatedRoofReport({
       setCandidates([]);
       setResult(null);
       setResultAddress("");
+      // Hold the report's DB finish claim while this workspace
+      // measures, so the server-side finisher tick does not submit
+      // a second job for the same order (migration 0091). The
+      // claim is best-effort — a claim failure never blocks the
+      // measurement — and it is renewed every 5 minutes, because a
+      // cold measurement can run longer than the claim's
+      // 10-minute TTL. If this tab closes mid-measurement the
+      // renewals stop with it and the claim expires on its own,
+      // so the tick picks the order up on the next pass.
+      const claimOnce = () => {
+        if (!reportId) return;
+        void claimFinishFn({ data: { id: reportId } }).then(undefined, () => undefined);
+      };
+      claimOnce();
+      const claimTimer = reportId
+        ? window.setInterval(claimOnce, 5 * 60 * 1000)
+        : null;
+      const stopClaim = () => {
+        if (claimTimer !== null) window.clearInterval(claimTimer);
+      };
       // The pin steers footprint selection: a pin that is not on any
       // building outline would silently measure the neighbour (2875
       // NW 4th St's pin sat on 2831). Refuse before submitting when
@@ -253,12 +282,16 @@ export function AutomatedRoofReport({
           pointHint,
           requestedAddress,
         );
-        if (activeRequest !== requestId.current) return;
+        if (activeRequest !== requestId.current) {
+          stopClaim();
+          return;
+        }
         if (pinError) {
           setError(pinError);
           setErrorAddress(requestedAddress);
           setLoading(false);
           setProgress(null);
+          stopClaim();
           return;
         }
       }
@@ -306,6 +339,7 @@ export function AutomatedRoofReport({
         );
         setErrorAddress(requestedAddress);
       } finally {
+        stopClaim();
         if (activeRequest === requestId.current) {
           setLoading(false);
           setProgress(null);
@@ -313,7 +347,7 @@ export function AutomatedRoofReport({
         }
       }
     },
-    [address, currentAddress, handleProgress, pointHint, includeOutbuilding],
+    [address, currentAddress, handleProgress, pointHint, includeOutbuilding, reportId, claimFinishFn],
   );
 
   // Start public-data analysis once when a new property address is loaded.

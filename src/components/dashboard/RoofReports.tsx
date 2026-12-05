@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Eye, FileText, MapPin, Search } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { ArrowRight, Eye, FileText, MapPin, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +17,7 @@ import { useCrm } from "./CrmContext";
 import { isReportPdfStale } from "@/lib/roof-report-pdf";
 import { AWAITING_PIPELINE_NOTE, refreshFieldsOf } from "@/lib/report-refresh";
 import { formatMeasurementAddress, isSamePropertyAddress } from "@/lib/roof-address-display";
+import { retryRoofOrder } from "@/lib/roof-orders.functions";
 
 export function RoofReports({
   onOpenMeasurement,
@@ -26,6 +28,9 @@ export function RoofReports({
   const orders = useQuery(roofOrdersQuery);
   const { openPdfStudio } = useCrm();
   const drawings = useQuery(drawingsQuery);
+  const qc = useQueryClient();
+  const retryFn = useServerFn(retryRoofOrder);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   // Every report still awaiting its measurement finishes itself
   // while this list is open — no "Continue measurements" click.
   const autoFinish = useAutoFinishReports(orders.data, drawings.data, customers.data);
@@ -51,6 +56,24 @@ export function RoofReports({
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not open roof report PDF");
+    }
+  }
+
+  // Retry a loud-failed report: clears the failure bookkeeping so
+  // the automatic measurement (or refresh) runs again — the
+  // browser engine picks it up while this list is open, and the
+  // server-side finisher tick picks it up within a minute even
+  // with the app closed.
+  async function retryReport(row: RoofOrder) {
+    setRetryingId(row.id);
+    try {
+      await retryFn({ data: { id: row.id } });
+      await qc.invalidateQueries({ queryKey: ["roof-report-orders"] });
+      toast.success("Retrying the measurement — the report will update itself.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not retry this report");
+    } finally {
+      setRetryingId(null);
     }
   }
 
@@ -215,6 +238,15 @@ export function RoofReports({
                     {row.file_path && (
                       <Button variant="outline" onClick={() => void openInPdfStudio(row)}>
                         <Eye /> View PDF
+                      </Button>
+                    )}
+                    {!autoState && refreshFields.refresh_state === "failed" && (
+                      <Button
+                        variant="outline"
+                        disabled={retryingId === row.id}
+                        onClick={() => void retryReport(row)}
+                      >
+                        <RotateCcw /> {retryingId === row.id ? "Retrying…" : "Retry"}
                       </Button>
                     )}
                     <Button variant="outline" onClick={() => onOpenMeasurement(row.id)}>

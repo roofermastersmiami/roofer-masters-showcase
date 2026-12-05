@@ -23,6 +23,7 @@ import { Route as ServiceAreasRouteImport } from './routes/service-areas'
 import { Route as ServicesRouteImport } from './routes/services'
 import { Route as Char91DotwellKnownChar93OauthProtectedResourceRouteImport } from './routes/[.well-known]/oauth-protected-resource'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
+import { Route as ApiRoofFinisherRouteImport } from './routes/api/roof-finisher'
 import { Route as ClientPortalTokenRouteImport } from './routes/client-portal.$token'
 import { Route as InvoiceTokenRouteImport } from './routes/invoice.$token'
 import { Route as ProposalTokenRouteImport } from './routes/proposal.$token'
@@ -102,6 +103,11 @@ const AuthenticatedDashboardRoute = AuthenticatedDashboardRouteImport.update({
   path: '/dashboard',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const ApiRoofFinisherRoute = ApiRoofFinisherRouteImport.update({
+  id: '/api/roof-finisher',
+  path: '/api/roof-finisher',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ClientPortalTokenRoute = ClientPortalTokenRouteImport.update({
   id: '/client-portal/$token',
   path: '/client-portal/$token',
@@ -160,6 +166,7 @@ export interface FileRoutesByFullPath {
   '/services': typeof ServicesRoute
   '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/dashboard': typeof AuthenticatedDashboardRouteWithChildren
+  '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
   '/invoice/$token': typeof InvoiceTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
@@ -182,6 +189,7 @@ export interface FileRoutesByTo {
   '/service-areas': typeof ServiceAreasRoute
   '/services': typeof ServicesRoute
   '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
+  '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
   '/invoice/$token': typeof InvoiceTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
@@ -207,6 +215,7 @@ export interface FileRoutesById {
   '/services': typeof ServicesRoute
   '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRouteWithChildren
+  '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
   '/invoice/$token': typeof InvoiceTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
@@ -232,6 +241,7 @@ export interface FileRouteTypes {
     | '/services'
     | '/.well-known/oauth-protected-resource'
     | '/dashboard'
+    | '/api/roof-finisher'
     | '/client-portal/$token'
     | '/invoice/$token'
     | '/proposal/$token'
@@ -254,6 +264,7 @@ export interface FileRouteTypes {
     | '/service-areas'
     | '/services'
     | '/.well-known/oauth-protected-resource'
+    | '/api/roof-finisher'
     | '/client-portal/$token'
     | '/invoice/$token'
     | '/proposal/$token'
@@ -278,6 +289,7 @@ export interface FileRouteTypes {
     | '/services'
     | '/.well-known/oauth-protected-resource'
     | '/_authenticated/dashboard'
+    | '/api/roof-finisher'
     | '/client-portal/$token'
     | '/invoice/$token'
     | '/proposal/$token'
@@ -302,6 +314,7 @@ export interface RootRouteChildren {
   ServiceAreasRoute: typeof ServiceAreasRoute
   ServicesRoute: typeof ServicesRoute
   Char91DotwellKnownChar93OauthProtectedResourceRoute: typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
+  ApiRoofFinisherRoute: typeof ApiRoofFinisherRoute
   ClientPortalTokenRoute: typeof ClientPortalTokenRoute
   InvoiceTokenRoute: typeof InvoiceTokenRoute
   ProposalTokenRoute: typeof ProposalTokenRoute
@@ -410,6 +423,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedDashboardRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/api/roof-finisher': {
+      id: '/api/roof-finisher'
+      path: '/api/roof-finisher'
+      fullPath: '/api/roof-finisher'
+      preLoaderRoute: typeof ApiRoofFinisherRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/client-portal/$token': {
       id: '/client-portal/$token'
       path: '/client-portal/$token'
@@ -511,6 +531,7 @@ const rootRouteChildren: RootRouteChildren = {
   ServicesRoute: ServicesRoute,
   Char91DotwellKnownChar93OauthProtectedResourceRoute:
     Char91DotwellKnownChar93OauthProtectedResourceRoute,
+  ApiRoofFinisherRoute: ApiRoofFinisherRoute,
   ClientPortalTokenRoute: ClientPortalTokenRoute,
   InvoiceTokenRoute: InvoiceTokenRoute,
   ProposalTokenRoute: ProposalTokenRoute,
