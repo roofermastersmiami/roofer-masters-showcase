@@ -81,12 +81,28 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
+  buildPermitAutoFill,
+  INSPECTION_TYPES,
+  jobForProperty,
+  latestProposalFor,
+  matchPropertyByAddress,
+  PERMIT_TYPES,
+  selectOptionsWithLegacy,
+  suggestJurisdiction,
+  type AutoFillField,
+  type PermitCustomerRecord,
+  type PermitLeadRecord,
+  type PermitPropertyRecord,
+  type PermitProposalRecord,
+} from "@/lib/permit-auto-fill";
+import {
   createPermitApplication,
   createPermitInspection,
   deletePermitApplication,
   deletePermitInspection,
   deletePermitJurisdiction,
   deleteRoofProductApproval,
+  findOrCreatePermitJob,
   getPermitWorkspace,
   recordPermitEvent,
   savePermitJurisdiction,
@@ -261,7 +277,6 @@ interface EditDraft {
   permit_type: string;
   permit_number: string;
   process_number: string;
-  portal_url: string;
   fee_dollars: string;
   roof_system: string;
   underlayment: string;
@@ -284,7 +299,6 @@ const emptyEditDraft: EditDraft = {
   permit_type: "",
   permit_number: "",
   process_number: "",
-  portal_url: "",
   fee_dollars: "",
   roof_system: "",
   underlayment: "",
@@ -300,6 +314,36 @@ const emptyEditDraft: EditDraft = {
   corrections_note: "",
   notes: "",
 };
+
+/** One labelled text/number/date input bound to an EditDraft field. */
+function EditTextField({
+  field,
+  label,
+  type,
+  maxLength,
+  draft,
+  onChange,
+}: {
+  field: keyof EditDraft;
+  label: string;
+  type: string;
+  maxLength?: number | undefined;
+  draft: EditDraft;
+  onChange: (field: keyof EditDraft, value: string) => void;
+}) {
+  return (
+    <div>
+      <label className={labelClass}>{label}</label>
+      <Input
+        type={type}
+        {...(type === "number" ? { min: "0", step: "0.01" } : {})}
+        value={draft[field] ?? ""}
+        onChange={(event) => onChange(field, event.target.value)}
+        {...(maxLength ? { maxLength } : {})}
+      />
+    </div>
+  );
+}
 
 const NOC_DEFAULT_BASIS =
   "The direct contract is over the $5,000 Notice of Commencement screening threshold (Fla. Stat. 713.135(1)(e)). An NOC must be recorded under Fla. Stat. 713.13.";
@@ -344,6 +388,11 @@ export function PermitRecords() {
     queryFn: () => getPermitWorkspace(),
   });
   const [jobId, setJobId] = useState("");
+  const [propertyAddress, setPropertyAddress] = useState("");
+  const [permitTypeOther, setPermitTypeOther] = useState("");
+  const [inspectionTypeOther, setInspectionTypeOther] = useState("");
+  const [autoFillNotes, setAutoFillNotes] = useState<Partial<Record<AutoFillField, string>>>({});
+  const [contractValueNote, setContractValueNote] = useState("");
   const [jurisdiction, setJurisdiction] = useState("Miami-Dade County — unincorporated area");
   const [jurisdictionProfileId, setJurisdictionProfileId] = useState(
     MIAMI_DADE_UNINCORPORATED_PROFILE.id,
@@ -354,11 +403,10 @@ export function PermitRecords() {
   const [assemblyId, setAssemblyId] = useState("");
   const [projectKind, setProjectKind] = useState<PermitProjectKind>("reroof");
   const [permitType, setPermitType] = useState("Roof replacement");
-  const [portalUrl, setPortalUrl] = useState("");
   const [permitFee, setPermitFee] = useState("");
   const [applicationNotes, setApplicationNotes] = useState("");
   const [applicationId, setApplicationId] = useState("");
-  const [inspectionType, setInspectionType] = useState("Roof dry-in");
+  const [inspectionType, setInspectionType] = useState("Dry-In / Tin-Cap");
   const [inspectionNotes, setInspectionNotes] = useState("");
   const [scheduleDates, setScheduleDates] = useState<Record<string, string>>({});
   const [issuanceDates, setIssuanceDates] = useState<Record<string, string>>({});
@@ -450,6 +498,7 @@ export function PermitRecords() {
   const [deleteInspectionConfirmId, setDeleteInspectionConfirmId] = useState("");
   const [editingId, setEditingId] = useState("");
   const [editDraft, setEditDraft] = useState<EditDraft>(emptyEditDraft);
+  const [editPermitTypeOther, setEditPermitTypeOther] = useState("");
   const [readyConfirmId, setReadyConfirmId] = useState("");
   const [correctionNotes, setCorrectionNotes] = useState<Record<string, string>>({});
   // Jurisdiction manager form (company overrides only).
@@ -524,17 +573,23 @@ export function PermitRecords() {
     onSuccess: refresh,
     onError: (error) => toast.error(error.message || "Could not mark notification as read."),
   });
+  const findOrCreateJob = useMutation({
+    mutationFn: (propertyId: string) =>
+      findOrCreatePermitJob({ data: { property_id: propertyId } }),
+  });
+  const effectivePermitType = permitType === "Other" ? permitTypeOther.trim() : permitType;
   const createApplication = useMutation({
-    mutationFn: () =>
+    mutationFn: (resolvedJobId: string) =>
       createPermitApplication({
         data: {
-          roof_job_id: jobId,
+          roof_job_id: resolvedJobId,
           jurisdiction_name: jurisdiction,
           jurisdiction_code: jurisdictionProfileId,
           jurisdiction_id: jurisdictionRecordId || null,
-          permit_type: permitType,
+          permit_type: effectivePermitType,
           application_status: "draft",
-          portal_url: portalUrl.trim() || null,
+          portal_url:
+            jurisdictions.find((record) => record.id === jurisdictionRecordId)?.portal_url ?? null,
           fee_cents: permitFee.trim() ? Math.round(Number(permitFee) * 100) : null,
           roof_system: dbRoofSystemFromChecklist(roofingSystem),
           underlayment: underlayment.trim() || null,
@@ -569,7 +624,6 @@ export function PermitRecords() {
       }),
     onSuccess: async () => {
       toast.success("Permit application draft saved.");
-      setPortalUrl("");
       setPermitFee("");
       setApplicationNotes("");
       setOwnerName("");
@@ -583,10 +637,33 @@ export function PermitRecords() {
       setProcessNumber("");
       setAssemblyId("");
       setParcelAuthorityVerified(false);
+      setPropertyAddress("");
+      setPermitTypeOther("");
+      setAutoFillNotes({});
+      setContractValueNote("");
+      setJobId("");
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not save permit application."),
   });
+
+  /** Save the draft: use the selected/matched job, or create one for the matched property first. */
+  const submitCreateApplication = async () => {
+    if (jobId) {
+      createApplication.mutate(jobId);
+      return;
+    }
+    if (matchedProperty) {
+      try {
+        const result = await findOrCreateJob.mutateAsync(matchedProperty.id);
+        createApplication.mutate(result.job.id);
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : "Could not create a job for this property.",
+        );
+      }
+    }
+  };
   const createProductApproval = useMutation({
     mutationFn: () =>
       createRoofProductApproval({
@@ -736,7 +813,7 @@ export function PermitRecords() {
       createPermitInspection({
         data: {
           application_id: applicationId,
-          inspection_type: inspectionType,
+          inspection_type: inspectionType === "Other" ? inspectionTypeOther.trim() : inspectionType,
           scheduling_status: "requested",
           notes: inspectionNotes,
         },
@@ -756,7 +833,128 @@ export function PermitRecords() {
   const affidavitTracking = workspace.data?.affidavitTracking ?? [];
   const materialCatalog = workspace.data?.materialCatalog ?? [];
   const jobs = workspace.data?.jobs ?? [];
+  // The auto-fill collections ride the same workspace payload; they are
+  // read through this typed view so the form's sourcing logic stays
+  // type-checked where the server-fn payload type is not inferred.
+  const workspaceExtras = workspace.data as
+    | {
+        properties?: PermitPropertyRecord[];
+        customers?: PermitCustomerRecord[];
+        leads?: PermitLeadRecord[];
+        proposals?: PermitProposalRecord[];
+        roofDrawings?: Array<{ id: string; property_id: string; geometry: unknown }>;
+      }
+    | undefined;
+  const properties = workspaceExtras?.properties ?? [];
+  const customers = workspaceExtras?.customers ?? [];
+  const leads = workspaceExtras?.leads ?? [];
+  const proposals = workspaceExtras?.proposals ?? [];
   const jurisdictions = (workspace.data?.jurisdictions ?? []) as PermitJurisdictionRecord[];
+
+  // Address-first intake: the typed address matches a company property,
+  // whose job (when one exists) is auto-selected below; when the property
+  // has no job yet, one is created for it on save.
+  const matchedProperty = propertyAddress.trim()
+    ? matchPropertyByAddress(properties, propertyAddress)
+    : null;
+  const matchedJob = jobForProperty(jobs, matchedProperty?.id);
+  const selectedJob =
+    jobs.find((job: { id: string; property_id?: string | null }) => job.id === jobId) ?? null;
+  const effectiveProperty =
+    matchedProperty ??
+    properties.find((property) => property.id === selectedJob?.property_id) ??
+    null;
+  const jurisdictionSuggestion =
+    propertyAddress.trim().length >= 5
+      ? suggestJurisdiction({
+          address: propertyAddress,
+          folio: propertyFolio,
+          jurisdictions,
+        })
+      : null;
+
+  /** Measured squares / pitch from the saved drawing for a property, if any. */
+  const measurementForProperty = (propertyId?: string | null) => {
+    if (!propertyId) return null;
+    const drawingsForProperty =
+      workspaceExtras?.roofDrawings?.filter((drawing) => drawing.property_id === propertyId) ?? [];
+    const jobDrawingId = jobs.find(
+      (job: { property_id?: string | null; drawing_id?: string | null }) =>
+        job.property_id === propertyId,
+    )?.drawing_id;
+    const row =
+      drawingsForProperty.find((drawing) => drawing.id === jobDrawingId) ?? drawingsForProperty[0];
+    if (!row?.geometry) return null;
+    try {
+      const measured = measureDrawing(row.geometry as unknown as RoofDrawing);
+      const pitches = measured.planes.map((plane) => plane.pitch).filter((pitch) => pitch > 0);
+      return {
+        squares: measured.squares,
+        areaSqFt: measured.area,
+        maxPitch: pitches.length ? Math.max(...pitches) : 0,
+      };
+    } catch {
+      return null;
+    }
+  };
+  const selectedMeasurement = measurementForProperty(effectiveProperty?.id);
+
+  // Auto-select the matched property's job and auto-fill EMPTY fields
+  // from the linked records whenever the address match changes. Filled
+  // fields are never overwritten, and every fill carries its source note.
+  const autoFillKey = matchedProperty?.id ?? "";
+  useEffect(() => {
+    if (!autoFillKey) return;
+    const property = matchedProperty;
+    if (!property) return;
+    if (matchedJob && jobId !== matchedJob.id) setJobId(matchedJob.id);
+    const customer =
+      customers.find((item) => item.id === property.customer_id) ??
+      (matchedJob?.lead_id
+        ? customers.find((item) => item.source_lead_id === matchedJob.lead_id)
+        : undefined);
+    const lead =
+      (matchedJob?.lead_id ? leads.find((item) => item.id === matchedJob.lead_id) : undefined) ??
+      (customer?.source_lead_id
+        ? leads.find((item) => item.id === customer.source_lead_id)
+        : undefined) ??
+      (customer ? leads.find((item) => item.customer_id === customer.id) : undefined);
+    const fill = buildPermitAutoFill({
+      property,
+      customer: customer ?? null,
+      lead: lead ?? null,
+      proposal: latestProposalFor(proposals, {
+        leadId: lead?.id ?? matchedJob?.lead_id,
+        propertyId: property.id,
+      }),
+      job: matchedJob,
+    });
+    const notes: Partial<Record<AutoFillField, string>> = {};
+    if (fill.ownerName && !ownerName.trim()) {
+      setOwnerName(fill.ownerName.value);
+      notes.ownerName = fill.ownerName.source;
+    }
+    if (fill.ownerEmail && !ownerEmail.trim()) {
+      setOwnerEmail(fill.ownerEmail.value);
+      notes.ownerEmail = fill.ownerEmail.source;
+    }
+    if (fill.ownerPhone && !ownerPhone.trim()) {
+      setOwnerPhone(fill.ownerPhone.value);
+      notes.ownerPhone = fill.ownerPhone.source;
+    }
+    if (fill.ownerMailingAddress && !ownerMailingAddress.trim()) {
+      setOwnerMailingAddress(fill.ownerMailingAddress.value);
+      notes.ownerMailingAddress = fill.ownerMailingAddress.source;
+    }
+    if (Object.keys(notes).length) setAutoFillNotes((current) => ({ ...current, ...notes }));
+    if (fill.contractValueCents && !contractValue.trim()) {
+      setContractValue(String(fill.contractValueCents.value / 100));
+      setContractValueNote(fill.contractValueCents.source);
+    }
+    // Runs only when the matched property changes; field values are read
+    // at that moment so in-progress typing is never overwritten.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFillKey]);
   const auditEntries = workspace.data?.auditEntries ?? [];
   const permitSettings = workspace.data?.permitSettings;
 
@@ -1044,14 +1242,6 @@ export function PermitRecords() {
 
   const saveEdit = useMutation({
     mutationFn: (id: string) => {
-      const portal = editDraft.portal_url?.trim() ?? "";
-      if (portal) {
-        try {
-          new URL(portal);
-        } catch {
-          throw new Error("The portal URL is invalid.");
-        }
-      }
       const roofSystem = editDraft.roof_system ?? "";
       return updatePermitApplication({
         data: {
@@ -1059,10 +1249,12 @@ export function PermitRecords() {
           changes: {
             jurisdiction_name: editDraft.jurisdiction_name?.trim() || undefined,
             jurisdiction_id: editDraft.jurisdiction_id || null,
-            permit_type: editDraft.permit_type?.trim() || undefined,
+            permit_type:
+              editDraft.permit_type === "Other"
+                ? editPermitTypeOther.trim() || "Other"
+                : editDraft.permit_type?.trim() || undefined,
             permit_number: editDraft.permit_number?.trim() || null,
             process_number: editDraft.process_number?.trim() || null,
-            portal_url: portal || null,
             fee_cents: dollarsToCents(editDraft.fee_dollars ?? ""),
             roof_system: roofSystem ? (roofSystem as DbRoofSystem) : null,
             underlayment: editDraft.underlayment?.trim() || null,
@@ -1163,6 +1355,7 @@ export function PermitRecords() {
 
   const startEdit = (application: PermitApplication) => {
     const legacy = parseSavedPermitDetails(application.notes);
+    setEditPermitTypeOther("");
     setEditingId(application.id);
     setExpandedId(application.id);
     setEditDraft({
@@ -1171,7 +1364,6 @@ export function PermitRecords() {
       permit_type: application.permit_type ?? "",
       permit_number: application.permit_number ?? "",
       process_number: application.process_number ?? "",
-      portal_url: application.portal_url ?? "",
       fee_dollars: centsToDollars(application.fee_cents),
       roof_system:
         application.roof_system ??
@@ -2381,9 +2573,99 @@ export function PermitRecords() {
                   className="space-y-3"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    createApplication.mutate();
+                    void submitCreateApplication();
                   }}
                 >
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className={labelClass} htmlFor="permit-property-address">
+                        Property address
+                      </label>
+                      <Input
+                        id="permit-property-address"
+                        value={propertyAddress}
+                        onChange={(event) => {
+                          setPropertyAddress(event.target.value);
+                          setParcelAuthorityVerified(false);
+                        }}
+                        placeholder="Street address, city, state ZIP"
+                        maxLength={250}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass} htmlFor="permit-roof-system">
+                        Roof system
+                      </label>
+                      <select
+                        id="permit-roof-system"
+                        className={inputClass}
+                        value={roofingSystem}
+                        onChange={(event) => {
+                          const next = event.target.value as RoofingSystem;
+                          setRoofingSystem(next);
+                          // An assembly belongs to one roof system: changing
+                          // the system clears a now-mismatched selection.
+                          if (
+                            assemblyId &&
+                            !assembliesForPermitSystem(assemblies, next).some(
+                              (assembly) => assembly.id === assemblyId,
+                            )
+                          )
+                            setAssemblyId("");
+                        }}
+                      >
+                        <option value="low_slope">Low slope / flat</option>
+                        <option value="asphalt_shingle">Asphalt shingles</option>
+                        <option value="tile">Concrete / clay tile</option>
+                        <option value="metal">Metal roof</option>
+                        <option value="wood_shake">Wood shingles / shakes</option>
+                        <option value="other">Other / mixed</option>
+                      </select>
+                    </div>
+                  </div>
+                  {matchedProperty ? (
+                    <p className="text-xs text-muted-foreground">
+                      {matchedJob
+                        ? `Matched to the job “${matchedJob.title ?? "Roofing job"}” for this property.`
+                        : "This property is on file. A job will be created for this property on save."}
+                    </p>
+                  ) : propertyAddress.trim().length >= 5 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No saved property matches this address yet — pick the roofing job below, or
+                      add the property first.
+                    </p>
+                  ) : null}
+                  {selectedMeasurement ? (
+                    <p className="text-xs text-muted-foreground">
+                      Measured roof: {selectedMeasurement.squares.toFixed(1)} squares (
+                      {Math.round(selectedMeasurement.areaSqFt).toLocaleString()} sq ft)
+                      {selectedMeasurement.maxPitch > 0
+                        ? ` · pitch up to ${selectedMeasurement.maxPitch.toFixed(1)}:12`
+                        : ""}{" "}
+                      — from the saved measurement.
+                    </p>
+                  ) : null}
+                  {jurisdictionSuggestion ? (
+                    <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed p-2 text-xs">
+                      <span>
+                        Suggested jurisdiction: <strong>{jurisdictionSuggestion.label}</strong> —{" "}
+                        {jurisdictionSuggestion.reason}. Check it before filing.
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          if (jurisdictionSuggestion.record) {
+                            setJurisdictionRecordId(jurisdictionSuggestion.record.id);
+                          }
+                          setJurisdiction(jurisdictionSuggestion.label);
+                        }}
+                      >
+                        Use suggestion
+                      </Button>
+                    </div>
+                  ) : null}
                   <div>
                     <label className={labelClass} htmlFor="permit-job">
                       Roofing job
@@ -2395,8 +2677,12 @@ export function PermitRecords() {
                       onChange={(event) => {
                         setJobId(event.target.value);
                         setParcelAuthorityVerified(false);
+                        const job = jobs.find(
+                          (item: { id: string; address?: string }) =>
+                            item.id === event.target.value,
+                        );
+                        if (job?.address) setPropertyAddress(job.address);
                       }}
-                      required
                     >
                       <option value="">Choose a job…</option>
                       {jobs.map((job) => (
@@ -2421,8 +2707,6 @@ export function PermitRecords() {
                         const record = jurisdictions.find((item) => item.id === recordId);
                         if (record) {
                           setJurisdiction(`${record.municipality}, ${record.county} County`);
-                          if (!portalUrl.trim() && record.portal_url)
-                            setPortalUrl(record.portal_url);
                         }
                       }}
                     >
@@ -2435,10 +2719,35 @@ export function PermitRecords() {
                       ))}
                     </select>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Picking a record fills in the jurisdiction name and code, plus the portal link
-                      if one is saved. The checklist you pick below decides which documents the
+                      Picking a record fills in the jurisdiction name. The portal link saved on the
+                      record shows below. The checklist you pick below decides which documents the
                       preparation checklist asks for.
                     </p>
+                    {jurisdictionRecordId ? (
+                      jurisdictions.find((record) => record.id === jurisdictionRecordId)
+                        ?.portal_url ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Filing portal:{" "}
+                          <a
+                            className="text-primary underline"
+                            href={
+                              jurisdictions.find((record) => record.id === jurisdictionRecordId)
+                                ?.portal_url ?? undefined
+                            }
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {jurisdictions.find((record) => record.id === jurisdictionRecordId)
+                              ?.portal_name || "Official portal"}
+                          </a>{" "}
+                          (from the jurisdiction record)
+                        </p>
+                      ) : (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          No portal is recorded for this jurisdiction.
+                        </p>
+                      )
+                    ) : null}
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
@@ -2548,16 +2857,33 @@ export function PermitRecords() {
                       <label className={labelClass} htmlFor="permit-type">
                         Permit type
                       </label>
-                      <Input
+                      <select
                         id="permit-type"
+                        className={inputClass}
                         value={permitType}
                         onChange={(event) => setPermitType(event.target.value)}
-                        maxLength={120}
                         required
-                      />
+                      >
+                        {selectOptionsWithLegacy(PERMIT_TYPES, permitType).map((type) => (
+                          <option key={type} value={type}>
+                            {type}
+                          </option>
+                        ))}
+                      </select>
+                      {permitType === "Other" ? (
+                        <Input
+                          id="permit-type-other"
+                          className="mt-2"
+                          value={permitTypeOther}
+                          onChange={(event) => setPermitTypeOther(event.target.value)}
+                          placeholder="Describe the permit type"
+                          maxLength={120}
+                          required
+                        />
+                      ) : null}
                     </div>
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <label className={labelClass} htmlFor="permit-project-kind">
                         Project type
@@ -2579,36 +2905,6 @@ export function PermitRecords() {
                       </select>
                     </div>
                     <div>
-                      <label className={labelClass} htmlFor="permit-roof-system">
-                        Roof system
-                      </label>
-                      <select
-                        id="permit-roof-system"
-                        className={inputClass}
-                        value={roofingSystem}
-                        onChange={(event) => {
-                          const next = event.target.value as RoofingSystem;
-                          setRoofingSystem(next);
-                          // An assembly belongs to one roof system: changing
-                          // the system clears a now-mismatched selection.
-                          if (
-                            assemblyId &&
-                            !assembliesForPermitSystem(assemblies, next).some(
-                              (assembly) => assembly.id === assemblyId,
-                            )
-                          )
-                            setAssemblyId("");
-                        }}
-                      >
-                        <option value="low_slope">Low slope / flat</option>
-                        <option value="asphalt_shingle">Asphalt shingles</option>
-                        <option value="tile">Concrete / clay tile</option>
-                        <option value="metal">Metal roof</option>
-                        <option value="wood_shake">Wood shingles / shakes</option>
-                        <option value="other">Other / mixed</option>
-                      </select>
-                    </div>
-                    <div>
                       <label className={labelClass} htmlFor="permit-folio">
                         Property folio
                       </label>
@@ -2620,11 +2916,31 @@ export function PermitRecords() {
                         maxLength={80}
                       />
                       <FolioLookup
-                        address={jobs.find((job) => job.id === jobId)?.address ?? ""}
-                        onUse={(folio) => {
+                        address={
+                          propertyAddress || jobs.find((job) => job.id === jobId)?.address || ""
+                        }
+                        onUse={(folio, details) => {
                           setPropertyFolio(folio);
                           // A looked-up folio is a suggestion: the confirmation must be given again.
                           setParcelAuthorityVerified(false);
+                          // Owner/mailing come from the county record only on this
+                          // explicit action, and only into fields still empty.
+                          if (details?.ownerName && !ownerName.trim()) {
+                            setOwnerName(details.ownerName);
+                            setAutoFillNotes((current) => ({
+                              ...current,
+                              ownerName:
+                                "from Miami-Dade County property record — check before filing",
+                            }));
+                          }
+                          if (details?.mailingAddress && !ownerMailingAddress.trim()) {
+                            setOwnerMailingAddress(details.mailingAddress);
+                            setAutoFillNotes((current) => ({
+                              ...current,
+                              ownerMailingAddress:
+                                "from Miami-Dade County property record — check before filing",
+                            }));
+                          }
                         }}
                       />
                     </div>
@@ -2640,6 +2956,11 @@ export function PermitRecords() {
                         onChange={(event) => setOwnerName(event.target.value)}
                         maxLength={160}
                       />
+                      {autoFillNotes.ownerName ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {autoFillNotes.ownerName}
+                        </p>
+                      ) : null}
                     </div>
                     <div>
                       <label className={labelClass} htmlFor="permit-owner-email">
@@ -2652,6 +2973,11 @@ export function PermitRecords() {
                         onChange={(event) => setOwnerEmail(event.target.value)}
                         maxLength={254}
                       />
+                      {autoFillNotes.ownerEmail ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {autoFillNotes.ownerEmail}
+                        </p>
+                      ) : null}
                     </div>
                     <div>
                       <label className={labelClass} htmlFor="permit-owner-phone">
@@ -2663,6 +2989,11 @@ export function PermitRecords() {
                         onChange={(event) => setOwnerPhone(event.target.value)}
                         maxLength={40}
                       />
+                      {autoFillNotes.ownerPhone ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {autoFillNotes.ownerPhone}
+                        </p>
+                      ) : null}
                     </div>
                     <div>
                       <label className={labelClass} htmlFor="permit-owner-mailing">
@@ -2674,6 +3005,11 @@ export function PermitRecords() {
                         onChange={(event) => setOwnerMailingAddress(event.target.value)}
                         maxLength={400}
                       />
+                      {autoFillNotes.ownerMailingAddress ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {autoFillNotes.ownerMailingAddress}
+                        </p>
+                      ) : null}
                     </div>
                     <div>
                       <label className={labelClass} htmlFor="permit-underlayment">
@@ -2711,17 +3047,9 @@ export function PermitRecords() {
                         value={contractValue}
                         onChange={(event) => setContractValue(event.target.value)}
                       />
-                    </div>
-                    <div>
-                      <label className={labelClass} htmlFor="permit-process-number">
-                        Process number (if assigned)
-                      </label>
-                      <Input
-                        id="permit-process-number"
-                        value={processNumber}
-                        onChange={(event) => setProcessNumber(event.target.value)}
-                        maxLength={120}
-                      />
+                      {contractValueNote ? (
+                        <p className="mt-1 text-xs text-muted-foreground">{contractValueNote}</p>
+                      ) : null}
                     </div>
                     <div className="sm:col-span-2">
                       <label className={labelClass} htmlFor="permit-legal-description">
@@ -2892,33 +3220,40 @@ export function PermitRecords() {
                       )}
                     </CardContent>
                   </Card>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className={labelClass} htmlFor="permit-fee">
-                        Permit fee (USD)
-                      </label>
-                      <Input
-                        id="permit-fee"
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={permitFee}
-                        onChange={(event) => setPermitFee(event.target.value)}
-                      />
+                  <fieldset className="rounded-md border border-dashed p-3">
+                    <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      From the city — after you file
+                    </legend>
+                    <p className="mb-3 text-xs text-muted-foreground">
+                      The city gives you these when you submit. Leave blank for now.
+                    </p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className={labelClass} htmlFor="permit-process-number">
+                          Process number (if assigned)
+                        </label>
+                        <Input
+                          id="permit-process-number"
+                          value={processNumber}
+                          onChange={(event) => setProcessNumber(event.target.value)}
+                          maxLength={120}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelClass} htmlFor="permit-fee">
+                          Permit fee (USD)
+                        </label>
+                        <Input
+                          id="permit-fee"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={permitFee}
+                          onChange={(event) => setPermitFee(event.target.value)}
+                        />
+                      </div>
                     </div>
-                  </div>
-                  <div>
-                    <label className={labelClass} htmlFor="permit-portal">
-                      Official portal link (optional)
-                    </label>
-                    <Input
-                      id="permit-portal"
-                      type="url"
-                      placeholder="https://"
-                      value={portalUrl}
-                      onChange={(event) => setPortalUrl(event.target.value)}
-                    />
-                  </div>
+                  </fieldset>
                   <div>
                     <label className={labelClass} htmlFor="permit-notes">
                       Application notes / correction details
@@ -2933,14 +3268,15 @@ export function PermitRecords() {
                   <Button
                     type="submit"
                     disabled={
-                      !jobId ||
+                      (!jobId && !matchedProperty) ||
                       !jurisdiction.trim() ||
-                      !permitType.trim() ||
+                      !effectivePermitType ||
                       (permitFee.trim() !== "" &&
                         (!Number.isFinite(Number(permitFee)) || Number(permitFee) < 0)) ||
                       (contractValue.trim() !== "" &&
                         (!Number.isFinite(Number(contractValue)) || Number(contractValue) < 0)) ||
-                      createApplication.isPending
+                      createApplication.isPending ||
+                      findOrCreateJob.isPending
                     }
                   >
                     {createApplication.isPending ? "Saving…" : "Save draft"}
@@ -2990,13 +3326,30 @@ export function PermitRecords() {
                     <label className={labelClass} htmlFor="inspection-type">
                       Inspection type
                     </label>
-                    <Input
+                    <select
                       id="inspection-type"
+                      className={inputClass}
                       value={inspectionType}
                       onChange={(event) => setInspectionType(event.target.value)}
-                      maxLength={120}
                       required
-                    />
+                    >
+                      {selectOptionsWithLegacy(INSPECTION_TYPES, inspectionType).map((type) => (
+                        <option key={type} value={type}>
+                          {type}
+                        </option>
+                      ))}
+                    </select>
+                    {inspectionType === "Other" ? (
+                      <Input
+                        id="inspection-type-other"
+                        className="mt-2"
+                        value={inspectionTypeOther}
+                        onChange={(event) => setInspectionTypeOther(event.target.value)}
+                        placeholder="Describe the inspection type"
+                        maxLength={120}
+                        required
+                      />
+                    ) : null}
                   </div>
                   <div>
                     <label className={labelClass} htmlFor="inspection-notes">
@@ -3012,7 +3365,11 @@ export function PermitRecords() {
                   <Button
                     type="submit"
                     disabled={
-                      !applicationId || !inspectionType.trim() || createInspection.isPending
+                      !applicationId ||
+                      !(inspectionType === "Other"
+                        ? inspectionTypeOther.trim()
+                        : inspectionType.trim()) ||
+                      createInspection.isPending
                     }
                   >
                     {createInspection.isPending ? "Saving…" : "Record request"}
@@ -4154,16 +4511,6 @@ export function PermitRecords() {
                                                 "text",
                                                 160,
                                               ],
-                                              ["permit_type", "Permit type", "text", 120],
-                                              ["permit_number", "Permit number", "text", 120],
-                                              ["process_number", "Process number", "text", 120],
-                                              ["portal_url", "Official portal URL", "url", 2048],
-                                              [
-                                                "fee_dollars",
-                                                "Permit fee (USD)",
-                                                "number",
-                                                undefined,
-                                              ],
                                               [
                                                 "contract_value_dollars",
                                                 "Contract value (USD)",
@@ -4187,27 +4534,100 @@ export function PermitRecords() {
                                                 "text",
                                                 300,
                                               ],
-                                              ["expires_at", "Expiration date", "date", undefined],
                                             ] as const
                                           ).map(([field, label, type, maxLength]) => (
-                                            <div key={field}>
-                                              <label className={labelClass}>{label}</label>
-                                              <Input
-                                                type={type}
-                                                {...(type === "number"
-                                                  ? { min: "0", step: "0.01" }
-                                                  : {})}
-                                                value={editDraft[field] ?? ""}
-                                                onChange={(event) =>
-                                                  setEditDraft((current) => ({
-                                                    ...current,
-                                                    [field]: event.target.value,
-                                                  }))
-                                                }
-                                                {...(maxLength ? { maxLength } : {})}
-                                              />
-                                            </div>
+                                            <EditTextField
+                                              key={field}
+                                              field={field}
+                                              label={label}
+                                              type={type}
+                                              maxLength={maxLength}
+                                              draft={editDraft}
+                                              onChange={(name, value) =>
+                                                setEditDraft((current) => ({
+                                                  ...current,
+                                                  [name]: value,
+                                                }))
+                                              }
+                                            />
                                           ))}
+                                          <div>
+                                            <label className={labelClass}>Permit type</label>
+                                            <select
+                                              className={inputClass}
+                                              value={editDraft.permit_type ?? ""}
+                                              onChange={(event) =>
+                                                setEditDraft((current) => ({
+                                                  ...current,
+                                                  permit_type: event.target.value,
+                                                }))
+                                              }
+                                            >
+                                              {selectOptionsWithLegacy(
+                                                PERMIT_TYPES,
+                                                editDraft.permit_type,
+                                              ).map((type) => (
+                                                <option key={type} value={type}>
+                                                  {type}
+                                                </option>
+                                              ))}
+                                            </select>
+                                            {editDraft.permit_type === "Other" ? (
+                                              <Input
+                                                className="mt-2"
+                                                value={editPermitTypeOther}
+                                                onChange={(event) =>
+                                                  setEditPermitTypeOther(event.target.value)
+                                                }
+                                                placeholder="Describe the permit type"
+                                                maxLength={120}
+                                              />
+                                            ) : null}
+                                          </div>
+                                          <fieldset className="rounded-md border border-dashed p-3 sm:col-span-2 lg:col-span-3">
+                                            <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                              From the city — after you file
+                                            </legend>
+                                            <p className="mb-3 text-xs text-muted-foreground">
+                                              The city gives you these when you submit. Leave blank
+                                              for now.
+                                            </p>
+                                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                              {(
+                                                [
+                                                  ["permit_number", "Permit number", "text", 120],
+                                                  ["process_number", "Process number", "text", 120],
+                                                  [
+                                                    "fee_dollars",
+                                                    "Permit fee (USD)",
+                                                    "number",
+                                                    undefined,
+                                                  ],
+                                                  [
+                                                    "expires_at",
+                                                    "Expiration date",
+                                                    "date",
+                                                    undefined,
+                                                  ],
+                                                ] as const
+                                              ).map(([field, label, type, maxLength]) => (
+                                                <EditTextField
+                                                  key={field}
+                                                  field={field}
+                                                  label={label}
+                                                  type={type}
+                                                  maxLength={maxLength}
+                                                  draft={editDraft}
+                                                  onChange={(name, value) =>
+                                                    setEditDraft((current) => ({
+                                                      ...current,
+                                                      [name]: value,
+                                                    }))
+                                                  }
+                                                />
+                                              ))}
+                                            </div>
+                                          </fieldset>
                                           <div>
                                             <label className={labelClass}>
                                               Jurisdiction record
@@ -4238,6 +4658,30 @@ export function PermitRecords() {
                                                 </option>
                                               ))}
                                             </select>
+                                            {portalUrlFor(item) ? (
+                                              <p className="mt-1 text-xs text-muted-foreground">
+                                                Filing portal:{" "}
+                                                <a
+                                                  className="text-primary underline"
+                                                  href={portalUrlFor(item)}
+                                                  target="_blank"
+                                                  rel="noreferrer"
+                                                >
+                                                  {jurisdictionRecordFor(item)?.portal_name ||
+                                                    "Official portal"}
+                                                </a>{" "}
+                                                (from{" "}
+                                                {item.portal_url?.trim()
+                                                  ? "this permit record"
+                                                  : "the jurisdiction record"}
+                                                )
+                                              </p>
+                                            ) : (
+                                              <p className="mt-1 text-xs text-muted-foreground">
+                                                No portal is recorded for this permit or its
+                                                jurisdiction.
+                                              </p>
+                                            )}
                                           </div>
                                           <div>
                                             <label className={labelClass}>Roof system</label>

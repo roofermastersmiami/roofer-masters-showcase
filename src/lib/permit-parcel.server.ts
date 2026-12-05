@@ -3,6 +3,8 @@ import {
   MIAMI_DADE_PARCEL_QUERY_URL,
   MIAMI_DADE_PARCEL_SOURCE,
   buildParcelWhere,
+  joinParcelMailingAddress,
+  joinParcelOwner,
   matchParcels,
   parseSiteAddress,
   type ParcelMatch,
@@ -41,6 +43,21 @@ export async function lookupMiamiDadeParcel(
       siteAddress: text(attributes["TRUE_SITE_ADDR"]),
       city: text(attributes["TRUE_SITE_CITY"]),
       zip: text(attributes["TRUE_SITE_ZIP_CODE"]),
+      ownerName: joinParcelOwner([
+        text(attributes["TRUE_OWNER1"]),
+        text(attributes["TRUE_OWNER2"]),
+        text(attributes["TRUE_OWNER3"]),
+      ]),
+      mailingAddress: joinParcelMailingAddress({
+        lines: [
+          text(attributes["TRUE_MAILING_ADDR1"]),
+          text(attributes["TRUE_MAILING_ADDR2"]),
+          text(attributes["TRUE_MAILING_ADDR3"]),
+        ],
+        city: text(attributes["TRUE_MAILING_CITY"]),
+        state: text(attributes["TRUE_MAILING_STATE"]),
+        zip: text(attributes["TRUE_MAILING_ZIP_CODE"]),
+      }),
       condo: text(attributes["CONDO_FLAG"]) === "Y",
       cancelled: text(attributes["CANCEL_FLAG"]) === "Y",
     }));

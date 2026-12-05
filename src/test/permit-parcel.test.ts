@@ -12,6 +12,8 @@ const record = (overrides: Partial<ParcelRecord>): ParcelRecord => ({
   siteAddress: "2875 NW 4 ST",
   city: "MIAMI",
   zip: "33125-0000",
+  ownerName: "",
+  mailingAddress: "",
   condo: false,
   cancelled: false,
   ...overrides,
@@ -115,6 +117,38 @@ describe("county lookup", () => {
     const url = String(vi.mocked(fetcher).mock.calls[0]?.[0]);
     expect(url).toContain("gisweb.miamidade.gov");
     expect(url).toContain("returnGeometry=false");
+  });
+
+  it("carries the county owner and mailing fields through to the candidate", async () => {
+    const fetcher = respond({
+      features: [
+        {
+          attributes: {
+            FOLIO: "0141040110700",
+            TRUE_SITE_ADDR: "2875 NW 4 ST",
+            TRUE_SITE_CITY: "MIAMI",
+            TRUE_SITE_ZIP_CODE: "33125-0000",
+            TRUE_OWNER1: "DOE JOHN",
+            TRUE_OWNER2: "DOE JANE",
+            TRUE_MAILING_ADDR1: "PO BOX 123",
+            TRUE_MAILING_CITY: "MIAMI",
+            TRUE_MAILING_STATE: "FL",
+            TRUE_MAILING_ZIP_CODE: "33101",
+            CONDO_FLAG: "N",
+            CANCEL_FLAG: "N",
+          },
+        },
+      ],
+    });
+    const result = await lookupMiamiDadeParcel("2875 NW 4TH ST, MIAMI, FL, 33125", fetcher);
+    expect(result).toMatchObject({ status: "single" });
+    if ("candidates" in result) {
+      expect(result.candidates[0]?.ownerName).toBe("DOE JOHN DOE JANE");
+      expect(result.candidates[0]?.mailingAddress).toBe("PO BOX 123, MIAMI, FL 33101");
+    }
+    const url = String(vi.mocked(fetcher).mock.calls[0]?.[0]);
+    expect(url).toContain("TRUE_OWNER1");
+    expect(url).toContain("TRUE_MAILING_ADDR1");
   });
 
   it("reports a service failure instead of guessing", async () => {
