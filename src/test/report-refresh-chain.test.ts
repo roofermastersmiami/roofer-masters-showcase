@@ -370,6 +370,132 @@ describe("refreshRoofReport", () => {
     expect(bookkeeping.data.refresh_measurement_version).toBe(MEASUREMENT_PIPELINE_VERSION);
   });
 
+  // ------------------------------------------------------------------
+  // The "totals" verdict (5j, version 3): the same complete fit,
+  // re-measured after the 5j totals change. The geometry is
+  // identical; only the service totals moved (the valley total
+  // drops and a cover_junction total appears) and the payload now
+  // carries the service-area comparison.
+  // ------------------------------------------------------------------
+
+  // The same three facets as COMPLETE_PAYLOAD, with post-5j
+  // totals: the chord-classed pre-5j valley (70 ft in the stored
+  // drawing below) reclassified, and the patio-cover junctions
+  // split out.
+  const POST_5J_PAYLOAD = {
+    ...COMPLETE_PAYLOAD,
+    roof: {
+      ...COMPLETE_PAYLOAD.roof,
+      edge_lengths_lf: {
+        ridge: 20,
+        hip: 30,
+        valley: 44,
+        eave: 90,
+        rake: 40,
+        pitch_change: 0,
+        cover_junction: 28,
+      },
+    },
+  };
+  const PRE_5J_TOTALS = { ridge: 20, hip: 30, valley: 70, eave: 90, rake: 40, pitch_change: 0 };
+
+  it("takes the new totals without redrawing the geometry when the fresh fit is the same roof", async () => {
+    const calls = mockDetectionService(POST_5J_PAYLOAD);
+    const deps = makeDeps();
+    stubOrderRowReads([
+      REFRESH_ROW,
+      {
+        updated_at: "2026-12-04T12:05:00.000Z",
+        file_path: OLD_PDF,
+        status: "received",
+        drawing_id: "drawing-new",
+      },
+    ]);
+    // The stored drawing is the pre-5j conversion of the same
+    // fit: six-class totals, no service-area comparison, stamped
+    // version 2.
+    const stored = storedDrawingFrom(COMPLETE_PAYLOAD, {
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+      service_area_check: undefined,
+    });
+
+    const outcome = await refreshRoofReport(
+      deps,
+      { order: makeOrder(), drawingRow: storedRow(stored), customerName: "Hialeah Owner" },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("done");
+    expect(calls.submits).toBe(1);
+    expect(deps.saveDrawing).toHaveBeenCalledTimes(1);
+    const saved = deps.saveDrawing.mock.calls[0]![0] as {
+      data: { parent_id: string; report_order_id: string; geometry: RoofDrawing };
+    };
+    expect(saved.data.parent_id).toBe("drawing-stored");
+    expect(saved.data.report_order_id).toBe(ORDER_ID);
+    // The geometry is the stored geometry, point for point — the
+    // refresh redrew nothing.
+    expect(saved.data.geometry.planes.map((plane) => plane.points)).toEqual(
+      stored.planes.map((plane) => plane.points),
+    );
+    // ...but the totals are the candidate's, with the stamp moved
+    // to the current pipeline version.
+    expect(saved.data.geometry.service_edge_lengths_lf).toEqual({
+      ridge: 20,
+      hip: 30,
+      valley: 44,
+      eave: 90,
+      rake: 40,
+      pitch_change: 0,
+      cover_junction: 28,
+    });
+    expect(saved.data.geometry.service_area_check?.service_area_sqft).toBe(5100);
+    expect(saved.data.geometry.pipeline).toEqual({
+      version: MEASUREMENT_PIPELINE_VERSION,
+      origin: "pipeline_refresh",
+      drawing_ready: true,
+    });
+    expect(storageUpload).toHaveBeenCalledTimes(1);
+    expect(deps.attachPdf).toHaveBeenCalledTimes(1);
+    const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
+      data: {
+        refresh_state: string;
+        refresh_generation: number;
+        refresh_measurement_version: number;
+      };
+    };
+    expect(bookkeeping.data.refresh_state).toBe("current");
+    expect(bookkeeping.data.refresh_generation).toBe(REPORT_PIPELINE_GENERATION);
+    expect(bookkeeping.data.refresh_measurement_version).toBe(MEASUREMENT_PIPELINE_VERSION);
+  });
+
+  it("never measures an owner-edited drawing even when the fresh totals would change", async () => {
+    mockDetectionService(POST_5J_PAYLOAD);
+    const deps = makeDeps();
+    stubOrderRowReads([REFRESH_ROW]);
+    const edited = storedDrawingFrom(COMPLETE_PAYLOAD, {
+      pipeline: { version: 2, origin: "owner_edit", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+      service_area_check: undefined,
+    });
+
+    const outcome = await refreshRoofReport(
+      deps,
+      { order: makeOrder(), drawingRow: storedRow(edited), customerName: "Hialeah Owner" },
+      new AbortController().signal,
+    );
+
+    expect(outcome.kind).toBe("kept-owner");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(deps.saveDrawing).not.toHaveBeenCalled();
+    const bookkeeping = deps.recordRefresh.mock.calls.at(-1)![0] as {
+      data: { refresh_state: string; refresh_note: string | null };
+    };
+    expect(bookkeeping.data.refresh_state).toBe("kept_owner_edited");
+    expect(bookkeeping.data.refresh_note).toBe(KEPT_OWNER_EDITED_NOTE);
+  });
+
   it("never measures an owner-edited drawing — it keeps it and records the note", async () => {
     const deps = makeDeps();
     stubOrderRowReads([REFRESH_ROW]);

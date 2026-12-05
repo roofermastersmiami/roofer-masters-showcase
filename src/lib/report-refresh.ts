@@ -1,4 +1,4 @@
-import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
+import { measureDrawing, type RoofDrawing, type RoofPlane } from "@/lib/roof-geometry";
 import { BROWARD_AERIAL_EXTENT } from "@/lib/satellite-map";
 
 /**
@@ -47,6 +47,17 @@ import { BROWARD_AERIAL_EXTENT } from "@/lib/satellite-map";
  * generation-only bump just regenerates their PDFs from the stored
  * drawings.
  *
+ * Measurement-version history:
+ *  - 2: the 2602 phantom-facet fix (PRs #336/#337).
+ *  - 3: the 5j totals change (PR #366): edge totals are measured
+ *    on the emitted rings with the service's geometric seam
+ *    classifier, a cover_junction class separates patio-cover
+ *    tie-ins from true valleys, and every service drawing
+ *    carries the service-area comparison. Stored drawings
+ *    stamped ≤2 re-measure; when the fresh fit is the same roof
+ *    with different totals the sweep takes the new totals only
+ *    (see totalsOnlyUpdate) instead of churning a new geometry.
+ *
  * Generation history:
  *  - 1: the refresh engine itself (PR #323).
  *  - 2: the report-aerial extent fix (PRs #327/#328). The ArcGIS
@@ -71,7 +82,7 @@ import { BROWARD_AERIAL_EXTENT } from "@/lib/satellite-map";
  *    aerialCoverFromAffectedFetch).
  */
 
-export const MEASUREMENT_PIPELINE_VERSION = 2;
+export const MEASUREMENT_PIPELINE_VERSION = 3;
 export const REPORT_PIPELINE_GENERATION = 2;
 
 /** How long the sweep waits before retrying a report whose last
@@ -333,11 +344,63 @@ export function planReportRefresh(input: {
   return { action: "none" };
 }
 
+/** The seven edge classes the service totals, in feet. */
+export type EdgeTotals = {
+  ridge: number;
+  hip: number;
+  valley: number;
+  eave: number;
+  rake: number;
+  pitch_change: number;
+  cover_junction: number;
+};
+
+const EDGE_TOTAL_KEYS: readonly (keyof EdgeTotals)[] = [
+  "ridge",
+  "hip",
+  "valley",
+  "eave",
+  "rake",
+  "pitch_change",
+  "cover_junction",
+];
+
+/** The service totals of one drawing, normalized across all seven
+ * classes (cover_junction absent → 0: a pre-5j drawing). Null when
+ * the drawing carries no service totals at all. */
+export function edgeTotalsOf(drawing: RoofDrawing): EdgeTotals | null {
+  const totals = drawing.service_edge_lengths_lf;
+  if (!totals) return null;
+  return {
+    ridge: totals.ridge,
+    hip: totals.hip,
+    valley: totals.valley,
+    eave: totals.eave,
+    rake: totals.rake,
+    pitch_change: totals.pitch_change,
+    cover_junction: totals.cover_junction ?? 0,
+  };
+}
+
+/** Whether two (present) totals differ materially: any class off
+ * by more than half a foot. Half a foot is the noise floor of the
+ * ring measurements — a real 5j reclassification (2602's valley
+ * moved ~28 ft) dwarfs it, while rounding on an unchanged fit
+ * stays far below it. */
+export function totalsDiffer(a: EdgeTotals, b: EdgeTotals): boolean {
+  return EDGE_TOTAL_KEYS.some((key) => Math.abs(a[key] - b[key]) > 0.5);
+}
+
 export type DrawingFacts = {
   planes: number;
   areaSqFt: number;
   drawingReady: boolean | null;
   centroid: { x: number; z: number };
+  /** Service edge totals, normalized across all seven classes;
+   * null when the drawing carries none. */
+  totals: EdgeTotals | null;
+  /** Whether the drawing carries the 5j service-area comparison. */
+  hasServiceAreaCheck: boolean;
 };
 
 /** The comparison facts of one drawing, in its own local-feet frame. */
@@ -360,10 +423,12 @@ export function drawingFacts(drawing: RoofDrawing): DrawingFacts {
     areaSqFt,
     drawingReady: drawingProvenance(drawing).drawingReady,
     centroid: count ? { x: x / count, z: z / count } : { x: 0, z: 0 },
+    totals: edgeTotalsOf(drawing),
+    hasServiceAreaCheck: drawing.service_area_check != null,
   };
 }
 
-export type RemeasureVerdict = "accept" | "verified" | "keep";
+export type RemeasureVerdict = "accept" | "verified" | "keep" | "totals";
 
 /**
  * Judge a fresh measurement against the drawing a report already
@@ -378,6 +443,13 @@ export type RemeasureVerdict = "accept" | "verified" | "keep";
  *    plane count, area within tolerance) — the stored drawing
  *    already is what the current pipeline produces, so the report
  *    is marked current without churning a new revision into it.
+ *  - "totals": the candidate is the same roof with the same
+ *    shape, but its 5j totals moved materially (or it carries the
+ *    service-area comparison the stored drawing lacks) — the
+ *    report takes the new totals without redrawing its geometry
+ *    (see totalsOnlyUpdate). Without this verdict a plain version
+ *    bump would re-measure every stored report and then mark it
+ *    "verified", leaving the stale totals on file forever.
  *  - "keep": anything else — a different building (centroid
  *    guard), a still-deficient fit with nothing new found, or a
  *    smaller/worse result. The stored report stays exactly as it
@@ -410,6 +482,23 @@ export function evaluateRemeasure(stored: DrawingFacts, candidate: DrawingFacts)
       candidate.planes === stored.planes &&
       Math.abs(candidate.areaSqFt - stored.areaSqFt) <= stored.areaSqFt * 0.05
     ) {
+      // Same roof, same shape — but the 5j pipeline measures its
+      // edge totals on the emitted rings, so a pre-5j drawing can
+      // carry stale totals (2602's valley 72.0 ft was 44.1 ft of
+      // true valley + 27.8 ft of patio-cover junctions) and no
+      // service-area comparison at all. When the totals moved
+      // materially — or the candidate carries the comparison the
+      // stored drawing lacks — the report takes the new totals
+      // without redrawing its geometry (totalsOnlyUpdate). A
+      // candidate with no totals of its own cannot move anything,
+      // so it verifies exactly as before.
+      const totalsChanged =
+        (stored.totals === null && candidate.totals !== null) ||
+        (stored.totals !== null &&
+          candidate.totals !== null &&
+          totalsDiffer(stored.totals, candidate.totals));
+      const checkAppeared = !stored.hasServiceAreaCheck && candidate.hasServiceAreaCheck;
+      if (totalsChanged || checkAppeared) return "totals";
       return "verified";
     }
     return "keep";
@@ -422,4 +511,154 @@ export function evaluateRemeasure(stored: DrawingFacts, candidate: DrawingFacts)
     return "accept";
   }
   return "keep";
+}
+
+/** The centroid of one plane's points, in local feet (x/z plan). */
+function planeCentroid(plane: RoofPlane): { x: number; z: number } {
+  let x = 0;
+  let z = 0;
+  for (const point of plane.points) {
+    x += point.x;
+    z += point.z;
+  }
+  return { x: x / plane.points.length, z: z / plane.points.length };
+}
+
+/**
+ * Transplant the candidate's per-segment edge classes onto the
+ * stored drawing's planes — the stored points stay verbatim. A
+ * stored plane takes the classes of the candidate plane that is
+ * its mutual nearest centroid match (within 3 ft, equal point
+ * counts); a plane with no such match keeps its stored classes.
+ * Mutuality matters: at a T-junction one candidate plane can be
+ * nearest to two stored planes, and only the mutual pair is a
+ * real correspondence. Equal point counts are required because
+ * the transplanted classes are indexed by segment — a plane
+ * whose ring was re-cut has no one-to-one segment mapping.
+ */
+function transplantPlaneClasses(
+  storedPlanes: RoofPlane[],
+  candidatePlanes: RoofPlane[],
+): RoofPlane[] {
+  const storedCentroids = storedPlanes.map(planeCentroid);
+  const candidateCentroids = candidatePlanes.map(planeCentroid);
+  const distance = (a: { x: number; z: number }, b: { x: number; z: number }) =>
+    Math.hypot(a.x - b.x, a.z - b.z);
+  const nearestCandidate = (i: number): number => {
+    let best = -1;
+    let bestDist = Infinity;
+    for (let j = 0; j < candidatePlanes.length; j++) {
+      const d = distance(storedCentroids[i]!, candidateCentroids[j]!);
+      if (d < bestDist) {
+        bestDist = d;
+        best = j;
+      }
+    }
+    return bestDist <= 3 ? best : -1;
+  };
+  const nearestStored = (j: number): number => {
+    let best = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < storedPlanes.length; i++) {
+      const d = distance(candidateCentroids[j]!, storedCentroids[i]!);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    }
+    return bestDist <= 3 ? best : -1;
+  };
+  return storedPlanes.map((plane, i) => {
+    const j = nearestCandidate(i);
+    if (j < 0 || nearestStored(j) !== i) return plane;
+    const match = candidatePlanes[j]!;
+    if (match.points.length !== plane.points.length) return plane;
+    return { ...plane, edges: [...match.edges] };
+  });
+}
+
+/**
+ * Recompute the 5j service-area comparison for a drawing whose
+ * geometry is kept but whose service headline moved: the
+ * candidate's headline against THIS drawing's measured area, with
+ * the converter's rounding and 1% tolerance (see
+ * detectedFacetsToDrawing). When the candidate carries no
+ * headline, or the stored geometry cannot be measured, the stored
+ * check stands — a totals update never invents a comparison.
+ */
+function recomputeAreaCheck(
+  stored: RoofDrawing,
+  candidate: RoofDrawing,
+): RoofDrawing["service_area_check"] {
+  const headline = candidate.service_area_check?.service_area_sqft;
+  if (!headline) return stored.service_area_check;
+  let convertedArea: number | null = null;
+  try {
+    convertedArea = measureDrawing(stored).area;
+  } catch {
+    convertedArea = null;
+  }
+  if (!convertedArea || convertedArea <= 0) return stored.service_area_check;
+  const deltaPct = ((convertedArea - headline) / headline) * 100;
+  return {
+    service_area_sqft: headline,
+    converted_area_sqft: Math.round(convertedArea * 10) / 10,
+    delta_pct: Math.round(deltaPct * 100) / 100,
+    within_tolerance: Math.abs(deltaPct) <= 1,
+  };
+}
+
+/**
+ * Update one drawing's totals from a fresh candidate, keeping its
+ * geometry verbatim: per-segment edge classes transplanted from
+ * the matching candidate planes, the service edge totals taken
+ * from the candidate, and the service-area comparison recomputed
+ * against this drawing's own measured area. The stamp becomes
+ * the current pipeline version under the pipeline_refresh origin,
+ * with drawing_ready carried from the stored stamp — the roof
+ * itself was not re-measured into a new shape, so its readiness
+ * is the stored drawing's own.
+ */
+function updateDrawingTotals(stored: RoofDrawing, candidate: RoofDrawing): RoofDrawing {
+  const updated: RoofDrawing = {
+    ...stored,
+    planes: transplantPlaneClasses(stored.planes, candidate.planes),
+    ...(candidate.service_edge_lengths_lf
+      ? { service_edge_lengths_lf: candidate.service_edge_lengths_lf }
+      : {}),
+    pipeline: {
+      version: MEASUREMENT_PIPELINE_VERSION,
+      origin: "pipeline_refresh" as const,
+      ...(stored.pipeline?.drawing_ready !== undefined
+        ? { drawing_ready: stored.pipeline.drawing_ready }
+        : candidate.pipeline?.drawing_ready !== undefined
+          ? { drawing_ready: candidate.pipeline.drawing_ready }
+          : {}),
+    },
+  };
+  const check = recomputeAreaCheck(stored, candidate);
+  return check ? { ...updated, service_area_check: check } : updated;
+}
+
+/**
+ * Build the totals-only revision of a stored drawing from a fresh
+ * candidate: the stored geometry (plane points, detached
+ * structures, photos, notes — everything the owner sees as the
+ * sketch) is kept verbatim, and only the 5j-era totals move.
+ * Detached structures matched by candidate_id get the same
+ * treatment; unmatched ones carry over untouched.
+ *
+ * Pure: no I/O, and neither input is mutated.
+ */
+export function totalsOnlyUpdate(stored: RoofDrawing, candidate: RoofDrawing): RoofDrawing {
+  const updated = updateDrawingTotals(stored, candidate);
+  if (!stored.detached_structures?.length) return updated;
+  const detached = stored.detached_structures.map((structure) => {
+    const match = candidate.detached_structures?.find(
+      (entry) => entry.candidate_id != null && entry.candidate_id === structure.candidate_id,
+    );
+    if (!match) return structure;
+    return { ...structure, drawing: updateDrawingTotals(structure.drawing, match.drawing) };
+  });
+  return { ...updated, detached_structures: detached };
 }

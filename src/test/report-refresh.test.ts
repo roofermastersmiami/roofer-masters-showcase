@@ -5,10 +5,13 @@ import {
   aerialCoverFromAffectedFetch,
   drawingFacts,
   drawingProvenance,
+  edgeTotalsOf,
   evaluateRemeasure,
   isOwnerAuthoritative,
   planReportRefresh,
   refreshFieldsOf,
+  totalsDiffer,
+  totalsOnlyUpdate,
 } from "@/lib/report-refresh";
 import { drawingSchema, type RoofDrawing, type RoofPlane } from "@/lib/roof-geometry";
 
@@ -555,5 +558,309 @@ describe("evaluateRemeasure", () => {
       pipeline: { version: 1, origin: "auto_measurement", drawing_ready: true },
     });
     expect(evaluateRemeasure(drawingFacts(storedNotReady), drawingFacts(farAway))).toBe("keep");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The "totals" verdict (5j, version 3): same roof, same shape, new
+// totals. 2602 W 71st Pl is the case: its pre-5j drawing totals
+// 72.0 ft of "valley" where the post-5j fit finds 44.1 ft of true
+// valley + 27.8 ft of patio-cover junctions.
+// ---------------------------------------------------------------------------
+
+describe("evaluateRemeasure totals verdict", () => {
+  // One flat 20x20 ft facet, 400 sq ft — the same geometry on
+  // both sides, so only the totals can move the verdict.
+  const PRE_5J_TOTALS = {
+    ridge: 68.6,
+    hip: 0,
+    valley: 72,
+    eave: 112.8,
+    rake: 86.9,
+    pitch_change: 0,
+  };
+  const POST_5J_TOTALS = {
+    ridge: 68.6,
+    hip: 0,
+    valley: 44.1,
+    eave: 112.8,
+    rake: 86.9,
+    pitch_change: 0,
+    cover_junction: 27.8,
+  };
+  const POST_5J_CHECK = {
+    service_area_sqft: 1975.1,
+    converted_area_sqft: 400,
+    delta_pct: -79.75,
+    within_tolerance: false,
+  };
+
+  function pre5jDrawing(overrides: Partial<RoofDrawing> = {}): RoofDrawing {
+    return makeDrawing({
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+      ...overrides,
+    });
+  }
+
+  function post5jDrawing(overrides: Partial<RoofDrawing> = {}): RoofDrawing {
+    return makeDrawing({
+      pipeline: { version: MEASUREMENT_PIPELINE_VERSION, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: POST_5J_TOTALS,
+      service_area_check: POST_5J_CHECK,
+      ...overrides,
+    });
+  }
+
+  it("returns totals when the same roof's edge totals moved materially", () => {
+    expect(evaluateRemeasure(drawingFacts(pre5jDrawing()), drawingFacts(post5jDrawing()))).toBe(
+      "totals",
+    );
+  });
+
+  it("returns totals when only a cover_junction appears (all other classes identical)", () => {
+    const stored = pre5jDrawing();
+    const candidate = post5jDrawing({
+      service_edge_lengths_lf: { ...PRE_5J_TOTALS, cover_junction: 27.8 },
+    });
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(candidate))).toBe("totals");
+  });
+
+  it("returns totals when the stored drawing carries no totals at all", () => {
+    const stored = makeDrawing({
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+    });
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(post5jDrawing()))).toBe("totals");
+  });
+
+  it("returns totals when the candidate carries the area check the stored drawing lacks", () => {
+    // Totals identical on both sides; the only change is the 5j
+    // service-area comparison appearing.
+    const stored = pre5jDrawing();
+    const candidate = post5jDrawing({ service_edge_lengths_lf: PRE_5J_TOTALS });
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(candidate))).toBe("totals");
+  });
+
+  it("verifies when the totals match within half a foot and both carry the check", () => {
+    const stored = pre5jDrawing({ service_area_check: POST_5J_CHECK });
+    const candidate = post5jDrawing({
+      service_edge_lengths_lf: { ...PRE_5J_TOTALS, valley: 72.4 },
+    });
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(candidate))).toBe("verified");
+  });
+
+  it("verifies when the candidate carries no totals of its own", () => {
+    // No totals and no check on the candidate: there is nothing
+    // to move, so the geometry match verifies exactly as before.
+    const candidate = makeDrawing({
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: true,
+      },
+    });
+    expect(evaluateRemeasure(drawingFacts(pre5jDrawing()), drawingFacts(candidate))).toBe(
+      "verified",
+    );
+  });
+
+  it("still accepts more planes even when the totals differ", () => {
+    const stored = pre5jDrawing();
+    const fuller = post5jDrawing({
+      planes: [flatPlane("p1", 0), flatPlane("p2", 20)],
+    });
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(fuller))).toBe("accept");
+  });
+});
+
+describe("totalsDiffer / edgeTotalsOf", () => {
+  it("normalizes a pre-5j six-class totals object with cover_junction 0", () => {
+    const drawing = makeDrawing({
+      service_edge_lengths_lf: { ridge: 1, hip: 2, valley: 3, eave: 4, rake: 5, pitch_change: 6 },
+    });
+    expect(edgeTotalsOf(drawing)).toEqual({
+      ridge: 1,
+      hip: 2,
+      valley: 3,
+      eave: 4,
+      rake: 5,
+      pitch_change: 6,
+      cover_junction: 0,
+    });
+    expect(edgeTotalsOf(makeDrawing())).toBeNull();
+  });
+
+  it("treats half a foot as the noise floor", () => {
+    const base = { ridge: 10, hip: 0, valley: 0, eave: 0, rake: 0, pitch_change: 0, cover_junction: 0 };
+    expect(totalsDiffer(base, { ...base, ridge: 10.5 })).toBe(false);
+    expect(totalsDiffer(base, { ...base, ridge: 10.51 })).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// totalsOnlyUpdate
+// ---------------------------------------------------------------------------
+
+describe("totalsOnlyUpdate", () => {
+  const PRE_5J_TOTALS = {
+    ridge: 68.6,
+    hip: 0,
+    valley: 72,
+    eave: 112.8,
+    rake: 86.9,
+    pitch_change: 0,
+  };
+  const POST_5J_TOTALS = {
+    ridge: 68.6,
+    hip: 0,
+    valley: 44.1,
+    eave: 112.8,
+    rake: 86.9,
+    pitch_change: 0,
+    cover_junction: 27.8,
+  };
+
+  function storedDrawing(): RoofDrawing {
+    return makeDrawing({
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+    });
+  }
+
+  function candidateDrawing(): RoofDrawing {
+    const candidate = makeDrawing({
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: true,
+      },
+      service_edge_lengths_lf: POST_5J_TOTALS,
+      // Headline 402 sq ft against the stored 400 sq ft geometry:
+      // the recomputed check must read the STORED area, not the
+      // candidate's own converted area.
+      service_area_check: {
+        service_area_sqft: 402,
+        converted_area_sqft: 402,
+        delta_pct: 0,
+        within_tolerance: true,
+      },
+    });
+    // Same points, different per-segment classes: the transplant
+    // target.
+    candidate.planes[0]!.edges = ["ridge", "ridge", "ridge", "ridge"];
+    return candidate;
+  }
+
+  it("keeps the stored points verbatim and takes the candidate's classes, totals and check", () => {
+    const stored = storedDrawing();
+    const updated = totalsOnlyUpdate(stored, candidateDrawing());
+
+    expect(updated.planes[0]!.points).toEqual(stored.planes[0]!.points);
+    expect(updated.planes[0]!.edges).toEqual(["ridge", "ridge", "ridge", "ridge"]);
+    expect(updated.service_edge_lengths_lf).toEqual(POST_5J_TOTALS);
+    expect(updated.service_area_check).toEqual({
+      service_area_sqft: 402,
+      converted_area_sqft: 400,
+      delta_pct: -0.5,
+      within_tolerance: true,
+    });
+    expect(updated.pipeline).toEqual({
+      version: MEASUREMENT_PIPELINE_VERSION,
+      origin: "pipeline_refresh",
+      drawing_ready: true,
+    });
+    // Neither input is mutated.
+    expect(stored.planes[0]!.edges).toEqual(["eave", "rake", "eave", "rake"]);
+    expect(stored.service_edge_lengths_lf).toEqual(PRE_5J_TOTALS);
+  });
+
+  it("keeps the stored check when the candidate carries no headline", () => {
+    const stored = storedDrawing();
+    const candidate = candidateDrawing();
+    delete candidate.service_area_check;
+    const updated = totalsOnlyUpdate(stored, candidate);
+    expect(updated.service_area_check).toBeUndefined();
+    expect(updated.service_edge_lengths_lf).toEqual(POST_5J_TOTALS);
+  });
+
+  it("leaves an unmatched plane's classes alone", () => {
+    const stored = makeDrawing({
+      planes: [flatPlane("p1", 0), flatPlane("p2", 20)],
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+    });
+    // The candidate's only plane sits 100 ft away: no plane is
+    // within the 3 ft match window.
+    const candidate = makeDrawing({
+      planes: [flatPlane("p1", 100)],
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: true,
+      },
+      service_edge_lengths_lf: POST_5J_TOTALS,
+    });
+    candidate.planes[0]!.edges = ["ridge", "ridge", "ridge", "ridge"];
+    const updated = totalsOnlyUpdate(stored, candidate);
+    expect(updated.planes.map((plane) => plane.edges)).toEqual([
+      ["eave", "rake", "eave", "rake"],
+      ["eave", "rake", "eave", "rake"],
+    ]);
+    // The totals still move: the totals-only path is decided by
+    // the service totals, not by whether every plane matched.
+    expect(updated.service_edge_lengths_lf).toEqual(POST_5J_TOTALS);
+  });
+
+  it("updates a matched detached structure and carries an unmatched one over untouched", () => {
+    const shedDrawing = makeDrawing({
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+    });
+    const garageDrawing = makeDrawing({
+      planes: [flatPlane("g1", 40)],
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+    });
+    const stored = makeDrawing({
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+      detached_structures: [
+        { label: "Shed", candidate_id: "cand-shed", drawing: shedDrawing },
+        { label: "Garage", candidate_id: "cand-garage", drawing: garageDrawing },
+      ],
+    });
+    const candidateShed = makeDrawing({
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: true,
+      },
+      service_edge_lengths_lf: POST_5J_TOTALS,
+    });
+    candidateShed.planes[0]!.edges = ["ridge", "ridge", "ridge", "ridge"];
+    const candidate = makeDrawing({
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: true,
+      },
+      service_edge_lengths_lf: POST_5J_TOTALS,
+      detached_structures: [{ label: "Shed", candidate_id: "cand-shed", drawing: candidateShed }],
+    });
+
+    const updated = totalsOnlyUpdate(stored, candidate);
+    const shed = updated.detached_structures![0]!;
+    const garage = updated.detached_structures![1]!;
+    expect(shed.drawing.service_edge_lengths_lf).toEqual(POST_5J_TOTALS);
+    expect(shed.drawing.planes[0]!.edges).toEqual(["ridge", "ridge", "ridge", "ridge"]);
+    expect(garage).toEqual(stored.detached_structures![1]);
+    expect(garage.drawing.service_edge_lengths_lf).toEqual(PRE_5J_TOTALS);
+  });
+
+  it("is idempotent: the updated drawing verifies against the same candidate", () => {
+    const stored = storedDrawing();
+    const candidate = candidateDrawing();
+    const updated = totalsOnlyUpdate(stored, candidate);
+    expect(evaluateRemeasure(drawingFacts(updated), drawingFacts(candidate))).toBe("verified");
   });
 });
