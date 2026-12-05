@@ -31,6 +31,7 @@ import {
   evaluateRemeasure,
   isOwnerAuthoritative,
   refreshFieldsOf,
+  totalsOnlyUpdate,
   type RefreshState,
   type ReportRefreshFields,
 } from "@/lib/report-refresh";
@@ -1098,6 +1099,14 @@ async function runRefresh(
   const candidateFacts = drawingFacts(candidateDrawing);
   const verdict = evaluateRemeasure(storedFacts, candidateFacts);
 
+  // "totals": the fresh fit is the same roof, but its 5j totals
+  // moved — the stored drawing's geometry is kept verbatim and
+  // only the totals/classes move (totalsOnlyUpdate). The revision,
+  // PDF regeneration and bookkeeping are exactly the accept
+  // path's, so the two verdicts share the tail below.
+  const drawingToSave =
+    verdict === "totals" ? totalsOnlyUpdate(storedDrawing, candidateDrawing) : candidateDrawing;
+
   if (verdict === "verified") {
     // The current pipeline produces what the report already
     // carries: mark it current under this pipeline version without
@@ -1146,7 +1155,11 @@ async function runRefresh(
   // regenerate and attach the PDF through the finish machinery —
   // the attach reconciliation protects the swap exactly as it does
   // a first finish, and a failed attempt leaves the old PDF on
-  // file because the new one only replaces it by attaching.
+  // file because the new one only replaces it by attaching. The
+  // "totals" verdict shares this tail with the totals-only
+  // drawing computed above — same revision, same PDF, same
+  // bookkeeping — so a totals update happens exactly once per
+  // report, like any other refresh.
   throwIfAborted(signal);
   deps.onProgress?.({ phase: "saving" });
   const media = restoreRoofDrawingMedia(drawingRow.media);
@@ -1154,7 +1167,7 @@ async function runRefresh(
     data: {
       property_id: order.property_id,
       title,
-      geometry: candidateDrawing,
+      geometry: drawingToSave,
       parent_id: drawingRow.id,
       media,
       report_order_id: order.id,
@@ -1174,7 +1187,7 @@ async function runRefresh(
   const attached = await generateAndAttachReportPdf(
     deps,
     order,
-    candidateDrawing,
+    drawingToSave,
     media,
     title,
     customerName,
