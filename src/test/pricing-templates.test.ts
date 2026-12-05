@@ -32,6 +32,10 @@ const migration0077 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0077_xfr_catalog_rename.sql"),
   "utf8",
 );
+const migration0078 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0078_net_coverage_factors.sql"),
+  "utf8",
+);
 // Catalog seeds live in 0071 (the original stacks), 0073 (the
 // underlayment expansion), 0075 (the owner-approved extras) and 0076
 // (TAMKO + brand completeness); 0077 renames the 0071-seeded XFR row
@@ -269,5 +273,32 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 75);
     expect(entry).toMatchObject({ idx: 76, tag: "0076_catalog_tamko_completeness" });
     expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the net-coverage correction at index 78 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0078_net_coverage_factors",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 77);
+    expect(entry).toMatchObject({ idx: 78, tag: "0078_net_coverage_factors" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("states net coverage in every roll seed description and corrects it in 0078", () => {
+    // Every roll product's ordering math runs off NET installed coverage;
+    // the seed description must say so, and the 0077 migration must carry
+    // the same wording into the live catalog.
+    // (Butyl tape is also sold by the roll but carries no area coverage —
+    // it is excluded by the "square" filter.)
+    for (const seed of MATERIAL_SEEDS.filter(
+      (s) => s.unit === "roll" && s.description.includes("square"),
+    )) {
+      expect(seed.description, seed.item).toContain("net");
+      expect(seed.description, seed.item).toContain("order by net");
+    }
+    expect(migration0078).toContain("order by net");
+    // The headline fix: XFR nets 1.5 squares per roll, factor 0.6667.
+    expect(migration0078).toContain("'0.6667'::jsonb");
+    expect(migration0078).toContain("1.5 squares net");
   });
 });

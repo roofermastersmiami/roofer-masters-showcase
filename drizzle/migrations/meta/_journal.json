@@ -547,6 +547,13 @@
       "when": 1796668800001,
       "tag": "0077_xfr_catalog_rename",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1796755200000,
+      "tag": "0078_net_coverage_factors",
+      "breakpoints": true
     }
   ]
 }

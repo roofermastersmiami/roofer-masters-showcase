@@ -852,7 +852,8 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   {
     system: "Flat Roof",
     item: "SBS Smooth / Fiberglass Base Sheet (1.5 Sq)",
-    description: "SBS smooth / fiberglass base sheet, 39-3/8-in x 49-ft roll: about 1.6 squares gross per roll; about 1.48 squares net after side laps — order by net.",
+    description:
+      "SBS smooth / fiberglass base sheet, 39-3/8-in x 49-ft roll: about 1.6 squares gross per roll; about 1.48 squares net after side laps — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 6800,
@@ -861,7 +862,8 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   {
     system: "Flat Roof",
     item: "SBS Granulated Torch Cap Sheet (1 Sq)",
-    description: "SBS granulated torch-applied cap sheet, 39-3/8-in x 33-ft roll: about 1.1 squares gross per roll; about 0.98 square net after side and end laps — order by net.",
+    description:
+      "SBS granulated torch-applied cap sheet, 39-3/8-in x 33-ft roll: about 1.1 squares gross per roll; about 0.98 square net after side and end laps — order by net.",
     category: "materials",
     unit: "roll",
     unit_cents: 9500,
@@ -870,7 +872,8 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   {
     system: "Flat Roof",
     item: "SBS Granulated Self-Adhered Cap Sheet (1 Sq)",
-    description: "SBS granulated self-adhered cap sheet, 39-3/8-in x 33-ft roll: about 1.1 squares gross per roll; about 0.98 square net after side and end laps — order by net. Peel-and-stick jobs.",
+    description:
+      "SBS granulated self-adhered cap sheet, 39-3/8-in x 33-ft roll: about 1.1 squares gross per roll; about 0.98 square net after side and end laps — order by net. Peel-and-stick jobs.",
     category: "materials",
     unit: "roll",
     unit_cents: 10500,
