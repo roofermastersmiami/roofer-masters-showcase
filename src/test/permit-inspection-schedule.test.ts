@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addBusinessDays,
   getHvhzInspectionMilestones,
+  getHvhzInspectionMilestonesFromIssueDate,
   isHvhzJurisdiction,
 } from "@/lib/permit-inspection-schedule";
 
@@ -21,6 +22,20 @@ describe("HVHZ inspection milestone scheduling", () => {
     ]);
     expect(result.map((item) => item.businessDaysAfterApproval)).toEqual([2, 3, 5]);
     expect(result[1]?.scheduledAt).toBe("2026-12-02T15:00:00.000Z");
+  });
+
+  it("anchors milestones to the recorded permit issue date, not the current date", () => {
+    const result = getHvhzInspectionMilestonesFromIssueDate("2026-11-27T15:00:00.000Z");
+    expect(result.map((item) => item.scheduledAt)).toEqual([
+      "2026-12-01T15:00:00.000Z",
+      "2026-12-02T15:00:00.000Z",
+      "2026-12-04T15:00:00.000Z",
+    ]);
+  });
+
+  it("rejects a missing or invalid recorded issue date", () => {
+    expect(() => getHvhzInspectionMilestonesFromIssueDate(null)).toThrow(RangeError);
+    expect(() => getHvhzInspectionMilestonesFromIssueDate("not-a-date")).toThrow(RangeError);
   });
 
   it("rejects invalid business-day inputs", () => {
