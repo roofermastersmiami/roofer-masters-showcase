@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 from time import monotonic, time as epoch_seconds
@@ -292,16 +293,49 @@ _RESPONSE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 # event loop (so status polls stay responsive while the pipeline blocks on
 # CPU fitting), and GET /v1/roof/analyze/jobs/{id} reports progress and,
 # when complete, the exact payload the synchronous endpoint returns.
-# Job state is deliberately in-memory only: the free tier has no durable
-# disk, so a job lost to an instance restart cannot be recovered — instead
+# Job state is in-memory first, with a write-through record on disk
+# (see _persist_job): the free tier has no durable disk, so a job lost
+# to a container replacement or redeploy still cannot be recovered —
 # it fails loudly (the id simply stops existing, GET answers 404
-# job_not_found) and the CRM resubmits automatically. No human retries.
+# job_not_found) and the CRM resubmits automatically. But a process
+# restart inside one container lifetime (a crash, an OOM kill, a worker
+# restart) no longer loses the queue: queued jobs are re-queued from
+# their records on startup, a job that was running is resumed from
+# scratch under the same id, and a completed job's result survives so
+# a poll landing just after the restart still gets its answer. No
+# human retries either way.
 JOB_TTL_SECONDS = max(300, int(os.getenv("JOB_TTL_SECONDS", "1800")))
 MAX_STORED_JOBS = max(10, int(os.getenv("MAX_STORED_JOBS", "100")))
 MAX_CONCURRENT_JOBS = max(1, int(os.getenv("MAX_CONCURRENT_JOBS", "2")))
+# How often a job waiting for a worker slot re-reports while queued:
+# the CRM calls a job stalled when its stage/detail/fraction report
+# does not change for 10 minutes, so the heartbeat must tick well
+# inside that window — and its detail text must actually change (the
+# waiting-minutes count) or the CRM reads it as frozen.
+JOB_QUEUE_HEARTBEAT_S = max(5.0, float(os.getenv("JOB_QUEUE_HEARTBEAT_S", "30")))
+# Where job records live: a sibling of the tile cache, so pointing
+# LIDAR_CACHE_DIR at a paid persistent disk carries the queue with
+# it. On the free tier this is /tmp and a redeploy still wipes it —
+# the 404/resubmit contract above is the fallback for that case.
+JOB_QUEUE_DIR = Path(
+    os.getenv("JOB_QUEUE_DIR", str(LIDAR_CACHE_DIR.parent / "roof-job-queue"))
+)
+# A job interrupted by a restart is resumed from scratch under the
+# same id — analysis is deterministic enough that a re-run is safe.
+# But a job whose own run kills the process (a pathological tile, an
+# OOM) would crash-loop the service if it were resumed forever, so
+# after this many interruptions it fails terminally with a
+# plain-language error instead of being re-queued.
+JOB_QUEUE_MAX_INTERRUPTIONS = max(0, int(os.getenv("JOB_QUEUE_MAX_INTERRUPTIONS", "2")))
 _JOBS: dict[str, dict[str, Any]] = {}
 _JOBS_LOCK = threading.Lock()
 _JOB_SEMAPHORE = threading.Semaphore(MAX_CONCURRENT_JOBS)
+_JOB_PERSIST_LOCK = threading.Lock()
+# In-flight tile downloads, keyed by download URL (see
+# _download_tile_shared): two concurrent jobs needing the same tile
+# share one download instead of racing the same cache part files.
+_TILE_FETCHES: dict[str, dict[str, Any]] = {}
+_TILE_FETCH_LOCK = threading.Lock()
 # Tile download acceleration: the USGS host (rockyweb) honours HTTP Range
 # requests but throttles each connection, so a large tile is fetched as
 # several byte ranges in parallel and reassembled. Any failure in the
@@ -350,7 +384,19 @@ TNM_CACHE_FALLBACK_MARGIN_M = float(os.getenv("TNM_CACHE_FALLBACK_MARGIN_M", "50
 # service README rather than switched on here.
 ProgressReporter = Callable[[str, "str | None", "float | None"], None]
 
-app = FastAPI(title=APP_NAME, version="1.0.0")
+@asynccontextmanager
+async def lifespan(_app):
+    # Restore any job-queue records written before a process restart
+    # (queued jobs re-queue, interrupted runs resume under the same id).
+    # Runs at startup, after the whole module is loaded, so
+    # _restore_persisted_jobs may be defined below.
+    counts = _restore_persisted_jobs()
+    if any(counts.values()):
+        print(f"job queue restored on startup: {counts}", flush=True)
+    yield
+
+
+app = FastAPI(title=APP_NAME, version="1.0.0", lifespan=lifespan)
 origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "*").split(",") if item.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -11870,6 +11916,66 @@ async def _download_tile_ranged(
             tmp.unlink(missing_ok=True)
 
 
+def _tile_file_valid(path: Path) -> bool:
+    """A cached tile is usable only when it exists and starts with the
+    LAZ signature — the same check ensure_tile applies before trusting
+    a file already in the cache."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4) == b"LASF"
+    except OSError:
+        return False
+
+
+async def _download_tile_shared(
+    url: str,
+    dest: Path,
+    on_progress: Callable[[int, "int | None"], None] | None = None,
+) -> None:
+    """Download a tile once, even when several concurrent jobs need it.
+
+    Two jobs measuring neighbouring houses usually need the same
+    survey tile. Before this, each downloaded it into the same cache
+    part files (`.part`, `.part0`…) and raced: interleaved writes
+    corrupted the assembly, the size check failed, and both jobs paid
+    for the same ~180 MB download twice. The first caller for a URL
+    becomes the owner and downloads; the others wait on the owner's
+    event — polling with asyncio.sleep so their own event loops stay
+    responsive and their progress keeps flowing — then use the file
+    the owner left. If the owner's download fails, the next waiter
+    becomes the owner and tries itself (bounded by ensure_tile's own
+    retry loop), so a failed fetch never strands the waiters.
+    """
+    while True:
+        with _TILE_FETCH_LOCK:
+            entry = _TILE_FETCHES.get(url)
+            if entry is None:
+                entry = {"event": threading.Event(), "error": None}
+                _TILE_FETCHES[url] = entry
+                owner = True
+            else:
+                owner = False
+        if owner:
+            break
+        while not entry["event"].is_set():
+            await asyncio.sleep(0.25)
+        if entry["error"] is None and _tile_file_valid(dest):
+            return
+        # The owner's download failed or left no valid file: loop and
+        # try to become the owner ourselves.
+    try:
+        await _download_tile(url, dest, on_progress)
+    except Exception as exc:
+        with _TILE_FETCH_LOCK:
+            entry["error"] = exc
+        raise
+    finally:
+        entry["event"].set()
+        with _TILE_FETCH_LOCK:
+            if _TILE_FETCHES.get(url) is entry:
+                _TILE_FETCHES.pop(url, None)
+
+
 async def _download_tile(
     url: str,
     dest: Path,
@@ -12311,6 +12417,17 @@ async def _read_lidar_facets_tnm(
         payload: dict[str, Any] = {}
         succeeded = False
         for attempt in range(TNM_SEARCH_ATTEMPTS):
+            # Report every attempt: a search that stays down burns its
+            # whole retry budget (up to 4 × 30 s plus backoff) in
+            # silence, and a polling client must not read that silence
+            # as a stalled job.
+            if report is not None:
+                report(
+                    "lidar",
+                    f"Checking USGS tile coverage — attempt {attempt + 1} "
+                    f"of {TNM_SEARCH_ATTEMPTS}",
+                    None,
+                )
             if attempt:
                 await asyncio.sleep(_tnm_search_retry_delay(attempt - 1))
             try:
@@ -12393,6 +12510,13 @@ async def _read_lidar_facets_tnm(
         groups = _cached_tnm_tile_groups(polygon)
         if not any(tiles for _project, tiles in groups):
             raise
+        if report is not None:
+            report(
+                "lidar",
+                "The USGS tile search is down — reusing tiles already "
+                "downloaded for this area",
+                None,
+            )
         laz_items = [item for _project, tiles in groups for item in tiles]
         items = laz_items
     if not tnm_search_failed:
@@ -12467,7 +12591,9 @@ async def _read_lidar_facets_tnm(
                         # (or its own finished copy) settles it.
                         pass
                 if not dest.exists():
-                    await _download_tile(
+                    # Shared across concurrent jobs: two jobs needing
+                    # this tile download it once (see _download_tile_shared).
+                    await _download_tile_shared(
                         url,
                         dest,
                         on_progress=lambda done, total: tile_progress(url, done, total),
@@ -12605,7 +12731,20 @@ async def _read_lidar_facets_tnm(
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": APP_NAME, "lidar_collection": STAC_COLLECTION}
+    with _JOBS_LOCK:
+        queued = sum(1 for job in _JOBS.values() if job["status"] == "queued")
+        running = sum(1 for job in _JOBS.values() if job["status"] == "running")
+    cached_tiles = (
+        len(list(LIDAR_CACHE_DIR.glob("*.laz"))) if LIDAR_CACHE_DIR.is_dir() else 0
+    )
+    return {
+        "status": "ok",
+        "service": APP_NAME,
+        "lidar_collection": STAC_COLLECTION,
+        "jobs_queued": queued,
+        "jobs_running": running,
+        "cached_tiles": cached_tiles,
+    }
 
 
 def _analysis_cache_key(request: AnalyzeRequest) -> str:
@@ -12637,6 +12776,11 @@ async def _measure_footprint(
     Returns (facets, lidar_meta, edge_lengths_lf, gutters); the edge
     totals and the gutters are popped out of the metadata exactly as
     the single-structure flow did."""
+    # The COPC catalogue search and point-cloud read run synchronously
+    # and can take minutes with no other progress tick — report the
+    # step so a polling client does not read the silence as a stall.
+    if report is not None:
+        report("lidar", "Searching the 3DEP point-cloud catalogue for this footprint", None)
     try:
         facets, lidar_meta = _read_lidar_facets(footprint, footprint_provider)
     except Exception as exc:
@@ -12648,6 +12792,8 @@ async def _measure_footprint(
         # usable roof points (observed in Broward: stac_items=1, tiles_used=0).
         # Either way, fall back to the same USGS surveys published as LAZ
         # tiles via The National Map.
+        if report is not None:
+            report("lidar", "No 3DEP coverage here — checking USGS National Map tiles", None)
         try:
             if report is not None:
                 tnm_facets, tnm_meta = await _read_lidar_facets_tnm(
@@ -12991,6 +13137,195 @@ async def analyze_roof(request: AnalyzeRequest):
     return await _run_analysis(request)
 
 
+def _job_record_path(job_id: str) -> Path:
+    return JOB_QUEUE_DIR / f"{job_id}.json"
+
+
+def _persist_job(job: dict[str, Any]) -> None:
+    """Write one job record through to disk, atomically and best-effort.
+
+    Every status/progress update lands here (via _update_job) so the
+    record on disk always matches the in-memory job. A write that
+    fails — a read-only filesystem, a full /tmp — must never fail the
+    measurement itself: the job keeps running in memory and the
+    404/resubmit contract covers a restart, exactly as before.
+    """
+    try:
+        JOB_QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+        record = {
+            "job_id": job["job_id"],
+            "cache_key": job.get("cache_key"),
+            "request": job.get("request"),
+            "status": job["status"],
+            "stage": job["stage"],
+            "detail": job["detail"],
+            "download_fraction": job["download_fraction"],
+            "created_at": job["created_at"],
+            "updated_at": job["updated_at"],
+            "result": job.get("result"),
+            "error": job.get("error"),
+            "error_status": job.get("error_status"),
+            "error_detail": job.get("error_detail"),
+            "interruptions": int(job.get("interruptions") or 0),
+        }
+        tmp = _job_record_path(job["job_id"]).with_suffix(".json.tmp")
+        with _JOB_PERSIST_LOCK:
+            tmp.write_text(json.dumps(record), encoding="utf-8")
+            tmp.replace(_job_record_path(job["job_id"]))
+    except Exception:  # noqa: BLE001 — persistence is advisory, never load-bearing
+        pass
+
+
+def _forget_persisted_job(job_id: str) -> None:
+    try:
+        _job_record_path(job_id).unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 — a stale record is swept on the next restart
+        pass
+
+
+def _record_to_job(record: dict[str, Any]) -> dict[str, Any] | None:
+    """Validate one persisted record back into a job dict, or None when
+    the record is corrupt or from an incompatible shape. A corrupt
+    record is skipped, never allowed to wedge the restore."""
+    try:
+        if not isinstance(record.get("job_id"), str) or not record["job_id"]:
+            return None
+        if record.get("status") not in ("queued", "running", "complete", "failed"):
+            return None
+        return {
+            "job_id": record["job_id"],
+            "cache_key": record.get("cache_key"),
+            "request": record.get("request")
+            if isinstance(record.get("request"), dict)
+            else None,
+            "status": record["status"],
+            "stage": record.get("stage") or record["status"],
+            "detail": record.get("detail"),
+            "download_fraction": record.get("download_fraction"),
+            "created_at": float(record.get("created_at") or epoch_seconds()),
+            "updated_at": float(record.get("updated_at") or epoch_seconds()),
+            "result": record.get("result"),
+            "error": record.get("error"),
+            "error_status": record.get("error_status"),
+            "error_detail": record.get("error_detail"),
+            "interruptions": int(record.get("interruptions") or 0),
+        }
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def _start_job_thread(job: dict[str, Any]) -> bool:
+    """Start the worker thread for a job record. Returns False when the
+    record carries no usable request (nothing to run) — the caller
+    then fails or drops it instead of starting a thread that would
+    crash on construction."""
+    try:
+        request = AnalyzeRequest(**(job.get("request") or {}))
+    except Exception:  # noqa: BLE001 — a bad record must not take the restore down
+        return False
+    thread = threading.Thread(target=_execute_job, args=(job["job_id"], request), daemon=True)
+    thread.start()
+    return True
+
+
+def _restore_persisted_jobs() -> dict[str, int]:
+    """Reload job records written before a process restart.
+
+    Called once at startup. Queued jobs are re-queued; a job that was
+    running is resumed from scratch under the same id (its
+    interruption count rises, and past JOB_QUEUE_MAX_INTERRUPTIONS it
+    fails terminally instead of crash-looping the service); finished
+    jobs come back with their results so a poll landing just after
+    the restart still gets its answer. Expired finished jobs and
+    records too corrupt to read are dropped. Returns counts by
+    outcome, for the startup log.
+    """
+    counts = {"restored": 0, "resumed": 0, "failed": 0, "dropped": 0}
+    if not JOB_QUEUE_DIR.is_dir():
+        return counts
+    records: list[dict[str, Any]] = []
+    for path in sorted(JOB_QUEUE_DIR.glob("*.json")):
+        try:
+            job = _record_to_job(json.loads(path.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001 — one bad file must not block the rest
+            job = None
+        if job is None:
+            counts["dropped"] += 1
+            try:
+                path.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001 — best-effort cleanup
+                pass
+            continue
+        records.append(job)
+    now = epoch_seconds()
+    # One live job per request: two records for the same submission
+    # (a resubmit racing a restart) collapse onto the newest.
+    by_cache_key: dict[str, dict[str, Any]] = {}
+    for job in records:
+        key = job.get("cache_key") or job["job_id"]
+        previous = by_cache_key.get(key)
+        if previous is None or job["updated_at"] >= previous["updated_at"]:
+            if previous is not None:
+                counts["dropped"] += 1
+                _forget_persisted_job(previous["job_id"])
+            by_cache_key[key] = job
+        else:
+            counts["dropped"] += 1
+            _forget_persisted_job(job["job_id"])
+    for job in by_cache_key.values():
+        if job["status"] in ("complete", "failed"):
+            if now - job["updated_at"] > JOB_TTL_SECONDS:
+                counts["dropped"] += 1
+                _forget_persisted_job(job["job_id"])
+                continue
+            with _JOBS_LOCK:
+                _JOBS[job["job_id"]] = job
+            counts["restored"] += 1
+            continue
+        if not job.get("request"):
+            # A queued/running job without its request cannot be run.
+            counts["dropped"] += 1
+            _forget_persisted_job(job["job_id"])
+            continue
+        if job["status"] == "running":
+            job["interruptions"] += 1
+            if job["interruptions"] > JOB_QUEUE_MAX_INTERRUPTIONS:
+                job.update(
+                    status="failed",
+                    stage="failed",
+                    detail=None,
+                    error=(
+                        "The measurement service restarted several times while "
+                        "this measurement was running. Nothing was measured — "
+                        "please use Retry."
+                    ),
+                    error_status=None,
+                    error_detail=None,
+                )
+                with _JOBS_LOCK:
+                    _JOBS[job["job_id"]] = job
+                _persist_job(job)
+                counts["failed"] += 1
+                continue
+        job.update(status="queued", stage="queued", detail="Resuming after a service restart")
+        with _JOBS_LOCK:
+            _JOBS[job["job_id"]] = job
+        _persist_job(job)
+        if _start_job_thread(job):
+            counts["resumed"] += 1
+        else:
+            counts["dropped"] += 1
+            with _JOBS_LOCK:
+                _JOBS.pop(job["job_id"], None)
+            _forget_persisted_job(job["job_id"])
+    _sweep_jobs()
+    return counts
+
+
+# Job-queue restore runs from the lifespan handler above (defined
+# before the app is constructed); nothing else is needed here.
+
+
 def _job_envelope(job: dict[str, Any]) -> dict[str, Any]:
     envelope: dict[str, Any] = {
         "job_id": job["job_id"],
@@ -13029,6 +13364,7 @@ def _sweep_jobs() -> None:
         ]
         for job_id in expired:
             _JOBS.pop(job_id, None)
+            _forget_persisted_job(job_id)
         if len(_JOBS) > MAX_STORED_JOBS:
             finished = sorted(
                 (job for job in _JOBS.values() if job["status"] in ("complete", "failed")),
@@ -13036,6 +13372,7 @@ def _sweep_jobs() -> None:
             )
             for job in finished[: len(_JOBS) - MAX_STORED_JOBS]:
                 _JOBS.pop(job["job_id"], None)
+                _forget_persisted_job(job["job_id"])
 
 
 def _update_job(job_id: str, **fields: Any) -> None:
@@ -13043,8 +13380,22 @@ def _update_job(job_id: str, **fields: Any) -> None:
         job = _JOBS.get(job_id)
         if job is None:
             return
+        snapshot = dict(job)
+        snapshot.update(fields)
+        snapshot["updated_at"] = epoch_seconds()
+    # Persist BEFORE the in-memory update, still outside the lock (a
+    # disk write must never block other jobs' progress updates): any
+    # poll that then sees the new status is guaranteed the record on
+    # disk already carries it, so a restart in this window cannot
+    # resurrect the previous status (a completed job re-running, or a
+    # failed job re-queuing) from the stale record.
+    _persist_job(snapshot)
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            return
         job.update(fields)
-        job["updated_at"] = epoch_seconds()
+        job["updated_at"] = snapshot["updated_at"]
 
 
 def _job_reporter(job_id: str) -> ProgressReporter:
@@ -13063,9 +13414,43 @@ def _execute_job(job_id: str, request: AnalyzeRequest) -> None:
     checks and status polls while the pipeline blocks on CPU fitting and
     long downloads, and asyncio.run gives the job's httpx clients a loop
     of their own. The semaphore caps how many heavyweight analyses run at
-    once on the small free-tier instance; the rest stay visibly queued.
+    once on the small free-tier instance; the rest stay visibly queued —
+    and a queued job heartbeats while it waits (its detail text names
+    how many jobs are ahead and how long it has waited, so the
+    caller's stall clock — no stage/detail change for 10 minutes —
+    keeps resetting instead of declaring a queued-behind-a-40-minute-
+    cold-download job stalled).
     """
-    with _JOB_SEMAPHORE:
+    acquired = False
+    try:
+        while not _JOB_SEMAPHORE.acquire(timeout=JOB_QUEUE_HEARTBEAT_S):
+            with _JOBS_LOCK:
+                job = _JOBS.get(job_id)
+                if job is None:
+                    return
+                ahead = sum(
+                    1
+                    for other in _JOBS.values()
+                    if other["job_id"] != job_id
+                    and (
+                        other["status"] == "running"
+                        or (
+                            other["status"] == "queued"
+                            and other["created_at"] < job["created_at"]
+                        )
+                    )
+                )
+                waited_min = int((epoch_seconds() - job["created_at"]) // 60)
+            noun = "job" if ahead == 1 else "jobs"
+            _update_job(
+                job_id,
+                stage="queued",
+                detail=(
+                    f"Waiting for a worker — {ahead} {noun} ahead · "
+                    f"waiting {waited_min} min"
+                ),
+            )
+        acquired = True
         _update_job(job_id, status="running", stage="starting", detail="Analysis started")
         try:
             result = asyncio.run(_run_analysis(request, report=_job_reporter(job_id)))
@@ -13099,6 +13484,9 @@ def _execute_job(job_id: str, request: AnalyzeRequest) -> None:
                 download_fraction=None,
                 result=result,
             )
+    finally:
+        if acquired:
+            _JOB_SEMAPHORE.release()
 
 
 @app.post("/v1/roof/analyze/jobs", status_code=202)
@@ -13122,6 +13510,11 @@ async def submit_analysis_job(request: AnalyzeRequest):
         job = {
             "job_id": job_id,
             "cache_key": cache_key,
+            # The request rides with the record so a restart can
+            # resume this job from scratch under the same id (see
+            # _restore_persisted_jobs); it is never serialised into
+            # a response — _job_envelope picks its fields explicitly.
+            "request": request.model_dump(mode="json"),
             "status": "queued",
             "stage": "queued",
             "detail": "Waiting for a worker",
@@ -13132,11 +13525,12 @@ async def submit_analysis_job(request: AnalyzeRequest):
             "error": None,
             "error_status": None,
             "error_detail": None,
+            "interruptions": 0,
         }
         _JOBS[job_id] = job
         envelope = _job_envelope(job)
-    thread = threading.Thread(target=_execute_job, args=(job_id, request), daemon=True)
-    thread.start()
+    _persist_job(job)
+    _start_job_thread(job)
     return envelope
 
 
@@ -13144,10 +13538,11 @@ async def submit_analysis_job(request: AnalyzeRequest):
 async def get_analysis_job(job_id: str):
     """Report a job's progress, or its result once complete.
 
-    An unknown id — never submitted, expired, or lost when the instance
-    restarted (job state is in-memory on a tier with no durable disk) —
-    answers 404 with code job_not_found so the client resubmits
-    automatically instead of waiting on a job that will never finish.
+    An unknown id — never submitted, expired, or lost when the
+    container was replaced or redeployed (job records survive a
+    process restart, but the free tier has no durable disk) — answers
+    404 with code job_not_found so the client resubmits automatically
+    instead of waiting on a job that will never finish.
     """
     _sweep_jobs()
     with _JOBS_LOCK:
