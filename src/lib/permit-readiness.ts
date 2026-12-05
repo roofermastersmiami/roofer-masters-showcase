@@ -61,7 +61,8 @@ function blank(value: string | null | undefined): boolean {
 export function getPermitReadiness(input: PermitReadinessInput): PermitMissingItem[] {
   const { application, settings } = input;
   const missing: PermitMissingItem[] = [];
-  const required = (key: string, label: string) => missing.push({ key, label, severity: "required" });
+  const required = (key: string, label: string) =>
+    missing.push({ key, label, severity: "required" });
   const recommended = (key: string, label: string) =>
     missing.push({ key, label, severity: "recommended" });
 
@@ -74,10 +75,8 @@ export function getPermitReadiness(input: PermitReadinessInput): PermitMissingIt
   if (blank(application.folio_number)) required("folio_number", "Property folio number");
   if (blank(application.legal_description)) required("legal_description", "Legal description");
   if (blank(application.owner_name)) required("owner_name", "Property owner name");
-  if (application.contract_value_cents == null)
-    required("contract_value", "Contract value");
-  if (!input.hasDrawing)
-    required("drawing", "Measured roof drawing linked to the job's property");
+  if (application.contract_value_cents == null) required("contract_value", "Contract value");
+  if (!input.hasDrawing) required("drawing", "Measured roof drawing linked to the job's property");
   if (input.approvalCount === 0)
     required("approvals", "At least one product approval / NOA reference");
 
@@ -89,7 +88,8 @@ export function getPermitReadiness(input: PermitReadinessInput): PermitMissingIt
     blank(settings.company_zip)
   )
     required("company_address", "Company address (permit settings)");
-  if (blank(settings.qualifier_name)) required("qualifier_name", "Qualifier name (permit settings)");
+  if (blank(settings.qualifier_name))
+    required("qualifier_name", "Qualifier name (permit settings)");
   if (blank(settings.ccc_license_number))
     required("ccc_license_number", "CCC license number (qualifier of record, permit settings)");
 
@@ -100,7 +100,10 @@ export function getPermitReadiness(input: PermitReadinessInput): PermitMissingIt
   if (!input.noc || !input.noc.assessed)
     recommended("noc_assessment", "Notice of Commencement assessment");
   if (input.noc?.required && !input.noc.recorded)
-    required("noc_recorded", "Recorded Notice of Commencement (required before the first inspection)");
+    required(
+      "noc_recorded",
+      "Recorded Notice of Commencement (required before the first inspection)",
+    );
 
   return missing;
 }

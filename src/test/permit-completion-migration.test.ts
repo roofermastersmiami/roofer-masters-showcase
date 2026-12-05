@@ -10,9 +10,7 @@ const journal = JSON.parse(readFileSync(resolve(migrationsDir, "meta/_journal.js
 const entry = journal.entries.find((item: { tag: string }) =>
   item.tag.endsWith("_permit_completion"),
 );
-const migration = entry
-  ? readFileSync(resolve(migrationsDir, `${entry.tag}.sql`), "utf8")
-  : "";
+const migration = entry ? readFileSync(resolve(migrationsDir, `${entry.tag}.sql`), "utf8") : "";
 
 describe("permit completion migration", () => {
   it("is registered in the journal", () => {
@@ -29,7 +27,9 @@ describe("permit completion migration", () => {
   });
 
   it("seeds only official portal URLs and leaves the rest null", () => {
-    expect(migration).toContain("https://www.miamidade.gov/global/economy/building/how-to-apply-for-permit.page");
+    expect(migration).toContain(
+      "https://www.miamidade.gov/global/economy/building/how-to-apply-for-permit.page",
+    );
     expect(migration).toContain("https://www.broward.org/epermits/ParticipatingCities");
     expect(migration).toContain("https://www.monroecounty-fl.gov/onlinepermitting");
     // Unverified portals are NULL with an explanatory note, never invented.
@@ -95,7 +95,9 @@ describe("permit completion migration", () => {
     expect(migration).toMatch(/GRANT INSERT ON public\.permit_audit_log TO service_role/);
     expect(migration).not.toMatch(/GRANT (UPDATE|DELETE) ON public\.permit_audit_log/);
     // UPDATE rows must carry the before image.
-    expect(migration).toMatch(/IF TG_OP IN \('UPDATE', 'DELETE'\) THEN\s+old_data := to_jsonb\(OLD\);/);
+    expect(migration).toMatch(
+      /IF TG_OP IN \('UPDATE', 'DELETE'\) THEN\s+old_data := to_jsonb\(OLD\);/,
+    );
     for (const table of [
       "roof_permit_applications",
       "roof_permit_inspections",

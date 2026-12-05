@@ -150,8 +150,14 @@ type PermitJurisdictionsTable = {
     };
   };
   update: (row: Record<string, unknown>) => {
-    eq: (column: string, value: string) => {
-      eq: (column: string, value: string) => {
+    eq: (
+      column: string,
+      value: string,
+    ) => {
+      eq: (
+        column: string,
+        value: string,
+      ) => {
         select: (columns: string) => {
           maybeSingle: () => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
         };
@@ -159,7 +165,10 @@ type PermitJurisdictionsTable = {
     };
   };
   delete: () => {
-    eq: (column: string, value: string) => {
+    eq: (
+      column: string,
+      value: string,
+    ) => {
       eq: (column: string, value: string) => Promise<{ error: unknown }>;
     };
   };
@@ -528,7 +537,10 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
               ) => Promise<{ data: PermitJurisdictionRow[] | null }>;
             };
           };
-          eq: (column: string, value: string) => {
+          eq: (
+            column: string,
+            value: string,
+          ) => {
             order: (
               column: string,
               options: { ascending: boolean },
@@ -1369,10 +1381,7 @@ export const savePermitJurisdiction = createServerFn({ method: "POST" })
         throw new Error("Jurisdiction record was not found among your company's records.");
       return saved;
     }
-    const { data: saved, error } = await jurisdictionsTable(db)
-      .insert(values)
-      .select("*")
-      .single();
+    const { data: saved, error } = await jurisdictionsTable(db).insert(values).select("*").single();
     if (error || !saved) throw new Error("Could not save the jurisdiction record.");
     return saved;
   });
