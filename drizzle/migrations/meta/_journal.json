@@ -537,8 +537,15 @@
     {
       "idx": 76,
       "version": "7",
-      "when": 1796582400001,
-      "tag": "0076_xfr_catalog_rename",
+      "when": 1796668800000,
+      "tag": "0076_catalog_tamko_completeness",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796668800001,
+      "tag": "0077_xfr_catalog_rename",
       "breakpoints": true
     }
   ]
