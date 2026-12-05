@@ -11,6 +11,7 @@ import {
   getRecordedBudgetForNocScreening,
   requiresNoticeOfCommencement,
 } from "@/lib/permitting-rules";
+import { getPermitWorkspace } from "@/lib/permitting.functions";
 
 const permitStatuses = [
   { value: "not_started", label: "Not started" },
@@ -67,8 +68,99 @@ export function Permitting({ leads }: { leads: Lead[] }) {
   const roles = useRoles();
   const canManagePermitRecords = roles.includes("admin");
   const jobs = useQuery({ ...jobsQuery, refetchInterval: 30_000 });
+  // The overview counts come from the real permit application records — the
+  // same workspace query PermitRecords uses — not from job-level flags.
+  const permitWorkspace = useQuery({
+    queryKey: ["permit-workspace"],
+    queryFn: () => getPermitWorkspace(),
+    enabled: canManagePermitRecords,
+  });
   const [filter, setFilter] = useState("active");
   const records = jobs.data ?? [];
+  // The server-function result type does not surface through the client
+  // fetcher in this repo's tsc setup, so the workspace rows are read through
+  // this structural view (same pattern PermitRecords uses for its widened
+  // application rows).
+  const permitData = permitWorkspace.data as
+    | {
+        applications: Array<{ id: string; application_status: string }>;
+        inspections: Array<{ scheduling_status: string; scheduled_at: string | null }>;
+        approvals: Array<{
+          permit_application_id: string;
+          approval_status: string;
+          expires_on: string | null;
+        }>;
+        nocTracking: Array<{
+          permit_application_id: string;
+          assessment_status: string;
+          recording_status: string;
+        }>;
+      }
+    | undefined;
+  const appCounts = useMemo(() => {
+    const applications = permitData?.applications ?? [];
+    const inspections = permitData?.inspections ?? [];
+    const approvals = permitData?.approvals ?? [];
+    const nocTracking = permitData?.nocTracking ?? [];
+    const now = Date.now();
+    const in14Days = now + 14 * 24 * 60 * 60 * 1000;
+    const issuedFamily = [
+      "issued",
+      "dry_in_inspection",
+      "in_progress_inspection",
+      "final_inspection",
+      "closed",
+    ];
+    const byStatus = (status: string) =>
+      applications.filter((item) => item.application_status === status).length;
+    const upcoming = inspections.filter((item) => {
+      if (item.scheduling_status === "requested") return !item.scheduled_at;
+      if (item.scheduling_status !== "scheduled" || !item.scheduled_at) return false;
+      const at = new Date(item.scheduled_at).getTime();
+      return at >= now && at <= in14Days;
+    }).length;
+    const overdue = inspections.filter((item) => {
+      if (!item.scheduled_at) return false;
+      if (["passed", "failed", "cancelled"].includes(item.scheduling_status)) return false;
+      return new Date(item.scheduled_at).getTime() < now;
+    }).length;
+    const outstandingNocIds = new Set<string>();
+    for (const application of applications) {
+      const noc = nocTracking.find((item) => item.permit_application_id === application.id);
+      if (noc?.assessment_status === "required" && noc.recording_status !== "recorded")
+        outstandingNocIds.add(application.id);
+      if (
+        issuedFamily.includes(application.application_status) &&
+        (!noc || noc.assessment_status === "not_assessed")
+      )
+        outstandingNocIds.add(application.id);
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const missingApprovals = applications.filter((application) => {
+      const own = approvals.filter((item) => item.permit_application_id === application.id);
+      return (
+        own.length === 0 ||
+        own.some(
+          (item) =>
+            item.approval_status === "expired" || (!!item.expires_on && item.expires_on < today),
+        )
+      );
+    }).length;
+    return {
+      total: applications.length,
+      draft: byStatus("draft"),
+      packetReady: byStatus("ready_to_submit"),
+      submitted: byStatus("submitted"),
+      underReview: byStatus("under_review"),
+      correctionsNeeded: byStatus("corrections_needed"),
+      approvedFamily: applications.filter((item) => issuedFamily.includes(item.application_status))
+        .length,
+      upcoming,
+      overdue,
+      outstandingNocs: outstandingNocIds.size,
+      missingApprovals,
+    };
+  }, [permitData]);
   const counts = useMemo(
     () => ({
       total: records.length,
@@ -105,56 +197,99 @@ export function Permitting({ leads }: { leads: Lead[] }) {
           </p>
           <h1 className="text-3xl font-bold tracking-tight text-foreground">Permitting</h1>
           <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
-            Live permit-status overview from existing roofing jobs. Update a job's permit status and
-            inspection date in Projects & production; this view reflects those saved records.
+            Permit overview counted from the company's permit application records — the same records
+            managed in Permit Records below. The job-level table further down is a separate view of
+            job flags and budget screening.
           </p>
         </div>
         <Badge variant="outline" className="gap-1.5">
           <ClipboardCheck className="size-3.5" />
-          Existing job data
+          Permit application records
         </Badge>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
-        <PermitCount
-          title="Roofing jobs"
-          value={counts.total}
-          description="Jobs currently in the CRM"
-        />
-        <PermitCount
-          title="Not started"
-          value={counts.notStarted}
-          description="Permit status needs review"
-        />
-        <PermitCount
-          title="Submitted"
-          value={counts.submitted}
-          description="Marked submitted in job records"
-        />
-        <PermitCount
-          title="Approved"
-          value={counts.approved}
-          description="Marked approved in job records"
-        />
-        <PermitCount
-          title="NOC screening"
-          value={counts.nocReview}
-          description="Recorded budget exceeds the preliminary $5,000 screen; not a legal determination"
-        />
-        <PermitCount
-          title="Budget missing"
-          value={counts.nocValueMissing}
-          description="Contract price must be checked manually"
-        />
-      </div>
+      {canManagePermitRecords ? (
+        permitWorkspace.isLoading ? (
+          <p className="py-4 text-sm text-muted-foreground">Loading permit application counts…</p>
+        ) : permitWorkspace.error ? (
+          <div role="alert" className="flex items-center gap-2 py-4 text-sm text-destructive">
+            <AlertCircle className="size-4" />
+            Could not load permit application records for the overview counts.
+          </div>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+            <PermitCount
+              title="Total permits"
+              value={appCounts.total}
+              description="Permit applications on record"
+            />
+            <PermitCount
+              title="Draft"
+              value={appCounts.draft}
+              description="Applications still being prepared"
+            />
+            <PermitCount
+              title="Packet Ready"
+              value={appCounts.packetReady}
+              description="Marked ready to submit"
+            />
+            <PermitCount
+              title="Submitted"
+              value={appCounts.submitted}
+              description="Recorded as submitted to the authority"
+            />
+            <PermitCount
+              title="Under Review"
+              value={appCounts.underReview}
+              description="With the authority for review"
+            />
+            <PermitCount
+              title="Corrections Needed"
+              value={appCounts.correctionsNeeded}
+              description="Reviewer corrections outstanding"
+            />
+            <PermitCount
+              title="Approved family"
+              value={appCounts.approvedFamily}
+              description="Approved (issued), in an inspection stage, or closed"
+            />
+            <PermitCount
+              title="Upcoming inspections"
+              value={appCounts.upcoming}
+              description="Scheduled within the next 14 days, plus requested inspections with no date yet"
+            />
+            <PermitCount
+              title="Overdue inspections"
+              value={appCounts.overdue}
+              description="Scheduled date has passed with no passed, failed, or cancelled outcome recorded"
+            />
+            <PermitCount
+              title="Outstanding NOCs"
+              value={appCounts.outstandingNocs}
+              description="Assessed as required but not yet recorded, plus approved-family permits with no NOC assessment"
+            />
+            <PermitCount
+              title="Missing product approvals"
+              value={appCounts.missingApprovals}
+              description="Applications with no product approval on file or with an expired approval"
+            />
+          </div>
+        )
+      ) : (
+        <p className="py-2 text-sm text-muted-foreground">
+          Permit application counts are available to company owners and administrators who manage
+          permit records.
+        </p>
+      )}
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Permit status pipeline</CardTitle>
+          <CardTitle className="text-base">Job-level permit flags</CardTitle>
           <CardDescription>
-            This is a view of the existing job-level status only. It does not yet track permit IDs,
-            jurisdiction application records, correction notices, or official portal responses. The
-            NOC reminder compares the recorded job budget with a preliminary $5,000 threshold; job
+            This table is a view of the job-level permit flag only; the application counts above and
+            the Permit Records section below are the permit applications themselves, with
+            jurisdiction records, correction notices, and inspection milestones. The NOC reminder in
+            this table compares the recorded job budget with a preliminary $5,000 threshold; job
             budget is not verified contract value. Missing budgets are flagged for review. A budget
             below the screen is not an NOC clearance. Confirm the actual contract price and current
             jurisdiction-specific requirement for every job.
