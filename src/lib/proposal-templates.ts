@@ -405,7 +405,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
         body: "Install a self-adhered, metal-approved underlayment over the full deck as the secondary water barrier, lapped and sealed to the manufacturer's specification for metal roofing in the High-Velocity Hurricane Zone.",
         items: [
           {
-            item: "Polystick XFR Underlayment (2 Sq)",
+            item: "Polystick XFR Underlayment (1.5 Sq)",
             qty_kind: "per_square",
             qty_factor: 0.6667,
             waste: true,
