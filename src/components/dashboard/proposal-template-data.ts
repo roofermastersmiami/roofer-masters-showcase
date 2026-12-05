@@ -65,21 +65,21 @@ const templatesTable = () =>
 
 function toRow(raw: Record<string, unknown>): ProposalTemplateRow {
   const content = proposalTemplateContentSchema.parse({
-    name: raw.name,
-    waste_pct: Number(raw.waste_pct),
-    terms: raw.terms ?? "",
-    sections: raw.sections ?? [],
+    name: raw["name"],
+    waste_pct: Number(raw["waste_pct"]),
+    terms: raw["terms"] ?? "",
+    sections: raw["sections"] ?? [],
   });
   return {
-    id: String(raw.id),
-    company_id: String(raw.company_id),
-    system: String(raw.system) as ProposalSystem,
+    id: String(raw["id"]),
+    company_id: String(raw["company_id"]),
+    system: String(raw["system"]) as ProposalSystem,
     name: content.name,
     waste_pct: content.waste_pct,
     terms: content.terms,
     sections: content.sections,
-    created_at: String(raw.created_at ?? ""),
-    updated_at: String(raw.updated_at ?? ""),
+    created_at: String(raw["created_at"] ?? ""),
+    updated_at: String(raw["updated_at"] ?? ""),
   };
 }
 

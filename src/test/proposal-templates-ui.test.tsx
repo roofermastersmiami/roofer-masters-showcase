@@ -39,7 +39,7 @@ const templateRows = [
   },
 ];
 
-const templateInsert = vi.fn(async () => ({ error: null }));
+const templateInsert = vi.fn(async (_payload: Record<string, unknown>) => ({ error: null }));
 const proposalInsertPayloads: Record<string, unknown>[] = [];
 
 vi.mock("@/integrations/supabase/client", () => ({
@@ -144,7 +144,7 @@ describe("ProposalTemplates", () => {
     const createButton = await screen.findByRole("button", { name: /Create starter template/ });
     fireEvent.click(createButton);
     await waitFor(() => expect(templateInsert).toHaveBeenCalledTimes(1));
-    const payload = templateInsert.mock.calls[0]?.[0] as {
+    const payload = templateInsert.mock.calls[0]?.[0] as unknown as {
       system: string;
       sections: { title: string; items: { catalog_id: string | null }[] }[];
     };
@@ -170,12 +170,12 @@ describe("ProposalTemplates", () => {
     fireEvent.click(screen.getByRole("button", { name: /Create proposal draft/ }));
     await waitFor(() => expect(proposalInsertPayloads.length).toBe(1));
     const payload = proposalInsertPayloads[0]!;
-    expect(payload.category).toBe("Metal Roof");
-    expect(payload.is_template).toBe(false);
-    expect(payload.company_id).toBe("co-1");
+    expect(payload["category"]).toBe("Metal Roof");
+    expect(payload["is_template"]).toBe(false);
+    expect(payload["company_id"]).toBe("co-1");
     // Midpoint of the live metal range: 20 squares × $1,300 = $26,000.
-    expect(payload.amount).toBe(26000);
-    expect(String(payload.scope)).toContain("Standing seam metal panels — 22 square");
-    expect(String(payload.scope)).not.toContain("$");
+    expect(payload["amount"]).toBe(26000);
+    expect(String(payload["scope"])).toContain("Standing seam metal panels — 22 square");
+    expect(String(payload["scope"])).not.toContain("$");
   });
 });

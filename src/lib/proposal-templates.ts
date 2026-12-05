@@ -97,9 +97,9 @@ export type ProposalCatalogEntry = {
 export type ProposalMeasurement = {
   area_sqft: number;
   /** Dominant pitch, rise per 12. Informational — printed in the scope. */
-  pitch?: number;
-  facet_count?: number;
-  pipes?: number;
+  pitch?: number | undefined;
+  facet_count?: number | undefined;
+  pipes?: number | undefined;
   edges: {
     eave_lf: number;
     rake_lf: number;
