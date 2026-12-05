@@ -1,4 +1,12 @@
 import { PDFDocument } from "pdf-lib";
+import {
+  buildTextLines,
+  pdfJsItemToTextItem,
+  type PdfTextItem,
+  type PdfTextLine,
+} from "./pdf-text-lines";
+
+export type { PdfTextItem, PdfTextLine } from "./pdf-text-lines";
 
 /**
  * Browser-only PDF operations built on pdf.js rendering: exporting pages
@@ -246,6 +254,102 @@ export type RedactionRect = {
   width: number;
   height: number;
 };
+
+export type PdfTextPageInfo = {
+  /** Page width in PDF points. */
+  width: number;
+  /** Page height in PDF points. */
+  height: number;
+  /** The page's own rotation (degrees). Rotated pages report no lines. */
+  rotation: number;
+  /** Lines found on this page (0 for scanned/picture pages). */
+  lineCount: number;
+};
+
+export type PdfTextExtraction = {
+  pageCount: number;
+  pages: PdfTextPageInfo[];
+  /** Every editable line in the document, in page order. */
+  lines: PdfTextLine[];
+};
+
+/**
+ * Extract the document's text as editable lines for Edit Text mode:
+ * pdf.js items grouped into lines with positions (see pdf-text-lines).
+ * Pages whose content is rotated are reported with their rotation and
+ * no lines — line editing assumes the upright frame. Pages with no
+ * text layer (scans, photos) report zero lines, which the panel turns
+ * into the plain "this page is a picture" fallback.
+ */
+export async function extractPdfTextLines(bytes: Uint8Array): Promise<PdfTextExtraction> {
+  const pdfjs = await loadPdfJs();
+  const loadingTask = pdfjs.getDocument({ data: Uint8Array.from(bytes) });
+  const pdf = await loadingTask.promise;
+  const pages: PdfTextPageInfo[] = [];
+  const lines: PdfTextLine[] = [];
+  for (let index = 1; index <= pdf.numPages; index++) {
+    const page = await pdf.getPage(index);
+    const viewport = page.getViewport({ scale: 1 });
+    const rotation = ((page.rotate % 360) + 360) % 360;
+    let lineCount = 0;
+    if (rotation === 0) {
+      const content = await page.getTextContent();
+      const items: PdfTextItem[] = [];
+      for (const item of content.items) {
+        if (!("str" in item)) continue;
+        const normalized = pdfJsItemToTextItem(item);
+        if (normalized) items.push(normalized);
+      }
+      const pageLines = buildTextLines(index - 1, items);
+      lineCount = pageLines.length;
+      lines.push(...pageLines);
+    }
+    pages.push({ width: viewport.width, height: viewport.height, rotation, lineCount });
+  }
+  await loadingTask.destroy();
+  return { pageCount: pdf.numPages, pages, lines };
+}
+
+/**
+ * Encode raw image samples (extracted from an embedded image XObject)
+ * as PNG bytes via the canvas seam, so an extracted image can be
+ * re-embedded elsewhere with pdf-lib. Returns null when a canvas 2D
+ * context is unavailable.
+ */
+export async function imageSamplesToPng(
+  samples: Uint8Array,
+  width: number,
+  height: number,
+  colorSpace: "rgb" | "gray",
+): Promise<Uint8Array | null> {
+  const canvas = createPdfCanvas(width, height);
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  const imageData = context.createImageData(width, height);
+  const data = imageData.data;
+  if (colorSpace === "rgb") {
+    for (let pixel = 0, count = width * height; pixel < count; pixel++) {
+      data[pixel * 4] = samples[pixel * 3] ?? 0;
+      data[pixel * 4 + 1] = samples[pixel * 3 + 1] ?? 0;
+      data[pixel * 4 + 2] = samples[pixel * 3 + 2] ?? 0;
+      data[pixel * 4 + 3] = 255;
+    }
+  } else {
+    for (let pixel = 0, count = width * height; pixel < count; pixel++) {
+      const value = samples[pixel] ?? 0;
+      data[pixel * 4] = value;
+      data[pixel * 4 + 1] = value;
+      data[pixel * 4 + 2] = value;
+      data[pixel * 4 + 3] = 255;
+    }
+  }
+  context.putImageData(imageData, 0, 0);
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((result) => resolve(result), "image/png"),
+  );
+  if (!blob) return null;
+  return new Uint8Array(await blob.arrayBuffer());
+}
 
 /**
  * Rebuild a PDF from rendered page images. Used for strong compression

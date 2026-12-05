@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProposalTemplates } from "@/components/dashboard/ProposalTemplates";
 import { MATERIAL_SEEDS } from "@/lib/pricing-templates";
@@ -8,6 +8,7 @@ import {
   resolveSeedTemplate,
   type ProposalCatalogEntry,
 } from "@/lib/proposal-templates";
+import { ASSEMBLY_SEEDS, resolveAssemblySeed } from "@/lib/roof-assemblies";
 
 const catalogEntries: ProposalCatalogEntry[] = MATERIAL_SEEDS.map((seed, index) => ({
   id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
@@ -25,15 +26,33 @@ const catalogRows = catalogEntries.map((entry) => ({
 }));
 
 const metalContent = resolveSeedTemplate(proposalTemplateSeedFor("Metal Roof"), catalogEntries);
-const templateRows = [
+const baseTemplateRow = {
+  id: "tpl-metal",
+  company_id: "co-1",
+  system: "Metal Roof",
+  name: metalContent.name,
+  waste_pct: metalContent.waste_pct,
+  terms: metalContent.terms,
+  sections: metalContent.sections,
+  assembly_id: null as string | null,
+  created_at: "2026-12-04T00:00:00Z",
+  updated_at: "2026-12-04T00:00:00Z",
+};
+let templateRows: Record<string, unknown>[] = [baseTemplateRow];
+
+const xfrSeed = ASSEMBLY_SEEDS.find((seed) => seed.name === "Metal — Polyglass XFR")!;
+const xfrResolved = resolveAssemblySeed(
+  xfrSeed,
+  catalogEntries.map((entry) => ({ ...entry, description: "" })),
+);
+const assemblyRows = [
   {
-    id: "tpl-metal",
+    id: "asm-xfr",
     company_id: "co-1",
-    system: "Metal Roof",
-    name: metalContent.name,
-    waste_pct: metalContent.waste_pct,
-    terms: metalContent.terms,
-    sections: metalContent.sections,
+    name: xfrSeed.name,
+    system: xfrSeed.system,
+    description: xfrSeed.description,
+    items: xfrResolved.items,
     created_at: "2026-12-04T00:00:00Z",
     updated_at: "2026-12-04T00:00:00Z",
   },
@@ -64,6 +83,23 @@ vi.mock("@/integrations/supabase/client", () => ({
               eq: vi.fn(async () => ({ data: templateRows, error: null })),
             })),
             insert: templateInsert,
+            update: vi.fn(() => ({
+              eq: vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) })),
+            })),
+            delete: vi.fn(() => ({
+              eq: vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) })),
+            })),
+          };
+        case "roof_assemblies":
+          return {
+            select: vi.fn(() => ({
+              eq: vi.fn(() => ({
+                order: vi.fn(() => ({
+                  order: vi.fn(async () => ({ data: assemblyRows, error: null })),
+                })),
+              })),
+            })),
+            insert: vi.fn(async () => ({ error: null })),
             update: vi.fn(() => ({
               eq: vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) })),
             })),
@@ -124,6 +160,7 @@ afterEach(() => {
   cleanup();
   templateInsert.mockClear();
   proposalInsertPayloads.length = 0;
+  templateRows = [baseTemplateRow];
 });
 
 describe("ProposalTemplates", () => {
@@ -180,4 +217,51 @@ describe("ProposalTemplates", () => {
     // Full priced-preview flow renders the whole template editor first;
     // under full-suite jsdom load this legitimately exceeds the 5s default.
   }, 60000);
+
+  it("shows the linked assembly's stack read-only in the template editor", async () => {
+    templateRows = [{ ...baseTemplateRow, assembly_id: "asm-xfr" }];
+    renderView();
+    // The picker is set to the linked assembly and its stack is shown
+    // read-only with the route to the assemblies editor.
+    const picker = (await screen.findByLabelText(
+      "Roof assembly (material stack)",
+    )) as HTMLSelectElement;
+    await waitFor(() => expect(picker.value).toBe("asm-xfr"));
+    expect(
+      await screen.findByText(/Material stack from the assembly — read-only here/),
+    ).toBeTruthy();
+    expect(screen.getByText(/Polystick XFR Underlayment \(1\.5 Sq\) \(roll\)/)).toBeTruthy();
+    // Full editor render under jsdom load legitimately exceeds the 5s default.
+  }, 60000);
+
+  it("prices a proposal from the linked assembly's stack, not the template's own lines", async () => {
+    templateRows = [{ ...baseTemplateRow, assembly_id: "asm-xfr" }];
+    renderView();
+    // Creating from the linked template resolves the assembly's stack:
+    // the preview carries the assembly materials section, and the
+    // assembly's fixed-4 sealant replaces the template's per-square line.
+    // Queries are scoped to the dialog — the editor behind it renders
+    // hundreds of catalog options, and screen-wide role queries over
+    // that tree are what make this flow slow under jsdom load.
+    fireEvent.click(await screen.findByRole("button", { name: /New proposal from template/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText(/linked to the/)).toBeTruthy();
+    fireEvent.change(await dialog.findByLabelText("Roof area (sq ft)"), {
+      target: { value: "2000" },
+    });
+    fireEvent.change(dialog.getByLabelText("Eaves (LF)"), { target: { value: "100" } });
+    fireEvent.change(dialog.getByLabelText("Rakes (LF)"), { target: { value: "60" } });
+    fireEvent.change(dialog.getByLabelText("Ridge (LF)"), { target: { value: "40" } });
+    fireEvent.change(dialog.getByLabelText("Valleys (LF)"), { target: { value: "30" } });
+    expect(await dialog.findByText("Materials — Metal — Polyglass XFR")).toBeTruthy();
+    expect(dialog.getByText(/Polyurethane Roof Sealant Tubes — 4 tube/)).toBeTruthy();
+    expect(dialog.queryByText(/Polyurethane Roof Sealant Tubes — 5 tube/)).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: /Create proposal draft/ }));
+    await waitFor(() => expect(proposalInsertPayloads.length).toBe(1));
+    const payload = proposalInsertPayloads[0]!;
+    expect(String(payload["scope"])).toContain("Materials — Metal — Polyglass XFR");
+    expect(String(payload["scope"])).toContain("Polyurethane Roof Sealant Tubes — 4 tube");
+    // Editor render + the full dialog flow on top of the linked fill;
+    // the heaviest flow in this file, so it gets the longest budget.
+  }, 120000);
 });

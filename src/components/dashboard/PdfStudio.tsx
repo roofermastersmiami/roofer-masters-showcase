@@ -19,10 +19,12 @@ import {
   ClipboardList,
   Download,
   Eraser,
+  Eye,
   FileOutput,
   FilePlus2,
   FileSignature,
   Files,
+  ImagePlus,
   ListOrdered,
   Lock,
   Mail,
@@ -31,10 +33,12 @@ import {
   PenTool,
   RotateCw,
   ScanText,
+  Square,
   Upload,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { StandardFonts } from "pdf-lib";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -65,22 +69,37 @@ import {
 import {
   exportPdfToImages,
   exportPdfToText,
+  extractPdfTextLines,
+  imageSamplesToPng,
   ocrPdfToSearchable,
   rasterizePdf,
   renderPagePreview,
   renderPdfPagePreviews,
   type PdfPagePreview,
+  type PdfTextExtraction,
+  type PdfTextLine,
   type RedactionRect,
 } from "@/lib/pdf-tools-browser";
 import {
   PDF_ZOOM_FIT,
   PDF_ZOOM_MAX,
   PDF_ZOOM_MIN,
+  clampZoom,
   touchDistance,
-  zoomForPinch,
   zoomIn,
   zoomOut,
 } from "@/lib/pdf-zoom";
+import { getPdfLineStyle, replacePdfTextLine, type PdfRgb } from "@/lib/pdf-text-replace";
+import {
+  addPdfImage,
+  addPdfRect,
+  detectPdfImages,
+  extractPdfImage,
+  movePdfImage,
+  removePdfImage,
+  type PdfImagePlacement,
+} from "@/lib/pdf-elements";
+import logoMark from "@/assets/logo-mark.webp";
 import { useCrm } from "./CrmContext";
 import { PdfSignatureStudio } from "./PdfSignatureStudio";
 
@@ -99,6 +118,9 @@ const SignaturePadCanvas = SignatureCanvas as unknown as ComponentType<
 >;
 
 type ToolId =
+  | "view"
+  | "edittext"
+  | "elements"
   | "export"
   | "edit"
   | "create"
@@ -114,8 +136,26 @@ type ToolId =
   | "sign";
 
 const TOOLS: Array<{ id: ToolId; label: string; blurb: string; icon: typeof FileOutput }> = [
+  {
+    id: "view",
+    label: "View",
+    blurb: "Read, scroll and zoom — viewing never changes the file",
+    icon: Eye,
+  },
+  {
+    id: "edittext",
+    label: "Edit text",
+    blurb: "Change the words already in the file",
+    icon: PenLine,
+  },
+  {
+    id: "elements",
+    label: "Elements",
+    blurb: "Move or remove pictures, add logos, images and color boxes",
+    icon: ImagePlus,
+  },
   { id: "export", label: "Export a PDF", blurb: "Pages to images or text", icon: FileOutput },
-  { id: "edit", label: "Edit a PDF", blurb: "Add text on top of pages", icon: PenLine },
+  { id: "edit", label: "Add text", blurb: "Place new text on top of a page", icon: PenLine },
   { id: "create", label: "Create a PDF", blurb: "From text or photos", icon: FilePlus2 },
   { id: "combine", label: "Combine files", blurb: "Merge PDFs into one", icon: Files },
   {
@@ -157,14 +197,17 @@ type StudioDoc = { bytes: Uint8Array; name: string };
  */
 export type StudioOverlay = {
   page: number; // 0-based
-  kind: "point" | "text" | "rect" | "signature" | "field" | "comment";
+  kind: "point" | "text" | "rect" | "signature" | "field" | "comment" | "line" | "image";
   x: number;
   y: number;
   width?: number; // points
   height?: number; // points
   label?: string;
   index?: number; // comment number
+  selected?: boolean; // "line" overlays: the line being edited
 };
+
+type PagePoint = { x: number; y: number };
 
 type Interaction = {
   onPoint?: (x: number, y: number, pageIndex: number) => void;
@@ -172,6 +215,14 @@ type Interaction = {
     rect: { x: number; y: number; width: number; height: number },
     pageIndex: number,
   ) => void;
+  /**
+   * A full drag (press → release) reported as start and end points in
+   * PDF points. When a tool registers onDrag it receives every drag
+   * and tap (a tap is a drag whose start and end coincide), instead
+   * of onRect/onPoint — the Elements and Edit Text tools use it to
+   * pick elements up and drop them somewhere else.
+   */
+  onDrag?: (start: PagePoint, end: PagePoint, pageIndex: number) => void;
   overlays?: StudioOverlay[];
 };
 
@@ -183,6 +234,7 @@ type PanelProps = {
   onResult: (result: StudioDoc) => void;
   openDoc: (doc: StudioDoc) => void;
   registerInteraction: (interaction: Interaction | null) => void;
+  onSelectTool: (tool: ToolId) => void;
 };
 
 function downloadBytes(bytes: Uint8Array, filename: string, type = "application/pdf") {
@@ -386,11 +438,14 @@ function PanelShell({
  * report, and the only zoom was a small dropdown. Now all pages render
  * in one scrollable column — scroll (or a thumbnail, or Prev/Next) to
  * move through the document — and zoom is Zoom in / Zoom out buttons
- * plus Ctrl + scroll (trackpad pinch sends the same gesture) and a
- * two-finger touch pinch, 50%–200%
- * in 25% steps, with a Fit-width reset. Zooming re-renders the pages
- * at the new resolution, so zoomed-in pages stay sharp instead of
- * stretching the old raster.
+ * (25% steps) plus Ctrl + scroll (trackpad pinch sends the same
+ * gesture) and a two-finger touch pinch that follows the fingers
+ * continuously, Photos-app style (2026-12-04), with a Fit-width reset.
+ * The pages column is sized explicitly from the measured container
+ * width times the zoom — an earlier max-width cap made zoom a no-op
+ * on phone-width screens. Zooming re-renders the pages at the new
+ * resolution, so zoomed-in pages stay sharp instead of stretching
+ * the old raster.
  *
  * Click/drag placement for the tools (Edit, Comments, Redact, Form,
  * Fill & Sign) works on every page in the column, in PDF points, the
@@ -484,15 +539,23 @@ function PageOverlays({
           );
         }
         // "rect" (redaction) and "field" (form field): dashed boxes.
+        // "line" (an editable text line) and "image" (a placed
+        // picture) are solid boxes in the same frame math.
+        const boxClass =
+          overlay.kind === "rect"
+            ? "border-2 border-dashed border-red-600 bg-red-500/10 text-red-700"
+            : overlay.kind === "image"
+              ? "border-2 border-blue-600 bg-blue-500/10 text-blue-700"
+              : overlay.kind === "line"
+                ? overlay.selected
+                  ? "border-2 border-primary bg-primary/15 text-primary"
+                  : "border border-primary/50 bg-primary/5 text-primary"
+                : "border-2 border-dashed border-emerald-600 bg-emerald-500/10 text-emerald-700";
         return (
           <span
             key={index}
             data-testid={`studio-overlay-${overlay.kind}`}
-            className={`absolute grid place-items-center overflow-hidden border-2 border-dashed text-[11px] font-medium ${
-              overlay.kind === "rect"
-                ? "border-red-600 bg-red-500/10 text-red-700"
-                : "border-emerald-600 bg-emerald-500/10 text-emerald-700"
-            }`}
+            className={`absolute grid place-items-center overflow-hidden text-[11px] font-medium ${boxClass}`}
             style={{
               left: pctX(overlay.x),
               top: `${((preview.heightPt - overlay.y - (overlay.height ?? 0)) / preview.heightPt) * 100}%`,
@@ -529,9 +592,19 @@ export function StudioViewer({
   const [renderError, setRenderError] = useState("");
   const [zoom, setZoom] = useState(PDF_ZOOM_FIT);
   const [rotation, setRotation] = useState(0);
-  const dragStart = useRef<{ fx: number; fy: number } | null>(null);
+  const dragStart = useRef<{ fx: number; fy: number; x: number; y: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
+  // The scroll container's measured width: the pages column is sized
+  // from it explicitly (see the render below), because the old
+  // max-width cap silently absorbed every zoom change on a phone —
+  // the container is ~350px wide there, far under the 900px cap, so
+  // zooming changed nothing on screen.
+  const [baseWidth, setBaseWidth] = useState(0);
+  // Touch devices get a floating zoom cluster pinned over the pages:
+  // the toolbar scrolls away with the page, the cluster never does.
+  const [coarsePointer, setCoarsePointer] = useState(false);
   // The scroll observer fires after renders; mirror the props in refs so
   // it always reports against the latest page and callback.
   const pageIndexRef = useRef(pageIndex);
@@ -546,6 +619,24 @@ export function StudioViewer({
     setZoom(PDF_ZOOM_FIT);
   }, [doc]);
 
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(pointer: coarse)");
+    setCoarsePointer(query.matches);
+    const onChange = () => setCoarsePointer(query.matches);
+    query.addEventListener?.("change", onChange);
+    return () => query.removeEventListener?.("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setBaseWidth(container.clientWidth));
+    observer.observe(container);
+    setBaseWidth(container.clientWidth);
+    return () => observer.disconnect();
+  }, [doc]);
+
   // Render every page, once per document/zoom, in a single pdf.js load.
   // On a zoom change the previous pages stay visible until the sharper
   // set is ready, so zooming never blanks the viewer mid-scroll.
@@ -553,7 +644,9 @@ export function StudioViewer({
     if (!doc) return;
     let cancelled = false;
     setRenderError("");
-    renderPdfPagePreviews(doc.bytes, { targetWidth: Math.round(1000 * zoom) })
+    renderPdfPagePreviews(doc.bytes, {
+      targetWidth: Math.round(Math.max(1000, baseWidth) * zoom),
+    })
       .then((previews) => {
         if (!cancelled) setPages(previews);
       })
@@ -568,7 +661,7 @@ export function StudioViewer({
     return () => {
       cancelled = true;
     };
-  }, [doc, zoom]);
+  }, [doc, zoom, baseWidth]);
 
   // Ctrl + scroll (and trackpad pinch, which browsers report the same
   // way) zooms instead of scrolling. Plain scrolling moves through the
@@ -586,55 +679,166 @@ export function StudioViewer({
     return () => container.removeEventListener("wheel", onWheel);
   }, [doc]);
 
-  // Two-finger pinch zooms on touchscreens — the gesture the hint
-  // under the toolbar promises. A trackpad pinch arrives as Ctrl +
-  // wheel (handled above), but a phone or tablet pinch is touch
-  // events, which nothing handled: the browser zoomed the whole page
-  // instead of the document. The handlers engage only with exactly
-  // two touches, so one finger still scrolls the pages and a tap
-  // still reaches the tools; the move listener is non-passive so the
-  // browser lets us stop the page zoom while pinching. Placement
-  // handlers (mouse events on the page images) are untouched.
+  // Two-finger pinch zoom, built to feel like the iPhone Photos app
+  // (Fredy's acceptance standard, 2026-12-04): the pages follow the
+  // fingers CONTINUOUSLY while pinching — a live transform on the
+  // pages column, anchored at the pinch midpoint so the point between
+  // the fingers stays put — and when the fingers lift, the zoom state
+  // commits to wherever the gesture landed and the scroll position is
+  // re-anchored, so there is no jump on release. The old handler set
+  // the zoom state on every touchmove (re-rendering every page raster
+  // per step, snapped to a 25% grid) and on a phone changed nothing
+  // visible at all, because the column's width was capped by a
+  // max-width the phone's container never reached.
+  //
+  // The killers this is written against: the scroll container keeps
+  // `touch-action: pan-x pan-y` (one finger still scrolls natively;
+  // the browser's own pinch-zoom is disallowed so the gesture stays
+  // with the page), the touchmove listener is non-passive and calls
+  // preventDefault (stops the container scrolling mid-pinch), and
+  // iOS Safari's proprietary gesture events are both prevented (the
+  // page itself must not zoom) and honoured as a pinch source when
+  // touch events are not flowing.
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
-  const pinchRef = useRef<{ startDistance: number; startZoom: number } | null>(null);
+  type PinchState = {
+    startDistance: number;
+    startZoom: number;
+    startMid: { x: number; y: number };
+    lastMid: { x: number; y: number };
+    lastRatio: number;
+    /** Scroll fractions of the anchor point when the pinch began. */
+    fx: number;
+    fy: number;
+    source: "touch" | "gesture";
+  };
+  const pinchRef = useRef<PinchState | null>(null);
+  const pendingAnchorRef = useRef<{
+    fx: number;
+    fy: number;
+    mid: { x: number; y: number };
+  } | null>(null);
   useEffect(() => {
     const container = scrollRef.current;
     if (!container || !doc) return;
+
+    const beginPinch = (mid: { x: number; y: number }, source: "touch" | "gesture") => {
+      const column = columnRef.current;
+      if (!column) return;
+      const containerRect = container.getBoundingClientRect();
+      const columnRect = column.getBoundingClientRect();
+      pinchRef.current = {
+        startDistance: 0,
+        startZoom: zoomRef.current,
+        startMid: mid,
+        lastMid: mid,
+        lastRatio: 1,
+        fx:
+          container.scrollWidth > 0
+            ? (container.scrollLeft + (mid.x - containerRect.left)) / container.scrollWidth
+            : 0,
+        fy:
+          container.scrollHeight > 0
+            ? (container.scrollTop + (mid.y - containerRect.top)) / container.scrollHeight
+            : 0,
+        source,
+      };
+      column.style.transformOrigin = `${mid.x - columnRect.left}px ${mid.y - columnRect.top}px`;
+    };
+    const applyPinch = (mid: { x: number; y: number }, ratio: number) => {
+      const pinch = pinchRef.current;
+      const column = columnRef.current;
+      if (!pinch || !column) return;
+      pinch.lastMid = mid;
+      pinch.lastRatio = ratio;
+      const tx = mid.x - pinch.startMid.x;
+      const ty = mid.y - pinch.startMid.y;
+      column.style.transform = `translate(${tx}px, ${ty}px) scale(${ratio})`;
+    };
+    const endPinch = () => {
+      const pinch = pinchRef.current;
+      if (!pinch) return;
+      pinchRef.current = null;
+      const column = columnRef.current;
+      if (column) column.style.transform = "";
+      pendingAnchorRef.current = { fx: pinch.fx, fy: pinch.fy, mid: pinch.lastMid };
+      setZoom(clampZoom(pinch.startZoom * pinch.lastRatio));
+    };
+    const midpointOf = (a: Touch, b: Touch) => ({
+      x: (a.clientX + b.clientX) / 2,
+      y: (a.clientY + b.clientY) / 2,
+    });
+
     const onTouchStart = (event: TouchEvent) => {
-      if (event.touches.length === 2) {
-        pinchRef.current = {
-          startDistance: touchDistance(event.touches[0]!, event.touches[1]!),
-          startZoom: zoomRef.current,
-        };
-      }
+      if (event.touches.length !== 2) return;
+      const [a, b] = [event.touches[0]!, event.touches[1]!];
+      beginPinch(midpointOf(a, b), "touch");
+      if (pinchRef.current) pinchRef.current.startDistance = touchDistance(a, b);
     };
     const onTouchMove = (event: TouchEvent) => {
       const pinch = pinchRef.current;
-      if (!pinch || event.touches.length !== 2) return;
+      if (!pinch || pinch.source !== "touch" || event.touches.length !== 2) return;
       event.preventDefault();
-      const distance = touchDistance(event.touches[0]!, event.touches[1]!);
-      setZoom(zoomForPinch(pinch.startZoom, pinch.startDistance, distance));
+      const [a, b] = [event.touches[0]!, event.touches[1]!];
+      const distance = touchDistance(a, b);
+      applyPinch(midpointOf(a, b), pinch.startDistance > 0 ? distance / pinch.startDistance : 1);
     };
     const onTouchEnd = (event: TouchEvent) => {
-      if (event.touches.length < 2) pinchRef.current = null;
+      if (pinchRef.current?.source === "touch" && event.touches.length < 2) endPinch();
     };
-    // iOS Safari also reports pinch as a proprietary gesture event;
-    // stopping it keeps the page itself from zooming mid-pinch.
-    const onGestureStart = (event: Event) => event.preventDefault();
+    type GestureEventLike = Event & { scale?: number; clientX?: number; clientY?: number };
+    const gestureMid = (event: GestureEventLike) => {
+      const rect = container.getBoundingClientRect();
+      return {
+        x: typeof event.clientX === "number" ? event.clientX : rect.left + rect.width / 2,
+        y: typeof event.clientY === "number" ? event.clientY : rect.top + rect.height / 2,
+      };
+    };
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      if (!pinchRef.current) beginPinch(gestureMid(event as GestureEventLike), "gesture");
+    };
+    const onGestureChange = (event: Event) => {
+      const pinch = pinchRef.current;
+      if (!pinch || pinch.source !== "gesture") return;
+      event.preventDefault();
+      const gesture = event as GestureEventLike;
+      const scale = typeof gesture.scale === "number" && gesture.scale > 0 ? gesture.scale : 1;
+      applyPinch(gestureMid(gesture), scale);
+    };
+    const onGestureEnd = () => {
+      if (pinchRef.current?.source === "gesture") endPinch();
+    };
     container.addEventListener("touchstart", onTouchStart, { passive: true });
     container.addEventListener("touchmove", onTouchMove, { passive: false });
     container.addEventListener("touchend", onTouchEnd);
     container.addEventListener("touchcancel", onTouchEnd);
     container.addEventListener("gesturestart", onGestureStart);
+    container.addEventListener("gesturechange", onGestureChange);
+    container.addEventListener("gestureend", onGestureEnd);
     return () => {
       container.removeEventListener("touchstart", onTouchStart);
       container.removeEventListener("touchmove", onTouchMove);
       container.removeEventListener("touchend", onTouchEnd);
       container.removeEventListener("touchcancel", onTouchEnd);
       container.removeEventListener("gesturestart", onGestureStart);
+      container.removeEventListener("gesturechange", onGestureChange);
+      container.removeEventListener("gestureend", onGestureEnd);
     };
   }, [doc]);
+
+  // After a pinch commits, put the anchor point back under the
+  // fingers: the scroll fractions measured at pinch start, applied to
+  // the new (zoomed) scroll size, minus where the fingers let go.
+  useEffect(() => {
+    const pending = pendingAnchorRef.current;
+    const container = scrollRef.current;
+    if (!pending || !container) return;
+    pendingAnchorRef.current = null;
+    const rect = container.getBoundingClientRect();
+    container.scrollLeft = pending.fx * container.scrollWidth - (pending.mid.x - rect.left);
+    container.scrollTop = pending.fy * container.scrollHeight - (pending.mid.y - rect.top);
+  }, [zoom, pages]);
 
   // Follow the scroll: the page most visible in the column becomes the
   // current page, so the thumbnail rail, the "Page N of M" readout, and
@@ -677,7 +881,9 @@ export function StudioViewer({
       </div>
     );
 
-  const interactive = Boolean(interaction && (interaction.onPoint || interaction.onRect));
+  const interactive = Boolean(
+    interaction && (interaction.onPoint || interaction.onRect || interaction.onDrag),
+  );
   const toPdf = (event: ReactMouseEvent<HTMLImageElement>, preview: PdfPagePreview) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const fx = (event.clientX - rect.left) / rect.width;
@@ -785,9 +991,10 @@ export function StudioViewer({
         )}
       </div>
       <p className="text-xs text-muted-foreground">
-        Scroll to move through the pages — Ctrl + scroll (or pinch) to zoom in and out.
+        Scroll to move through the pages — pinch with two fingers (or Ctrl + scroll) to zoom in and
+        out, just like zooming a photo.
       </p>
-      <div className="flex gap-2">
+      <div className="relative flex gap-2">
         {pageCount > 1 && (
           <div className="grid max-h-[70vh] w-16 shrink-0 content-start gap-2 overflow-y-auto pr-1 sm:w-24">
             {thumbs.map((thumb, index) => (
@@ -814,9 +1021,18 @@ export function StudioViewer({
           role="region"
           aria-label="PDF pages — scroll to move through the document"
           className="max-h-[70vh] flex-1 overflow-auto rounded border bg-muted/40 p-3"
+          style={{ touchAction: "pan-x pan-y" }}
         >
           {pages.length > 0 ? (
-            <div className="mx-auto grid gap-4" style={{ maxWidth: Math.round(900 * zoom) }}>
+            <div
+              ref={columnRef}
+              className="mx-auto grid gap-4"
+              style={{
+                width: Math.round(
+                  Math.min(baseWidth > 0 ? Math.max(baseWidth - 24, 200) : 900, 900) * zoom,
+                ),
+              }}
+            >
               {pages.map((preview, index) => (
                 <div
                   key={index}
@@ -844,14 +1060,20 @@ export function StudioViewer({
                       onMouseDown={(event) => {
                         if (!interactive || rotation !== 0) return;
                         const point = toPdf(event, preview);
-                        dragStart.current = { fx: point.fx, fy: point.fy };
+                        dragStart.current = { fx: point.fx, fy: point.fy, x: point.x, y: point.y };
                       }}
                       onMouseUp={(event) => {
                         if (!interactive || rotation !== 0) return;
                         const end = toPdf(event, preview);
                         const start = dragStart.current;
                         dragStart.current = null;
-                        if (
+                        if (interaction?.onDrag && start) {
+                          interaction.onDrag(
+                            { x: start.x, y: start.y },
+                            { x: end.x, y: end.y },
+                            index,
+                          );
+                        } else if (
                           interaction?.onRect &&
                           start &&
                           (Math.abs(end.fx - start.fx) > 0.02 || Math.abs(end.fy - start.fy) > 0.02)
@@ -896,6 +1118,36 @@ export function StudioViewer({
             <p className="py-16 text-center text-sm text-muted-foreground">Rendering pages…</p>
           )}
         </div>
+        {coarsePointer && pages.length > 0 && (
+          <div
+            className="absolute right-3 bottom-3 z-10 flex items-center gap-1 rounded-full border bg-background/95 p-1 shadow"
+            role="group"
+            aria-label="Zoom controls (touch)"
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="size-10 rounded-full p-0"
+              disabled={zoom <= PDF_ZOOM_MIN}
+              onClick={() => setZoom((current) => zoomOut(current))}
+              aria-label="Zoom out (touch)"
+            >
+              <ZoomOut className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="size-10 rounded-full p-0"
+              disabled={zoom >= PDF_ZOOM_MAX}
+              onClick={() => setZoom((current) => zoomIn(current))}
+              aria-label="Zoom in (touch)"
+            >
+              <ZoomIn className="size-4" />
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -972,11 +1224,104 @@ function ExportPanel({ doc }: PanelProps) {
   );
 }
 
+/** The fonts every PDF reader carries — the style pickers' choices. */
+const STANDARD_FONT_OPTIONS: Array<{ value: StandardFonts; label: string }> = [
+  { value: StandardFonts.Helvetica, label: "Helvetica" },
+  { value: StandardFonts.HelveticaBold, label: "Helvetica Bold" },
+  { value: StandardFonts.HelveticaOblique, label: "Helvetica Italic" },
+  { value: StandardFonts.HelveticaBoldOblique, label: "Helvetica Bold Italic" },
+  { value: StandardFonts.TimesRoman, label: "Times" },
+  { value: StandardFonts.TimesRomanBold, label: "Times Bold" },
+  { value: StandardFonts.TimesRomanItalic, label: "Times Italic" },
+  { value: StandardFonts.TimesRomanBoldItalic, label: "Times Bold Italic" },
+  { value: StandardFonts.Courier, label: "Courier" },
+  { value: StandardFonts.CourierBold, label: "Courier Bold" },
+  { value: StandardFonts.CourierOblique, label: "Courier Italic" },
+  { value: StandardFonts.CourierBoldOblique, label: "Courier Bold Italic" },
+];
+
+function hexToRgb(hex: string): PdfRgb {
+  const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!match) return { r: 0, g: 0, b: 0 };
+  const value = parseInt(match[1]!, 16);
+  return { r: ((value >> 16) & 255) / 255, g: ((value >> 8) & 255) / 255, b: (value & 255) / 255 };
+}
+
+function rgbToHex(color: PdfRgb): string {
+  const part = (value: number) =>
+    Math.round(Math.min(1, Math.max(0, value)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${part(color.r)}${part(color.g)}${part(color.b)}`;
+}
+
+/** Font / size / color pickers shared by Add text and Edit text. */
+function TextStyleControls({
+  font,
+  onFontChange,
+  size,
+  onSizeChange,
+  colorHex,
+  onColorChange,
+  matchLabel,
+}: {
+  font: StandardFonts | "";
+  onFontChange: (font: StandardFonts | "") => void;
+  size: string;
+  onSizeChange: (size: string) => void;
+  colorHex: string;
+  onColorChange: (hex: string) => void;
+  matchLabel?: string;
+}) {
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <Label className="grow">
+        Font
+        <select
+          className="flex h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+          value={font}
+          onChange={(event) => onFontChange(event.target.value as StandardFonts | "")}
+          aria-label="Font"
+        >
+          {matchLabel && <option value="">{matchLabel}</option>}
+          {STANDARD_FONT_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </Label>
+      <Label>
+        Size
+        <Input
+          type="number"
+          className="w-20"
+          value={size}
+          onChange={(event) => onSizeChange(event.target.value)}
+          aria-label="Text size"
+        />
+      </Label>
+      <Label>
+        Color
+        <Input
+          type="color"
+          className="w-14 p-1"
+          value={colorHex}
+          onChange={(event) => onColorChange(event.target.value)}
+          aria-label="Text color"
+        />
+      </Label>
+    </div>
+  );
+}
+
 function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps) {
   const { busy, error, run } = useRun();
   const [edits, setEdits] = useState<PdfTextEdit[]>([]);
   const [text, setText] = useState("");
   const [size, setSize] = useState("12");
+  const [font, setFont] = useState<StandardFonts | "">("");
+  const [colorHex, setColorHex] = useState("#1a1f24");
   const [cover, setCover] = useState(false);
   const [pending, setPending] = useState<{ x: number; y: number; page: number } | null>(null);
   const overlays = useMemo<StudioOverlay[]>(
@@ -1013,9 +1358,10 @@ function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps
   return (
     <PanelShell error={error} needsDoc doc={doc}>
       <p className="text-sm text-muted-foreground">
-        Click on the page in the viewer where the text should go, type it, then add it. Edit adds
-        new text on top of the page (with an optional white cover box) — it does not rewrite the
-        text already in the file. Use Redact when content must be permanently removed.
+        Click on the page in the viewer where the text should go, type it, then add it. Add text
+        places NEW text on top of the page (with an optional white cover box) — it does not change
+        the words already in the file. To change existing words, use <strong>Edit text</strong>; to
+        remove content permanently, use <strong>Redact</strong>.
       </p>
       <div className="flex flex-wrap items-end gap-2">
         <Label className="grow">
@@ -1027,15 +1373,6 @@ function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps
             value={text}
             onChange={(event) => setText(event.target.value)}
             placeholder="Click the page, then type…"
-          />
-        </Label>
-        <Label>
-          Size
-          <Input
-            type="number"
-            className="w-20"
-            value={size}
-            onChange={(event) => setSize(event.target.value)}
           />
         </Label>
         <label className="flex items-center gap-2 text-sm">
@@ -1058,6 +1395,8 @@ function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps
               y: pending!.y,
               text: text.trim(),
               size: fontSize,
+              font: font || StandardFonts.Helvetica,
+              color: hexToRgb(colorHex),
             };
             if (cover) {
               edit.whiteout = {
@@ -1072,6 +1411,15 @@ function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps
           Add text
         </Button>
       </div>
+      <TextStyleControls
+        font={font}
+        onFontChange={setFont}
+        size={size}
+        onSizeChange={setSize}
+        colorHex={colorHex}
+        onColorChange={setColorHex}
+        matchLabel="Helvetica (default)"
+      />
       {edits.length > 0 && (
         <p className="text-sm text-muted-foreground">
           {edits.length} edit(s) queued:{" "}
@@ -1095,6 +1443,804 @@ function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps
           Currently viewing page {pageIndex + 1}
         </span>
       </div>
+    </PanelShell>
+  );
+}
+
+function ViewPanel({ doc, pageCount, onSelectTool }: PanelProps) {
+  return (
+    <PanelShell error="" needsDoc doc={doc}>
+      <p className="text-sm text-muted-foreground">
+        You're just looking. Scrolling, zooming and turning the view never change the file — the PDF
+        only changes when you pick a tool below and save from it.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" onClick={() => onSelectTool("edittext")}>
+          Edit text in this PDF
+        </Button>
+        <Button type="button" variant="outline" onClick={() => onSelectTool("sign")}>
+          Fill in &amp; sign
+        </Button>
+        <Button type="button" variant="outline" onClick={() => onSelectTool("elements")}>
+          Move &amp; add elements
+        </Button>
+        <Button type="button" variant="outline" onClick={() => onSelectTool("redact")}>
+          Remove content for good
+        </Button>
+      </div>
+      {doc && (
+        <p className="text-xs text-muted-foreground">
+          {doc.name} · {pageCount} page{pageCount === 1 ? "" : "s"} · Pinch with two fingers to
+          zoom, or use the + / − buttons. Download (above the pages) saves a copy.
+        </p>
+      )}
+    </PanelShell>
+  );
+}
+
+/** Hit test: the last line whose box contains the point wins. */
+function lineAtPoint(lines: PdfTextLine[], x: number, y: number): PdfTextLine | null {
+  let best: PdfTextLine | null = null;
+  for (const line of lines) {
+    const top = line.y + line.size * 1.1;
+    const bottom = line.y - line.size * 0.35;
+    if (x >= line.x - 2 && x <= line.x + line.width + 2 && y >= bottom && y <= top) best = line;
+  }
+  return best;
+}
+
+function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectTool }: PanelProps) {
+  const { busy, error, run } = useRun();
+  const [extraction, setExtraction] = useState<PdfTextExtraction | null>(null);
+  const [extractError, setExtractError] = useState("");
+  const [selection, setSelection] = useState<{
+    line: PdfTextLine;
+    pageLines: PdfTextLine[];
+  } | null>(null);
+  const [draft, setDraft] = useState("");
+  const [font, setFont] = useState<StandardFonts | "">("");
+  const [size, setSize] = useState("12");
+  const [colorHex, setColorHex] = useState("#000000");
+  const [matchedFont, setMatchedFont] = useState<string | null>(null);
+  const [coverWarning, setCoverWarning] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<{ x: number; y: number } | null>(null);
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    setSelection(null);
+    setMoveTarget(null);
+    setExtraction(null);
+    setExtractError("");
+    if (!doc) return;
+    let cancelled = false;
+    extractPdfTextLines(doc.bytes)
+      .then((result) => {
+        if (!cancelled) setExtraction(result);
+      })
+      .catch((caught) => {
+        if (!cancelled) {
+          setExtractError(
+            caught instanceof Error ? caught.message : "The text in this PDF could not be read.",
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [doc]);
+
+  const pageLines = useMemo(
+    () => extraction?.lines.filter((line) => line.page === pageIndex) ?? [],
+    [extraction, pageIndex],
+  );
+  const pageInfo = extraction?.pages[pageIndex];
+
+  const selectLine = useCallback(
+    (line: PdfTextLine | null) => {
+      setMoveTarget(null);
+      if (!line || !doc || !extraction) {
+        setSelection(null);
+        return;
+      }
+      const linesForPage = extraction.lines.filter((entry) => entry.page === line.page);
+      setSelection({ line, pageLines: linesForPage });
+      setDraft(line.text);
+      setCoverWarning(false);
+      setMatchedFont(null);
+      void getPdfLineStyle(doc.bytes, line.page, line, linesForPage).then((style) => {
+        if (!style) {
+          setCoverWarning(true);
+          return;
+        }
+        setMatchedFont(style.fontName);
+        setFont(style.standardFont ?? "");
+        setSize(String(Math.round(style.size)));
+        setColorHex(rgbToHex(style.color));
+      });
+    },
+    [doc, extraction],
+  );
+
+  const overlays = useMemo<StudioOverlay[]>(() => {
+    const list: StudioOverlay[] = pageLines.map((line) => ({
+      page: line.page,
+      kind: "line" as const,
+      x: line.x,
+      y: line.y - line.size * 0.3,
+      width: line.width,
+      height: line.size * 1.35,
+      selected: selection?.line.id === line.id,
+    }));
+    if (selection && selection.line.page !== pageIndex) {
+      list.push({
+        page: selection.line.page,
+        kind: "line" as const,
+        x: selection.line.x,
+        y: selection.line.y - selection.line.size * 0.3,
+        width: selection.line.width,
+        height: selection.line.size * 1.35,
+        selected: true,
+      });
+    }
+    if (selection && moveTarget) {
+      list.push({
+        page: selection.line.page,
+        kind: "text" as const,
+        x: moveTarget.x,
+        y: moveTarget.y,
+        width: Math.max(selection.line.width, draft.length * (Number(size) || 12) * 0.55),
+        height: (Number(size) || 12) * 1.5,
+        label: draft,
+      });
+    }
+    return list;
+  }, [pageLines, selection, pageIndex, moveTarget, draft, size]);
+
+  useEffect(() => {
+    registerInteraction({
+      onDrag: (start, end, page) => {
+        if (!extraction) return;
+        const linesForPage = extraction.lines.filter((line) => line.page === page);
+        const moved = Math.hypot(end.x - start.x, end.y - start.y) > 4;
+        const hit = lineAtPoint(linesForPage, start.x, start.y);
+        if (selection && moved && hit?.id === selection.line.id) {
+          setMoveTarget({
+            x: Math.max(0, selection.line.x + (end.x - start.x)),
+            y: Math.max(0, selection.line.y + (end.y - start.y)),
+          });
+          return;
+        }
+        if (hit) selectLine(hit);
+      },
+      overlays,
+    });
+    return () => registerInteraction(null);
+  }, [registerInteraction, overlays, extraction, selection, selectLine]);
+
+  const save = (text: string) => {
+    if (!doc || !selection) return;
+    run(async () => {
+      const result = await replacePdfTextLine(
+        doc.bytes,
+        selection.line.page,
+        selection.line,
+        selection.pageLines,
+        text,
+        {
+          font: font || undefined,
+          size: Math.min(72, Math.max(4, Number(size) || selection.line.size)),
+          color: hexToRgb(colorHex),
+          x: moveTarget?.x,
+          y: moveTarget?.y,
+        },
+      );
+      openDoc({ bytes: result.bytes, name: doc.name });
+      setSelection(null);
+      setMoveTarget(null);
+      setNotice(
+        result.method === "stream"
+          ? result.fontSubstituted
+            ? "Saved into the file: the old words were removed and the new text drawn as real text in a close-matching standard font — the original font isn't one that can be reused."
+            : "Saved into the file: the old words were removed and replaced with real text in the matching font, size and color."
+          : "Saved — but this line could not be removed directly, so it was covered with a white box and the new text drawn over it. The old words may still sit hidden in the file's text layer under the box.",
+      );
+      toast.success("Text saved into the PDF");
+    });
+  };
+
+  if (doc && !extraction && !extractError) {
+    return (
+      <PanelShell error={error} needsDoc doc={doc}>
+        <p className="text-sm text-muted-foreground">Reading the words in this PDF…</p>
+      </PanelShell>
+    );
+  }
+  return (
+    <PanelShell error={error || extractError} needsDoc doc={doc}>
+      {extraction && extraction.lines.length === 0 ? (
+        <div className="grid gap-2">
+          <p className="text-sm">
+            This PDF has no text layer — every page is a picture (a scan or a photo), so there are
+            no words inside the file to edit.
+          </p>
+          <p className="text-sm text-muted-foreground">
+            You can still type over the page with Add text, or run Scan &amp; OCR first to make a
+            searchable copy.
+          </p>
+          <div>
+            <Button type="button" variant="outline" onClick={() => onSelectTool("edit")}>
+              Type over it with Add text
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Tap a line on the page — or pick it from the list — then change its words and save. The
+            change is written into the file itself: the old words come out and the new words are
+            real text, not a picture pasted on top. Drag a selected line on the page to move it.
+          </p>
+          {pageInfo && pageInfo.rotation !== 0 && (
+            <p className="text-sm text-muted-foreground">
+              This page is turned {pageInfo.rotation}°, so its text can't be edited in place yet —
+              use Organize pages to turn it upright first.
+            </p>
+          )}
+          {pageLines.length === 0 && extraction && (
+            <p className="text-sm text-muted-foreground">
+              Page {pageIndex + 1} has no editable text. Scroll to a page with words and its lines
+              appear here.
+            </p>
+          )}
+          {pageLines.length > 0 && (
+            <div className="grid max-h-44 content-start gap-1 overflow-y-auto" role="list">
+              {pageLines.map((line) => (
+                <button
+                  key={line.id}
+                  type="button"
+                  onClick={() => selectLine(line)}
+                  aria-label={`Edit line: ${line.text}`}
+                  aria-pressed={selection?.line.id === line.id}
+                  className={`truncate rounded border px-2 py-1.5 text-left text-sm ${
+                    selection?.line.id === line.id
+                      ? "border-primary bg-primary/5"
+                      : "hover:bg-muted/50"
+                  }`}
+                >
+                  {line.text || "(blank line)"}
+                </button>
+              ))}
+            </div>
+          )}
+          {selection && (
+            <div className="grid gap-2 rounded border p-3">
+              <Label>
+                Line on page {selection.line.page + 1}
+                <Input
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  aria-label="Line text"
+                />
+              </Label>
+              <TextStyleControls
+                font={font}
+                onFontChange={setFont}
+                size={size}
+                onSizeChange={setSize}
+                colorHex={colorHex}
+                onColorChange={setColorHex}
+                matchLabel={
+                  matchedFont
+                    ? `Keep the line's own font (${matchedFont})`
+                    : "Keep the line's own font"
+                }
+              />
+              {coverWarning && (
+                <p className="text-sm text-muted-foreground">
+                  This line's words are locked into the page in a way that can't be taken out
+                  directly. Saving covers the line with a white box and types over it — the old
+                  words stay hidden in the file underneath.
+                </p>
+              )}
+              {moveTarget && (
+                <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                  The line will move to the spot you dragged it to when you save.
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setMoveTarget(null)}
+                  >
+                    Undo move
+                  </Button>
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" disabled={busy} onClick={() => save(draft)}>
+                  Save change into the PDF
+                </Button>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => save("")}>
+                  Delete this line
+                </Button>
+              </div>
+            </div>
+          )}
+          {notice && <p className="text-sm text-muted-foreground">{notice}</p>}
+        </>
+      )}
+    </PanelShell>
+  );
+}
+
+/** Convert any picked image file into embeddable PNG/JPEG bytes. */
+async function prepareImageFile(
+  file: File,
+): Promise<{ bytes: Uint8Array; kind: "png" | "jpg"; name: string; aspect: number }> {
+  const lower = file.name.toLowerCase();
+  const bitmap = await createImageBitmap(file);
+  const aspect = bitmap.width / Math.max(1, bitmap.height);
+  if (lower.endsWith(".png") || file.type === "image/png") {
+    bitmap.close();
+    return { bytes: await fileBytes(file), kind: "png", name: file.name, aspect };
+  }
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || file.type === "image/jpeg") {
+    bitmap.close();
+    return { bytes: await fileBytes(file), kind: "jpg", name: file.name, aspect };
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("This browser could not read that image.");
+  context.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((result) => resolve(result), "image/png"),
+  );
+  if (!blob) throw new Error("This browser could not convert that image.");
+  return {
+    bytes: new Uint8Array(await blob.arrayBuffer()),
+    kind: "png",
+    name: file.name,
+    aspect,
+  };
+}
+
+/** The company logo bundled with the CRM, converted to PNG bytes. */
+async function loadCompanyLogo(): Promise<{ bytes: Uint8Array; aspect: number }> {
+  const response = await fetch(logoMark);
+  const bitmap = await createImageBitmap(await response.blob());
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("The company logo could not be prepared.");
+  context.drawImage(bitmap, 0, 0);
+  const aspect = bitmap.width / Math.max(1, bitmap.height);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((result) => resolve(result), "image/png"),
+  );
+  if (!blob) throw new Error("The company logo could not be prepared.");
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), aspect };
+}
+
+const BOX_COLORS = ["#ffffff", "#fde047", "#ef4444", "#3b82f6", "#22c55e", "#111111"];
+
+function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelProps) {
+  const { busy, error, run } = useRun();
+  const [placements, setPlacements] = useState<PdfImagePlacement[]>([]);
+  const [pageSize, setPageSize] = useState<{ width: number; height: number } | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [pendingAdd, setPendingAdd] = useState<{
+    bytes: Uint8Array;
+    kind: "png" | "jpg";
+    name: string;
+    aspect: number;
+  } | null>(null);
+  const [rectMode, setRectMode] = useState(false);
+  const [boxColor, setBoxColor] = useState("#fde047");
+  const [scalePct, setScalePct] = useState("100");
+  const [notice, setNotice] = useState("");
+  const imageInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setSelectedId(null);
+    setPendingAdd(null);
+    setRectMode(false);
+    if (!doc) {
+      setPlacements([]);
+      return;
+    }
+    let cancelled = false;
+    detectPdfImages(doc.bytes, pageIndex)
+      .then((found) => {
+        if (!cancelled) setPlacements(found);
+      })
+      .catch(() => {
+        if (!cancelled) setPlacements([]);
+      });
+    renderPagePreview(doc.bytes, pageIndex, 40)
+      .then((preview) => {
+        if (!cancelled) setPageSize({ width: preview.widthPt, height: preview.heightPt });
+      })
+      .catch(() => {
+        if (!cancelled) setPageSize(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, pageIndex]);
+
+  const selected = placements.find((placement) => placement.id === selectedId) ?? null;
+
+  // useRun hands back a fresh `run` on every render; routing it
+  // through a ref keeps the interaction registration below from
+  // re-registering (and re-rendering the studio) in a loop.
+  const runRef = useRef(run);
+  runRef.current = run;
+
+  const moveImage = useCallback(
+    (
+      placement: PdfImagePlacement,
+      rect: { x: number; y: number; width: number; height: number },
+    ) => {
+      if (!doc) return;
+      runRef.current(async () => {
+        const extracted = await extractPdfImage(doc.bytes, placement);
+        if (!extracted) {
+          setNotice(
+            "That picture couldn't be lifted out of the file cleanly, so it can't be moved — you can still delete it, or cover it with a color box.",
+          );
+          return;
+        }
+        let image: { kind: "png" | "jpg"; bytes: Uint8Array };
+        if (extracted.kind === "jpg") {
+          image = { kind: "jpg", bytes: extracted.bytes };
+        } else {
+          const png = await imageSamplesToPng(
+            extracted.samples,
+            extracted.width,
+            extracted.height,
+            extracted.colorSpace,
+          );
+          if (!png) {
+            setNotice(
+              "That picture couldn't be lifted out of the file cleanly, so it can't be moved — you can still delete it, or cover it with a color box.",
+            );
+            return;
+          }
+          image = { kind: "png", bytes: png };
+        }
+        const bytes = await movePdfImage(doc.bytes, placement, image, rect);
+        openDoc({ bytes, name: doc.name });
+        setNotice("Picture moved and saved into the file.");
+        toast.success("Picture moved");
+      });
+    },
+    [doc, openDoc],
+  );
+
+  const overlays = useMemo<StudioOverlay[]>(
+    () =>
+      placements.map((placement) => ({
+        page: placement.page,
+        kind: "image" as const,
+        x: placement.x,
+        y: placement.y,
+        width: placement.width,
+        height: placement.height,
+        label: placement.id === selectedId ? "Selected — drag to move" : "Picture",
+      })),
+    [placements, selectedId],
+  );
+
+  useEffect(() => {
+    registerInteraction({
+      onDrag: (start, end, page) => {
+        if (!doc || page !== pageIndex) return;
+        const rect = {
+          x: Math.min(start.x, end.x),
+          y: Math.min(start.y, end.y),
+          width: Math.abs(end.x - start.x),
+          height: Math.abs(end.y - start.y),
+        };
+        const dragged = rect.width > 4 || rect.height > 4;
+        if (pendingAdd) {
+          const width = dragged ? Math.max(20, rect.width) : 170;
+          const height = width / pendingAdd.aspect;
+          const target = dragged
+            ? { x: rect.x, y: rect.y + rect.height - height, width, height }
+            : {
+                x: Math.max(0, start.x - width / 2),
+                y: Math.max(0, start.y - height / 2),
+                width,
+                height,
+              };
+          const adding = pendingAdd;
+          runRef.current(async () => {
+            const bytes = await addPdfImage(
+              doc.bytes,
+              page,
+              { kind: adding.kind, bytes: adding.bytes },
+              target,
+            );
+            openDoc({ bytes, name: doc.name });
+            setPendingAdd(null);
+            setNotice(`Added ${adding.name} on page ${page + 1} and saved it into the file.`);
+            toast.success("Picture added");
+          });
+          return;
+        }
+        if (rectMode) {
+          if (!dragged) return;
+          runRef.current(async () => {
+            const bytes = await addPdfRect(doc.bytes, page, rect, hexToRgb(boxColor));
+            openDoc({ bytes, name: doc.name });
+            setRectMode(false);
+            setNotice("Color box drawn on the page and saved into the file.");
+          });
+          return;
+        }
+        const hit = [...placements]
+          .reverse()
+          .find(
+            (placement) =>
+              start.x >= placement.x &&
+              start.x <= placement.x + placement.width &&
+              start.y >= placement.y &&
+              start.y <= placement.y + placement.height,
+          );
+        if (!hit) {
+          setSelectedId(null);
+          return;
+        }
+        if (dragged && selectedId === hit.id && !hit.rotated) {
+          moveImage(hit, {
+            x: hit.x + (end.x - start.x),
+            y: hit.y + (end.y - start.y),
+            width: hit.width,
+            height: hit.height,
+          });
+          return;
+        }
+        setSelectedId(hit.id);
+      },
+      overlays,
+    });
+    return () => registerInteraction(null);
+  }, [
+    registerInteraction,
+    overlays,
+    doc,
+    pageIndex,
+    pendingAdd,
+    rectMode,
+    boxColor,
+    placements,
+    selectedId,
+    moveImage,
+    openDoc,
+  ]);
+
+  const fullPagePicture =
+    selected &&
+    pageSize &&
+    selected.width >= pageSize.width * 0.9 &&
+    selected.height >= pageSize.height * 0.9;
+
+  return (
+    <PanelShell error={error} needsDoc doc={doc}>
+      <p className="text-sm text-muted-foreground">
+        Working on page {pageIndex + 1}. Tap a picture on the page to select it, then drag it to
+        move it. Pictures placed inside the file's own building blocks (like a scanned page's
+        background) can't be picked up here.
+      </p>
+      <input
+        ref={imageInput}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={async (event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (!file) return;
+          run(async () => {
+            const prepared = await prepareImageFile(file);
+            setPendingAdd(prepared);
+            setRectMode(false);
+            setNotice(
+              `Ready to place ${prepared.name} — drag a box on page ${pageIndex + 1}, or tap where it should go.`,
+            );
+          });
+        }}
+      />
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={() => imageInput.current?.click()}
+        >
+          <ImagePlus className="mr-2 size-4" /> Add a picture
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              const logo = await loadCompanyLogo();
+              setPendingAdd({
+                bytes: logo.bytes,
+                kind: "png",
+                name: "the company logo",
+                aspect: logo.aspect,
+              });
+              setRectMode(false);
+              setNotice(
+                `Ready to place the company logo — drag a box on page ${pageIndex + 1}, or tap where it should go.`,
+              );
+            })
+          }
+        >
+          Add company logo
+        </Button>
+        <Button
+          type="button"
+          variant={rectMode ? "default" : "outline"}
+          disabled={busy}
+          onClick={() => {
+            setRectMode((current) => !current);
+            setPendingAdd(null);
+          }}
+        >
+          <Square className="mr-2 size-4" /> Add a color box
+        </Button>
+      </div>
+      {rectMode && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm text-muted-foreground">
+            Box color — then drag a box on the page:
+          </span>
+          {BOX_COLORS.map((color) => (
+            <button
+              key={color}
+              type="button"
+              aria-label={`Box color ${color}`}
+              aria-pressed={boxColor === color}
+              onClick={() => setBoxColor(color)}
+              className={`size-7 rounded-full border-2 ${boxColor === color ? "border-primary" : "border-border"}`}
+              style={{ backgroundColor: color }}
+            />
+          ))}
+          <Input
+            type="color"
+            className="w-14 p-1"
+            value={boxColor}
+            onChange={(event) => setBoxColor(event.target.value)}
+            aria-label="Custom box color"
+          />
+        </div>
+      )}
+      {pendingAdd && (
+        <p className="text-sm text-muted-foreground">
+          Placing {pendingAdd.name}: drag on page {pageIndex + 1} to size it, or tap to drop it at a
+          standard size.{" "}
+          <Button type="button" variant="ghost" size="sm" onClick={() => setPendingAdd(null)}>
+            Cancel
+          </Button>
+        </p>
+      )}
+      {placements.length > 0 && (
+        <div className="grid gap-1">
+          <span className="text-sm font-medium">Pictures on page {pageIndex + 1}</span>
+          {placements.map((placement, index) => (
+            <button
+              key={placement.id}
+              type="button"
+              onClick={() => setSelectedId(placement.id)}
+              aria-pressed={selectedId === placement.id}
+              className={`rounded border px-2 py-1.5 text-left text-sm ${
+                selectedId === placement.id ? "border-primary bg-primary/5" : "hover:bg-muted/50"
+              }`}
+            >
+              Picture {index + 1} — {Math.round(placement.width)} × {Math.round(placement.height)}{" "}
+              pt
+              {placement.pixelWidth > 0
+                ? ` (${placement.pixelWidth} × ${placement.pixelHeight} px)`
+                : ""}
+            </button>
+          ))}
+        </div>
+      )}
+      {placements.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          No pictures sit directly on page {pageIndex + 1}.
+        </p>
+      )}
+      {selected && (
+        <div className="grid gap-2 rounded border p-3">
+          <span className="text-sm font-medium">Selected picture</span>
+          {fullPagePicture && (
+            <p className="text-sm text-muted-foreground">
+              This picture IS the whole page — the page is a scan or photo. Moving or deleting it
+              moves or removes the page's entire picture; there is no separate text underneath to
+              edit.
+            </p>
+          )}
+          {selected.rotated ? (
+            <p className="text-sm text-muted-foreground">
+              This picture sits at an angle — it can be deleted here, but not moved or resized.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-end gap-2">
+              <Label>
+                Size (%)
+                <Input
+                  type="number"
+                  className="w-20"
+                  value={scalePct}
+                  onChange={(event) => setScalePct(event.target.value)}
+                  aria-label="Picture size percent"
+                />
+              </Label>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  const factor = Math.min(4, Math.max(0.1, (Number(scalePct) || 100) / 100));
+                  moveImage(selected, {
+                    x: selected.x,
+                    y: selected.y,
+                    width: selected.width * factor,
+                    height: selected.height * factor,
+                  });
+                }}
+              >
+                Resize picture
+              </Button>
+            </div>
+          )}
+          <div>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  try {
+                    const bytes = await removePdfImage(doc!.bytes, selected);
+                    openDoc({ bytes, name: doc!.name });
+                    setNotice("Picture removed — it is out of the file, not just hidden.");
+                    toast.success("Picture removed");
+                  } catch {
+                    const bytes = await addPdfRect(
+                      doc!.bytes,
+                      selected.page,
+                      {
+                        x: selected.x,
+                        y: selected.y,
+                        width: selected.width,
+                        height: selected.height,
+                      },
+                      { r: 1, g: 1, b: 1 },
+                    );
+                    openDoc({ bytes, name: doc!.name });
+                    setNotice(
+                      "That picture's placement couldn't be taken out directly, so it was covered with a white box. It no longer shows, but its data stays in the file — Redact removes content permanently.",
+                    );
+                  }
+                })
+              }
+            >
+              Delete picture
+            </Button>
+          </div>
+        </div>
+      )}
+      {notice && <p className="text-sm text-muted-foreground">{notice}</p>}
     </PanelShell>
   );
 }
@@ -1965,7 +3111,7 @@ function SignPanel({ doc, onResult, registerInteraction }: PanelProps) {
 
 export function PdfStudio() {
   const { pdfStudioRequest, clearPdfStudioRequest } = useCrm();
-  const [tool, setTool] = useState<ToolId>("create");
+  const [tool, setTool] = useState<ToolId>("view");
   const [doc, setDoc] = useState<StudioDoc | null>(null);
   const [pageCount, setPageCount] = useState(0);
   const [pageIndex, setPageIndex] = useState(0);
@@ -1987,11 +3133,14 @@ export function PdfStudio() {
 
   // Entry points elsewhere in the CRM (a roof report's View PDF button, a
   // proposal's Edit PDF button) hand their PDF to the studio through the CRM
-  // context: open it here, ready to place signature fields.
+  // context: open it here IN VIEW MODE. It used to land Fredy in the
+  // e-signature flow unprompted (2026-12-04: "it opens directly to sign
+  // instead of just let me view the pdf") — signing, filling and editing
+  // are modes he now switches into deliberately.
   useEffect(() => {
     if (!pdfStudioRequest) return;
     if (pdfStudioRequest.doc) openDoc(pdfStudioRequest.doc);
-    setTool("esign");
+    setTool("view");
     clearPdfStudioRequest();
   }, [pdfStudioRequest, openDoc, clearPdfStudioRequest]);
 
@@ -2043,6 +3192,7 @@ export function PdfStudio() {
     onResult: setResult,
     openDoc,
     registerInteraction,
+    onSelectTool: setTool,
   };
 
   return (
@@ -2114,6 +3264,36 @@ export function PdfStudio() {
         </div>
 
         <div className="grid content-start gap-4">
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="group"
+            aria-label="PDF Studio mode"
+          >
+            {(
+              [
+                { id: "view", label: "View", ariaLabel: "View mode", icon: Eye },
+                { id: "edittext", label: "Edit text", ariaLabel: "Edit text mode", icon: PenLine },
+                { id: "sign", label: "Fill & Sign", ariaLabel: "Fill & sign mode", icon: PenTool },
+                { id: "redact", label: "Redact", ariaLabel: "Redact mode", icon: Eraser },
+              ] as const
+            ).map((mode) => (
+              <Button
+                key={mode.id}
+                type="button"
+                size="sm"
+                variant={tool === mode.id ? "default" : "outline"}
+                aria-label={mode.ariaLabel}
+                aria-pressed={tool === mode.id}
+                onClick={() => setTool(mode.id)}
+                className="pointer-coarse:h-11"
+              >
+                <mode.icon className="mr-1 size-4" /> {mode.label}
+              </Button>
+            ))}
+            <span className="ml-1 text-xs text-muted-foreground">
+              Viewing is the home mode — nothing changes the file until you switch modes and save.
+            </span>
+          </div>
           {tool !== "esign" && (
             <StudioViewer
               doc={doc}
@@ -2132,6 +3312,9 @@ export function PdfStudio() {
                 <ResultBar result={result} onOpenInStudio={openDoc} />
               </div>
             )}
+            {tool === "view" && <ViewPanel {...panelProps} />}
+            {tool === "edittext" && <EditTextPanel {...panelProps} />}
+            {tool === "elements" && <ElementsPanel {...panelProps} />}
             {tool === "export" && <ExportPanel {...panelProps} />}
             {tool === "edit" && <EditPanel {...panelProps} />}
             {tool === "create" && <CreatePanel {...panelProps} />}

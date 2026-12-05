@@ -48,6 +48,8 @@ import {
 } from "@/lib/proposal-templates";
 import { costCatalogQuery } from "./cost-data";
 import { uploadProposalPdf } from "./proposal-data";
+import { formatBomQtyRule, resolveAssemblyBom, type RoofAssemblyRow } from "@/lib/roof-assemblies";
+import { assemblyCatalogQuery, roofAssembliesQuery } from "./roof-assembly-data";
 import {
   deleteProposalTemplate,
   instantRatesQuery,
@@ -233,17 +235,34 @@ function TemplateEditor({
   const [name, setName] = useState(template.name);
   const [wastePct, setWastePct] = useState(String(template.waste_pct));
   const [terms, setTerms] = useState(template.terms);
+  const [assemblyId, setAssemblyId] = useState(template.assembly_id ?? "");
   const [sections, setSections] = useState<ProposalTemplateSection[]>(() =>
     structuredClone(template.sections),
   );
   const [busy, setBusy] = useState(false);
+  const assembliesQuery = useQuery(roofAssembliesQuery(companyId));
+  const assemblyCatalogQueryResult = useQuery(assemblyCatalogQuery);
+  // An assembly belongs to one roof system — the picker offers only this
+  // template's system, the same rule as the permit form's picker.
+  const systemAssemblies = (assembliesQuery.data ?? []).filter(
+    (assembly) => assembly.system === template.system,
+  );
+  const selectedAssembly: RoofAssemblyRow | null =
+    systemAssemblies.find((assembly) => assembly.id === assemblyId) ?? null;
   const dirty =
-    JSON.stringify({ name, waste_pct: Number(wastePct), terms, sections }) !==
+    JSON.stringify({
+      name,
+      waste_pct: Number(wastePct),
+      terms,
+      sections,
+      assembly_id: assemblyId,
+    }) !==
     JSON.stringify({
       name: template.name,
       waste_pct: template.waste_pct,
       terms: template.terms,
       sections: template.sections,
+      assembly_id: template.assembly_id ?? "",
     });
 
   const patchSection = (id: string, patch: Partial<ProposalTemplateSection>) =>
@@ -275,7 +294,13 @@ function TemplateEditor({
         terms,
         sections,
       });
-      await saveProposalTemplate(companyId, template.system, content, template.id);
+      await saveProposalTemplate(
+        companyId,
+        template.system,
+        content,
+        template.id,
+        assemblyId || null,
+      );
       await qc.invalidateQueries({ queryKey: ["proposal-templates"] });
       toast.success("Template saved");
     } catch (e) {
@@ -328,6 +353,64 @@ function TemplateEditor({
             onChange={(e) => setWastePct(e.target.value)}
           />
         </div>
+      </div>
+
+      <div className="mt-6 grid gap-2">
+        <Label htmlFor="pt-assembly">Roof assembly (material stack)</Label>
+        <select
+          id="pt-assembly"
+          className={`${selectClass} max-w-xl`}
+          value={assemblyId}
+          onChange={(e) => setAssemblyId(e.target.value)}
+        >
+          <option value="">No assembly — the sections below are the material stack</option>
+          {systemAssemblies.map((assembly) => (
+            <option key={assembly.id} value={assembly.id}>
+              {assembly.name}
+            </option>
+          ))}
+        </select>
+        {assembliesQuery.isLoading ? (
+          <p className="text-sm text-muted-foreground">Loading assemblies…</p>
+        ) : systemAssemblies.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No assemblies for this roof system yet — create them under Settings → Pricing &amp;
+            materials → Roof assemblies.
+          </p>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Link this template to an assembly and the proposal's materials come from the assembly —
+            the same stack named on the permit — so editing the assembly updates this template. The
+            sections below then supply the scope wording and terms only; their own material lines
+            are kept but not priced.
+          </p>
+        )}
+        {selectedAssembly && (
+          <div className="max-w-3xl rounded-md border border-border bg-muted/40 p-4">
+            <p className="text-sm font-medium">
+              Material stack from the assembly — read-only here.{" "}
+              <a className="underline underline-offset-2" href="/dashboard/instant">
+                Edit the assembly
+              </a>{" "}
+              under Settings → Pricing &amp; materials → Roof assemblies.
+            </p>
+            {selectedAssembly.description && (
+              <p className="mt-1 text-sm text-muted-foreground">{selectedAssembly.description}</p>
+            )}
+            <ul className="mt-2 grid gap-1 text-sm">
+              {resolveAssemblyBom(selectedAssembly, assemblyCatalogQueryResult.data ?? []).map(
+                (line, index) => (
+                  <li key={`${line.catalogId ?? "missing"}-${index}`}>
+                    {line.item}
+                    {line.unit ? ` (${line.unit})` : ""} — {formatBomQtyRule(line)}
+                    {line.waste ? " + waste" : ""}
+                    {line.note ? ` · ${line.note}` : ""}
+                  </li>
+                ),
+              )}
+            </ul>
+          </div>
+        )}
       </div>
 
       <div className="mt-6 grid gap-5">
@@ -585,6 +668,14 @@ function CreateFromTemplateDialog({
   });
   const [amountOverride, setAmountOverride] = useState("");
   const [busy, setBusy] = useState(false);
+  const assembliesQuery = useQuery(roofAssembliesQuery(companyId));
+  // The template's linked assembly (migration 0088): its stack is the
+  // proposal's materials, resolved fresh at fill time — an assembly edit
+  // since the template was saved is already in this list.
+  const linkedAssembly: RoofAssemblyRow | null = template.assembly_id
+    ? ((assembliesQuery.data ?? []).find((assembly) => assembly.id === template.assembly_id) ??
+      null)
+    : null;
   const set = (key: keyof typeof fields) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setFields((prev) => ({ ...prev, [key]: e.target.value }));
   const num = (value: string) => {
@@ -617,9 +708,10 @@ function CreateFromTemplateDialog({
       catalog,
       measurement,
       rate,
+      assembly: linkedAssembly ? { name: linkedAssembly.name, items: linkedAssembly.items } : null,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [template, catalog, rate, JSON.stringify(measurement)]);
+  }, [template, catalog, rate, linkedAssembly, JSON.stringify(measurement)]);
   const lead = leads.find((l) => l.id === leadId);
 
   async function create() {
@@ -677,6 +769,13 @@ function CreateFromTemplateDialog({
           <DialogDescription>
             Enter the measurement — from a roof report or by hand — and the template prices the
             whole proposal. The draft stays fully editable before you share it.
+            {linkedAssembly && (
+              <>
+                {" "}
+                This template is linked to the <strong>{linkedAssembly.name}</strong> assembly, so
+                the materials below are the assembly's stack, resolved for this roof.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">

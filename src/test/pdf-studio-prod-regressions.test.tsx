@@ -257,7 +257,7 @@ describe("PDF Studio production regressions (live defects 2026-12-04)", () => {
   }, 180000);
 
   it("edit: the click point and the queued text are both visible on the page", async () => {
-    const { images } = await openStudioWithTool(/Edit a PDF/);
+    const { images } = await openStudioWithTool(/Add text/);
     const page3 = images[2]!;
     clickOn(page3, 60, 80);
     const point = screen.getByTestId("studio-overlay-point");

@@ -18,6 +18,19 @@ export type ProposalSystem = (typeof ROOF_TYPES)[number];
  * and the auto-finish automation will call the same function when a
  * measurement completes — no hand-assembly either way.
  *
+ * Assembly chaining (migration 0088): a template may name ONE roof
+ * assembly (proposal_templates.assembly_id, src/lib/roof-assemblies.ts).
+ * When the caller passes the resolved assembly to the fill, the
+ * assembly's bill of materials becomes the proposal's materials section
+ * — priced live from the catalog with the same quantity rules — and the
+ * template's own sections supply scope wording and terms around the
+ * inherited stack. Editing the assembly then updates every template
+ * that references it, so the permit's stack and the proposal's stack
+ * are the same list, not two copies that can drift. A linked template's
+ * own material lines are NOT priced (never both stacks); the fill
+ * reports how many were superseded in its warnings instead of dropping
+ * them silently.
+ *
  * Warranty and credential language in the seeds is NEUTRAL EDITABLE
  * PLACEHOLDER text only. Roofer Masters does not hold a Florida roofing
  * contractor license yet, so no seed may claim one, and no warranty
@@ -137,6 +150,10 @@ export type FilledProposal = {
   system: ProposalSystem;
   waste_pct: number;
   squares: number;
+  /** The roof assembly the materials stack came from, when the template
+   *  is linked to one (migration 0088); null = the template's own line
+   *  items are the stack. */
+  assembly: { name: string } | null;
   sections: FilledSection[];
   /** Sum of the priced catalog line items (materials build-up). */
   materials_cents: number;
@@ -227,16 +244,27 @@ export function fillProposalFromTemplate(input: {
   measurement: ProposalMeasurement;
   /** The system's installed rate range in cents per square, when enabled. */
   rate?: { low_cents: number; high_cents: number } | null;
+  /** The template's linked roof assembly (migration 0088), resolved by
+   *  the caller from the company's own assemblies. Its items use the
+   *  exact item shape above (roof-assemblies.ts shares the vocabulary),
+   *  so they feed the same quantity/pricing path unchanged. When given,
+   *  the assembly's items are the proposal's materials section and the
+   *  template's own material lines are not priced. */
+  assembly?: { name: string; items: readonly ProposalTemplateItem[] } | null;
 }): FilledProposal {
   const { system, template, catalog, measurement } = input;
   const rate = input.rate ?? null;
+  const assembly = input.assembly ?? null;
   const squares = measurement.area_sqft / 100;
   const byId = new Map(catalog.map((row) => [row.id, row]));
   const missing: string[] = [];
   const alternatives: FilledLine[] = [];
-  const sections: FilledSection[] = template.sections.map((section) => {
+  /** Resolve one item list into priced lines, honouring the alternative
+   *  (optional) split and the missing-catalog reporting — the one path
+   *  both template sections and the inherited assembly stack flow through. */
+  const resolveLines = (items: readonly ProposalTemplateItem[]): FilledLine[] => {
     const lines: FilledLine[] = [];
-    for (const item of section.items) {
+    for (const item of items) {
       const entry = item.catalog_id ? byId.get(item.catalog_id) : undefined;
       if (!entry) {
         missing.push(item.id);
@@ -258,8 +286,42 @@ export function fillProposalFromTemplate(input: {
       if (item.optional) alternatives.push(line);
       else lines.push(line);
     }
-    return { id: section.id, title: section.title, body: section.body, lines };
-  });
+    return lines;
+  };
+  const templateSections: FilledSection[] = template.sections.map((section) => ({
+    id: section.id,
+    title: section.title,
+    body: section.body,
+    // A linked template's own material lines are superseded by the
+    // assembly's stack — counted for the warning below, never priced.
+    lines: assembly ? [] : resolveLines(section.items),
+  }));
+  let sections = templateSections;
+  let supersededLines = 0;
+  if (assembly) {
+    supersededLines = template.sections.reduce(
+      (count, section) => count + section.items.filter((item) => !item.optional).length,
+      0,
+    );
+    const assemblySection: FilledSection = {
+      id: "assembly-materials",
+      title: `Materials — ${assembly.name}`,
+      body: `The material stack for this roof comes from the ${assembly.name} roof assembly — the same stack named on the permit — measured and priced for this roof below.`,
+      lines: resolveLines(assembly.items),
+    };
+    // The stack takes the place of the template's first material-bearing
+    // section, so the scope reads tear-off → materials → the remaining
+    // scope sections in the template's own order.
+    const insertAt = template.sections.findIndex((section) => section.items.length > 0);
+    sections =
+      insertAt === -1
+        ? [...templateSections, assemblySection]
+        : [
+            ...templateSections.slice(0, insertAt),
+            assemblySection,
+            ...templateSections.slice(insertAt),
+          ];
+  }
   const materials_cents = sections.reduce(
     (sum, section) => sum + section.lines.reduce((s, line) => s + line.line_cents, 0),
     0,
@@ -295,6 +357,10 @@ export function fillProposalFromTemplate(input: {
     warnings.push(
       `${missing.length} template item${missing.length === 1 ? "" : "s"} point${missing.length === 1 ? "s" : ""} at a catalog material that no longer exists and were skipped — fix the template.`,
     );
+  if (assembly && supersededLines > 0)
+    warnings.push(
+      `This template is linked to the "${assembly.name}" assembly, so the proposal's materials come from the assembly — ${supersededLines} material line${supersededLines === 1 ? "" : "s"} in the template's own sections were not priced. Edit the assembly to change the stack.`,
+    );
 
   const scopeLines: string[] = [];
   const facts: string[] = [
@@ -321,6 +387,7 @@ export function fillProposalFromTemplate(input: {
     system,
     waste_pct: template.waste_pct,
     squares,
+    assembly: assembly ? { name: assembly.name } : null,
     sections,
     materials_cents,
     rate_range_cents,
