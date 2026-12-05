@@ -105,9 +105,9 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   // ---- Metal Roof ----
   {
     system: "Metal Roof",
-    item: "Metal-roof approved underlayment",
+    item: "Polystick XFR Underlayment (2 Sq)",
     description:
-      "Polystick XFR by Polyglass — 80-mil self-adhered SBS underlayment with Burn-Shield Technology. Fire-resistant (UL 790 Class A under metal), rated to 265°F, 180-day exposure. Full-deck secondary water barrier under standing-seam metal. Miami-Dade NOA 23-1115.06. About 2 squares per roll.",
+      "Polystick XFR by Polyglass — 80-mil self-adhered SBS underlayment with Burn-Shield Technology. Fire-resistant (UL 790 Class A under metal), rated to 265°F, 180-day exposure. Full-deck secondary water barrier under standing-seam metal. Miami-Dade NOA 23-1115.06. Roll 39-3/8 in x 49 ft: 1.6 squares gross per roll; about 1.5 squares net installed coverage after laps (Polyglass PDS net figure, confirmed in the field) — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 18900,
@@ -117,7 +117,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Metal Roof",
     item: "GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)",
     description:
-      "GAF VersaShield — non-asphaltic fiberglass fire-resistant roof deck protection that doubles as underlayment and slip sheet, helping assemblies reach UL 790 Class A under metal. ASTM D226 Type II; Miami-Dade NOA 26-0807.06. Mechanically fastened; pairs with #30 felt in the VersaShield assembly — the alternative to full peel-and-stick under metal. 42-in x 100-ft roll, about 3.5 squares per roll.",
+      "GAF VersaShield — non-asphaltic fiberglass fire-resistant roof deck protection that doubles as underlayment and slip sheet, helping assemblies reach UL 790 Class A under metal. ASTM D226 Type II; Miami-Dade NOA 26-0807.06. Mechanically fastened; pairs with #30 felt in the VersaShield assembly — the alternative to full peel-and-stick under metal. 42-in x 100-ft roll: 3.5 squares gross per roll; about 3.17 squares net after the minimum 4-in laps its NOA requires — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 20500,
@@ -127,11 +127,31 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Metal Roof",
     item: "ASTM #30 Felt Underlayment — D226 Type II (2 Sq)",
     description:
-      "ASTM D226 Type II #30 asphalt-saturated felt, 36-in x 72-ft roll, about 2 squares per roll. The felt ply under VersaShield in the mechanically fastened metal assembly, fastened with tin caps and ring-shank nails.",
+      "ASTM D226 Type II #30 asphalt-saturated felt, 36-in x 72-ft roll: 2.16 squares gross per roll; 2 squares net after the standard 2-in laps — order by net. The felt ply under VersaShield in the mechanically fastened metal assembly, fastened with tin caps and ring-shank nails.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 3900,
     photo: "felt-30.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Polystick MTS Plus High-Temp Underlayment (2 Sq)",
+    description:
+      "Polystick MTS PLUS by Polyglass — 60-mil self-adhered high-temperature underlayment with ADESO dual-compound technology over a fiberglass mat. Slip-resistant film surface, rated to 265°F, up to 180-day exposure. Self-adhered secondary water barrier under metal panels and mechanically attached tile. ASTM D1970; Miami-Dade NOA 25-0121.12. Roll 39-3/8 in x 65 ft 8 in: 2.15 squares gross per roll; 2 squares net installed coverage (Polyglass PDS) — order by net.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 15000,
+    photo: "polystick-mts-plus.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "ASTM #15 Felt Underlayment — D226 Type I (4 Sq)",
+    description:
+      "ASTM D226 Type I #15 asphalt-saturated felt, 36-in x 144-ft roll: 4.32 squares gross per roll; 4 squares net after the standard 2-in laps — order by net. The lighter felt ply option under VersaShield in the mechanically fastened metal assembly, for jobs that run Type I instead of #30. Fastened with tin caps and ring-shank nails.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 3300,
+    photo: "felt-15.jpg",
   },
   {
     system: "Metal Roof",
@@ -199,6 +219,86 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit_cents: 900,
     photo: "sealant.jpg",
   },
+  {
+    system: "Metal Roof",
+    item: "Foam Closure Strips (3 ft)",
+    description:
+      "Foam closure strips, 3-ft profiled polyethylene foam for corrugated and ribbed metal panels. Seals the panel profile at eaves, ridges and transitions against wind-driven rain, insects and embers. Standing-seam roofs use metal Z closures instead.",
+    category: "accessories",
+    unit: "piece",
+    unit_cents: 220,
+    photo: "foam-closures.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Butyl Tape Sealant (3/8 in x 45 ft)",
+    description:
+      "Butyl tape sealant, 3/32 x 3/8 in, 45-ft rolls. The standard sealant under panel side laps, closures, trim and fastener penetrations on metal roofs.",
+    category: "accessories",
+    unit: "roll",
+    unit_cents: 749,
+    photo: "butyl-tape.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 6 in. K-Style Aluminum Gutter (10 ft)",
+    description:
+      "6-in K-style aluminum gutter, 10-ft sections (Amerimax type). The standard residential gutter, paired with 3x4 downspouts in Miami-Dade.",
+    category: "materials",
+    unit: "stick",
+    unit_cents: 2398,
+    photo: "gutter-6in.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 3x4 Aluminum Downspout (10 ft)",
+    description:
+      "3 x 4 in rectangular aluminum downspout, 10-ft sections. The standard downspout size for 6-in K-style gutter.",
+    category: "materials",
+    unit: "stick",
+    unit_cents: 2299,
+    photo: "downspout-3x4.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 3x4 Downspout Elbows (A/B)",
+    description:
+      "3 x 4 in aluminum downspout elbows, A (front) and B (side) styles. Two per downspout at the gutter outlet plus one at the base.",
+    category: "accessories",
+    unit: "each",
+    unit_cents: 698,
+    photo: "gutter-elbow.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 6 in. Hidden Hangers with Screw",
+    description:
+      "6-in aluminum hidden gutter hangers with a pre-inserted screw. Space no more than 24-36 in apart along the gutter run.",
+    category: "fasteners",
+    unit: "each",
+    unit_cents: 418,
+    photo: "gutter-hanger.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 6 in. End Caps",
+    description:
+      "6-in K-style aluminum gutter end caps, left and right. Seal the ends of each gutter run.",
+    category: "accessories",
+    unit: "each",
+    unit_cents: 298,
+    photo: "gutter-end-cap.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 6 in. End with 3x4 Drop Outlet",
+    description:
+      "6-in K-style aluminum gutter end with a built-in 3x4 drop outlet — ends a run and drops straight into the downspout.",
+    category: "accessories",
+    unit: "each",
+    unit_cents: 1398,
+    photo: "gutter-outlet.jpg",
+  },
   // ---- Shingle Roof ----
   {
     system: "Shingle Roof",
@@ -211,12 +311,122 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   },
   {
     system: "Shingle Roof",
+    item: "TAMKO Heritage Architectural Shingles",
+    description:
+      "TAMKO Heritage architectural (laminated) asphalt shingles, 13-1/4 x 39-3/8 in at 5-5/8 in exposure; 3 bundles (64 shingles) per sales square. ASTM D3462; ASTM D3161 Class F / D7158 Class H wind; UL 790 Class A; UL 2218 Class 3 impact. 110 mph standard wind warranty, 130 mph with the TAMKO High Wind Application. Miami-Dade NOA 26-0331.03.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 3797,
+    photo: "tamko-heritage.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "GAF Timberline HDZ Architectural Shingles",
+    description:
+      "GAF Timberline HDZ architectural shingles with LayerLock technology and the StrikeZone nailing area; 13-1/4 x 39-3/8 in at 5-5/8 in exposure, 3 bundles per square. StainGuard Plus 25-year algae protection, UL 2218 Class 3 impact, ASTM D3161 Class F / D7158 Class H wind; WindProven unlimited wind warranty with GAF accessories. Miami-Dade NOA 22-1221.04.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 4497,
+    photo: "gaf-timberline-hdz.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Owens Corning TruDefinition Duration Shingles",
+    description:
+      "Owens Corning TruDefinition Duration architectural shingles with SureNail Technology fabric nailing strip; 13-1/4 x 39-3/8 in at 5-5/8 in exposure, 3 bundles per square. 130 mph wind warranty (up to 160 mph with Owens Corning system components), UL 2218 Class 3 impact, StreakGuard algae resistance.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 4297,
+    photo: "oc-duration.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "CertainTeed Landmark Architectural Shingles",
+    description:
+      "CertainTeed Landmark architectural shingles with the NailTrak wide nailing area; 13-1/4 x 38-3/4 in at 5-5/8 in exposure, 3 bundles per square. StreakFighter algae resistance, UL 2218 Class 3 impact, 110 mph wind warranty (160 mph with CertainTeed starter and hip & ridge). Miami-Dade NOA 26-0706.02.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 4031,
+    photo: "certainteed-landmark.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "IKO Cambridge Architectural Shingles",
+    description:
+      "IKO Cambridge architectural shingles in the oversized Advantage format, 40-7/8 x 13-3/4 in at 5-7/8 in exposure — 3 bundles make a true 100 sq ft square. FastLock sealant, Class 3 impact resistance, 110 mph wind warranty (130 mph high-wind application). Miami-Dade product approval.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 5600,
+    photo: "iko-cambridge.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "IKO Dynasty Performance Shingles",
+    description:
+      "IKO Dynasty performance architectural shingles — ArmourZone reinforced nailing area with a tear-resistant reinforcing band, oversized 40-7/8 x 13-3/4 in format at 5-7/8 in exposure, 3 bundles per true square. Class 3 impact resistance; 130 mph wind warranty with high-wind application.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 6164,
+    photo: "iko-dynasty.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Atlas Pinnacle Pristine Shingles (Scotchgard)",
+    description:
+      "Atlas Pinnacle Pristine architectural shingles in the wide HP42 format, 42 x 14 in at 6 in exposure, 3 bundles per square. 3M Scotchgard protector with a lifetime algae warranty, 130 mph wind warranty, Class 3 impact resistance. Florida product approved, Miami-Dade approved.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 3400,
+    photo: "atlas-pinnacle.jpg",
+  },
+  {
+    system: "Shingle Roof",
     item: "Starter Strip Shingles",
-    description: "Starter strip shingles for eaves and rakes.",
+    description: "Starter strip shingles for eaves and rakes. About 100 linear ft per bundle.",
     category: "materials",
     unit: "bundle",
     unit_cents: 3000,
     photo: "shingles-bundle.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "TAMKO 10 in. Starter Strip Shingles",
+    description:
+      "TAMKO 10 in. Starter — self-sealing fiberglass asphalt starter course shingles, 10 x 40 in, about 100 linear ft per bundle (30 pieces). Eaves and rakes; a required component of TAMKO high-wind warranty applications.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 5999,
+    photo: "tamko-starter.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "GAF Pro-Start Starter Strip Shingles",
+    description:
+      "GAF Pro-Start starter strip shingles — pre-cut, self-sealing starter course with a factory-applied adhesive strip for eaves and rakes. About 120 linear ft per bundle.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 5497,
+    photo: "gaf-pro-start.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Owens Corning Starter Strip PLUS Shingles",
+    description:
+      "Owens Corning Starter Strip PLUS — continuous-adhesive starter shingles for eaves and rakes; each piece cuts to three lengths to cut waste. About 105 linear ft per bundle.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 5747,
+    photo: "oc-starter-plus.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "CertainTeed SwiftStart Starter Shingles",
+    description:
+      "CertainTeed SwiftStart starter shingles — metric starter course that splits into two strips for eaves and rakes, sized to pair with Landmark shingles. 116 linear ft per bundle.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 6435,
+    photo: "certainteed-swiftstart.jpg",
   },
   {
     system: "Shingle Roof",
@@ -229,9 +439,49 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   },
   {
     system: "Shingle Roof",
+    item: "TAMKO Heritage Hip & Ridge IR Shingles",
+    description:
+      "TAMKO Heritage Hip and Ridge IR — 12-1/4 x 12 in impact-resistant cap shingles, UL 2218 Class 4, about 33.3 linear ft per bundle. Color-matched cap for Heritage field shingles; UL 790 Class A fire and ASTM D3161 Class F wind ratings.",
+    category: "ridge_caps",
+    unit: "bundle",
+    unit_cents: 7297,
+    photo: "tamko-hip-ridge.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "GAF TimberTex Hip & Ridge Cap Shingles",
+    description:
+      "GAF TimberTex premium hip and ridge cap shingles — extra-large, double-layer caps for a deep dimensional ridge look, color-matched to Timberline field shingles. 20 linear ft per bundle (30 pieces).",
+    category: "ridge_caps",
+    unit: "bundle",
+    unit_cents: 6415,
+    photo: "gaf-timbertex.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Owens Corning ProEdge Hip & Ridge Shingles",
+    description:
+      "Owens Corning ProEdge hip and ridge shingles — pre-formed flexible caps with a shadow line, color-matched to Duration and Oakridge field shingles. 33 linear ft per bundle (66 pieces).",
+    category: "ridge_caps",
+    unit: "bundle",
+    unit_cents: 7097,
+    photo: "oc-proedge.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "CertainTeed Shadow Ridge Hip & Ridge Shingles",
+    description:
+      "CertainTeed Shadow Ridge hip and ridge shingles — caps with a deep shadow line, color-matched to Landmark field shingles. 30 linear ft per bundle (72 pieces).",
+    category: "ridge_caps",
+    unit: "bundle",
+    unit_cents: 8699,
+    photo: "certainteed-shadow-ridge.jpg",
+  },
+  {
+    system: "Shingle Roof",
     item: "Self-Adhered Peel & Stick Underlayment (2 Sq)",
     description:
-      "Self-adhered peel & stick underlayment, 2 squares per roll. The ice & water shield / secondary water barrier across the deck. HVHZ requirement.",
+      "Self-adhered peel & stick underlayment, 36-in x 66.7-ft roll: 2 squares gross per roll; about 1.83 squares net after the standard 3-in side lap — order by net. The ice & water shield / secondary water barrier across the deck. HVHZ requirement.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 9500,
@@ -241,7 +491,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Shingle Roof",
     item: "Polystick IR-Xe Ice & Water Shield (2 Sq)",
     description:
-      "Polystick IR-Xe by Polyglass — self-adhered ice & water protection underlayment made for shingle roofs. Fiberglass-reinforced rubberized asphalt with a granular skid-resistant surface; ASTM D1970 nail sealability, 90-day exposure. The Polystick full-deck secondary water barrier under shingles. About 2 squares per roll.",
+      "Polystick IR-Xe by Polyglass — self-adhered ice & water protection underlayment made for shingle roofs. Fiberglass-reinforced rubberized asphalt with a granular skid-resistant surface; ASTM D1970 nail sealability, 90-day exposure. The Polystick full-deck secondary water barrier under shingles. Roll 36 in x 65 ft 4 in: 1.95 squares gross per roll; 1.8 squares net installed coverage (Polyglass PDS) — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 8900,
@@ -251,11 +501,41 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Shingle Roof",
     item: "Synthetic Underlayment — GAF FeltBuster (10 Sq)",
     description:
-      "GAF FeltBuster synthetic roofing underlayment — mechanically fastened synthetic upgrade over asphalt felt for shingle decks. Lightweight 48-in x 250-ft roll, 10 squares per roll. Secondary wind-driven rain protection for decks not specified full peel-and-stick.",
+      "GAF FeltBuster synthetic roofing underlayment — mechanically fastened synthetic upgrade over asphalt felt for shingle decks. Lightweight 48-in x 250-ft roll: 10 squares gross per roll (the GAF figure excludes laps); about 9.38 squares net after the specified 3-in side lap — order by net. Secondary wind-driven rain protection for decks not specified full peel-and-stick.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 10900,
     photo: "synthetic-underlayment.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Synthetic Underlayment — GAF Tiger Paw (10 Sq)",
+    description:
+      "GAF Tiger Paw — premium synthetic roof deck protection, non-woven polypropylene with a deck-side moisture-absorbing coating. At least 600% greater tear strength than standard #30 felt. ASTM D226 and D4869; ICC-ES ESR-3286; Miami-Dade County Approved. The premium synthetic tier above FeltBuster. 48-in x 250-ft roll: 10 squares gross per roll (the GAF figure excludes laps); about 9.38 squares net after the specified 3-in side lap — order by net.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 19500,
+    photo: "tiger-paw.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Synthetic Underlayment — GAF Deck-Armor (10 Sq)",
+    description:
+      "GAF Deck-Armor — premium breathable synthetic roof deck protection; spunbond polypropylene lets trapped roof-system moisture escape (16 perms) instead of condensing in the deck. At least 600% greater tear strength than standard #30 felt; UV-stable up to 180 days. Meets ASTM D8257 and the physical requirements of ASTM D226 Type II. 48-in x 250-ft roll: 10 squares gross per roll (the GAF figure excludes laps); about 9.38 squares net after the specified 3-in side lap — order by net.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 34900,
+    photo: "deck-armor.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "ASTM #15 Felt Underlayment — D226 Type I (4 Sq)",
+    description:
+      "ASTM D226 Type I #15 asphalt-saturated felt, 36-in x 144-ft roll: 4.32 squares gross per roll; 4 squares net after the standard 2-in laps — order by net. The traditional mechanically fastened felt underlayment under asphalt shingles. Fastened with tin caps and nails.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 3300,
+    photo: "felt-15.jpg",
   },
   {
     system: "Shingle Roof",
@@ -320,6 +600,26 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit_cents: 2200,
     photo: "ridge-vent.jpg",
   },
+  {
+    system: "Shingle Roof",
+    item: "Aluminum Step Flashing 5x7 (100 ct)",
+    description:
+      "Aluminum step flashing, 5 x 7 in pre-formed pieces, 100 per box. One piece per shingle course where the roof meets a side wall, chimney or dormer cheek.",
+    category: "flashing",
+    unit: "box",
+    unit_cents: 3911,
+    photo: "step-flashing.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Plastic Roof Cement (3 Gal)",
+    description:
+      "Plastic roof cement — Karnak 19 flashing cement, 3-gallon pail. Trowel-grade asphalt cement for sealing flashing joints, laps, pipe boots and shingle repairs; wet and dry application.",
+    category: "accessories",
+    unit: "pail",
+    unit_cents: 5797,
+    photo: "plastic-cement.jpg",
+  },
   // ---- Tile Roof ----
   {
     system: "Tile Roof",
@@ -343,7 +643,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Tile Roof",
     item: "ASTM #30 / Anchor Base Sheet (2 Sq)",
     description:
-      "ASTM #30 anchor base sheet, 2 squares per roll. Mechanically fastened base ply under tile.",
+      "ASTM #30 anchor base sheet, 36-in x 72-ft roll: 2.16 squares gross per roll; 2 squares net after the standard 2-in laps — order by net. Mechanically fastened base ply under tile.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 5500,
@@ -353,7 +653,7 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Tile Roof",
     item: "HVHZ Tile Cap Sheet Underlayment (1 Sq)",
     description:
-      "HVHZ tile cap sheet underlayment, 1 square per roll. The secondary water barrier over the base sheet.",
+      "HVHZ tile cap sheet underlayment, 39-3/8-in x 32-ft 10-in roll: about 1.08 squares gross per roll; about 0.98 square net after side and end laps — order by net. The secondary water barrier over the base sheet.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 8500,
@@ -363,11 +663,31 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     system: "Tile Roof",
     item: "Polystick TU Plus Tile Underlayment (2 Sq)",
     description:
-      "Polystick TU PLUS by Polyglass — 80-mil self-adhered tile underlayment with ADESO dual-compound self-adhered technology. Dual reinforced (fiberglass mat plus polyester surface fabric) with SEALLap factory lap treatment; rated to 265°F, up to 360-day exposure. For foam-set and mechanically fastened tile. About 2 squares per roll.",
+      "Polystick TU PLUS by Polyglass — 80-mil self-adhered tile underlayment with ADESO dual-compound self-adhered technology. Dual reinforced (fiberglass mat plus polyester surface fabric) with SEALLap factory lap treatment; rated to 265°F, up to 360-day exposure. For foam-set and mechanically fastened tile. Roll 39-3/8 in x 65 ft 8 in: 2.15 squares gross per roll; 2 squares net installed coverage (Polyglass PDS) — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 16500,
     photo: "polystick-tu-plus.jpg",
+  },
+  {
+    system: "Tile Roof",
+    item: "Polystick MTS Plus High-Temp Underlayment (2 Sq)",
+    description:
+      "Polystick MTS PLUS by Polyglass — 60-mil self-adhered high-temperature underlayment with ADESO dual-compound technology over a fiberglass mat. Slip-resistant film surface, rated to 265°F, up to 180-day exposure. Self-adhered secondary water barrier under metal panels and mechanically attached tile. ASTM D1970; Miami-Dade NOA 25-0121.12. Roll 39-3/8 in x 65 ft 8 in: 2.15 squares gross per roll; 2 squares net installed coverage (Polyglass PDS) — order by net.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 15000,
+    photo: "polystick-mts-plus.jpg",
+  },
+  {
+    system: "Tile Roof",
+    item: "Polystick TU MAX Tile Underlayment (2 Sq)",
+    description:
+      "Polystick TU MAX by Polyglass — 60-mil self-adhered tile underlayment with ADESO dual-compound technology, built for adhesive foam-set tile. Polyester reinforced surface fabric engineered for strong foam adhesion, with SEALLap factory lap treatment; up to 180-day exposure. ASTM D1970; Miami-Dade NOA 25-0121.12. Roll 39-3/8 in x 65 ft 8 in: 2.15 squares gross per roll; 2 squares net installed coverage (Polyglass PDS) — order by net.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 14900,
+    photo: "polystick-tu-max.jpg",
   },
   {
     system: "Tile Roof",
@@ -433,12 +753,22 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit_cents: 900,
     photo: "sealant.jpg",
   },
+  {
+    system: "Tile Roof",
+    item: "Off-Ridge Static Roof Vent (Galvanized)",
+    description:
+      "Galvanized off-ridge static roof vent — Master Flow slant-back louver, 60 sq in net free area, with a built-in flange that flashes under the tile or shingle courses away from the ridge. Attic exhaust ventilation on tile roofs.",
+    category: "accessories",
+    unit: "each",
+    unit_cents: 2571,
+    photo: "off-ridge-vent.jpg",
+  },
   // ---- TPO ----
   {
     system: "TPO",
     item: "TPO membrane (10x100 ft roll)",
     description:
-      "60-mil TPO single-ply membrane, 10x100 ft roll (10 squares). Reflective white, heat-welded seams.",
+      "60-mil TPO single-ply membrane, 10x100 ft roll: 10 squares gross per roll; 9.5 squares net after the standard 6-in seam laps — order by net. Reflective white, heat-welded seams.",
     category: "materials",
     unit: "roll",
     unit_cents: 85000,
@@ -452,6 +782,16 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit: "board",
     unit_cents: 3200,
     photo: "polyiso.jpg",
+  },
+  {
+    system: "TPO",
+    item: "Gypsum Cover Board 1/2 in (4x8 ft)",
+    description:
+      "Gypsum cover board, 1/2 in, 4x8 ft sheets (Georgia-Pacific DensDeck type) — glass-mat gypsum board over insulation under TPO and low-slope membranes: fire, hail and foot-traffic protection and a clean welding substrate. ASTM C1177; Florida product approved, Miami-Dade approved. Planning price — confirm against the supplier invoice.",
+    category: "materials",
+    unit: "board",
+    unit_cents: 2500,
+    photo: "cover-board.jpg",
   },
   {
     system: "TPO",
@@ -498,11 +838,22 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit_cents: 1400,
     photo: "drip-edge.jpg",
   },
+  {
+    system: "TPO",
+    item: "Aluminum Termination Bar (10 ft)",
+    description:
+      "Aluminum termination bar with lip, 1 in x 10 ft, pre-punched 6 in on center. Terminates and mechanically secures single-ply membrane at parapets, walls and curbs.",
+    category: "flashing",
+    unit: "stick",
+    unit_cents: 936,
+    photo: "termination-bar.jpg",
+  },
   // ---- Flat Roof ----
   {
     system: "Flat Roof",
     item: "SBS Smooth / Fiberglass Base Sheet (1.5 Sq)",
-    description: "SBS smooth / fiberglass base sheet, 1.5 squares per roll.",
+    description:
+      "SBS smooth / fiberglass base sheet, 39-3/8-in x 49-ft roll: about 1.6 squares gross per roll; about 1.48 squares net after side laps — order by net.",
     category: "underlayment",
     unit: "roll",
     unit_cents: 6800,
@@ -511,7 +862,8 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   {
     system: "Flat Roof",
     item: "SBS Granulated Torch Cap Sheet (1 Sq)",
-    description: "SBS granulated torch-applied cap sheet, 1 square per roll.",
+    description:
+      "SBS granulated torch-applied cap sheet, 39-3/8-in x 33-ft roll: about 1.1 squares gross per roll; about 0.98 square net after side and end laps — order by net.",
     category: "materials",
     unit: "roll",
     unit_cents: 9500,
@@ -520,7 +872,8 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   {
     system: "Flat Roof",
     item: "SBS Granulated Self-Adhered Cap Sheet (1 Sq)",
-    description: "SBS granulated self-adhered cap sheet, 1 square per roll. Peel-and-stick jobs.",
+    description:
+      "SBS granulated self-adhered cap sheet, 39-3/8-in x 33-ft roll: about 1.1 squares gross per roll; about 0.98 square net after side and end laps — order by net. Peel-and-stick jobs.",
     category: "materials",
     unit: "roll",
     unit_cents: 10500,
@@ -534,6 +887,16 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit: "pail",
     unit_cents: 5500,
     photo: "flashing-cement.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Asphalt Primer — ASTM D41 (5 Gal)",
+    description:
+      "Asphalt primer, ASTM D41 — Karnak 108, 5-gallon pail. Primes concrete, masonry and metal decks so SBS base sheets and flashing cements bond; about 0.5-1 gallon per square coverage.",
+    category: "accessories",
+    unit: "pail",
+    unit_cents: 6337,
+    photo: "asphalt-primer.jpg",
   },
   {
     system: "Flat Roof",

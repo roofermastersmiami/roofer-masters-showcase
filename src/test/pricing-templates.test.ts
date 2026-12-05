@@ -20,9 +20,27 @@ const migration0073 = readFileSync(
   resolve(process.cwd(), "drizzle/migrations/0073_catalog_underlayment_expansion.sql"),
   "utf8",
 );
-// Catalog seeds live in 0071 (the original stacks) and 0073 (the
-// underlayment expansion); together they must cover MATERIAL_SEEDS.
-const catalogSeedMigrations = `${migration}\n${migration0073}`;
+const migration0075 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0075_catalog_extras.sql"),
+  "utf8",
+);
+const migration0076 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0076_catalog_tamko_completeness.sql"),
+  "utf8",
+);
+const migration0077 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0077_xfr_catalog_rename.sql"),
+  "utf8",
+);
+const migration0078 = readFileSync(
+  resolve(process.cwd(), "drizzle/migrations/0078_net_coverage_factors.sql"),
+  "utf8",
+);
+// Catalog seeds live in 0071 (the original stacks), 0073 (the
+// underlayment expansion), 0075 (the owner-approved extras) and 0076
+// (TAMKO + brand completeness); 0077 renames the 0071-seeded XFR row
+// to its product name. Together they must cover MATERIAL_SEEDS.
+const catalogSeedMigrations = `${migration}\n${migration0073}\n${migration0075}\n${migration0076}\n${migration0077}`;
 const journal = JSON.parse(
   readFileSync(resolve(process.cwd(), "drizzle/migrations/meta/_journal.json"), "utf8"),
 );
@@ -114,7 +132,7 @@ describe("materials templates — measured import auto-prices from the seeds", (
 
   it("seeds the XFR underlayment Fredy specified for metal roofs", () => {
     const xfr = materialSeedsFor("Metal Roof").find(
-      (seed) => seed.item === "Metal-roof approved underlayment",
+      (seed) => seed.item === "Polystick XFR Underlayment (2 Sq)",
     );
     expect(xfr).toBeDefined();
     expect(xfr!.description).toContain("Polystick XFR");
@@ -216,6 +234,20 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     }
   });
 
+  it("registers the XFR catalog rename at index 77 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0077_xfr_catalog_rename",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 76);
+    expect(entry).toMatchObject({ idx: 77, tag: "0077_xfr_catalog_rename" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+    // The rename is an in-place UPDATE of the 0071-seeded row — same row
+    // id, so catalog_id references keep resolving — never a re-insert.
+    expect(migration0077).toContain("UPDATE public.roof_cost_catalog");
+    expect(migration0077).toContain("'Metal-roof approved underlayment'");
+    expect(migration0077).toContain("'Polystick XFR Underlayment (2 Sq)'");
+  });
+
   it("registers the underlayment expansion at index 73 in the journal", () => {
     const entry = journal.entries.find(
       (candidate: { tag: string }) => candidate.tag === "0073_catalog_underlayment_expansion",
@@ -223,5 +255,50 @@ describe("migration 0071 — templates are seeded as editable data", () => {
     const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 72);
     expect(entry).toMatchObject({ idx: 73, tag: "0073_catalog_underlayment_expansion" });
     expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the catalog extras at index 75 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0075_catalog_extras",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 74);
+    expect(entry).toMatchObject({ idx: 75, tag: "0075_catalog_extras" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the TAMKO + completeness expansion at index 76 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0076_catalog_tamko_completeness",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 75);
+    expect(entry).toMatchObject({ idx: 76, tag: "0076_catalog_tamko_completeness" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("registers the net-coverage correction at index 78 in the journal", () => {
+    const entry = journal.entries.find(
+      (candidate: { tag: string }) => candidate.tag === "0078_net_coverage_factors",
+    );
+    const previous = journal.entries.find((candidate: { idx: number }) => candidate.idx === 77);
+    expect(entry).toMatchObject({ idx: 78, tag: "0078_net_coverage_factors" });
+    expect(entry.when).toBeGreaterThan(previous.when);
+  });
+
+  it("states net coverage in every roll seed description and corrects it in 0078", () => {
+    // Every roll product's ordering math runs off NET installed coverage;
+    // the seed description must say so, and the 0077 migration must carry
+    // the same wording into the live catalog.
+    // (Butyl tape is also sold by the roll but carries no area coverage —
+    // it is excluded by the "square" filter.)
+    for (const seed of MATERIAL_SEEDS.filter(
+      (s) => s.unit === "roll" && s.description.includes("square"),
+    )) {
+      expect(seed.description, seed.item).toContain("net");
+      expect(seed.description, seed.item).toContain("order by net");
+    }
+    expect(migration0078).toContain("order by net");
+    // The headline fix: XFR nets 1.5 squares per roll, factor 0.6667.
+    expect(migration0078).toContain("'0.6667'::jsonb");
+    expect(migration0078).toContain("1.5 squares net");
   });
 });

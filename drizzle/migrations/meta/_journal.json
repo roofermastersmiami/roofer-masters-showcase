@@ -528,11 +528,39 @@
       "breakpoints": true
     },
     {
+      "idx": 75,
+      "version": "7",
+      "when": 1796582400000,
+      "tag": "0075_catalog_extras",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796668800000,
+      "tag": "0076_catalog_tamko_completeness",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796668800001,
+      "tag": "0077_xfr_catalog_rename",
+      "breakpoints": true
+    },
+    {
       "idx": 78,
       "version": "7",
-      "tag": "0078_permit_completion",
+      "when": 1796755200000,
+      "tag": "0078_net_coverage_factors",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "tag": "0079_permit_completion",
       "breakpoints": true,
-      "when": 1796764800000
+      "when": 1796841600000
     }
   ]
 }

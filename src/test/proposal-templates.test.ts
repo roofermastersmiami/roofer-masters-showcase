@@ -103,11 +103,14 @@ describe("fillProposalFromTemplate — metal", () => {
   const filled = fill("Metal Roof");
 
   it("computes per-square quantities with waste on covering materials", () => {
-    // 20 squares × 0.5 rolls/square × 1.10 waste = 11 rolls
-    expect(lineFor(filled, "Metal-roof approved underlayment")).toMatchObject({
-      qty: 11,
+    // XFR net coverage is 1.5 squares per roll (Polyglass PDS net figure,
+    // confirmed by the owner's field use), so the ordering factor is
+    // 1 / 1.5 = 0.6667 rolls/square:
+    // 20 squares × 0.6667 rolls/square × 1.10 waste = 14.667 → 15 rolls
+    expect(lineFor(filled, "Polystick XFR Underlayment (2 Sq)")).toMatchObject({
+      qty: 15,
       unit_cents: 18900,
-      line_cents: 207900,
+      line_cents: 283500,
     });
     // Panels are priced per square: 20 × 1.10 = 22 squares, no round-up
     expect(lineFor(filled, "Standing seam metal panels")).toMatchObject({
@@ -129,12 +132,25 @@ describe("fillProposalFromTemplate — metal", () => {
   });
 
   it("totals the materials build-up and cross-checks the installed rate range", () => {
-    expect(filled.materials_cents).toBe(1357400);
+    // Materials build-up, line by line (cents), with XFR at net coverage:
+    //   XFR underlayment   15 rolls × 18,900  =   283,500
+    //   Metal panels       22 squares × 47,500 = 1,045,000
+    //   Panel fasteners     2 boxes × 9,500   =    19,000
+    //   Trim               16 sticks × 2,800  =    44,800
+    //   Drip edge          16 sticks × 1,400  =    22,400
+    //   Valley metal        3 sticks × 2,200  =     6,600
+    //   Pipe boots          4 × 1,800         =     7,200
+    //   Sealant             5 tubes × 900     =     4,500
+    //   Total materials                         1,433,000  ($14,330)
+    // (Before the net-coverage fix this total was $13,574 — XFR was
+    // under-ordered at 11 rolls instead of 15.)
+    expect(filled.materials_cents).toBe(1433000);
     expect(filled.rate_range_cents).toEqual({ low: 2400000, high: 2800000 });
     expect(filled.suggested_total_cents).toBe(2600000);
     expect(filled.amount_cents).toBe(2600000);
     expect(filled.rate_check.materials_exceed_installed_high).toBe(false);
-    expect(filled.rate_check.materials_share_of_installed_high_pct).toBe(48.5);
+    // 1,433,000 / 2,800,000 = 51.2%
+    expect(filled.rate_check.materials_share_of_installed_high_pct).toBe(51.2);
     expect(filled.rate_check.warnings).toEqual([]);
     expect(filled.missing_items).toEqual([]);
   });
@@ -142,14 +158,14 @@ describe("fillProposalFromTemplate — metal", () => {
   it("renders customer scope with quantities and no prices", () => {
     expect(filled.scope_text).toContain("Roof measurement: 2,000 sq ft (20 squares)");
     expect(filled.scope_text).toContain("Standing seam metal panels — 22 square");
-    expect(filled.scope_text).toContain("Metal-roof approved underlayment — 11 roll");
+    expect(filled.scope_text).toContain("Polystick XFR Underlayment (2 Sq) — 15 roll");
     expect(filled.scope_text).not.toContain("$");
     expect(filled.terms_text).toContain("Payment schedule");
   });
 
   it("quantifies the VersaShield + felt alternative assembly without pricing it in", () => {
     // Assembly choice, not both: the alternative lines never join the
-    // priced sections or the customer scope (the $13,574 total above is
+    // priced sections or the customer scope (the $14,330 total above is
     // the XFR assembly alone), but their quantities are computed so the
     // other assembly's take-off is visible.
     expect(lineFor(filled, "ASTM #30 Felt Underlayment — D226 Type II (2 Sq)")).toBeUndefined();
@@ -163,7 +179,8 @@ describe("fillProposalFromTemplate — metal", () => {
     const shield = filled.alternatives.find(
       (l) => l.item === "GAF VersaShield Fire-Resistant Underlayment (3.5 Sq)",
     );
-    // 20 × 0.2857 × 1.10 = 6.2854 → 7 rolls
+    // VersaShield nets ≈3.17 squares/roll after the 4-in laps its NOA
+    // requires: 20 × 0.3158 × 1.10 = 6.9476 → 7 rolls
     expect(shield).toMatchObject({ qty: 7, unit_cents: 20500, line_cents: 143500 });
   });
 
@@ -177,7 +194,8 @@ describe("fillProposalFromTemplate — metal", () => {
       measurement,
       rate: LIVE_RATES["Metal Roof"],
     });
-    expect(lineFor(noWaste, "Metal-roof approved underlayment")?.qty).toBe(10);
+    // 20 squares × 0.6667 rolls/square, no waste = 13.334 → 14 rolls
+    expect(lineFor(noWaste, "Polystick XFR Underlayment (2 Sq)")?.qty).toBe(14);
     expect(lineFor(noWaste, "Standing seam metal panels")?.qty).toBe(20);
   });
 });
@@ -218,18 +236,19 @@ describe("fillProposalFromTemplate — other systems", () => {
 
   it("TPO: membrane rolls and insulation boards round up", () => {
     const filled = fill("TPO");
-    // 20 × 0.1 × 1.10 = 2.2 → 3 rolls
+    // Membrane nets 9.5 squares/roll after 6-in seam laps:
+    // 20 × 0.1053 × 1.10 = 2.3166 → 3 rolls
     expect(lineFor(filled, "TPO membrane (10x100 ft roll)")?.qty).toBe(3);
     // 20 × 3.125 × 1.10 = 68.75 → 69 boards
     expect(lineFor(filled, "Insulation board (4x8 ft)")?.qty).toBe(69);
   });
 
-  it("flat: base sheet rolls from the 1.5-square coverage", () => {
+  it("flat: base and cap sheet rolls from net coverage", () => {
     const filled = fill("Flat Roof");
-    // 20 × 0.6667 × 1.10 = 14.67 → 15 rolls
+    // Base sheet nets ≈1.48 squares/roll: 20 × 0.6775 × 1.10 = 14.905 → 15 rolls
     expect(lineFor(filled, "SBS Smooth / Fiberglass Base Sheet (1.5 Sq)")?.qty).toBe(15);
-    // 20 × 1 × 1.10 = 22 rolls of cap sheet
-    expect(lineFor(filled, "SBS Granulated Torch Cap Sheet (1 Sq)")?.qty).toBe(22);
+    // Cap sheet nets 0.98 square/roll: 20 × 1.0204 × 1.10 = 22.4488 → 23 rolls
+    expect(lineFor(filled, "SBS Granulated Torch Cap Sheet (1 Sq)")?.qty).toBe(23);
   });
 });
 
@@ -245,7 +264,7 @@ describe("fillProposalFromTemplate — guards", () => {
       rate: LIVE_RATES["Metal Roof"],
     });
     expect(filled.missing_items).toEqual(["underlayment-1"]);
-    expect(lineFor(filled, "Metal-roof approved underlayment")).toBeUndefined();
+    expect(lineFor(filled, "Polystick XFR Underlayment (2 Sq)")).toBeUndefined();
     expect(filled.rate_check.warnings.some((w) => w.includes("no longer exists"))).toBe(true);
   });
 

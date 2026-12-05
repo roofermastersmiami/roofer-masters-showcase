@@ -163,7 +163,9 @@ export function materialOrder(input: RoofReport): MaterialLine[] {
       ];
     case "TPO":
       return [
-        { item: "TPO membrane (10x100 ft roll)", qty: up(area / 1000), unit: "rolls" },
+        // 10x100 ft roll = 1,000 sq ft gross; 950 sq ft net after the
+        // standard 6-in seam laps — order by net coverage.
+        { item: "TPO membrane (10x100 ft roll)", qty: up(area / 950), unit: "rolls" },
         { item: "Insulation board (4x8 ft)", qty: up(area / 32), unit: "boards" },
         { item: "Plates & fasteners", qty: up(sq / 10), unit: "buckets" },
         { item: "Bonding adhesive", qty: up(sq / 5), unit: "pails" },

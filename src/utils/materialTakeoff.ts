@@ -164,7 +164,7 @@ function metalItems(
     ...panelCutList,
     {
       code: "MTL-UNDERLAYMENT",
-      name: "Metal-roof approved underlayment",
+      name: "Polystick XFR Underlayment (2 Sq)",
       category: "Underlayment",
       quantity: ceilQty(
         (squaresWithWaste * 100) / config.underlaymentCoverageSqFtPerRoll,
