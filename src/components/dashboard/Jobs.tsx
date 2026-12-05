@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { Plus, HardHat, Save, Camera, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -18,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { CHECKLIST } from "@/lib/crm-schema";
 import { JOB_STATUSES, JOB_STATUS_LABELS } from "@/lib/crm-foundation";
+import { ensureCustomerForLead } from "@/lib/customers.functions";
 import { ChangeOrders } from "./ChangeOrders";
 import { JobsBoard } from "./JobsBoard";
 import { MaterialOrder } from "./MaterialOrder";
@@ -157,6 +159,7 @@ function NewJob({
   const proposals = useQuery(proposalsQuery);
   const shares = useQuery(allSharesQuery);
   const qc = useQueryClient();
+  const ensureCustomer = useServerFn(ensureCustomerForLead);
   const [title, setTitle] = useState("Roof installation");
   const [customer, setCustomer] = useState("");
   const [proposal, setProposal] = useState("none");
@@ -190,7 +193,19 @@ function NewJob({
         .select("id")
         .single();
       if (error || !data) throw error;
-      await qc.invalidateQueries({ queryKey: ["roof-jobs"] });
+      // A job means this lead is a customer: make sure the linked CRM
+      // customer record exists and is complete. Best-effort — the job is
+      // already created and customer sync self-heals on the next ensure.
+      try {
+        await ensureCustomer({ data: { leadId: customer } });
+      } catch {
+        // The job stands; the customer record is re-ensured on the next
+        // signing or job event.
+      }
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["roof-jobs"] }),
+        qc.invalidateQueries({ queryKey: ["crm-customers"] }),
+      ]);
       toast.success("Job created");
       onCreated(data.id);
     } catch {

@@ -1,9 +1,10 @@
-// tenant-audit: reviewed — share creation/revocation require same-company membership and writes carry company_id; public read/sign endpoints intentionally use expiring, revocable, single-use capability tokens and expose only proposal document/signature data.
+// tenant-audit: reviewed — share creation/revocation require same-company membership and writes carry company_id; public read/sign endpoints intentionally use expiring, revocable, single-use capability tokens and expose only proposal document/signature data. A verified signature also ensures the proposal lead's CRM customer record server-side, scoped to the share's company.
 import { createServerFn } from "@tanstack/react-start";
 import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { shareIsActive, signatureSchema } from "./proposal-schema";
+import { applyCustomerEnsure, createSupabaseEnsureStore } from "./customer-ensure.server";
 
 export const createProposalShare = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -115,7 +116,7 @@ export const signSharedProposal = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: share, error: shareError } = await supabaseAdmin
       .from("proposal_shares")
-      .select("id, company_id, expires_at, revoked_at, signed_at")
+      .select("id, proposal_id, company_id, expires_at, revoked_at, signed_at")
       .eq("token", data.token)
       .maybeSingle();
     if (shareError) throw new Error("Could not verify proposal link");
@@ -135,5 +136,21 @@ export const signSharedProposal = createServerFn({ method: "POST" })
       .maybeSingle();
     if (error) throw new Error("Could not record your signature");
     if (!updated) throw new Error("This proposal was already signed");
+    // The signature is recorded; from here the lead is a customer. Ensure
+    // its CRM customer record exists and is linked — best-effort, so a
+    // customer-sync hiccup can never undo or block a verified signature.
+    try {
+      const { data: proposal } = await supabaseAdmin
+        .from("proposals")
+        .select("lead_id")
+        .eq("id", share.proposal_id)
+        .eq("company_id", share.company_id)
+        .maybeSingle();
+      if (proposal?.lead_id)
+        await applyCustomerEnsure(createSupabaseEnsureStore(supabaseAdmin), proposal.lead_id);
+    } catch {
+      // Customer records self-heal on the next ensure call; the signed
+      // proposal stands either way.
+    }
     return { signedAt };
   });
