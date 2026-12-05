@@ -29,7 +29,10 @@ import {
   type PermitEmailTransport,
 } from "@/lib/permit-notifications";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { getHvhzInspectionMilestones, isHvhzJurisdiction } from "@/lib/permit-inspection-schedule";
+import {
+  getHvhzInspectionMilestonesFromIssueDate,
+  isHvhzJurisdiction,
+} from "@/lib/permit-inspection-schedule";
 
 const applicationStatuses = [
   "draft",
@@ -96,6 +99,7 @@ type PermitApplicationRow = {
   jurisdiction_code: string | null;
   application_status: string;
   expires_at: string | null;
+  issued_at: string | null;
 };
 
 async function loadApplicationSummary(
@@ -106,7 +110,7 @@ async function loadApplicationSummary(
   const { data } = await db
     .from("roof_permit_applications")
     .select(
-      "id,roof_job_id,permit_type,permit_number,jurisdiction_name,jurisdiction_code,application_status,expires_at",
+      "id,roof_job_id,permit_type,permit_number,jurisdiction_name,jurisdiction_code,application_status,expires_at,issued_at",
     )
     .eq("id", applicationId)
     .eq("company_id", companyId)
@@ -157,7 +161,7 @@ async function scheduleHvhzInspectionMilestones(
   application: PermitApplicationRow,
   leadId: string | null,
 ): Promise<void> {
-  const milestones = getHvhzInspectionMilestones(new Date());
+  const milestones = getHvhzInspectionMilestonesFromIssueDate(application.issued_at);
   const { data: existingInspections, error: inspectionReadError } = await db
     .from("roof_permit_inspections")
     .select("inspection_type")

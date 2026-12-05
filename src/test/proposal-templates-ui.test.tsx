@@ -1,0 +1,183 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ProposalTemplates } from "@/components/dashboard/ProposalTemplates";
+import { MATERIAL_SEEDS } from "@/lib/pricing-templates";
+import {
+  proposalTemplateSeedFor,
+  resolveSeedTemplate,
+  type ProposalCatalogEntry,
+} from "@/lib/proposal-templates";
+
+const catalogEntries: ProposalCatalogEntry[] = MATERIAL_SEEDS.map((seed, index) => ({
+  id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+  system: seed.system,
+  item: seed.item,
+  unit: seed.unit,
+  unit_cents: seed.unit_cents,
+}));
+const catalogRows = catalogEntries.map((entry) => ({
+  ...entry,
+  category: "materials",
+  description: "",
+  photo_url: null,
+  created_at: "2026-12-04T00:00:00Z",
+}));
+
+const metalContent = resolveSeedTemplate(proposalTemplateSeedFor("Metal Roof"), catalogEntries);
+const templateRows = [
+  {
+    id: "tpl-metal",
+    company_id: "co-1",
+    system: "Metal Roof",
+    name: metalContent.name,
+    waste_pct: metalContent.waste_pct,
+    terms: metalContent.terms,
+    sections: metalContent.sections,
+    created_at: "2026-12-04T00:00:00Z",
+    updated_at: "2026-12-04T00:00:00Z",
+  },
+];
+
+const templateInsert = vi.fn(async (_payload: Record<string, unknown>) => ({ error: null }));
+const proposalInsertPayloads: Record<string, unknown>[] = [];
+
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    auth: {
+      getUser: vi.fn(async () => ({ data: { user: { id: "user-1" } } })),
+    },
+    from: vi.fn((table: string) => {
+      switch (table) {
+        case "crm_company_memberships":
+          return {
+            select: vi.fn(() => ({
+              eq: vi.fn(async () => ({
+                data: [{ company_id: "co-1", role: "owner" }],
+                error: null,
+              })),
+            })),
+          };
+        case "proposal_templates":
+          return {
+            select: vi.fn(() => ({
+              eq: vi.fn(async () => ({ data: templateRows, error: null })),
+            })),
+            insert: templateInsert,
+            update: vi.fn(() => ({
+              eq: vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) })),
+            })),
+            delete: vi.fn(() => ({
+              eq: vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) })),
+            })),
+          };
+        case "roof_cost_catalog":
+          return {
+            select: vi.fn(() => ({
+              order: vi.fn(async () => ({ data: catalogRows, error: null })),
+            })),
+          };
+        case "instant_roof_rates":
+          return {
+            select: vi.fn(async () => ({
+              data: [
+                { category: "Metal Roof", low_cents: 120000, high_cents: 140000, enabled: true },
+                { category: "Shingle Roof", low_cents: 65000, high_cents: 90000, enabled: true },
+              ],
+              error: null,
+            })),
+          };
+        case "proposals":
+          return {
+            insert: vi.fn((payload: Record<string, unknown>) => {
+              proposalInsertPayloads.push(payload);
+              return {
+                select: vi.fn(() => ({
+                  single: vi.fn(async () => ({ data: { id: "proposal-1" }, error: null })),
+                })),
+              };
+            }),
+          };
+        default:
+          throw new Error(`Unexpected table ${table}`);
+      }
+    }),
+    storage: {
+      from: vi.fn(() => ({
+        upload: vi.fn(async () => ({ error: null })),
+        remove: vi.fn(async () => ({ data: [], error: null })),
+      })),
+    },
+  },
+}));
+
+function renderView() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ProposalTemplates leads={[]} onProposalCreated={() => {}} />
+    </QueryClientProvider>,
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  templateInsert.mockClear();
+  proposalInsertPayloads.length = 0;
+});
+
+describe("ProposalTemplates", () => {
+  it("shows the five system tabs and the metal template editor", async () => {
+    renderView();
+    for (const label of ["Metal", "Tile", "Shingle", "TPO", "Flat"])
+      expect(await screen.findByRole("tab", { name: new RegExp(label) })).toBeTruthy();
+    expect(await screen.findByDisplayValue("Metal Roof — standard replacement")).toBeTruthy();
+    expect(screen.getByDisplayValue("Removal & deck preparation")).toBeTruthy();
+    expect(screen.getByDisplayValue("Standing-seam metal roof")).toBeTruthy();
+    expect(screen.getByDisplayValue(/Workmanship warranty — edit/)).toBeTruthy();
+  });
+
+  it("offers and creates a starter template for a system that has none", async () => {
+    renderView();
+    const shingleTab = await screen.findByRole("tab", { name: /Shingle/ });
+    fireEvent.mouseDown(shingleTab);
+    const createButton = await screen.findByRole("button", { name: /Create starter template/ });
+    fireEvent.click(createButton);
+    await waitFor(() => expect(templateInsert).toHaveBeenCalledTimes(1));
+    const payload = templateInsert.mock.calls[0]?.[0] as unknown as {
+      system: string;
+      sections: { title: string; items: { catalog_id: string | null }[] }[];
+    };
+    expect(payload.system).toBe("Shingle Roof");
+    const underlayment = payload.sections.find((s) => s.title === "Underlayment");
+    expect(underlayment?.items.length).toBe(4);
+    expect(underlayment?.items.every((i) => i.catalog_id)).toBe(true);
+  });
+
+  it("creates a priced proposal draft from the template and a measurement", async () => {
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: /New proposal from template/ }));
+    fireEvent.change(await screen.findByLabelText("Roof area (sq ft)"), {
+      target: { value: "2000" },
+    });
+    fireEvent.change(screen.getByLabelText("Eaves (LF)"), { target: { value: "100" } });
+    fireEvent.change(screen.getByLabelText("Rakes (LF)"), { target: { value: "60" } });
+    fireEvent.change(screen.getByLabelText("Ridge (LF)"), { target: { value: "40" } });
+    fireEvent.change(screen.getByLabelText("Valleys (LF)"), { target: { value: "30" } });
+    // Preview prices the whole template from the catalog.
+    expect(await screen.findByText(/Standing seam metal panels — 22 square/)).toBeTruthy();
+    expect(screen.getByText(/Metal-roof approved underlayment — 11 roll/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Create proposal draft/ }));
+    await waitFor(() => expect(proposalInsertPayloads.length).toBe(1));
+    const payload = proposalInsertPayloads[0]!;
+    expect(payload["category"]).toBe("Metal Roof");
+    expect(payload["is_template"]).toBe(false);
+    expect(payload["company_id"]).toBe("co-1");
+    // Midpoint of the live metal range: 20 squares × $1,300 = $26,000.
+    expect(payload["amount"]).toBe(26000);
+    expect(String(payload["scope"])).toContain("Standing seam metal panels — 22 square");
+    expect(String(payload["scope"])).not.toContain("$");
+    // Full priced-preview flow renders the whole template editor first;
+    // under full-suite jsdom load this legitimately exceeds the 5s default.
+  }, 60000);
+});

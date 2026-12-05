@@ -7154,6 +7154,20 @@ _LAB_EVIDENCE_RESID_M = 0.20      # a plane's evidence: cells won this well
 _LAB_EVIDENCE_DILATE_CELLS = 3
 _LAB_POTTS_LAMBDA = 0.05          # label-smoothing prior (metres)
 _LAB_DEAD_FACET_AREA_M2 = 0.5     # a label owning less is not a facet
+# Drawing admission audit for discovered facets (see
+# _lab_phantom_facets): a discovered plane whose region's measured
+# points are mostly explained by OTHER planes — while the region is
+# explained — is a phantom: it won territory through evidence-mask
+# gaps, not through a surface the cloud measures, and its borders
+# draw seams no roof has. The verdict reuses the evidence tolerance
+# above; the shares are majority rules, not tuned margins.
+_LAB_PHANTOM_MAX_SELF_SHARE = 0.5      # own plane must be the best
+                                       # explanation for the majority
+                                       # of its region's points
+_LAB_PHANTOM_MIN_EXPLAINED_SHARE = 0.5  # region mostly explained
+                                        # (by any plane) — unexplained
+                                        # territory keeps its facet
+_LAB_PHANTOM_MIN_POINTS = 10           # too few points: no verdict
 _LAB_SLIVER_COMPONENT_M2 = 0.75   # label components smaller dissolve
 _LAB_DSM_FILL_RADIUS_M = 1.5      # nearest-measured fill for empty cells
 _LAB_CHAIN_SIMPLIFY_TOL_M = 0.15  # graph chain thinning for raster tilings
@@ -9165,6 +9179,78 @@ def _lab_complete_labels(labels: np.ndarray, grid: _DsmGrid) -> np.ndarray:
     return out
 
 
+def _lab_phantom_facets(
+    regions: list[Polygon],
+    planes_all: list[tuple[float, float, float]],
+    discovered: list[dict[str, Any]],
+    n_groups: int,
+    points: np.ndarray | None,
+) -> list[int]:
+    """Drawing-admission audit for discovered facets: the indices
+    (in planes_all space) of discovered facets whose drawn region
+    the point cloud does not support as a surface of their own.
+
+    A facet earns its lines by being the best explanation for the
+    measured points inside its region. A discovered facet whose
+    own plane wins only a minority of its region's points — while
+    the region is mostly explained by the surviving planes — is a
+    phantom: discovery fitted the plane to a sparse component, but
+    the labelling then handed it territory (through evidence-mask
+    gaps in the planes that truly own it) where no seam exists, so
+    every border it draws is an invented line. 2602 W 71st Pl's
+    east "lower-pitch section" is the type specimen: 89 measured
+    points inside its region, 19% best explained by its own plane,
+    58% by the cross-gable's south face it was carved from, 97%
+    explained overall — its two long borders crossed that face as
+    a fan of diagonals no aerial shows.
+
+    The verdict is deliberately asymmetric. A facet whose region
+    is largely UNexplained keeps its lines (it may be a real
+    surface the other planes cannot express), a curved facet is
+    never judged (its pseudo-plane is not its surface), and a
+    region with too few measured points earns no verdict at all.
+    Production facets are never audited — a fitted facet the
+    cloud assigns no territory fails the whole attempt instead
+    (see _dsm_labelling_tiling's facet-death rule). Dissolving a
+    phantom reuses the facet-death remap: its cells go to the
+    surviving plane that best explains each one, so the territory
+    returns to its true owners along their own intersection
+    lines, and the area accounting never sees the phantom (its
+    region is never debited from the facets that lent it)."""
+    if points is None or len(planes_all) <= n_groups:
+        return []
+    pts = np.asarray(points, dtype=float)
+    if pts.ndim != 2 or len(pts) < _LAB_PHANTOM_MIN_POINTS:
+        return []
+    resid = np.vstack([
+        np.abs(pts[:, 2] - (a * pts[:, 0] + b * pts[:, 1] + c))
+        for a, b, c in planes_all
+    ])
+    best = np.argmin(resid, axis=0)
+    explained = resid[best, np.arange(len(pts))] <= _LAB_EVIDENCE_RESID_M
+    phantom: list[int] = []
+    for k in range(n_groups, len(planes_all)):
+        if discovered[k - n_groups].get("curved"):
+            continue
+        region = regions[k]
+        if region.is_empty:
+            continue
+        inside = contains_xy(region, pts[:, 0], pts[:, 1])
+        n = int(inside.sum())
+        if n < _LAB_PHANTOM_MIN_POINTS:
+            continue
+        own = best[inside]
+        expl = explained[inside]
+        self_share = float(np.mean((own == k) & expl))
+        explained_share = float(np.mean(expl))
+        if (
+            self_share < _LAB_PHANTOM_MAX_SELF_SHARE
+            and explained_share >= _LAB_PHANTOM_MIN_EXPLAINED_SHARE
+        ):
+            phantom.append(k)
+    return phantom
+
+
 def _dsm_labelling_tiling(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -9287,15 +9373,52 @@ def _dsm_labelling_tiling(
         for k in range(n_groups, len(planes_all))
         if regions[k].area < _LAB_DEAD_FACET_AREA_M2
     ]
+    # Drawing admission: a discovered facet can also die by
+    # evidence — its region is real territory, but the point cloud
+    # inside it belongs to other planes (see _lab_phantom_facets).
+    # It dissolves through the same remap as an area-dead facet:
+    # its cells go to the surviving plane that best explains each
+    # one, its borders vanish, and the area accounting below never
+    # debits its territory from the facets that truly own it.
+    phantom = _lab_phantom_facets(
+        regions, planes_all, discovered, n_groups, points
+    )
+    if phantom:
+        dead = sorted(set(dead) | set(phantom))
     if dead:
         survivors = [k for k in range(len(planes_all)) if k not in dead]
+        # A phantom facet dissolves into its tiling neighbours by
+        # pure residual, not by the evidence masks the label remap
+        # below otherwise honours: a mask gap is how the phantom
+        # won its territory in the first place, and remapping by
+        # mask would hand its far cells to whichever neighbour's
+        # mask happens to cover them — drawing a new invented
+        # border (at 2602 the dissolved facet's south cells went
+        # to the north face, and the "ridge" between them dove
+        # diagonally across the bump). Pure residual over the
+        # neighbours puts the new border where the measured
+        # surface actually crosses from one plane to the other.
+        phantom_neighbours: dict[int, list[int]] = {}
+        for k in phantom:
+            neighbours = [
+                s
+                for s in survivors
+                if regions[k].boundary.intersection(
+                    regions[s].boundary
+                ).length
+                > 1e-9
+            ]
+            phantom_neighbours[k] = neighbours or survivors
         xs_g, ys_g = grid.centres()
         remapped = labels.copy()
         for k in dead:
             ys_c, xs_c = np.where(labels == k)
             for gy, gx in zip(ys_c, xs_c):
                 def death_resid(s: int) -> float:
-                    if masks[s] is not None and not masks[s][gy, gx]:
+                    if k in phantom_neighbours:
+                        if s not in phantom_neighbours[k]:
+                            return math.inf
+                    elif masks[s] is not None and not masks[s][gy, gx]:
                         return math.inf
                     if not np.isfinite(grid.z[gy, gx]):
                         return 0.0
@@ -9535,6 +9658,7 @@ def _dsm_labelling_tiling(
             "cell_m": round(grid.cell, 3),
             "groups": len(groups),
             "discovered": len(discovered),
+            "phantom_dissolved": len(phantom),
             "split": n_split,
             "boundary": n_boundary,
             "curved": n_curved,

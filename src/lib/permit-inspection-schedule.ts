@@ -37,3 +37,15 @@ export function isHvhzJurisdiction(
   const authority = `${jurisdictionName ?? ""} ${profileId ?? ""}`.toLowerCase();
   return /miami-dade|broward|hvhz|miami-city|city-of-miami|miami-gardens/.test(authority);
 }
+
+/** Anchor permit inspection planning to the municipality's recorded issue date. */
+export function getHvhzInspectionMilestonesFromIssueDate(
+  issuedAt: string | null | undefined,
+): HvhzInspectionMilestone[] {
+  if (!issuedAt) throw new RangeError("An issued permit must have a recorded issue date.");
+  const approvalDate = new Date(issuedAt);
+  if (Number.isNaN(approvalDate.getTime())) {
+    throw new RangeError("The recorded permit issue date is invalid.");
+  }
+  return getHvhzInspectionMilestones(approvalDate);
+}
