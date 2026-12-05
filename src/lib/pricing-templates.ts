@@ -135,6 +135,26 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   },
   {
     system: "Metal Roof",
+    item: "Polystick MTS Plus High-Temp Underlayment (2 Sq)",
+    description:
+      "Polystick MTS PLUS by Polyglass — 60-mil self-adhered high-temperature underlayment with ADESO dual-compound technology over a fiberglass mat. Slip-resistant film surface, rated to 265°F, up to 180-day exposure. Self-adhered secondary water barrier under metal panels and mechanically attached tile. ASTM D1970; Miami-Dade NOA 25-0121.12. About 2 squares per roll.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 15000,
+    photo: "polystick-mts-plus.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "ASTM #15 Felt Underlayment — D226 Type I (4 Sq)",
+    description:
+      "ASTM D226 Type I #15 asphalt-saturated felt, 36-in x 144-ft roll, 4 squares per roll. The lighter felt ply option under VersaShield in the mechanically fastened metal assembly, for jobs that run Type I instead of #30. Fastened with tin caps and ring-shank nails.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 3300,
+    photo: "felt-15.jpg",
+  },
+  {
+    system: "Metal Roof",
     item: "Standing seam metal panels",
     description:
       "24-gauge Galvalume standing-seam panels, 16-in net coverage, Kynar 500 PVDF finish. HVHZ approved. Measured cut lists are priced per plane in the takeoff.",
@@ -259,6 +279,36 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   },
   {
     system: "Shingle Roof",
+    item: "Synthetic Underlayment — GAF Tiger Paw (10 Sq)",
+    description:
+      "GAF Tiger Paw — premium synthetic roof deck protection, non-woven polypropylene with a deck-side moisture-absorbing coating. At least 600% greater tear strength than standard #30 felt. ASTM D226 and D4869; ICC-ES ESR-3286; Miami-Dade County Approved. The premium synthetic tier above FeltBuster. 48-in x 250-ft roll, 10 squares per roll.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 19500,
+    photo: "tiger-paw.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Synthetic Underlayment — GAF Deck-Armor (10 Sq)",
+    description:
+      "GAF Deck-Armor — premium breathable synthetic roof deck protection; spunbond polypropylene lets trapped roof-system moisture escape (16 perms) instead of condensing in the deck. At least 600% greater tear strength than standard #30 felt; UV-stable up to 180 days. Meets ASTM D8257 and the physical requirements of ASTM D226 Type II. 48-in x 250-ft roll, 10 squares per roll.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 34900,
+    photo: "deck-armor.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "ASTM #15 Felt Underlayment — D226 Type I (4 Sq)",
+    description:
+      "ASTM D226 Type I #15 asphalt-saturated felt, 36-in x 144-ft roll, 4 squares per roll. The traditional mechanically fastened felt underlayment under asphalt shingles. Fastened with tin caps and nails.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 3300,
+    photo: "felt-15.jpg",
+  },
+  {
+    system: "Shingle Roof",
     item: '1-1/4" Galvanized Ring-Shank Coil Nails (7.2k)',
     description: "1-1/4 in galvanized ring-shank coil nails, 7,200 per box.",
     category: "fasteners",
@@ -368,6 +418,26 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit: "roll",
     unit_cents: 16500,
     photo: "polystick-tu-plus.jpg",
+  },
+  {
+    system: "Tile Roof",
+    item: "Polystick MTS Plus High-Temp Underlayment (2 Sq)",
+    description:
+      "Polystick MTS PLUS by Polyglass — 60-mil self-adhered high-temperature underlayment with ADESO dual-compound technology over a fiberglass mat. Slip-resistant film surface, rated to 265°F, up to 180-day exposure. Self-adhered secondary water barrier under metal panels and mechanically attached tile. ASTM D1970; Miami-Dade NOA 25-0121.12. About 2 squares per roll.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 15000,
+    photo: "polystick-mts-plus.jpg",
+  },
+  {
+    system: "Tile Roof",
+    item: "Polystick TU MAX Tile Underlayment (2 Sq)",
+    description:
+      "Polystick TU MAX by Polyglass — 60-mil self-adhered tile underlayment with ADESO dual-compound technology, built for adhesive foam-set tile. Polyester reinforced surface fabric engineered for strong foam adhesion, with SEALLap factory lap treatment; up to 180-day exposure. ASTM D1970; Miami-Dade NOA 25-0121.12. About 2 squares per roll.",
+    category: "underlayment",
+    unit: "roll",
+    unit_cents: 14900,
+    photo: "polystick-tu-max.jpg",
   },
   {
     system: "Tile Roof",
