@@ -27,7 +27,7 @@ import {
   PERMIT_STATUS_LABELS,
 } from "@/lib/permitting-rules";
 import type { PermitApplicationStatus } from "@/lib/permitting-rules";
-import type { Database } from "@/integrations/supabase/types";
+import type { Database, Json } from "@/integrations/supabase/types";
 import {
   BROWARD_COUNTY_PROFILE,
   BROWARD_CORAL_SPRINGS_RESIDENTIAL_PROFILE,
@@ -58,6 +58,13 @@ import { buildPermitDocumentPath, validatePermitDocument } from "@/lib/permit-do
 import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
@@ -284,10 +291,16 @@ const NOC_DEFAULT_BASIS =
   "Direct contract exceeds the $5,000 Notice of Commencement screening threshold (Fla. Stat. 713.135(1)(e)); recording duty under Fla. Stat. 713.13.";
 const NOC_DEFAULT_SOURCE_URL = "https://www.flsenate.gov/Laws/Statutes/2026/713.13";
 
+/** Read one field from a JSONB audit snapshot, narrowing the Json union. */
+function auditDataField(data: Json | null, key: string): unknown {
+  if (data && typeof data === "object" && !Array.isArray(data)) return data[key];
+  return undefined;
+}
+
 function auditSummary(entry: {
   action: string;
-  before_data: Record<string, unknown> | null;
-  after_data: Record<string, unknown> | null;
+  before_data: Json | null;
+  after_data: Json | null;
 }): string {
   const label = (status: unknown) =>
     typeof status === "string" && status in PERMIT_STATUS_LABELS
@@ -299,10 +312,10 @@ function auditSummary(entry: {
   if (entry.action === "portal_handoff")
     return "Portal handoff — packet downloaded and data copied for manual submission in the official portal";
   if (entry.action === "document_uploaded")
-    return `Document uploaded: ${String(entry.after_data?.["file_name"] ?? "file")}`;
+    return `Document uploaded: ${String(auditDataField(entry.after_data, "file_name") ?? "file")}`;
   if (entry.action === "UPDATE") {
-    const before = entry.before_data?.["application_status"];
-    const after = entry.after_data?.["application_status"];
+    const before = auditDataField(entry.before_data, "application_status");
+    const after = auditDataField(entry.after_data, "application_status");
     if (before && after && before !== after)
       return `Status changed: ${label(before)} → ${label(after)}`;
     return "Record updated";
@@ -406,6 +419,7 @@ export function PermitRecords() {
   const [processNumber, setProcessNumber] = useState("");
   // Per-application detail expansion, edit form, and status-action state.
   const [expandedId, setExpandedId] = useState("");
+  const [deleteConfirmId, setDeleteConfirmId] = useState("");
   const [editingId, setEditingId] = useState("");
   const [editDraft, setEditDraft] = useState<EditDraft>(emptyEditDraft);
   const [readyConfirmId, setReadyConfirmId] = useState("");
@@ -424,7 +438,16 @@ export function PermitRecords() {
     notes: "",
   });
 
-  const refresh = async () => queryClient.invalidateQueries({ queryKey: ["permit-workspace"] });
+  // Every permit mutation awaits this so the register, the detail panel, and
+  // the Permitting overview counts (a second observer of the same query in
+  // Permitting.tsx) reflect the change immediately. Invalidation alone only
+  // refetches *active* observers; the explicit refetch with type "all" also
+  // refreshes observers that are mounted but momentarily inactive, which is
+  // what left the UI showing the pre-action status until a manual reload.
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ["permit-workspace"] });
+    await queryClient.refetchQueries({ queryKey: ["permit-workspace"], type: "all" });
+  };
   const saveQualifierSettings = useMutation({
     mutationFn: () => {
       const saved = workspace.data?.permitSettings;
@@ -865,6 +888,7 @@ export function PermitRecords() {
     onSuccess: async () => {
       toast.success("Permit application deleted. Its inspections were removed with it.");
       setExpandedId("");
+      setDeleteConfirmId("");
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not delete application."),
@@ -1274,18 +1298,21 @@ export function PermitRecords() {
       const mergedBytes = await assemblePermitPacketPdf(
         {
           company: {
-            companyName: permitSettings?.company_name,
-            legalName: permitSettings?.company_legal_name,
-            addressLine: permitSettings?.company_address_line,
-            city: permitSettings?.company_city,
-            state: permitSettings?.company_state,
-            zip: permitSettings?.company_zip,
-            qualifierName: permitSettings?.qualifier_name,
-            cccLicenseNumber: permitSettings?.ccc_license_number,
-            phone: permitSettings?.company_phone || permitSettings?.qualifier_phone,
-            email: permitSettings?.company_email || permitSettings?.qualifier_email,
-            qualifierPhone: permitSettings?.qualifier_phone,
-            qualifierEmail: permitSettings?.qualifier_email,
+            // The packet fields are `string | null` optionals; the workspace
+            // settings are plain strings, absent only when settings have not
+            // loaded — normalize that absence to null.
+            companyName: permitSettings?.company_name ?? null,
+            legalName: permitSettings?.company_legal_name ?? null,
+            addressLine: permitSettings?.company_address_line ?? null,
+            city: permitSettings?.company_city ?? null,
+            state: permitSettings?.company_state ?? null,
+            zip: permitSettings?.company_zip ?? null,
+            qualifierName: permitSettings?.qualifier_name ?? null,
+            cccLicenseNumber: permitSettings?.ccc_license_number ?? null,
+            phone: permitSettings?.company_phone || permitSettings?.qualifier_phone || null,
+            email: permitSettings?.company_email || permitSettings?.qualifier_email || null,
+            qualifierPhone: permitSettings?.qualifier_phone ?? null,
+            qualifierEmail: permitSettings?.qualifier_email ?? null,
           },
           ownerName: application.owner_name ?? null,
           ownerEmail: application.owner_email ?? null,
@@ -1377,7 +1404,13 @@ export function PermitRecords() {
       link.remove();
       // Give the browser time to begin consuming the object URL before revoking it.
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast.success("Merged permit packet generated with uploaded source documents.");
+      // The toast must describe what was actually merged: with no uploaded
+      // documents the packet is the CRM record summary alone.
+      toast.success(
+        attachments.length > 0
+          ? `Permit packet generated — record summary merged with ${attachments.length} uploaded source document${attachments.length === 1 ? "" : "s"}.`
+          : "Permit packet generated — record summary only; no uploaded source documents were attached.",
+      );
       // Audit trail for the packet generation (best-effort; the download
       // already succeeded, so a logging failure must not fail it).
       void recordPermitEvent({
@@ -3672,14 +3705,7 @@ export function PermitRecords() {
                                         size="sm"
                                         variant="destructive"
                                         disabled={deleteApplication.isPending}
-                                        onClick={() => {
-                                          if (
-                                            window.confirm(
-                                              "Delete this permit application? Its inspections are deleted with it. The audit history keeps a deletion record. This cannot be undone.",
-                                            )
-                                          )
-                                            deleteApplication.mutate(item.id);
-                                        }}
+                                        onClick={() => setDeleteConfirmId(item.id)}
                                       >
                                         <Trash2 className="mr-1 size-3.5" /> Delete application
                                       </Button>
@@ -4454,6 +4480,48 @@ export function PermitRecords() {
           </p>
         </>
       )}
+      {/* Delete confirmation is an in-app dialog, not window.confirm: the
+          native dialog never appeared in the live walkthrough (native modal
+          dialogs are suppressed in embedded webviews), which left the old
+          button a dead end — no prompt, no deletion, no feedback. */}
+      <Dialog
+        open={deleteConfirmId !== ""}
+        onOpenChange={(open) => {
+          if (!open && !deleteApplication.isPending) setDeleteConfirmId("");
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete this permit application?</DialogTitle>
+            <DialogDescription>
+              {(() => {
+                const target = applications.find((item) => item.id === deleteConfirmId);
+                const label = target
+                  ? `${target.permit_type} — ${target.jurisdiction_name ?? "jurisdiction not recorded"}${target.permit_number ? ` — permit ${target.permit_number}` : ""}`
+                  : "This permit application";
+                return `${label} will be permanently deleted. Its inspections are deleted with it. The audit history keeps a deletion record. This cannot be undone.`;
+              })()}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={deleteApplication.isPending}
+              onClick={() => setDeleteConfirmId("")}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleteApplication.isPending || deleteConfirmId === ""}
+              onClick={() => deleteApplication.mutate(deleteConfirmId)}
+            >
+              <Trash2 className="mr-1 size-3.5" />
+              {deleteApplication.isPending ? "Deleting…" : "Delete application"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -29,12 +29,18 @@ import {
   type PermitEmailTransport,
 } from "@/lib/permit-notifications";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Json } from "@/integrations/supabase/types";
 import {
   getHvhzInspectionMilestonesFromIssueDate,
   isHvhzJurisdiction,
   REQUIRED_INSPECTION_TYPES,
 } from "@/lib/permit-inspection-schedule";
-import { ISSUED_FAMILY_STATUSES, SUBMITTED_FAMILY_STATUSES } from "@/lib/permitting-rules";
+import {
+  ISSUED_FAMILY_STATUSES,
+  SUBMITTED_FAMILY_STATUSES,
+  jobPermitStatusForApplications,
+  type PermitApplicationStatus,
+} from "@/lib/permitting-rules";
 import type { RoofAssemblyRow } from "@/lib/roof-assemblies";
 
 const applicationStatuses = [
@@ -145,10 +151,28 @@ async function insertPermitAuditRow(
   return widened.from("permit_audit_log").insert(row);
 }
 
+/** One permit_jurisdictions row (shared record or a company's override). */
+type PermitJurisdictionSavedRow = {
+  id: string;
+  company_id: string | null;
+  code: string;
+  county: string;
+  municipality: string;
+  portal_name: string;
+  portal_url: string | null;
+  property_appraiser_url: string | null;
+  inspection_url: string | null;
+  noc_threshold_cents: number;
+  notes: string;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 type PermitJurisdictionsTable = {
   insert: (row: Record<string, unknown>) => {
     select: (columns: string) => {
-      single: () => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
+      single: () => Promise<{ data: PermitJurisdictionSavedRow | null; error: unknown }>;
     };
   };
   update: (row: Record<string, unknown>) => {
@@ -161,7 +185,7 @@ type PermitJurisdictionsTable = {
         value: string,
       ) => {
         select: (columns: string) => {
-          maybeSingle: () => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
+          maybeSingle: () => Promise<{ data: PermitJurisdictionSavedRow | null; error: unknown }>;
         };
       };
     };
@@ -360,6 +384,41 @@ async function createRequiredInspectionRecords(
 }
 
 /**
+ * Keep the legacy job-level permit flag (roof_jobs.permit_status, shown in
+ * the Jobs and Permitting views) in step with the job's permit applications.
+ * The application records are the system of record; the flag is recomputed
+ * from all of the job's applications after every create, status change, or
+ * delete so it can no longer sit at "not_started" while an application for
+ * the same job is approved or closed. Best-effort: the flag is a display
+ * summary, so a sync failure must never fail the permit action itself — the
+ * next application change recomputes it.
+ */
+async function syncJobPermitStatus(
+  db: SupabaseClient,
+  companyId: string,
+  jobId: string,
+): Promise<void> {
+  try {
+    const { data, error } = await db
+      .from("roof_permit_applications")
+      .select("application_status")
+      .eq("company_id", companyId)
+      .eq("roof_job_id", jobId);
+    if (error) return;
+    const flag = jobPermitStatusForApplications(
+      (data ?? []).map((row) => row.application_status as PermitApplicationStatus),
+    );
+    await db
+      .from("roof_jobs")
+      .update({ permit_status: flag })
+      .eq("id", jobId)
+      .eq("company_id", companyId);
+  } catch {
+    // Display-flag sync only; the application record remains the truth.
+  }
+}
+
+/**
  * Automation for an application status change: audit row, in-app
  * notification, and a best-effort customer email whose real outcome is
  * itself recorded in the activity log. Never throws.
@@ -415,6 +474,7 @@ async function onPermitStatusChanged(
       transport: await permitEmailTransport(),
     });
   }
+  await syncJobPermitStatus(db, companyId, application.roof_job_id);
 }
 
 /** Automation for a recorded inspection outcome (passed/failed). Never throws. */
@@ -540,8 +600,12 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
       entity_type: string;
       entity_id: string;
       action: string;
-      before_data: Record<string, unknown> | null;
-      after_data: Record<string, unknown> | null;
+      // JSONB snapshots: typed as Json (not Record<string, unknown>) so the
+      // server-function return value stays serializable — `unknown` values
+      // fail TanStack's serializability check and collapse the client-side
+      // result type to {}.
+      before_data: Json | null;
+      after_data: Json | null;
       created_at: string;
     };
     const widenedDb = db as unknown as {
@@ -759,6 +823,7 @@ export const createPermitApplication = createServerFn({ method: "POST" })
       leadId: (job.lead_id as string | null) ?? null,
       body: permitCreatedBody(saved as PermitApplicationRow),
     });
+    await syncJobPermitStatus(db, companyId, data.roof_job_id);
     return saved;
   });
 
@@ -1464,6 +1529,7 @@ export const deletePermitApplication = createServerFn({ method: "POST" })
       leadId: contact.leadId,
       body: `Permit application deleted: ${describePermit(application)}. Its inspections were removed with it; the audit history retains the deletion record.`,
     });
+    await syncJobPermitStatus(db, companyId, application.roof_job_id);
     return { ok: true };
   });
 
