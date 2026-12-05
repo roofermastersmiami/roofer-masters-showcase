@@ -66,7 +66,7 @@ export function JobsBoard({
       onDragEnd={handleDragEnd}
       onDragCancel={() => setActiveJob(null)}
     >
-      <div className="flex w-full snap-x gap-4 overflow-x-auto pb-5">
+      <div className="flex w-full snap-x snap-mandatory gap-4 overflow-x-auto pb-5 min-[1200px]:snap-proximity">
         {JOB_STATUSES.map((status) => (
           <JobStageColumn
             key={status}
@@ -100,7 +100,7 @@ function JobStageColumn({
     <section
       ref={setNodeRef}
       className={cn(
-        "flex w-64 shrink-0 snap-start flex-col border-t-2 border-border bg-muted/40 p-3 transition",
+        "flex w-[85vw] max-w-80 shrink-0 snap-start snap-always flex-col border-t-2 border-border bg-muted/40 p-3 transition md:w-[44vw] md:max-w-96 min-[1200px]:w-64 min-[1200px]:max-w-none min-[1200px]:snap-normal",
         isOver && "border-primary bg-accent",
       )}
     >
