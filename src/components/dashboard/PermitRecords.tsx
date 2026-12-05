@@ -281,7 +281,7 @@ const emptyEditDraft: EditDraft = {
 };
 
 const NOC_DEFAULT_BASIS =
-  "Direct contract exceeds the $5,000 Notice of Commencement screening threshold (Fla. Stat. 713.135(1)(e)); recording duty under Fla. Stat. 713.13.";
+  "The direct contract is over the $5,000 Notice of Commencement screening threshold (Fla. Stat. 713.135(1)(e)). An NOC must be recorded under Fla. Stat. 713.13.";
 const NOC_DEFAULT_SOURCE_URL = "https://www.flsenate.gov/Laws/Statutes/2026/713.13";
 
 function auditSummary(entry: {
@@ -297,7 +297,7 @@ function auditSummary(entry: {
   if (entry.action === "DELETE") return "Record deleted";
   if (entry.action === "packet_generated") return "Permit packet PDF generated";
   if (entry.action === "portal_handoff")
-    return "Portal handoff — packet downloaded and data copied for manual submission in the official portal";
+    return "Portal handoff — packet downloaded and data copied, to be submitted by hand in the official portal";
   if (entry.action === "document_uploaded")
     return `Document uploaded: ${String(entry.after_data?.["file_name"] ?? "file")}`;
   if (entry.action === "UPDATE") {
@@ -507,8 +507,8 @@ export function PermitRecords() {
             `Project type: ${projectKind}`,
             parcelAuthorityVerified
               ? jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id
-                ? "User confirmed the folio and unincorporated Miami-Dade parcel authority against property records."
-                : `User attested that the property is within ${jurisdiction}. Verify against official parcel records; this is not municipal approval.`
+                ? "User checked the property record and confirmed the folio starts with 30 and the address is in unincorporated Miami-Dade."
+                : `User confirmed the property is within ${jurisdiction}. Check it against the official parcel record; this is not city approval.`
               : "",
             applicationNotes.trim(),
           ]
@@ -563,7 +563,7 @@ export function PermitRecords() {
       setApprovalCodeEditionSource("");
       setApprovalCodeEditionNotes("");
       toast.success(
-        "Product approval reference saved as unverified. Check the issuing authority before marking it verified.",
+        "Product approval saved as not verified. Check it with the office that issued it before you mark it verified.",
       );
       await refresh();
     },
@@ -601,7 +601,7 @@ export function PermitRecords() {
       }),
     onSuccess: async () => {
       toast.success(
-        "Notice of Commencement tracking saved. Requirement remains a staff-confirmed determination.",
+        "Notice of Commencement tracking saved. Whether an NOC is required is still your call to confirm — the CRM does not decide it.",
       );
       await refresh();
     },
@@ -618,7 +618,7 @@ export function PermitRecords() {
         },
       }),
     onSuccess: async () => {
-      toast.success("Inspection request recorded. It is not marked municipality-confirmed.");
+      toast.success("Inspection request recorded. The city has not confirmed it.");
       setInspectionNotes("");
       await refresh();
     },
@@ -1008,7 +1008,7 @@ export function PermitRecords() {
         },
       }),
     onSuccess: async () => {
-      toast.success("Submission recorded. Confirm this was submitted externally.");
+      toast.success("Marked as submitted. This only records it here — make sure it was really submitted in the official portal.");
       await refresh();
     },
     onError: (error) => toast.error(error.message || "Could not update application."),
@@ -1396,7 +1396,7 @@ export function PermitRecords() {
     const portalUrl = portalUrlFor(application);
     if (!portalUrl) {
       toast.error(
-        "No portal URL is recorded for this permit or its jurisdiction. Add one in the permit detail or the jurisdiction record first.",
+        "No portal link is saved for this permit or its city/county record. Add one in the permit details or the jurisdiction record first.",
       );
       return;
     }
@@ -1430,7 +1430,7 @@ export function PermitRecords() {
         .then(() => refresh())
         .catch(() => undefined);
       toast.success(
-        "Permit packet download started; portal autofill payload copied. Review and submit it yourself in the municipality portal — the CRM never submits for you.",
+        "Packet download started and the portal data was copied. Review it and submit it yourself in the city/county portal — the CRM never submits for you.",
       );
     } catch (error) {
       portalTab.close();
@@ -1456,7 +1456,7 @@ export function PermitRecords() {
     const portalUrl = portalUrlFor(application);
     if (!portalUrl) {
       toast.error(
-        "No portal URL is recorded for this permit or its jurisdiction. Add one in the permit detail or the jurisdiction record first.",
+        "No portal link is saved for this permit or its city/county record. Add one in the permit details or the jurisdiction record first.",
       );
       return;
     }
@@ -1518,7 +1518,7 @@ export function PermitRecords() {
         <div>
           <h2 className="text-xl font-semibold">Permit applications & inspections</h2>
           <p className="text-sm text-muted-foreground">
-            Company-owned records linked to existing roof jobs.
+            Your company's permit records, tied to your roof jobs.
           </p>
         </div>
         <Button
@@ -1552,9 +1552,9 @@ export function PermitRecords() {
             <CardHeader>
               <CardTitle className="text-base">Company permit profile</CardTitle>
               <CardDescription>
-                Company identity and the qualifier of record are printed on generated permit
-                documents. Verify all details before filing. Leave a field blank when it is not
-                recorded — the readiness check will list it as missing rather than guessing it.
+                Your company details and your qualifier's details print on the permit documents
+                the CRM creates. Check everything before filing. If something is not on record,
+                leave it blank — the readiness check will list it as missing instead of guessing.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -1601,9 +1601,9 @@ export function PermitRecords() {
               <div>
                 <p className="mb-2 text-sm font-medium">Qualifier of record</p>
                 <p className="mb-2 text-xs text-muted-foreground">
-                  The licensed qualifier whose name and CCC license number appear on permit
-                  applications. The phone and email below are the qualifier's own contact details,
-                  not the company's.
+                  The licensed qualifier whose name and CCC license number go on permit
+                  applications. The phone and email below are the qualifier's own — not the
+                  company's.
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   {(
@@ -1655,9 +1655,9 @@ export function PermitRecords() {
             <CardHeader>
               <CardTitle className="text-base">Jurisdiction records</CardTitle>
               <CardDescription>
-                Shared jurisdiction records are reference data maintained centrally. You can add
-                your own company override with the same code; your override is what the permit forms
-                use for portal links and NOC thresholds.
+                The shared city and county records are kept up to date centrally. You can add
+                your own version (an "override") with the same code — your version is the one the
+                permit forms use for portal links and NOC thresholds.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -2011,8 +2011,8 @@ export function PermitRecords() {
                   <Plus className="size-4" /> New permit application
                 </CardTitle>
                 <CardDescription>
-                  Start a draft linked to a roofing job. Submission is always recorded manually
-                  after external confirmation.
+                  Start a draft tied to a roofing job. You submit the real permit in the official
+                  portal yourself — here you only record that it was submitted.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -2074,15 +2074,15 @@ export function PermitRecords() {
                       ))}
                     </select>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Selecting a record sets the jurisdiction name and code and fills the portal
-                      link when one is recorded. The checklist profile below still controls which
-                      required documents the preparation checklist uses.
+                      Picking a record fills in the jurisdiction name and code, plus the portal
+                      link if one is saved. The checklist you pick below decides which documents
+                      the preparation checklist asks for.
                     </p>
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <label className={labelClass} htmlFor="permit-profile">
-                        Permit authority / checklist
+                        Permit office / checklist
                       </label>
                       <select
                         id="permit-profile"
@@ -2443,8 +2443,8 @@ export function PermitRecords() {
                       />
                       <span>
                         {jurisdictionProfileId === MIAMI_DADE_UNINCORPORATED_PROFILE.id
-                          ? "I checked the property record, confirmed the folio begins with 30, and verified this address is in unincorporated Miami-Dade. This is an internal intake confirmation, not County approval."
-                          : `I verified this property address is within ${jurisdiction} limits and checked the current requirements with its Building Division. This is an internal intake confirmation, not municipal approval.`}
+                          ? "I checked the property record: the folio starts with 30 and this address is in unincorporated Miami-Dade (not inside a city). Checking this box is our own record — it is not County approval."
+                          : `I checked that this address is inside ${jurisdiction} and looked at its Building Division's current requirements. Checking this box is our own record — it is not the city's approval.`}
                       </span>
                     </label>
                   )}
@@ -2462,10 +2462,10 @@ export function PermitRecords() {
                   </div>
                   <Card className="border-dashed">
                     <CardHeader className="pb-2">
-                      <CardTitle className="text-sm">Source-backed preparation checklist</CardTitle>
+                      <CardTitle className="text-sm">Permit preparation checklist</CardTitle>
                       <CardDescription>
-                        {jurisdictionChecklist.profile.authorityScope} Code reference:{" "}
-                        {jurisdictionChecklist.profile.codeEdition}, referenced through{" "}
+                        {jurisdictionChecklist.profile.authorityScope} Based on the{" "}
+                        {jurisdictionChecklist.profile.codeEdition}, in effect through{" "}
                         {jurisdictionChecklist.profile.codeEditionEffectiveThrough}.
                       </CardDescription>
                     </CardHeader>
@@ -2478,8 +2478,8 @@ export function PermitRecords() {
                         }
                       >
                         {jurisdictionChecklist.authorityConfirmed
-                          ? "Checklist scope matches the selected inputs; verify the parcel authority before filing."
-                          : "Authority / project scope is not confirmed. Do not treat this checklist as filing-ready."}
+                          ? "This checklist matches the options you picked. Double-check which city or county covers the property before you file."
+                          : "We have not confirmed which city or county covers this property, or the exact project scope. Do not file from this checklist yet."}
                       </p>
                       {jurisdictionChecklist.warnings.map((warning) => (
                         <p key={warning} className="text-amber-700 dark:text-amber-400">
@@ -2487,7 +2487,7 @@ export function PermitRecords() {
                         </p>
                       ))}
                       <p className="text-muted-foreground">
-                        Reference links:{" "}
+                        Official sources:{" "}
                         {jurisdictionChecklist.profile.sourceUrls.map((url, index) => (
                           <a
                             key={url}
@@ -2508,8 +2508,8 @@ export function PermitRecords() {
                       )}
                       {jurisdictionChecklist.items.length === 0 ? (
                         <p className="text-muted-foreground">
-                          No generic checklist is loaded for this selection. Confirm the exact local
-                          authority and current permit packet before filing.
+                          No checklist is loaded for this selection. Confirm the exact city or
+                          county in charge and its current permit packet before filing.
                         </p>
                       ) : (
                         <ul className="list-disc space-y-1 pl-5">
@@ -2594,8 +2594,8 @@ export function PermitRecords() {
                   <CalendarPlus className="size-4" /> Record an inspection
                 </CardTitle>
                 <CardDescription>
-                  Requests are not treated as confirmed appointments until you update them with the
-                  official details.
+                  A request is not a confirmed appointment until you update it with the official
+                  date and details.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -3158,10 +3158,10 @@ export function PermitRecords() {
                                       {readyConfirmId === item.id && currentStatus === "draft" && (
                                         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
                                           <p className="text-xs">
-                                            Required items above are still missing. Marking ready
-                                            anyway records the permit as Packet Ready with those
-                                            gaps; the packet PDF will print them in its Missing
-                                            Information section.
+                                            Some required items above are still missing. If you
+                                            mark it ready anyway, the permit becomes Packet Ready
+                                            with those gaps, and the packet PDF will list them in
+                                            its Missing Information section.
                                           </p>
                                           <Button
                                             size="sm"
@@ -3649,7 +3649,7 @@ export function PermitRecords() {
                                       </p>
                                       {auditForItem.length === 0 ? (
                                         <p className="mt-1 text-xs text-muted-foreground">
-                                          No audit entries recorded for this permit yet.
+                                          No history recorded for this permit yet.
                                         </p>
                                       ) : (
                                         <ul className="mt-1 space-y-1 text-xs">
@@ -3702,9 +3702,9 @@ export function PermitRecords() {
             <CardHeader>
               <CardTitle className="text-base">NOA / Florida Product Approval register</CardTitle>
               <CardDescription>
-                Track the exact approval evidence attached to each permit. An approval number alone
-                does not prove the proposed assembly, design pressure, or installation is covered.
-                Official searches:{" "}
+                Keep the exact product approvals attached to each permit here. An approval number
+                by itself does not prove it covers your assembly, your design pressures, or how
+                you install it. Official searches:{" "}
                 <a
                   className="text-primary underline"
                   href="https://www.miamidade.gov/global/economy/board-and-code/product-approval.page"
@@ -4000,11 +4000,12 @@ export function PermitRecords() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                Verification is an internal staff record. Confirm the live approval status, HVHZ
-                applicability, code edition, approved assembly, design-pressure limits, and
-                installation details against the official NOA / FPA before submission. A
-                code-edition label is not a compatibility determination. Store the supporting PDF in
-                the permit application's private document folder.
+                Marking an approval "verified" is our own internal record. Before you submit,
+                check the official NOA / Florida Product Approval for the current status, whether
+                it applies in the HVHZ, the code edition, the approved assembly, design-pressure
+                limits, and installation details. A code-edition label by itself does not prove
+                the approval fits your job. Save the approval PDF in the permit's private
+                documents.
               </p>
             </CardContent>
           </Card>
@@ -4013,8 +4014,9 @@ export function PermitRecords() {
             <CardHeader>
               <CardTitle className="text-base">Notice of Commencement (NOC) tracking</CardTitle>
               <CardDescription>
-                Record the applicable authority's current threshold and the Clerk's recording
-                evidence. The CRM does not decide whether an NOC is legally required.
+                Record the current threshold for the city or county in charge, and the Clerk's
+                proof that the NOC was recorded. The CRM does not decide whether an NOC is
+                legally required — you do.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -4128,7 +4130,7 @@ export function PermitRecords() {
                     value={nocBasis}
                     onChange={(event) => setNocBasis(event.target.value)}
                     maxLength={3000}
-                    placeholder="Record the exact source and applicability; do not rely on a generic threshold."
+                    placeholder="Write down the exact source and how it applies. Do not rely on a generic threshold."
                     required={nocAssessment !== "not_assessed"}
                   />
                 </div>
@@ -4284,9 +4286,10 @@ export function PermitRecords() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                Thresholds and exemption rules vary by jurisdiction, project type, and current law.
-                Record the official source and assessment basis. Mark “Recorded by Clerk” only after
-                receiving the official recording evidence.
+                Thresholds and exemptions change by city and county, project type, and current
+                law. Write down the official source and why you decided an NOC is (or is not)
+                required. Mark “Recorded by Clerk” only after you get the Clerk's official
+                recording proof.
               </p>
             </CardContent>
           </Card>
@@ -4447,10 +4450,10 @@ export function PermitRecords() {
             </CardContent>
           </Card>
           <p className="text-xs text-muted-foreground">
-            Important: “Record submitted,” “Mark scheduled,” and inspection outcomes are manual CRM
-            updates. They do not contact a municipal portal or independently verify municipal
-            status. Add the official permit number, confirmation number, and documents after
-            receiving them.
+            Important: “Record submitted,” “Mark scheduled,” and inspection results are updates
+            you type into the CRM by hand. They do not contact the city's portal and do not check
+            the city's records. Add the official permit number, confirmation number, and documents
+            once you receive them.
           </p>
         </>
       )}
