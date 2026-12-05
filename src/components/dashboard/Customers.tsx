@@ -294,8 +294,7 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
                   onChange={(e) => setForm({ ...form, property_address: e.target.value })}
                 />
                 <span className="text-xs font-normal text-muted-foreground">
-                  Adds the property to this customer record so a roof measurement can start from
-                  it.
+                  Adds the property to this customer record so a roof measurement can start from it.
                 </span>
               </Field>
             )}

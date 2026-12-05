@@ -151,57 +151,59 @@ export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) =
         onDragEnd={handleDragEnd}
         onDragCancel={() => setActiveLead(null)}
       >
-      <div
-        ref={chipBarRef}
-        data-testid="pipeline-stage-chips"
-        className="sticky top-16 z-20 -mt-1 mb-3 bg-background/95 py-2 backdrop-blur min-[1200px]:hidden"
-      >
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {PIPELINE_STAGES.map((stage) => (
-            <button
-              key={stage}
-              type="button"
-              data-chip={stage}
-              aria-current={visibleStage === stage ? "true" : undefined}
-              onClick={() => scrollToStage(stage)}
-              className={cn(
-                "flex min-h-11 shrink-0 items-center gap-2 rounded-full border px-3 text-sm font-bold transition",
-                visibleStage === stage
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-card text-foreground",
-              )}
-            >
-              {PIPELINE_LABELS[stage]}
-              <span
+        <div
+          ref={chipBarRef}
+          data-testid="pipeline-stage-chips"
+          className="sticky top-16 z-20 -mt-1 mb-3 bg-background/95 py-2 backdrop-blur min-[1200px]:hidden"
+        >
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {PIPELINE_STAGES.map((stage) => (
+              <button
+                key={stage}
+                type="button"
+                data-chip={stage}
+                aria-current={visibleStage === stage ? "true" : undefined}
+                onClick={() => scrollToStage(stage)}
                 className={cn(
-                  "rounded-full px-2 py-0.5 text-xs font-bold",
+                  "flex min-h-11 shrink-0 items-center gap-2 rounded-full border px-3 text-sm font-bold transition",
                   visibleStage === stage
-                    ? "bg-primary-foreground/20 text-primary-foreground"
-                    : "bg-muted text-muted-foreground",
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-card text-foreground",
                 )}
               >
-                {counts.get(stage) ?? 0}
-              </span>
-            </button>
+                {PIPELINE_LABELS[stage]}
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-xs font-bold",
+                    visibleStage === stage
+                      ? "bg-primary-foreground/20 text-primary-foreground"
+                      : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {counts.get(stage) ?? 0}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div
+          ref={boardRef}
+          onScroll={handleBoardScroll}
+          data-testid="pipeline-board"
+          className="flex w-full snap-x snap-mandatory gap-4 overflow-x-auto pb-5 min-[1200px]:snap-proximity"
+        >
+          {PIPELINE_STAGES.map((status) => (
+            <StageColumn
+              key={status}
+              status={status}
+              items={leads.filter((l) => stageOf(l) === status)}
+              onOpen={onOpen}
+            />
           ))}
         </div>
-      </div>
-      <div
-        ref={boardRef}
-        onScroll={handleBoardScroll}
-        data-testid="pipeline-board"
-        className="flex w-full snap-x snap-mandatory gap-4 overflow-x-auto pb-5 min-[1200px]:snap-proximity"
-      >
-        {PIPELINE_STAGES.map((status) => (
-          <StageColumn
-            key={status}
-            status={status}
-            items={leads.filter((l) => stageOf(l) === status)}
-            onOpen={onOpen}
-          />
-        ))}
-      </div>
-      <DragOverlay>{activeLead ? <LeadCardContent lead={activeLead} overlay /> : null}</DragOverlay>
+        <DragOverlay>
+          {activeLead ? <LeadCardContent lead={activeLead} overlay /> : null}
+        </DragOverlay>
       </DndContext>
     </>
   );
