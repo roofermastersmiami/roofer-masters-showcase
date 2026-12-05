@@ -31,6 +31,11 @@ reference them as `/materials/<file>`.
 | polyiso.jpg            | Polyiso insulation panels                                  | Roofing Contractor magazine        |
 | ridge-vent.jpg         | Ridge vent installed on a shingle roof                     | roofgutternow.com                  |
 | ridge-cap-shingles.jpg | GAF TimberTex hip & ridge product shot                     | Home Depot Canada                  |
+| versashield.jpg        | GAF VersaShield roll (official product shot)               | Home Depot (images.thdstatic.com)  |
+| felt-30.jpg            | #30 felt roll, ASTM D226 Type II label                     | Amazon product photo               |
+| polystick-tu-plus.jpg  | Polyglass Polystick TU PLUS box + roll (official shot)     | polyglass.us                       |
+| polystick-ir-xe.jpg    | Polyglass Polystick IR-Xe roll (official product shot)     | polyglass.ca                       |
+| synthetic-underlayment.jpg | GAF FeltBuster rolls on a deck                         | Patrick Morin product photo        |
 
 Photos are illustrative product references for the CRM's internal
 templates. Owners can replace any photo URL per material in the
