@@ -605,7 +605,11 @@ describe("evaluateRemeasure totals verdict", () => {
 
   function post5jDrawing(overrides: Partial<RoofDrawing> = {}): RoofDrawing {
     return makeDrawing({
-      pipeline: { version: MEASUREMENT_PIPELINE_VERSION, origin: "auto_measurement", drawing_ready: true },
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: true,
+      },
       service_edge_lengths_lf: POST_5J_TOTALS,
       service_area_check: POST_5J_CHECK,
       ...overrides,
@@ -691,7 +695,15 @@ describe("totalsDiffer / edgeTotalsOf", () => {
   });
 
   it("treats half a foot as the noise floor", () => {
-    const base = { ridge: 10, hip: 0, valley: 0, eave: 0, rake: 0, pitch_change: 0, cover_junction: 0 };
+    const base = {
+      ridge: 10,
+      hip: 0,
+      valley: 0,
+      eave: 0,
+      rake: 0,
+      pitch_change: 0,
+      cover_junction: 0,
+    };
     expect(totalsDiffer(base, { ...base, ridge: 10.5 })).toBe(false);
     expect(totalsDiffer(base, { ...base, ridge: 10.51 })).toBe(true);
   });
