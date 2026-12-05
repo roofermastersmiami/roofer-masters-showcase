@@ -13,7 +13,7 @@ import { drawingsQuery } from "./roof-data";
 import { roofOrdersQuery, type RoofOrder } from "./roof-orders-data";
 import { Empty, SectionHeading } from "./CrmControls";
 import { useCrm } from "./CrmContext";
-import { isReportPdfStale } from "@/lib/roof-report-pdf";
+import { isReportPdfStale, reportPdfDrawingId } from "@/lib/roof-report-pdf";
 import { AWAITING_PIPELINE_NOTE, refreshFieldsOf } from "@/lib/report-refresh";
 
 export function RoofReports({
@@ -95,6 +95,24 @@ export function RoofReports({
               "Customer property";
             const autoState = autoFinish.get(row.id);
             const reportDate = new Date(row.created_at).toLocaleDateString();
+            // The date beside "PDF generated…" is the day that PDF
+            // was actually generated — the creation date of the
+            // drawing the on-file PDF was built from (its id is in
+            // the file name), falling back to the order's last
+            // update. It must NOT be the order's creation date:
+            // 2875 NW 4th St's report was requested 11/30/2026, so
+            // its card kept reading "· 11/30/2026" after the
+            // 2026-12-04 refresh landed a brand-new drawing and
+            // PDF, and the update looked like it never happened.
+            const pdfDrawingId = reportPdfDrawingId(row.file_path);
+            const pdfDrawingCreatedAt = pdfDrawingId
+              ? drawings.data?.find((drawing) => drawing.id === pdfDrawingId)?.created_at
+              : undefined;
+            const pdfDrawingTime =
+              typeof pdfDrawingCreatedAt === "string" ? Date.parse(pdfDrawingCreatedAt) : NaN;
+            const pdfDate = Number.isFinite(pdfDrawingTime)
+              ? new Date(pdfDrawingTime).toLocaleDateString()
+              : new Date(row.updated_at).toLocaleDateString();
             // The automatic-refresh sweep's durable verdict for
             // this report (see src/lib/report-refresh.ts): shown
             // when no live run is in flight, so a report kept
@@ -175,7 +193,7 @@ export function RoofReports({
                             ? "Drawing saved · PDF not generated yet"
                             : "Awaiting roof measurements"}
                       {" · "}
-                      {reportDate}
+                      {row.file_path ? pdfDate : reportDate}
                     </p>
                   )}
                   {refreshNote && (

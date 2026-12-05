@@ -19,7 +19,17 @@ const { openPdfStudio, storageDownload, orders, customers, drawings } = vi.hoist
       error: null,
     })),
     customers: [{ id: "cust-1", name: "West Park Owner" }],
-    drawings: [{ id: drawingId, geometry: {}, media: [] }],
+    drawings: [
+      {
+        id: drawingId,
+        geometry: {},
+        media: [],
+        // The current report's PDF was built from this drawing on
+        // Dec 4 — after both the order's creation (Nov 28) and its
+        // last generic update (Nov 30).
+        created_at: "2026-12-04T15:00:00.000Z",
+      },
+    ],
     orders: [
       {
         id: currentOrderId,
@@ -168,6 +178,34 @@ describe("RoofReports row actions", () => {
       expect(
         screen.getByText(/PDF generated from the saved roof measurement drawing/),
       ).toBeTruthy();
+    },
+    timeout,
+  );
+
+  it(
+    "dates a generated PDF by the day it was generated, not the day the report was requested",
+    async () => {
+      renderReports();
+      await screen.findByText("4311 SW 32nd Dr, West Park, FL 33023");
+
+      // 2875 NW 4th St, 2026-12-04: the refresh landed a new
+      // drawing + PDF, but the card kept showing the order's
+      // November creation date, so the update looked like it never
+      // happened. The date beside "PDF generated…" is the creation
+      // date of the drawing the on-file PDF was built from.
+      const pdfDate = new Date("2026-12-04T15:00:00.000Z").toLocaleDateString();
+      const requestedDate = new Date("2026-11-28T00:42:45.885668+00").toLocaleDateString();
+      expect(pdfDate).not.toBe(requestedDate);
+      expect(
+        screen.getByText(
+          new RegExp(`PDF generated from the saved roof measurement drawing · ${pdfDate}`),
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.queryByText(
+          new RegExp(`PDF generated from the saved roof measurement drawing · ${requestedDate}`),
+        ),
+      ).toBeNull();
     },
     timeout,
   );
