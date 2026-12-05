@@ -41,6 +41,35 @@ reference them as `/materials/<file>`.
 | tiger-paw.jpg              | GAF Tiger Paw 10-square roll                               | Bowens product photo               |
 | deck-armor.jpg             | GAF Deck-Armor roll                                        | eBay listing product photo         |
 | felt-15.jpg                | #15 felt roll, ASTM D226 Type I label                      | Home Depot (images.thdstatic.com)  |
+| tamko-heritage.jpg         | TAMKO Heritage architectural shingle bundles on a pallet   | Smick Lumber product photo         |
+| tamko-starter.jpg          | TAMKO 10 in. starter strip shingles fanned out             | Sutherlands product photo          |
+| tamko-hip-ridge.jpg        | TAMKO Heritage Hip and Ridge IR color view, Rustic Slate   | Home Depot product image           |
+| gaf-timberline-hdz.jpg     | GAF Timberline HDZ shingle bundles, Charcoal               | SurePulse image CDN photo          |
+| gaf-pro-start.jpg          | GAF Pro-Start starter strip carton and strip               | Home Depot product image           |
+| gaf-timbertex.jpg          | GAF TimberTex hip and ridge cap bundles on pallets         | Arrowhead Roofing photo            |
+| oc-duration.jpg            | Owens Corning TruDefinition Duration bundles, Onyx Black   | New Horizon Restoration photo      |
+| oc-starter-plus.jpg        | Owens Corning Starter Strip PLUS strips on the bundle      | ArchiExpo product image            |
+| oc-proedge.jpg             | Owens Corning ProEdge hip and ridge shingle bundle         | SuperArbor product image           |
+| certainteed-landmark.jpg   | CertainTeed Landmark architectural shingle pallets         | Salvex listing photo               |
+| certainteed-swiftstart.jpg | CertainTeed SwiftStart starter bundle with strips          | PJ Fitzpatrick photo               |
+| certainteed-shadow-ridge.jpg | CertainTeed Shadow Ridge caps installed on a hip         | Jim Miller Inc / CertainTeed asset |
+| iko-cambridge.jpg          | IKO Cambridge architectural shingle pallets, Dual Black    | FL Roofing Supply photo            |
+| iko-dynasty.jpg            | IKO Dynasty performance shingle bundles with ArmourZone    | Contractor Supply Exchange photo   |
+| atlas-pinnacle.jpg         | Atlas Pinnacle Pristine architectural shingle pallet       | Auction listing photo (CloudFront) |
+| step-flashing.jpg          | Aluminum preformed step flashing 5x7, 100-piece carton     | Menards product image              |
+| plastic-cement.jpg         | Karnak 19 Ultra rubberized flashing cement, 3-gal pail     | Home Depot product image           |
+| foam-closures.jpg          | Profiled foam closure strip on a ribbed metal panel        | Roll Forming Magazine photo        |
+| butyl-tape.jpg             | Butyl tape sealant roll for metal roof panel laps          | Metal Roofing Screws product image |
+| off-ridge-vent.jpg         | Master Flow galvanized slant-back roof louver vent         | RoofingDirect product image        |
+| cover-board.jpg            | Georgia-Pacific DensDeck gypsum roof board pallets         | Georgia-Pacific via buildgp.com    |
+| termination-bar.jpg        | GAF EverGuard termination bar with lip, 10 ft              | Walmart marketplace product image  |
+| asphalt-primer.jpg         | Karnak 108 asphalt primer ASTM D41, 5-gal pail             | Builders Warehouse product image   |
+| gutter-6in.jpg             | Amerimax 6 in. K-style aluminum gutter section             | Home Depot product image           |
+| downspout-3x4.jpg          | Amerimax 3x4 aluminum downspout section                    | Home Depot product image           |
+| gutter-elbow.jpg           | Amerimax 3x4 aluminum downspout A elbow                     | Home Depot product image           |
+| gutter-hanger.jpg          | Amerimax 6 in. hidden gutter hanger with screw (47814)     | Home Depot product image           |
+| gutter-end-cap.jpg         | Amerimax 6 in. K-style aluminum gutter end cap             | Home Depot product image           |
+| gutter-outlet.jpg          | Amerimax 6 in. gutter end with 3x4 drop outlet (47080)     | Home Depot product image           |
 
 Photos are illustrative product references for the CRM's internal
 templates. Owners can replace any photo URL per material in the

@@ -219,6 +219,86 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit_cents: 900,
     photo: "sealant.jpg",
   },
+  {
+    system: "Metal Roof",
+    item: "Foam Closure Strips (3 ft)",
+    description:
+      "Foam closure strips, 3-ft profiled polyethylene foam for corrugated and ribbed metal panels. Seals the panel profile at eaves, ridges and transitions against wind-driven rain, insects and embers. Standing-seam roofs use metal Z closures instead.",
+    category: "accessories",
+    unit: "piece",
+    unit_cents: 220,
+    photo: "foam-closures.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Butyl Tape Sealant (3/8 in x 45 ft)",
+    description:
+      "Butyl tape sealant, 3/32 x 3/8 in, 45-ft rolls. The standard sealant under panel side laps, closures, trim and fastener penetrations on metal roofs.",
+    category: "accessories",
+    unit: "roll",
+    unit_cents: 749,
+    photo: "butyl-tape.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 6 in. K-Style Aluminum Gutter (10 ft)",
+    description:
+      "6-in K-style aluminum gutter, 10-ft sections (Amerimax type). The standard residential gutter, paired with 3x4 downspouts in Miami-Dade.",
+    category: "materials",
+    unit: "stick",
+    unit_cents: 2398,
+    photo: "gutter-6in.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 3x4 Aluminum Downspout (10 ft)",
+    description:
+      "3 x 4 in rectangular aluminum downspout, 10-ft sections. The standard downspout size for 6-in K-style gutter.",
+    category: "materials",
+    unit: "stick",
+    unit_cents: 2299,
+    photo: "downspout-3x4.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 3x4 Downspout Elbows (A/B)",
+    description:
+      "3 x 4 in aluminum downspout elbows, A (front) and B (side) styles. Two per downspout at the gutter outlet plus one at the base.",
+    category: "accessories",
+    unit: "each",
+    unit_cents: 698,
+    photo: "gutter-elbow.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 6 in. Hidden Hangers with Screw",
+    description:
+      "6-in aluminum hidden gutter hangers with a pre-inserted screw. Space no more than 24-36 in apart along the gutter run.",
+    category: "fasteners",
+    unit: "each",
+    unit_cents: 418,
+    photo: "gutter-hanger.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 6 in. End Caps",
+    description:
+      "6-in K-style aluminum gutter end caps, left and right. Seal the ends of each gutter run.",
+    category: "accessories",
+    unit: "each",
+    unit_cents: 298,
+    photo: "gutter-end-cap.jpg",
+  },
+  {
+    system: "Metal Roof",
+    item: "Gutter — 6 in. End with 3x4 Drop Outlet",
+    description:
+      "6-in K-style aluminum gutter end with a built-in 3x4 drop outlet — ends a run and drops straight into the downspout.",
+    category: "accessories",
+    unit: "each",
+    unit_cents: 1398,
+    photo: "gutter-outlet.jpg",
+  },
   // ---- Shingle Roof ----
   {
     system: "Shingle Roof",
@@ -231,6 +311,76 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   },
   {
     system: "Shingle Roof",
+    item: "TAMKO Heritage Architectural Shingles",
+    description:
+      "TAMKO Heritage architectural (laminated) asphalt shingles, 13-1/4 x 39-3/8 in at 5-5/8 in exposure; 3 bundles (64 shingles) per sales square. ASTM D3462; ASTM D3161 Class F / D7158 Class H wind; UL 790 Class A; UL 2218 Class 3 impact. 110 mph standard wind warranty, 130 mph with the TAMKO High Wind Application. Miami-Dade NOA 26-0331.03.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 3797,
+    photo: "tamko-heritage.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "GAF Timberline HDZ Architectural Shingles",
+    description:
+      "GAF Timberline HDZ architectural shingles with LayerLock technology and the StrikeZone nailing area; 13-1/4 x 39-3/8 in at 5-5/8 in exposure, 3 bundles per square. StainGuard Plus 25-year algae protection, UL 2218 Class 3 impact, ASTM D3161 Class F / D7158 Class H wind; WindProven unlimited wind warranty with GAF accessories. Miami-Dade NOA 22-1221.04.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 4497,
+    photo: "gaf-timberline-hdz.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Owens Corning TruDefinition Duration Shingles",
+    description:
+      "Owens Corning TruDefinition Duration architectural shingles with SureNail Technology fabric nailing strip; 13-1/4 x 39-3/8 in at 5-5/8 in exposure, 3 bundles per square. 130 mph wind warranty (up to 160 mph with Owens Corning system components), UL 2218 Class 3 impact, StreakGuard algae resistance.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 4297,
+    photo: "oc-duration.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "CertainTeed Landmark Architectural Shingles",
+    description:
+      "CertainTeed Landmark architectural shingles with the NailTrak wide nailing area; 13-1/4 x 38-3/4 in at 5-5/8 in exposure, 3 bundles per square. StreakFighter algae resistance, UL 2218 Class 3 impact, 110 mph wind warranty (160 mph with CertainTeed starter and hip & ridge). Miami-Dade NOA 26-0706.02.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 4031,
+    photo: "certainteed-landmark.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "IKO Cambridge Architectural Shingles",
+    description:
+      "IKO Cambridge architectural shingles in the oversized Advantage format, 40-7/8 x 13-3/4 in at 5-7/8 in exposure — 3 bundles make a true 100 sq ft square. FastLock sealant, Class 3 impact resistance, 110 mph wind warranty (130 mph high-wind application). Miami-Dade product approval.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 5600,
+    photo: "iko-cambridge.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "IKO Dynasty Performance Shingles",
+    description:
+      "IKO Dynasty performance architectural shingles — ArmourZone reinforced nailing area with a tear-resistant reinforcing band, oversized 40-7/8 x 13-3/4 in format at 5-7/8 in exposure, 3 bundles per true square. Class 3 impact resistance; 130 mph wind warranty with high-wind application.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 6164,
+    photo: "iko-dynasty.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Atlas Pinnacle Pristine Shingles (Scotchgard)",
+    description:
+      "Atlas Pinnacle Pristine architectural shingles in the wide HP42 format, 42 x 14 in at 6 in exposure, 3 bundles per square. 3M Scotchgard protector with a lifetime algae warranty, 130 mph wind warranty, Class 3 impact resistance. Florida product approved, Miami-Dade approved.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 3400,
+    photo: "atlas-pinnacle.jpg",
+  },
+  {
+    system: "Shingle Roof",
     item: "Starter Strip Shingles",
     description: "Starter strip shingles for eaves and rakes.",
     category: "materials",
@@ -240,12 +390,92 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
   },
   {
     system: "Shingle Roof",
+    item: "TAMKO 10 in. Starter Strip Shingles",
+    description:
+      "TAMKO 10 in. Starter — self-sealing fiberglass asphalt starter course shingles, 10 x 40 in, about 100 linear ft per bundle (30 pieces). Eaves and rakes; a required component of TAMKO high-wind warranty applications.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 5999,
+    photo: "tamko-starter.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "GAF Pro-Start Starter Strip Shingles",
+    description:
+      "GAF Pro-Start starter strip shingles — pre-cut, self-sealing starter course with a factory-applied adhesive strip for eaves and rakes. About 120 linear ft per bundle.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 5497,
+    photo: "gaf-pro-start.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Owens Corning Starter Strip PLUS Shingles",
+    description:
+      "Owens Corning Starter Strip PLUS — continuous-adhesive starter shingles for eaves and rakes; each piece cuts to three lengths to cut waste. About 105 linear ft per bundle.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 5747,
+    photo: "oc-starter-plus.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "CertainTeed SwiftStart Starter Shingles",
+    description:
+      "CertainTeed SwiftStart starter shingles — metric starter course that splits into two strips for eaves and rakes, sized to pair with Landmark shingles. 116 linear ft per bundle.",
+    category: "materials",
+    unit: "bundle",
+    unit_cents: 6435,
+    photo: "certainteed-swiftstart.jpg",
+  },
+  {
+    system: "Shingle Roof",
     item: "Hip & Ridge Cap Shingles",
     description: "Hip and ridge cap shingles, matching the field shingle.",
     category: "ridge_caps",
     unit: "bundle",
     unit_cents: 5500,
     photo: "ridge-cap-shingles.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "TAMKO Heritage Hip & Ridge IR Shingles",
+    description:
+      "TAMKO Heritage Hip and Ridge IR — 12-1/4 x 12 in impact-resistant cap shingles, UL 2218 Class 4, about 33.3 linear ft per bundle. Color-matched cap for Heritage field shingles; UL 790 Class A fire and ASTM D3161 Class F wind ratings.",
+    category: "ridge_caps",
+    unit: "bundle",
+    unit_cents: 7297,
+    photo: "tamko-hip-ridge.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "GAF TimberTex Hip & Ridge Cap Shingles",
+    description:
+      "GAF TimberTex premium hip and ridge cap shingles — extra-large, double-layer caps for a deep dimensional ridge look, color-matched to Timberline field shingles. 20 linear ft per bundle (30 pieces).",
+    category: "ridge_caps",
+    unit: "bundle",
+    unit_cents: 6415,
+    photo: "gaf-timbertex.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Owens Corning ProEdge Hip & Ridge Shingles",
+    description:
+      "Owens Corning ProEdge hip and ridge shingles — pre-formed flexible caps with a shadow line, color-matched to Duration and Oakridge field shingles. 33 linear ft per bundle (66 pieces).",
+    category: "ridge_caps",
+    unit: "bundle",
+    unit_cents: 7097,
+    photo: "oc-proedge.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "CertainTeed Shadow Ridge Hip & Ridge Shingles",
+    description:
+      "CertainTeed Shadow Ridge hip and ridge shingles — caps with a deep shadow line, color-matched to Landmark field shingles. 30 linear ft per bundle (72 pieces).",
+    category: "ridge_caps",
+    unit: "bundle",
+    unit_cents: 8699,
+    photo: "certainteed-shadow-ridge.jpg",
   },
   {
     system: "Shingle Roof",
@@ -369,6 +599,26 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit: "piece",
     unit_cents: 2200,
     photo: "ridge-vent.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Aluminum Step Flashing 5x7 (100 ct)",
+    description:
+      "Aluminum step flashing, 5 x 7 in pre-formed pieces, 100 per box. One piece per shingle course where the roof meets a side wall, chimney or dormer cheek.",
+    category: "flashing",
+    unit: "box",
+    unit_cents: 3911,
+    photo: "step-flashing.jpg",
+  },
+  {
+    system: "Shingle Roof",
+    item: "Plastic Roof Cement (3 Gal)",
+    description:
+      "Plastic roof cement — Karnak 19 flashing cement, 3-gallon pail. Trowel-grade asphalt cement for sealing flashing joints, laps, pipe boots and shingle repairs; wet and dry application.",
+    category: "accessories",
+    unit: "pail",
+    unit_cents: 5797,
+    photo: "plastic-cement.jpg",
   },
   // ---- Tile Roof ----
   {
@@ -503,6 +753,16 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit_cents: 900,
     photo: "sealant.jpg",
   },
+  {
+    system: "Tile Roof",
+    item: "Off-Ridge Static Roof Vent (Galvanized)",
+    description:
+      "Galvanized off-ridge static roof vent — Master Flow slant-back louver, 60 sq in net free area, with a built-in flange that flashes under the tile or shingle courses away from the ridge. Attic exhaust ventilation on tile roofs.",
+    category: "accessories",
+    unit: "each",
+    unit_cents: 2571,
+    photo: "off-ridge-vent.jpg",
+  },
   // ---- TPO ----
   {
     system: "TPO",
@@ -522,6 +782,16 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit: "board",
     unit_cents: 3200,
     photo: "polyiso.jpg",
+  },
+  {
+    system: "TPO",
+    item: "Gypsum Cover Board 1/2 in (4x8 ft)",
+    description:
+      "Gypsum cover board, 1/2 in, 4x8 ft sheets (Georgia-Pacific DensDeck type) — glass-mat gypsum board over insulation under TPO and low-slope membranes: fire, hail and foot-traffic protection and a clean welding substrate. ASTM C1177; Florida product approved, Miami-Dade approved. Planning price — confirm against the supplier invoice.",
+    category: "materials",
+    unit: "board",
+    unit_cents: 2500,
+    photo: "cover-board.jpg",
   },
   {
     system: "TPO",
@@ -568,6 +838,16 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit_cents: 1400,
     photo: "drip-edge.jpg",
   },
+  {
+    system: "TPO",
+    item: "Aluminum Termination Bar (10 ft)",
+    description:
+      "Aluminum termination bar with lip, 1 in x 10 ft, pre-punched 6 in on center. Terminates and mechanically secures single-ply membrane at parapets, walls and curbs.",
+    category: "flashing",
+    unit: "stick",
+    unit_cents: 936,
+    photo: "termination-bar.jpg",
+  },
   // ---- Flat Roof ----
   {
     system: "Flat Roof",
@@ -604,6 +884,16 @@ export const MATERIAL_SEEDS: MaterialSeed[] = [
     unit: "pail",
     unit_cents: 5500,
     photo: "flashing-cement.jpg",
+  },
+  {
+    system: "Flat Roof",
+    item: "Asphalt Primer — ASTM D41 (5 Gal)",
+    description:
+      "Asphalt primer, ASTM D41 — Karnak 108, 5-gallon pail. Primes concrete, masonry and metal decks so SBS base sheets and flashing cements bond; about 0.5-1 gallon per square coverage.",
+    category: "accessories",
+    unit: "pail",
+    unit_cents: 6337,
+    photo: "asphalt-primer.jpg",
   },
   {
     system: "Flat Roof",
