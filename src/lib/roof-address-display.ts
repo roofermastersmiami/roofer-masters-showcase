@@ -201,10 +201,70 @@ function renderParsed(parsed: ParsedMeasurementAddress): string {
 }
 
 /**
+ * Country names, as they appear in geocoder output. A trailing
+ * country segment is display noise, never part of the address — a
+ * country sitting last must never be read as the city.
+ */
+const COUNTRY_SEGMENTS = new Set(["united states", "united states of america", "usa", "us"]);
+
+function normalizeCountrySegment(segment: string): string {
+  return segment.toLowerCase().replace(/[.]/g, "").replace(/\s+/g, " ").trim();
+}
+
+/** Strip a country glued onto the end of a segment ("FL 33177 USA"). */
+function stripTrailingCountry(segment: string): string {
+  return segment
+    .replace(/\s+(united states of america|united states|u\.?s\.?a\.?|u\.?s\.?|usa)$/i, "")
+    .trim();
+}
+
+/**
+ * Parse one comma-free chunk — "18100 SW 139th Ct Miami FL 33177":
+ * peel ZIP and state off the end; a trailing non-street word is the
+ * city. A chunk that does not start with a house number is not an
+ * address at all: it parses to nothing so callers get the raw text
+ * back instead of a re-cased street. A two-letter token that is also
+ * a street suffix ("Ct", "NE") counts as a state only when enough
+ * tokens remain for a city to exist after it — otherwise it is the
+ * street's own suffix, not Connecticut or Nebraska.
+ */
+function parseInlineAddress(chunk: string): ParsedMeasurementAddress {
+  const tokens = chunk.split(/\s+/).filter(Boolean);
+  if (!tokens.length || !/^\d/.test(tokens[0]!)) return { ...EMPTY_ADDRESS };
+  let zip = "";
+  let state = "";
+  if (tokens.length && /^\d{5}(-\d{4})?$/.test(tokens[tokens.length - 1]!)) {
+    zip = tokens.pop()!;
+  }
+  if (tokens.length && /^[A-Za-z]{2}$/.test(tokens[tokens.length - 1]!)) {
+    const maybeState = tokens[tokens.length - 1]!;
+    if (!STREET_WORD_DISPLAY[maybeState.toLowerCase()] || tokens.length - 1 >= 4) {
+      state = tokens.pop()!.toUpperCase();
+    }
+  } else if (tokens.length) {
+    const abbr = US_STATE_NAMES[tokens[tokens.length - 1]!.toLowerCase()];
+    if (abbr) {
+      state = abbr;
+      tokens.pop();
+    }
+  }
+  let city = "";
+  if (tokens.length >= 4) {
+    const last = tokens[tokens.length - 1]!;
+    const lastLower = last.toLowerCase();
+    if (!STREET_WORD_DISPLAY[lastLower] && !/^\d/.test(last)) {
+      city = titleCaseWord(tokens.pop()!);
+    }
+  }
+  return { street: canonicalStreet(tokens.join(" ")), city, state, zip };
+}
+
+/**
  * Parse any stored spelling of a property address into its parts.
  * County segments are dropped (a South Florida county implies FL);
- * "· Building N" suffixes are dropped — that is structure info,
- * not part of the address.
+ * country segments are dropped the same way; "· Building N"
+ * suffixes are dropped — that is structure info, not part of the
+ * address.
  */
 export function parseMeasurementAddress(raw: string): ParsedMeasurementAddress {
   const text = raw.split("·")[0]?.trim() ?? "";
@@ -220,39 +280,16 @@ export function parseMeasurementAddress(raw: string): ParsedMeasurementAddress {
     // A segment that does not start with a house number is not an
     // address at all (e.g. a report title): leave it unparsed so
     // callers get the raw text back instead of a re-cased street.
-    const tokens = segments[0]!.split(/\s+/).filter(Boolean);
-    if (!tokens.length || !/^\d/.test(tokens[0]!)) return { ...EMPTY_ADDRESS };
-    let zip = "";
-    let state = "";
-    if (tokens.length && /^\d{5}(-\d{4})?$/.test(tokens[tokens.length - 1]!)) {
-      zip = tokens.pop()!;
-    }
-    if (tokens.length && /^[A-Za-z]{2}$/.test(tokens[tokens.length - 1]!)) {
-      state = tokens.pop()!.toUpperCase();
-    } else if (tokens.length) {
-      const abbr = US_STATE_NAMES[tokens[tokens.length - 1]!.toLowerCase()];
-      if (abbr) {
-        state = abbr;
-        tokens.pop();
-      }
-    }
-    let city = "";
-    if (tokens.length >= 4) {
-      const last = tokens[tokens.length - 1]!;
-      const lastLower = last.toLowerCase();
-      if (!STREET_WORD_DISPLAY[lastLower] && !/^\d/.test(last)) {
-        city = titleCaseWord(tokens.pop()!);
-      }
-    }
-    return { street: canonicalStreet(tokens.join(" ")), city, state, zip };
+    return parseInlineAddress(stripTrailingCountry(segments[0]!));
   }
   // Drop county segments first: the city is the last remaining
   // segment, and a county sitting last must never be read as one.
   let state = "";
   const kept: string[] = [];
   for (const segment of segments) {
-    if (/county/i.test(segment)) {
-      const countyName = segment
+    const cleaned = stripTrailingCountry(segment);
+    if (/county/i.test(cleaned)) {
+      const countyName = cleaned
         .toLowerCase()
         .replace(/\s*county\s*/gi, " ")
         .replace(/\s+/g, " ")
@@ -260,7 +297,8 @@ export function parseMeasurementAddress(raw: string): ParsedMeasurementAddress {
       if (!state && FLORIDA_COUNTIES.has(countyName)) state = "FL";
       continue;
     }
-    kept.push(segment);
+    if (COUNTRY_SEGMENTS.has(normalizeCountrySegment(cleaned))) continue;
+    if (cleaned) kept.push(cleaned);
   }
   let zip = "";
   // A trailing segment may carry state and ZIP together ("FL 33125"):
@@ -286,6 +324,23 @@ export function parseMeasurementAddress(raw: string): ParsedMeasurementAddress {
         if (!state) state = abbr;
         kept.pop();
       }
+    }
+  }
+  // A last segment that still carries the whole address inline —
+  // "18100 SW 139th Ct Miami Florida 33177", from a geocoder that
+  // puts no comma between street, city and state — is not a city.
+  // Parse it inline and merge: its street and city win, its state
+  // and ZIP fill only what the segments above did not already set.
+  if (kept.length && /^\d/.test(kept[kept.length - 1]!)) {
+    const inline = parseInlineAddress(kept[kept.length - 1]!);
+    if (inline.street) {
+      kept.pop();
+      return {
+        street: inline.street,
+        city: inline.city,
+        state: state || inline.state,
+        zip: zip || inline.zip,
+      };
     }
   }
   const city = kept.length ? titleCaseWords(kept.pop()!) : "";

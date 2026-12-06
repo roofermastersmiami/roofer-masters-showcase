@@ -16,6 +16,38 @@ describe("formatMeasurementAddress (Fredy, 2026-12-05)", () => {
     );
   });
 
+  it("canonicalizes the long geocoded form with a country segment (live 18100 case)", () => {
+    expect(
+      formatMeasurementAddress("18100 SW 139th Ct Miami Florida 33177, United States, FL"),
+    ).toBe("18100 SW 139th Ct, Miami, FL 33177");
+  });
+
+  it("canonicalizes the country segment in its other spellings", () => {
+    for (const country of ["USA", "U.S.A.", "United States of America", "US"]) {
+      expect(
+        formatMeasurementAddress(`18100 SW 139th Ct Miami Florida 33177, ${country}, FL`),
+      ).toBe("18100 SW 139th Ct, Miami, FL 33177");
+    }
+    // Country glued onto the ZIP segment, with no comma of its own.
+    expect(formatMeasurementAddress("18100 SW 139th Ct, Miami, FL 33177 USA")).toBe(
+      "18100 SW 139th Ct, Miami, FL 33177",
+    );
+  });
+
+  it("canonicalizes the comma-free inline form with and without a ZIP", () => {
+    expect(formatMeasurementAddress("18100 SW 139th Ct Miami Florida 33177")).toBe(
+      "18100 SW 139th Ct, Miami, FL 33177",
+    );
+    expect(formatMeasurementAddress("18100 SW 139th Ct Miami Florida, United States, FL")).toBe(
+      "18100 SW 139th Ct, Miami, FL",
+    );
+  });
+
+  it("never reads a street suffix as a state", () => {
+    expect(formatMeasurementAddress("18100 SW 139th Ct")).toBe("18100 SW 139th Ct");
+    expect(parseMeasurementAddress("18100 SW 139th Ct").state).toBe("");
+  });
+
   it("formats the long geocoded form to the same short line, minus the ZIP it never had", () => {
     expect(formatMeasurementAddress("18100, Southwest 139th Court, Miami, Miami-Dade County")).toBe(
       "18100 SW 139th Ct, Miami, FL",
@@ -58,6 +90,17 @@ describe("formatMeasurementAddress (Fredy, 2026-12-05)", () => {
 });
 
 describe("parseMeasurementAddress", () => {
+  it("splits the country form into its parts, ZIP preserved", () => {
+    expect(
+      parseMeasurementAddress("18100 SW 139th Ct Miami Florida 33177, United States, FL"),
+    ).toEqual({
+      street: "18100 SW 139th Ct",
+      city: "Miami",
+      state: "FL",
+      zip: "33177",
+    });
+  });
+
   it("splits the short form into its parts", () => {
     expect(parseMeasurementAddress("18100 SW 139TH CT, MIAMI, FL, 33177")).toEqual({
       street: "18100 SW 139th Ct",
@@ -76,6 +119,15 @@ describe("parseMeasurementAddress", () => {
 });
 
 describe("isSamePropertyAddress", () => {
+  it("matches the country form against the short form", () => {
+    expect(
+      isSamePropertyAddress(
+        "18100 SW 139th Ct Miami Florida 33177, United States, FL",
+        "18100 SW 139th Ct, Miami, FL 33177",
+      ),
+    ).toBe(true);
+  });
+
   it("matches the long and short forms of one property, either direction", () => {
     expect(
       isSamePropertyAddress(
@@ -110,6 +162,12 @@ describe("isSamePropertyAddress", () => {
 });
 
 describe("pickDisplayAddress", () => {
+  it("picks the country form and formats it short", () => {
+    expect(pickDisplayAddress(["18100 SW 139th Ct Miami Florida 33177, United States, FL"])).toBe(
+      "18100 SW 139th Ct, Miami, FL 33177",
+    );
+  });
+
   it("picks the fullest spelling — the one carrying the ZIP", () => {
     expect(
       pickDisplayAddress([
