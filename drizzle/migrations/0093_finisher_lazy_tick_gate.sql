@@ -48,6 +48,17 @@
 -- rules change in the TypeScript, this function must change in
 -- the same PR.
 --
+-- Correction (same day, before the cron repoint): the first
+-- applied version of this function read finish_state's absent
+-- keys as SQL NULL inside its NOT clauses, which silently made
+-- every fresh order "not due" (three-valued logic: NOT (NULL
+-- AND ...) is NULL, never true). Rolled-back simulations against
+-- production caught it — a fresh order must read as work, a
+-- terminally failed one must not. Every leaf predicate is now a
+-- coalesced strict boolean (finish_due_flags below), and the
+-- definition in this file is the corrected one; the function is
+-- CREATE OR REPLACE, so re-applying this migration is the fix.
+--
 -- The pg_cron job itself is NOT altered here (the migration
 -- replay runs on a scratch Postgres without pg_cron/pg_net,
 -- the same reason 0091 kept the job out). After this merge the
@@ -88,37 +99,53 @@ AS $$
     ORDER BY o.created_at ASC
     LIMIT 10
   ),
-  finish_work AS (
-    SELECT 1
-    FROM finish_candidates c
-    WHERE
-      -- finishDue: orders at FINISH_MAX_FAILURES (3) loud
-      -- failures wait for the owner's Retry.
+  -- finishDue (src/lib/server-finisher.ts) as strict booleans:
+  -- finish_state keys the tick has not written yet read as NULL
+  -- in SQL but as absent/falsy in the tick's parser, so every
+  -- leaf is coalesced — an un-coalesced NULL inside the NOT
+  -- clauses below would silently read as "not due" forever.
+  finish_due_flags AS (
+    SELECT
       (CASE WHEN c.finish_state->>'failures' ~ '^[0-9]+$'
             THEN (c.finish_state->>'failures')::integer
-            ELSE 0 END) < 3
-      -- finishDue: parked on a human building pick whose wait
-      -- (PICK_WAIT_MS, 1 hour) has not expired. A missing or
-      -- unparseable pick time counts as unexpired.
-      AND NOT (
-        c.finish_state->'waiting_pick' = 'true'::jsonb
-        AND c.provider_reference IS NOT DISTINCT FROM
-            c.finish_state->>'pick_job_id'
-        AND NOT (
-          c.finish_state->>'pick_at' ~
-            '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
-          AND (c.finish_state->>'pick_at')::timestamptz
-              <= now() - interval '1 hour'
-        )
-      )
-      -- finishDue: a terminal failure inside
-      -- FINISH_RETRY_INTERVAL_MS (10 minutes) is backing off.
-      AND NOT (
+            ELSE 0 END) AS failures,
+      coalesce(c.finish_state->'waiting_pick' = 'true'::jsonb, false)
+        AS waiting_pick,
+      (c.provider_reference IS NOT DISTINCT FROM
+        c.finish_state->>'pick_job_id') AS pick_ref_matches,
+      -- The pick wait (PICK_WAIT_MS, 1 hour) has expired. A
+      -- missing or unparseable pick time counts as unexpired,
+      -- the tick's Date.parse NaN branch. The regex is strict
+      -- enough (real months/days/hours) that the cast beside it
+      -- can only ever see a valid timestamp.
+      coalesce(
+        c.finish_state->>'pick_at' ~
+          '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+        AND (c.finish_state->>'pick_at')::timestamptz
+            <= now() - interval '1 hour',
+        false) AS pick_expired,
+      -- A terminal failure inside FINISH_RETRY_INTERVAL_MS
+      -- (10 minutes) is backing off.
+      coalesce(
         c.finish_state->>'failure_at' ~
-          '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+          '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
         AND (c.finish_state->>'failure_at')::timestamptz
-            > now() - interval '10 minutes'
-      )
+            > now() - interval '10 minutes',
+        false) AS failure_backoff
+    FROM finish_candidates c
+  ),
+  finish_work AS (
+    SELECT 1
+    FROM finish_due_flags f
+    WHERE
+      -- Orders at FINISH_MAX_FAILURES (3) loud failures wait
+      -- for the owner's Retry.
+      f.failures < 3
+      -- Parked on a human building pick whose wait has not
+      -- expired.
+      AND NOT (f.waiting_pick AND f.pick_ref_matches
+               AND NOT f.pick_expired)
+      AND NOT f.failure_backoff
   ),
   -- Refresh lane candidates: the tick's own selection, least
   -- recently attempted first, capped at 5. The cap applies to
@@ -170,7 +197,9 @@ AS $$
       -- legacy and verified drawings never read as deficient).
       (d.geometry->'pipeline' IS NOT NULL
         AND (d.geometry->>'verified') IS DISTINCT FROM 'true'
-        AND d.geometry->'pipeline'->>'drawing_ready' = 'false'
+        AND coalesce(
+              d.geometry->'pipeline'->>'drawing_ready' = 'false',
+              false)
       ) AS deficient,
       (ro.refresh_attempted_at IS NOT NULL
         AND ro.refresh_attempted_at > now() - interval '6 hours'
