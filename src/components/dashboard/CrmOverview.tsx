@@ -30,6 +30,7 @@ import {
   allSharesQuery,
 } from "./operations-data";
 import { activityQuery } from "./foundation-data";
+import { formatAddressesInText } from "@/lib/roof-address-display";
 import { ProcessOverview } from "./ProcessOverview";
 import { Choice } from "./CrmControls";
 import { useCrm } from "./CrmContext";
@@ -867,7 +868,9 @@ export function CrmOverview() {
                       }}
                     >
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold">{a.body}</p>
+                        <p className="truncate text-sm font-semibold">
+                          {formatAddressesInText(a.body)}
+                        </p>
                         <p className="mt-1 text-xs text-muted-foreground">
                           {formatWhen(a.created_at)}
                         </p>

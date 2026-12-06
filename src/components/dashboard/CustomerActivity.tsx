@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { activityQuery } from "./foundation-data";
 import { formatWhen } from "./data";
+import { formatAddressesInText } from "@/lib/roof-address-display";
 export function CustomerActivity({ leadId }: { leadId: string }) {
   const activity = useQuery(activityQuery),
     qc = useQueryClient();
@@ -83,7 +84,9 @@ export function CustomerActivity({ leadId }: { leadId: string }) {
               <p className="text-xs text-muted-foreground">
                 {formatWhen(a.created_at)} · {a.kind.replaceAll("_", " ")}
               </p>
-              <p className="mt-1 whitespace-pre-wrap break-words text-sm">{a.body}</p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-sm">
+                {formatAddressesInText(a.body)}
+              </p>
             </div>
           ))}
       </div>
