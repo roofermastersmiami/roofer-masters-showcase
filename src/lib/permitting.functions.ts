@@ -862,7 +862,7 @@ export const getPermitWorkspace = createServerFn({ method: "POST" })
     }
     const { data: catalogRows } = await db
       .from("roof_cost_catalog")
-      .select("id,system,item,unit,unit_cents,description")
+      .select("id,system,item,unit,unit_cents,description,category")
       .order("system", { ascending: true })
       .order("item", { ascending: true });
     // Generated database types predate the company permit-settings columns;
