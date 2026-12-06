@@ -480,8 +480,10 @@ describe("server-side finisher tick", () => {
     const first = await runFinisherTick({ db: store as never });
     expect(first.pending).toContain(ORDER_ID);
     // The refresh lane cleared the stale finish job id and marked
-    // its own lane before submitting.
-    expect(orderRow(ORDER_ID)["provider_reference"]).toBeNull();
+    // its own lane before submitting. The clear is the column's
+    // empty default — provider_reference is NOT NULL in the real
+    // schema (migration 0019), so a NULL write throws there.
+    expect(orderRow(ORDER_ID)["provider_reference"]).toBe("");
     expect(parseFinishState(orderRow(ORDER_ID)["finish_state"]).lane).toBe("refresh");
 
     const second = await runFinisherTick({ db: store as never });
