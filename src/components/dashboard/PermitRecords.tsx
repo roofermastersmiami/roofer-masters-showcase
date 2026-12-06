@@ -124,8 +124,12 @@ import {
 
 import {
   assembliesForPermitSystem,
+  assemblyUnderlaymentLabel,
+  attachmentMethodForAssembly,
+  attachmentMethodOptions,
   formatBomQtyRule,
   resolveAssemblyBom,
+  underlaymentCatalogOptions,
   type AssemblyCatalogEntry,
   type RoofAssemblyRow,
 } from "@/lib/roof-assemblies";
@@ -504,6 +508,9 @@ export function PermitRecords() {
   const [deleteConfirmId, setDeleteConfirmId] = useState("");
   const [cancelConfirmId, setCancelConfirmId] = useState("");
   const [deleteJurisdictionConfirmId, setDeleteJurisdictionConfirmId] = useState("");
+  // Jurisdiction records browser: one record at a time, found by search.
+  const [jurisdictionBrowseId, setJurisdictionBrowseId] = useState("");
+  const [jurisdictionSearch, setJurisdictionSearch] = useState("");
   const [deleteApprovalConfirmId, setDeleteApprovalConfirmId] = useState("");
   const [deleteInspectionConfirmId, setDeleteInspectionConfirmId] = useState("");
   const [editingId, setEditingId] = useState("");
@@ -864,6 +871,53 @@ export function PermitRecords() {
   const leads = workspaceExtras?.leads ?? [];
   const proposals = workspaceExtras?.proposals ?? [];
   const jurisdictions = (workspace.data?.jurisdictions ?? []) as PermitJurisdictionRecord[];
+
+  // Jurisdiction records browser + override-form pickers (Fredy,
+  // 2026-12-06): the records are browsed one at a time through a
+  // searchable picker instead of a page-long list, and the override
+  // form's code / municipality / portal name are picked from the records
+  // that already exist — picking one fills the rest of the form from
+  // that record, so an override only changes what differs.
+  const browsedJurisdiction =
+    jurisdictions.find((record) => record.id === jurisdictionBrowseId) ?? null;
+  const jurisdictionSearchNeedle = jurisdictionSearch.trim().toLowerCase();
+  const jurisdictionBrowseOptions = jurisdictions.filter(
+    (record) =>
+      !jurisdictionSearchNeedle ||
+      [record.municipality, record.county, record.code, record.portal_name]
+        .join(" ")
+        .toLowerCase()
+        .includes(jurisdictionSearchNeedle) ||
+      record.id === jurisdictionBrowseId,
+  );
+  const jurisdictionCodeOptions = [...new Set(jurisdictions.map((record) => record.code))].sort(
+    (a, b) => a.localeCompare(b),
+  );
+  const jurisdictionMunicipalityOptions = [
+    ...new Set(jurisdictions.map((record) => record.municipality)),
+  ].sort((a, b) => a.localeCompare(b));
+  const jurisdictionPortalNameOptions = [
+    ...new Set(jurisdictions.map((record) => record.portal_name).filter(Boolean)),
+  ].sort((a, b) => a.localeCompare(b));
+  const jurisdictionRecordForCode = (code: string) =>
+    jurisdictions.find((record) => record.code === code) ?? null;
+  /** Fill the override draft from a record: everything already known
+   *  about the jurisdiction arrives on its own; the user then only
+   *  changes what is different for their company. */
+  const applyJurisdictionBase = (record: PermitJurisdictionRecord) => {
+    setJurisdictionDraft((current) => ({
+      ...current,
+      code: record.code,
+      county: record.county,
+      municipality: record.municipality,
+      portal_name: record.portal_name,
+      portal_url: record.portal_url ?? "",
+      property_appraiser_url: record.property_appraiser_url ?? "",
+      inspection_url: record.inspection_url ?? "",
+      noc_threshold_dollars: String(record.noc_threshold_cents / 100),
+      notes: record.notes ?? "",
+    }));
+  };
 
   // Address-first intake: the typed address matches a company property,
   // whose job (when one exists) is auto-selected below; when the property
@@ -1514,6 +1568,12 @@ export function PermitRecords() {
   }, [expandedId]);
   const assemblies = (workspace.data?.assemblies ?? []) as unknown as RoofAssemblyRow[];
   const catalog = (workspace.data?.catalog ?? []) as unknown as AssemblyCatalogEntry[];
+  // Permit-form dropdown options, derived from the catalog and the
+  // assemblies themselves (never a hand-typed list): underlayments are
+  // the catalog's underlayment products; attachment methods are the ones
+  // the company's assemblies actually use.
+  const underlaymentOptions = underlaymentCatalogOptions(catalog);
+  const attachmentOptions = attachmentMethodOptions(assemblies, catalog);
   const pickerAssemblies = assembliesForPermitSystem(assemblies, roofingSystem);
   const selectedAssembly = pickerAssemblies.find((assembly) => assembly.id === assemblyId);
 
@@ -2318,64 +2378,103 @@ export function PermitRecords() {
               <CardDescription>
                 The shared city and county records are kept up to date centrally. You can add your
                 own version (an "override") with the same code — your version is the one the permit
-                forms use for portal links and NOC thresholds.
+                forms use for portal links and NOC thresholds. Pick a record below to see its
+                details; only the one you pick is shown.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               {jurisdictions.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No jurisdiction records loaded.</p>
               ) : (
-                <div className="space-y-2">
-                  {jurisdictions.map((record) => (
-                    <div
-                      key={record.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
-                    >
+                <div className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className={labelClass} htmlFor="jurisdiction-search">
+                        Search jurisdictions
+                      </label>
+                      <Input
+                        id="jurisdiction-search"
+                        value={jurisdictionSearch}
+                        onChange={(event) => setJurisdictionSearch(event.target.value)}
+                        placeholder="Type a city, county, or code"
+                        maxLength={120}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass} htmlFor="jurisdiction-browse">
+                        Jurisdiction
+                      </label>
+                      <select
+                        id="jurisdiction-browse"
+                        className={inputClass}
+                        value={jurisdictionBrowseId}
+                        onChange={(event) => setJurisdictionBrowseId(event.target.value)}
+                      >
+                        <option value="">Pick a jurisdiction to see its details</option>
+                        {jurisdictionBrowseOptions.map((record) => (
+                          <option key={record.id} value={record.id}>
+                            {record.municipality}, {record.county} County — {record.code}
+                            {record.company_id ? " (your override)" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  {browsedJurisdiction ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2 font-medium">
-                          {record.municipality}, {record.county} County
-                          {record.company_id ? (
+                          {browsedJurisdiction.municipality}, {browsedJurisdiction.county} County
+                          {browsedJurisdiction.company_id ? (
                             <Badge variant="default">Your override</Badge>
                           ) : (
                             <Badge variant="secondary">Shared</Badge>
                           )}
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          Code: {record.code} · Portal: {record.portal_name || "Not named"} · NOC
-                          threshold:{" "}
+                          Code: {browsedJurisdiction.code} · Portal:{" "}
+                          {browsedJurisdiction.portal_name || "Not named"} · NOC threshold:{" "}
                           {new Intl.NumberFormat("en-US", {
                             style: "currency",
                             currency: "USD",
-                          }).format(record.noc_threshold_cents / 100)}
+                          }).format(browsedJurisdiction.noc_threshold_cents / 100)}
                         </div>
-                        {record.portal_url && (
+                        {browsedJurisdiction.portal_url && (
                           <a
                             className="text-xs text-primary underline"
-                            href={record.portal_url}
+                            href={browsedJurisdiction.portal_url}
                             target="_blank"
                             rel="noreferrer"
                           >
                             Official portal
                           </a>
                         )}
+                        {browsedJurisdiction.notes ? (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {browsedJurisdiction.notes}
+                          </p>
+                        ) : null}
                       </div>
-                      {record.company_id ? (
+                      {browsedJurisdiction.company_id ? (
                         <div className="flex gap-2">
                           <Button
                             size="sm"
                             variant="outline"
                             onClick={() =>
                               setJurisdictionDraft({
-                                id: record.id,
-                                code: record.code,
-                                county: record.county,
-                                municipality: record.municipality,
-                                portal_name: record.portal_name,
-                                portal_url: record.portal_url ?? "",
-                                property_appraiser_url: record.property_appraiser_url ?? "",
-                                inspection_url: record.inspection_url ?? "",
-                                noc_threshold_dollars: String(record.noc_threshold_cents / 100),
-                                notes: record.notes ?? "",
+                                id: browsedJurisdiction.id,
+                                code: browsedJurisdiction.code,
+                                county: browsedJurisdiction.county,
+                                municipality: browsedJurisdiction.municipality,
+                                portal_name: browsedJurisdiction.portal_name,
+                                portal_url: browsedJurisdiction.portal_url ?? "",
+                                property_appraiser_url:
+                                  browsedJurisdiction.property_appraiser_url ?? "",
+                                inspection_url: browsedJurisdiction.inspection_url ?? "",
+                                noc_threshold_dollars: String(
+                                  browsedJurisdiction.noc_threshold_cents / 100,
+                                ),
+                                notes: browsedJurisdiction.notes ?? "",
                               })
                             }
                           >
@@ -2385,14 +2484,20 @@ export function PermitRecords() {
                             size="sm"
                             variant="ghost"
                             disabled={deleteJurisdiction.isPending}
-                            onClick={() => setDeleteJurisdictionConfirmId(record.id)}
+                            onClick={() => setDeleteJurisdictionConfirmId(browsedJurisdiction.id)}
                           >
                             <Trash2 className="mr-1 size-3.5" /> Delete
                           </Button>
                         </div>
                       ) : null}
                     </div>
-                  ))}
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      {jurisdictionBrowseOptions.length === 0
+                        ? "No jurisdiction matches that search."
+                        : "Pick a jurisdiction above to see its portal, code, and NOC threshold."}
+                    </p>
+                  )}
                 </div>
               )}
               <form
@@ -2407,22 +2512,47 @@ export function PermitRecords() {
                     ? "Edit your jurisdiction override"
                     : "Add a jurisdiction override for your company"}
                 </p>
+                {!jurisdictionDraft.id ? (
+                  <p className="-mt-2 text-xs text-muted-foreground sm:col-span-2 lg:col-span-3">
+                    Pick the jurisdiction from the list — its portal, links, and NOC threshold fill
+                    in on their own. Then change only what is different for your company.
+                  </p>
+                ) : null}
                 <div>
                   <label className={labelClass} htmlFor="jurisdiction-code">
-                    Code (lowercase, e.g. city-of-miami)
+                    Jurisdiction code
                   </label>
-                  <Input
+                  <select
                     id="jurisdiction-code"
+                    className={inputClass}
                     value={jurisdictionDraft.code}
-                    onChange={(event) =>
-                      setJurisdictionDraft((current) => ({
-                        ...current,
-                        code: event.target.value,
-                      }))
-                    }
-                    maxLength={100}
+                    onChange={(event) => {
+                      const record = jurisdictionRecordForCode(event.target.value);
+                      if (record) {
+                        applyJurisdictionBase(record);
+                      } else {
+                        setJurisdictionDraft((current) => ({
+                          ...current,
+                          code: event.target.value,
+                        }));
+                      }
+                    }}
                     required
-                  />
+                  >
+                    <option value="">Choose a jurisdiction…</option>
+                    {selectOptionsWithLegacy(jurisdictionCodeOptions, jurisdictionDraft.code).map(
+                      (code) => {
+                        const record = jurisdictionRecordForCode(code);
+                        return (
+                          <option key={code} value={code}>
+                            {record
+                              ? `${code} — ${record.municipality}, ${record.county} County`
+                              : code}
+                          </option>
+                        );
+                      },
+                    )}
+                  </select>
                 </div>
                 <div>
                   <label className={labelClass} htmlFor="jurisdiction-county">
@@ -2448,25 +2578,43 @@ export function PermitRecords() {
                   <label className={labelClass} htmlFor="jurisdiction-municipality">
                     Municipality
                   </label>
-                  <Input
+                  <select
                     id="jurisdiction-municipality"
+                    className={inputClass}
                     value={jurisdictionDraft.municipality}
-                    onChange={(event) =>
-                      setJurisdictionDraft((current) => ({
-                        ...current,
-                        municipality: event.target.value,
-                      }))
-                    }
-                    maxLength={160}
+                    onChange={(event) => {
+                      const record = jurisdictions.find(
+                        (item) => item.municipality === event.target.value,
+                      );
+                      if (record) {
+                        applyJurisdictionBase(record);
+                      } else {
+                        setJurisdictionDraft((current) => ({
+                          ...current,
+                          municipality: event.target.value,
+                        }));
+                      }
+                    }}
                     required
-                  />
+                  >
+                    <option value="">Choose a municipality…</option>
+                    {selectOptionsWithLegacy(
+                      jurisdictionMunicipalityOptions,
+                      jurisdictionDraft.municipality,
+                    ).map((municipality) => (
+                      <option key={municipality} value={municipality}>
+                        {municipality}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className={labelClass} htmlFor="jurisdiction-portal-name">
                     Portal name
                   </label>
-                  <Input
+                  <select
                     id="jurisdiction-portal-name"
+                    className={inputClass}
                     value={jurisdictionDraft.portal_name}
                     onChange={(event) =>
                       setJurisdictionDraft((current) => ({
@@ -2474,8 +2622,17 @@ export function PermitRecords() {
                         portal_name: event.target.value,
                       }))
                     }
-                    maxLength={200}
-                  />
+                  >
+                    <option value="">Not named</option>
+                    {selectOptionsWithLegacy(
+                      jurisdictionPortalNameOptions,
+                      jurisdictionDraft.portal_name,
+                    ).map((portalName) => (
+                      <option key={portalName} value={portalName}>
+                        {portalName}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className={labelClass} htmlFor="jurisdiction-portal-url">
@@ -3138,25 +3295,39 @@ export function PermitRecords() {
                       <label className={labelClass} htmlFor="permit-underlayment">
                         Underlayment
                       </label>
-                      <Input
+                      <select
                         id="permit-underlayment"
+                        className={inputClass}
                         value={underlayment}
                         onChange={(event) => setUnderlayment(event.target.value)}
-                        maxLength={300}
-                        placeholder="e.g. Polystick XFR"
-                      />
+                      >
+                        <option value="">Not chosen yet</option>
+                        {selectOptionsWithLegacy(underlaymentOptions, underlayment).map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label className={labelClass} htmlFor="permit-attachment">
                         Attachment method
                       </label>
-                      <Input
+                      <select
                         id="permit-attachment"
+                        className={inputClass}
                         value={attachmentMethod}
                         onChange={(event) => setAttachmentMethod(event.target.value)}
-                        maxLength={300}
-                        placeholder="e.g. Mechanically fastened"
-                      />
+                      >
+                        <option value="">Not chosen yet</option>
+                        {selectOptionsWithLegacy(attachmentOptions, attachmentMethod).map(
+                          (name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ),
+                        )}
+                      </select>
                     </div>
                     <div>
                       <label className={labelClass} htmlFor="permit-contract-value">
@@ -3200,7 +3371,20 @@ export function PermitRecords() {
                       id="permit-assembly"
                       className={inputClass}
                       value={assemblyId}
-                      onChange={(event) => setAssemblyId(event.target.value)}
+                      onChange={(event) => {
+                        const nextId = event.target.value;
+                        setAssemblyId(nextId);
+                        // The assembly states what will be installed, so
+                        // its underlayment and attachment method arrive
+                        // on their own; both stay changeable below.
+                        const assembly = assemblies.find((item) => item.id === nextId);
+                        if (assembly) {
+                          const label = assemblyUnderlaymentLabel(assembly, catalog);
+                          if (label) setUnderlayment(label);
+                          const method = attachmentMethodForAssembly(assembly, catalog);
+                          if (method) setAttachmentMethod(method);
+                        }
+                      }}
                     >
                       <option value="">No assembly — decide later</option>
                       {pickerAssemblies.map((assembly) => (
@@ -3217,7 +3401,8 @@ export function PermitRecords() {
                     ) : (
                       <p className="mt-1 text-xs text-muted-foreground">
                         The assembly names the exact material stack being installed; its bill of
-                        materials prints in the permit packet.
+                        materials prints in the permit packet. Picking one also fills in the
+                        underlayment and attachment method below — you can change either one.
                       </p>
                     )}
                     {selectedAssembly ? (
@@ -4666,13 +4851,6 @@ export function PermitRecords() {
                                                 400,
                                               ],
                                               ["folio_number", "Property folio", "text", 80],
-                                              ["underlayment", "Underlayment", "text", 300],
-                                              [
-                                                "attachment_method",
-                                                "Attachment method",
-                                                "text",
-                                                300,
-                                              ],
                                             ] as const
                                           ).map(([field, label, type, maxLength]) => (
                                             <EditTextField
@@ -4690,6 +4868,54 @@ export function PermitRecords() {
                                               }
                                             />
                                           ))}
+                                          <div>
+                                            <label className={labelClass}>Underlayment</label>
+                                            <select
+                                              className={inputClass}
+                                              aria-label="Underlayment"
+                                              value={editDraft.underlayment ?? ""}
+                                              onChange={(event) =>
+                                                setEditDraft((current) => ({
+                                                  ...current,
+                                                  underlayment: event.target.value,
+                                                }))
+                                              }
+                                            >
+                                              <option value="">Not chosen yet</option>
+                                              {selectOptionsWithLegacy(
+                                                underlaymentOptions,
+                                                editDraft.underlayment,
+                                              ).map((name) => (
+                                                <option key={name} value={name}>
+                                                  {name}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
+                                          <div>
+                                            <label className={labelClass}>Attachment method</label>
+                                            <select
+                                              className={inputClass}
+                                              aria-label="Attachment method"
+                                              value={editDraft.attachment_method ?? ""}
+                                              onChange={(event) =>
+                                                setEditDraft((current) => ({
+                                                  ...current,
+                                                  attachment_method: event.target.value,
+                                                }))
+                                              }
+                                            >
+                                              <option value="">Not chosen yet</option>
+                                              {selectOptionsWithLegacy(
+                                                attachmentOptions,
+                                                editDraft.attachment_method,
+                                              ).map((name) => (
+                                                <option key={name} value={name}>
+                                                  {name}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
                                           <div>
                                             <label className={labelClass}>Permit type</label>
                                             <select

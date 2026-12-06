@@ -98,6 +98,9 @@ export type AssemblyCatalogEntry = {
   unit: string;
   unit_cents: number;
   description: string;
+  /** Cost category from roof_cost_catalog (COST_CATEGORIES vocabulary);
+   *  older read paths may not select it, so it stays optional. */
+  category?: string;
 };
 
 function formatRule(kind: QtyKind, factor: number, edge: EdgeKind | null) {
@@ -126,6 +129,9 @@ export type AssemblyBomLine = {
   item: string;
   unit: string;
   description: string;
+  /** Cost category of the catalog row ("" when the row is gone or the
+   *  read path did not select it). */
+  category: string;
   qtyKind: QtyKind;
   qtyFactor: number;
   edge: EdgeKind | null;
@@ -152,6 +158,7 @@ export function resolveAssemblyBom(
       item: entry?.item ?? "Material no longer in the catalog",
       unit: entry?.unit ?? "",
       description: entry?.description ?? "",
+      category: entry?.category ?? "",
       qtyKind: item.qty_kind,
       qtyFactor: item.qty_factor,
       edge: item.edge,
@@ -160,6 +167,123 @@ export function resolveAssemblyBom(
       missing: !entry,
     };
   });
+}
+
+/**
+ * Permit-form dropdown derivations (Fredy, 2026-12-06).
+ *
+ * The permit form's Underlayment and Attachment method fields used to be
+ * free text. Their option lists are DERIVED from the data the app already
+ * holds — never a hand-typed list that can drift:
+ *
+ * - Underlayment options are the materials catalog's underlayment rows
+ *   (roof_cost_catalog category "underlayment": the Polystick line, the
+ *   felts, VersaShield, the synthetics, base and cap sheets).
+ * - An assembly's underlayment is the set of its bill-of-materials lines
+ *   that resolve to underlayment-category catalog rows, in stack order.
+ * - Attachment methods are read out of the assemblies themselves: each
+ *   assembly's name, description and material notes state how the system
+ *   goes on (self-adhered, mechanically fastened, torch-applied, …).
+ *   The method whose mention comes FIRST in that text is the assembly's
+ *   primary method — the descriptions lead with the primary system and
+ *   mention secondary details (peel-and-stick only at the eaves, a base
+ *   sheet under a torch cap) after it.
+ */
+
+export const UNDERLAYMENT_CATALOG_CATEGORY = "underlayment";
+
+/** Distinct underlayment product names the materials catalog carries. */
+export function underlaymentCatalogOptions(catalog: AssemblyCatalogEntry[]): string[] {
+  const names = new Set<string>();
+  for (const entry of catalog) {
+    if (entry.category === UNDERLAYMENT_CATALOG_CATEGORY && entry.item.trim()) {
+      names.add(entry.item);
+    }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+/** The underlayment layers one assembly installs, as catalog item names. */
+export function assemblyUnderlaymentLayers(
+  assembly: Pick<RoofAssemblyRow, "items">,
+  catalog: AssemblyCatalogEntry[],
+): string[] {
+  const seen = new Set<string>();
+  const layers: string[] = [];
+  for (const line of resolveAssemblyBom(assembly, catalog)) {
+    if (line.missing || line.category !== UNDERLAYMENT_CATALOG_CATEGORY) continue;
+    if (seen.has(line.item)) continue;
+    seen.add(line.item);
+    layers.push(line.item);
+  }
+  return layers;
+}
+
+/**
+ * The assembly's underlayment as the permit states it: the layers joined
+ * in stack order ("base sheet + cap sheet"), or "" when the assembly has
+ * no underlayment layer (a TPO assembly, for instance).
+ */
+export function assemblyUnderlaymentLabel(
+  assembly: Pick<RoofAssemblyRow, "items">,
+  catalog: AssemblyCatalogEntry[],
+): string {
+  return assemblyUnderlaymentLayers(assembly, catalog).join(" + ");
+}
+
+const ATTACHMENT_METHOD_DETECTORS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: "Torch-applied", pattern: /\btorch/i },
+  { label: "Hot-mopped", pattern: /hot[- ]?mop|mop[- ]?applied/i },
+  { label: "Self-adhered", pattern: /self[- ]adher|peel[- ]?(?:and|&)[- ]?stick/i },
+  { label: "Mechanically attached", pattern: /mechanically attached/i },
+  { label: "Mechanically fastened", pattern: /mechanically fastened/i },
+  { label: "Foam / adhesive-set", pattern: /\badhesive|foam[- ]?set/i },
+];
+
+function assemblyAttachmentText(
+  assembly: Pick<RoofAssemblyRow, "name" | "description" | "items">,
+  catalog: AssemblyCatalogEntry[],
+): string {
+  const parts = [assembly.name, assembly.description];
+  for (const line of resolveAssemblyBom(assembly, catalog)) {
+    parts.push(line.item, line.note);
+  }
+  return parts.join("\n");
+}
+
+/**
+ * The attachment method an assembly primarily uses, read from its own
+ * words; "" when the assembly never says how it attaches.
+ */
+export function attachmentMethodForAssembly(
+  assembly: Pick<RoofAssemblyRow, "name" | "description" | "items">,
+  catalog: AssemblyCatalogEntry[],
+): string {
+  const text = assemblyAttachmentText(assembly, catalog);
+  let bestLabel = "";
+  let bestIndex = Number.POSITIVE_INFINITY;
+  for (const detector of ATTACHMENT_METHOD_DETECTORS) {
+    const match = detector.pattern.exec(text);
+    if (match && match.index < bestIndex) {
+      bestIndex = match.index;
+      bestLabel = detector.label;
+    }
+  }
+  return bestLabel;
+}
+
+/**
+ * Every attachment method the given assemblies use, in the canonical
+ * order above — the permit form's Attachment method dropdown options.
+ */
+export function attachmentMethodOptions(
+  assemblies: Array<Pick<RoofAssemblyRow, "name" | "description" | "items">>,
+  catalog: AssemblyCatalogEntry[],
+): string[] {
+  const text = assemblies.map((assembly) => assemblyAttachmentText(assembly, catalog)).join("\n");
+  return ATTACHMENT_METHOD_DETECTORS.filter((detector) => detector.pattern.test(text)).map(
+    (detector) => detector.label,
+  );
 }
 
 /**
