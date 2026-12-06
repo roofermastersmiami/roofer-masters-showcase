@@ -1,5 +1,6 @@
 import { stageOf } from "./crm-foundation";
 import { money } from "./crm-schema";
+import { formatAddressesInText, formatMeasurementAddress } from "./roof-address-display";
 
 /**
  * The nine stages of the Roofer Masters process, top to bottom, as shown on
@@ -284,7 +285,14 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
         countLabel: waiting.length === 1 ? "new lead waiting" : "new leads waiting",
         recent: byNewest(data.leads, (l) => l.created_at)
           .slice(0, RECENT_LIMIT)
-          .map((l) => ({ label: l.name, detail: l.address || "No address yet" })),
+          // Address-first leads are named with the stored address itself,
+          // and the address field keeps the geocoder's long form — both
+          // render through the shared short-form formatter (PRs #374/#375
+          // did the same for the report cards and the activity feed).
+          .map((l) => ({
+            label: formatAddressesInText(l.name),
+            detail: l.address ? formatMeasurementAddress(l.address) : "No address yet",
+          })),
       };
     })(),
     measurement: (() => {
@@ -295,7 +303,9 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
         recent: byNewest(data.orders, (o) => o.created_at)
           .slice(0, RECENT_LIMIT)
           .map((o) => ({
-            label: o.address,
+            // Order addresses are stored in the geocoder's long form;
+            // show the same short form as every other surface.
+            label: formatMeasurementAddress(o.address),
             detail: ORDER_STATUS_LABELS[o.status] ?? o.status,
           })),
       };
