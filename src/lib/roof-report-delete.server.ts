@@ -22,9 +22,7 @@ export interface RoofReportDeleteDeps {
   /** RLS-scoped read: null when the report is missing or another tenant's.
    * Address and title feed the deletion audit entry; both are optional
    * so older callers can omit them (the audit then records the id). */
-  getReport(
-    reportId: string,
-  ): Promise<{
+  getReport(reportId: string): Promise<{
     id: string;
     file_path: string | null;
     address?: string;
@@ -162,8 +160,7 @@ export async function deleteRoofReportCascade(
   if (deps.recordDeletionAudit) {
     const where = report.address?.trim();
     const what = report.title?.trim();
-    const body =
-      `${where ? `${where}${what ? ` (${what})` : ""} — ` : ""}${input.reportId} — deleted by ${input.userId} on ${new Date().toISOString()}`;
+    const body = `${where ? `${where}${what ? ` (${what})` : ""} — ` : ""}${input.reportId} — deleted by ${input.userId} on ${new Date().toISOString()}`;
     await deps
       .recordDeletionAudit({ companyId: membership.company_id, body })
       .then(undefined, () => undefined);

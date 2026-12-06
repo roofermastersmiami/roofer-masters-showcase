@@ -1,11 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  parseFinishState,
-  runFinisherTick,
-  type FinisherOrderRow,
-} from "@/lib/server-finisher";
+import { parseFinishState, runFinisherTick, type FinisherOrderRow } from "@/lib/server-finisher";
 import { convertAnalysisResult } from "@/lib/finish-core";
 import { drawingSchema } from "@/lib/roof-geometry";
 
@@ -93,8 +89,7 @@ class FakeQuery {
       if (!m) return () => false;
       const [, col, op, rest] = m as [string, string, string, string];
       if (op === "is.null") return (r: Row) => r[col] == null;
-      return (r: Row) =>
-        typeof r[col] === "string" && (r[col] as string) <= rest;
+      return (r: Row) => typeof r[col] === "string" && (r[col] as string) <= rest;
     });
     this.filters.push((r) => clauses.some((c) => c(r)));
     return this;
@@ -149,7 +144,8 @@ class FakeQuery {
       const row = { ...this.insertRow };
       // Production ids are UUIDs — the tick's PDF-path check
       // rejects anything else, so generate a UUID-shaped id.
-      if (!row["id"]) row["id"] = `10000000-0000-4000-8000-${String(++this.store.seq).padStart(12, "0")}`;
+      if (!row["id"])
+        row["id"] = `10000000-0000-4000-8000-${String(++this.store.seq).padStart(12, "0")}`;
       this.rows.push(row);
       return [row];
     }
@@ -346,7 +342,9 @@ describe("server-side finisher tick", () => {
     const row = orderRow(ORDER_ID);
     expect(row["status"]).toBe("received");
     expect(typeof row["file_path"]).toBe("string");
-    expect(String(row["file_path"])).toMatch(/^roof-report\/11111111-1111-4111-8111-111111111111\//);
+    expect(String(row["file_path"])).toMatch(
+      /^roof-report\/11111111-1111-4111-8111-111111111111\//,
+    );
     expect(typeof row["drawing_id"]).toBe("string");
     const drawings = store.tables["roof_drawings"] ?? [];
     expect(drawings).toHaveLength(1);
@@ -371,7 +369,11 @@ describe("server-side finisher tick", () => {
     store.tables["roof_report_orders"] = [
       makeOrder({
         provider_reference: "job-1",
-        finish_state: { failures: 2, progress_key: "queued", progress_at: new Date().toISOString() },
+        finish_state: {
+          failures: 2,
+          progress_key: "queued",
+          progress_at: new Date().toISOString(),
+        },
       }),
     ];
     jobStates["job-1"] = {
@@ -407,9 +409,7 @@ describe("server-side finisher tick", () => {
         report_order_id: ORDER_ID,
       },
     ];
-    store.tables["roof_report_orders"] = [
-      makeOrder({ drawing_id: DRAWING_ID, file_path: null }),
-    ];
+    store.tables["roof_report_orders"] = [makeOrder({ drawing_id: DRAWING_ID, file_path: null })];
     const summary = await runFinisherTick({ db: store as never });
     expect(summary.finished).toContain(ORDER_ID);
     expect(orderRow(ORDER_ID)["status"]).toBe("received");

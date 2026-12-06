@@ -55,9 +55,7 @@ export const saveRoofDrawing = createServerFn({ method: "POST" })
               .eq("id", parentId)
               .single();
             if (error)
-              throw new Error(
-                `Could not load the previous drawing revision: ${error.message}`,
-              );
+              throw new Error(`Could not load the previous drawing revision: ${error.message}`);
             return parent;
           },
           getReport: async (reportId) => {
@@ -66,8 +64,7 @@ export const saveRoofDrawing = createServerFn({ method: "POST" })
               .select("property_id")
               .eq("id", reportId)
               .single();
-            if (error)
-              throw new Error(`Could not load the linked roof report: ${error.message}`);
+            if (error) throw new Error(`Could not load the linked roof report: ${error.message}`);
             return report;
           },
           insertDrawing: async (row) => {

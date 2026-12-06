@@ -31,9 +31,7 @@ describe("finisher lazy tick gate migration 0093", () => {
   });
 
   it("adds the work-pending gate the cron job consults before invoking the app", () => {
-    expect(migration).toMatch(
-      /CREATE OR REPLACE FUNCTION public\.roof_finisher_work_pending\(\)/i,
-    );
+    expect(migration).toMatch(/CREATE OR REPLACE FUNCTION public\.roof_finisher_work_pending\(\)/i);
     expect(migration).toMatch(/RETURNS boolean/i);
     expect(migration).toMatch(/STABLE/i);
     // The gate mirrors both tick lanes: the finish lane's due

@@ -8,11 +8,7 @@ import {
   structureToDrawing,
 } from "@/lib/roof-detection";
 import { restoreRoofDrawingMedia, type RoofDrawingMedia } from "@/lib/roof-drawing-media";
-import {
-  drawingSchema,
-  measureDrawing,
-  type RoofDrawing,
-} from "@/lib/roof-geometry";
+import { drawingSchema, measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
 import {
   AWAITING_PIPELINE_NOTE,
   MEASUREMENT_PIPELINE_VERSION,
@@ -232,7 +228,11 @@ export async function readDrawingRow(
   db: SupabaseClient<Database>,
   drawingId: string,
 ): Promise<RoofDrawingRow | null> {
-  const { data, error } = await db.from("roof_drawings").select("*").eq("id", drawingId).maybeSingle();
+  const { data, error } = await db
+    .from("roof_drawings")
+    .select("*")
+    .eq("id", drawingId)
+    .maybeSingle();
   if (error || !data) return null;
   return data as RoofDrawingRow;
 }
@@ -426,8 +426,9 @@ export async function generateAndAttachReportPdf(
   startFilePath: string | null,
   signal: AbortSignal,
 ): Promise<{ filePath: string } | { superseded: true }> {
-  const collect = deps.collectPhotos ?? ((d: RoofDrawing, m: RoofDrawingMedia[]) =>
-    collectReportPhotos(deps, d, m));
+  const collect =
+    deps.collectPhotos ??
+    ((d: RoofDrawing, m: RoofDrawingMedia[]) => collectReportPhotos(deps, d, m));
   const photos = await collect(drawing, media);
   const { roofDrawingPdf } = await import("@/lib/roof-drawing-pdf");
   const bytes = await roofDrawingPdf(

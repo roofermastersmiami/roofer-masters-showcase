@@ -375,14 +375,18 @@ async function tickAttachPdf(
   },
 ): Promise<unknown> {
   const { data } = args;
-  if (!data.path.startsWith(`roof-report/${data.id}/`) || !/^roof-report\/[a-f0-9-]+\/[a-f0-9-]+\.pdf$/.test(data.path))
+  if (
+    !data.path.startsWith(`roof-report/${data.id}/`) ||
+    !/^roof-report\/[a-f0-9-]+\/[a-f0-9-]+\.pdf$/.test(data.path)
+  )
     throw new Error("Invalid report file");
   const name = data.path.split("/").at(-1);
   if (!name) throw new Error("Invalid report file");
   const { data: files, error: listError } = await db.storage
     .from("roofing-proposals")
     .list(`roof-report/${data.id}`, { search: name });
-  if (listError || !files?.some((f) => f.name === name)) throw new Error("Upload the report PDF first");
+  if (listError || !files?.some((f) => f.name === name))
+    throw new Error("Upload the report PDF first");
   const { data: report, error: readError } = await db
     .from("roof_report_orders")
     .select("updated_at,status,file_path")
@@ -643,7 +647,13 @@ async function submitFreshJob(
   // Clear the submit-failure and pick-wait markers by omitting
   // them: JSON drops undefined-valued keys, so an explicit
   // undefined would leave the stale value in the column.
-  const { submit_failed_at: _submitFailedAt, waiting_pick: _waitingPick, pick_job_id: _pickJobId, pick_at: _pickAt, ...rest } = state;
+  const {
+    submit_failed_at: _submitFailedAt,
+    waiting_pick: _waitingPick,
+    pick_job_id: _pickJobId,
+    pick_at: _pickAt,
+    ...rest
+  } = state;
   await updateFinisherOrder(ctx.db, order.id, {
     provider_reference: submitted.jobId,
     finish_state: {
@@ -840,7 +850,8 @@ async function processFinishOrder(ctx: TickContext, order: FinisherOrderRow): Pr
         { order: fresh, drawingRow, customerName },
         ctx.signal,
       );
-      if ("superseded" in attached) ctx.summary.skipped.push({ id: order.id, reason: "superseded" });
+      if ("superseded" in attached)
+        ctx.summary.skipped.push({ id: order.id, reason: "superseded" });
       else ctx.summary.finished.push(order.id);
     } catch (cause) {
       await failOrder(
@@ -871,7 +882,13 @@ async function processFinishOrder(ctx: TickContext, order: FinisherOrderRow): Pr
     if (pin) {
       const pinError = await verifyPinOnBuilding(ctx.base, pin, fresh.address.trim());
       if (pinError) {
-        await failOrder(ctx, fresh, parseFinishState(fresh.finish_state), pinError, "Automatic measurement");
+        await failOrder(
+          ctx,
+          fresh,
+          parseFinishState(fresh.finish_state),
+          pinError,
+          "Automatic measurement",
+        );
         return;
       }
     }
@@ -904,7 +921,13 @@ async function processFinishOrder(ctx: TickContext, order: FinisherOrderRow): Pr
     return;
   }
   if (step.kind === "error") {
-    await failOrder(ctx, fresh, parseFinishState(fresh.finish_state), step.message, "Automatic measurement");
+    await failOrder(
+      ctx,
+      fresh,
+      parseFinishState(fresh.finish_state),
+      step.message,
+      "Automatic measurement",
+    );
     return;
   }
   // A completed job: convert with the shared converter, then
@@ -912,7 +935,13 @@ async function processFinishOrder(ctx: TickContext, order: FinisherOrderRow): Pr
   // engine produces.
   const converted = convertAnalysisResult(step.body);
   if (converted.kind === "unmeasurable") {
-    await failOrder(ctx, fresh, parseFinishState(fresh.finish_state), converted.message, "Automatic measurement");
+    await failOrder(
+      ctx,
+      fresh,
+      parseFinishState(fresh.finish_state),
+      converted.message,
+      "Automatic measurement",
+    );
     return;
   }
   try {
@@ -960,8 +989,7 @@ async function processRefreshOrder(ctx: TickContext, order: FinisherOrderRow): P
       drawing_id: order.drawing_id,
       refresh_generation: order.refresh_generation ?? 0,
       refresh_measurement_version: order.refresh_measurement_version ?? 0,
-      refresh_state:
-        (order.refresh_state as ReportRefreshFields["refresh_state"]) ?? "current",
+      refresh_state: (order.refresh_state as ReportRefreshFields["refresh_state"]) ?? "current",
       refresh_note: order.refresh_note,
       refresh_attempted_at: order.refresh_attempted_at,
       refresh_claimed_at: order.refresh_claimed_at,
@@ -1141,11 +1169,11 @@ async function processRefreshOrder(ctx: TickContext, order: FinisherOrderRow): P
  * summary, never aborts the tick), and the tick stops starting
  * new orders once its work budget is spent.
  */
-export async function runFinisherTick(options: FinisherTickOptions = {}): Promise<FinisherTickSummary> {
+export async function runFinisherTick(
+  options: FinisherTickOptions = {},
+): Promise<FinisherTickSummary> {
   const startedAt = Date.now();
-  const db =
-    options.db ??
-    (await import("@/integrations/supabase/client.server")).supabaseAdmin;
+  const db = options.db ?? (await import("@/integrations/supabase/client.server")).supabaseAdmin;
   const ctx: TickContext = {
     db,
     base: options.base ?? roofDetectionApiBase(),

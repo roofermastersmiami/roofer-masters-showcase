@@ -264,9 +264,7 @@ export function AutomatedRoofReport({
         void claimFinishFn({ data: { id: reportId } }).then(undefined, () => undefined);
       };
       claimOnce();
-      const claimTimer = reportId
-        ? window.setInterval(claimOnce, 5 * 60 * 1000)
-        : null;
+      const claimTimer = reportId ? window.setInterval(claimOnce, 5 * 60 * 1000) : null;
       const stopClaim = () => {
         if (claimTimer !== null) window.clearInterval(claimTimer);
       };
@@ -347,7 +345,15 @@ export function AutomatedRoofReport({
         }
       }
     },
-    [address, currentAddress, handleProgress, pointHint, includeOutbuilding, reportId, claimFinishFn],
+    [
+      address,
+      currentAddress,
+      handleProgress,
+      pointHint,
+      includeOutbuilding,
+      reportId,
+      claimFinishFn,
+    ],
   );
 
   // Start public-data analysis once when a new property address is loaded.

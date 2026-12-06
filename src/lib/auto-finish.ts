@@ -268,7 +268,8 @@ export async function measureOrderDrawing(
   // background measurement produces the drawing opening the report
   // would have produced, whichever runner measured it.
   const converted = convertAnalysisResult(outcome.body);
-  if (converted.kind === "unmeasurable") return { kind: "unmeasurable", message: converted.message };
+  if (converted.kind === "unmeasurable")
+    return { kind: "unmeasurable", message: converted.message };
   return { kind: "drawing", drawing: converted.drawing };
 }
 

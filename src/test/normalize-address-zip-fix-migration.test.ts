@@ -30,11 +30,11 @@ describe("normalize-address ZIP fix migration 0092", () => {
     // house number from the canonical key (live proof Dec 5).
     expect(previousMigration).toContain(String.raw`\m[0-9]{5}(-[0-9]{4})?\M`);
     // The live strip is the anchored form, not the old pattern.
-    expect(migration).toContain(
-      "regexp_replace(v, '\\m[0-9]{5}(-[0-9]{4})?\\s*$', '', 'g')",
-    );
+    expect(migration).toContain("regexp_replace(v, '\\m[0-9]{5}(-[0-9]{4})?\\s*$', '', 'g')");
     // The rest of the function is unchanged from 0091.
-    expect(migration).toContain("CREATE OR REPLACE FUNCTION public.normalize_property_address(p_address text)");
+    expect(migration).toContain(
+      "CREATE OR REPLACE FUNCTION public.normalize_property_address(p_address text)",
+    );
     expect(migration).toContain("18100 sw 139th ct miami");
   });
 });

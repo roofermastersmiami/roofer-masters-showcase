@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  saveReportDrawingRecord,
-  type RoofDrawingSaveDeps,
-} from "@/lib/roof-drawing-save.server";
+import { saveReportDrawingRecord, type RoofDrawingSaveDeps } from "@/lib/roof-drawing-save.server";
 import { roofPreset } from "@/lib/roof-geometry";
 
 /**
@@ -148,7 +145,9 @@ describe("saveReportDrawingRecord", () => {
   it("lets a revision conflict through recognizably for the caller to stand down on", async () => {
     const { deps } = makeDeps({
       insertDrawing: async () => {
-        throw new Error('duplicate key value violates unique constraint "roof_drawings_parent_revision_unique" (code 23505)');
+        throw new Error(
+          'duplicate key value violates unique constraint "roof_drawings_parent_revision_unique" (code 23505)',
+        );
       },
     });
     await expect(
