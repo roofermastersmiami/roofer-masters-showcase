@@ -1,4 +1,10 @@
-import { measureDrawing, type RoofDrawing, type RoofPlane } from "@/lib/roof-geometry";
+import {
+  measureDrawing,
+  type EdgeType,
+  type Point,
+  type RoofDrawing,
+  type RoofPlane,
+} from "@/lib/roof-geometry";
 import { BROWARD_AERIAL_EXTENT } from "@/lib/satellite-map";
 
 /**
@@ -540,13 +546,27 @@ function planeCentroid(plane: RoofPlane): { x: number; z: number } {
  * Transplant the candidate's per-segment edge classes onto the
  * stored drawing's planes — the stored points stay verbatim. A
  * stored plane takes the classes of the candidate plane that is
- * its mutual nearest centroid match (within 3 ft, equal point
- * counts); a plane with no such match keeps its stored classes.
- * Mutuality matters: at a T-junction one candidate plane can be
- * nearest to two stored planes, and only the mutual pair is a
- * real correspondence. Equal point counts are required because
- * the transplanted classes are indexed by segment — a plane
- * whose ring was re-cut has no one-to-one segment mapping.
+ * its mutual nearest centroid match (within 3 ft); a plane with
+ * no such match keeps its stored classes. Mutuality matters: at
+ * a T-junction one candidate plane can be nearest to two stored
+ * planes, and only the mutual pair is a real correspondence.
+ *
+ * The mapping is GEOMETRIC, per segment — not by ring index.
+ * The candidate's ring for the same facet can be re-cut between
+ * pipeline versions (2602 W 71st Pl, Dec 2026: the stored
+ * facet-2 ring has 13 points, the 5j candidate's has 12), and an
+ * index copy would either refuse the whole plane — leaving its
+ * stale pre-5j classes next to neighbours that took the new
+ * ones, so the shared seam carries two classes and the save
+ * throws "Shared edges must have matching classifications" — or
+ * scramble the classes when the rings start at different
+ * vertices. Instead each stored segment takes the class of the
+ * one candidate segment it lies on (the converter's own
+ * on-segment test: both endpoints within 0.1 ft of the
+ * candidate segment's line, inside its span). A segment that
+ * lies on none — or on two, because it spans a candidate split
+ * at a T-junction — keeps its stored class; the reconciliation
+ * below settles any seam it then disagrees on.
  */
 function transplantPlaneClasses(
   storedPlanes: RoofPlane[],
@@ -580,12 +600,164 @@ function transplantPlaneClasses(
     }
     return bestDist <= 3 ? best : -1;
   };
+  // Whether a stored segment lies on one candidate segment, in
+  // plan (the two sides of a seam share plan endpoints exactly
+  // but sit on different fitted planes, so elevations differ by
+  // centimetres — the same test the converter uses to stamp the
+  // service's classes onto its rings).
+  const liesOn = (p: Point, q: Point, a: Point, b: Point): boolean => {
+    const abx = b.x - a.x;
+    const abz = b.z - a.z;
+    const segLenSq = abx * abx + abz * abz;
+    if (segLenSq <= 0) return false;
+    const onSegment = (pt: Point): boolean => {
+      const t = ((pt.x - a.x) * abx + (pt.z - a.z) * abz) / segLenSq;
+      if (t < -0.02 || t > 1.02) return false;
+      return Math.hypot(pt.x - (a.x + t * abx), pt.z - (a.z + t * abz)) <= 0.1;
+    };
+    return onSegment(p) && onSegment(q);
+  };
   return storedPlanes.map((plane, i) => {
     const j = nearestCandidate(i);
     if (j < 0 || nearestStored(j) !== i) return plane;
     const match = candidatePlanes[j]!;
-    if (match.points.length !== plane.points.length) return plane;
-    return { ...plane, edges: [...match.edges] };
+    const edges = plane.edges.map((storedClass, k) => {
+      const p = plane.points[k]!;
+      const q = plane.points[(k + 1) % plane.points.length]!;
+      let claimed: EdgeType | null = null;
+      for (let s = 0; s < match.points.length; s++) {
+        const a = match.points[s]!;
+        const b = match.points[(s + 1) % match.points.length]!;
+        if (!liesOn(p, q, a, b)) continue;
+        if (claimed !== null) return storedClass; // spans a split: ambiguous
+        claimed = match.edges[s]!;
+      }
+      return claimed ?? storedClass;
+    });
+    return { ...plane, edges };
+  });
+}
+
+/**
+ * Fixed precedence for a shared edge whose two sides both took
+ * fresh classes that still disagree (a re-cut ring mapped the
+ * two sides onto different parts of a split candidate seam).
+ * Arbitrary but deterministic — the service totals, the numbers
+ * that matter, come from the candidate wholesale, so this only
+ * decides the seam's displayed label, never a total.
+ */
+const SHARED_EDGE_PRECEDENCE: readonly EdgeType[] = [
+  "ridge",
+  "valley",
+  "hip",
+  "pitch_change",
+  "step",
+  "eave",
+  "rake",
+  "wall",
+  "other",
+];
+
+/**
+ * Reconcile the shared-edge classes of a transplanted drawing:
+ * one class per shared physical edge, both facets agreeing, so
+ * the drawing always passes the geometry validation at save
+ * time. Segments are grouped by the plan-endpoint match the
+ * validator itself uses (0.05 ft); within a group whose classes
+ * disagree, the class a side took from the candidate wins over
+ * a side that kept its stored class — the fresh 5j verdict beats
+ * the stale one (2602: the patio-cover seam is a pitch_change
+ * on the transplanted side, the hip the stored facet-2 kept).
+ * When both sides took fresh classes that disagree, the fixed
+ * precedence above picks one. A group where nothing changed
+ * cannot disagree — the stored drawing measured cleanly — and
+ * is left alone. Pure: neither input is mutated.
+ */
+function reconcileSharedEdgeClasses(
+  storedPlanes: RoofPlane[],
+  updatedPlanes: RoofPlane[],
+): RoofPlane[] {
+  type SegmentRef = {
+    planeIndex: number;
+    segmentIndex: number;
+    a: Point;
+    b: Point;
+    type: EdgeType;
+    changed: boolean;
+  };
+  const segments: SegmentRef[] = [];
+  updatedPlanes.forEach((plane, planeIndex) => {
+    const stored = storedPlanes[planeIndex];
+    plane.points.forEach((a, segmentIndex) => {
+      const b = plane.points[(segmentIndex + 1) % plane.points.length]!;
+      segments.push({
+        planeIndex,
+        segmentIndex,
+        a,
+        b,
+        type: plane.edges[segmentIndex]!,
+        changed: stored !== undefined && stored.edges[segmentIndex] !== plane.edges[segmentIndex],
+      });
+    });
+  });
+  const planDistance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
+  const sameSegment = (a: Point, b: Point, c: Point, d: Point) =>
+    (planDistance(a, c) <= 0.05 && planDistance(b, d) <= 0.05) ||
+    (planDistance(a, d) <= 0.05 && planDistance(b, c) <= 0.05);
+  // Union-find over segments sharing one physical line (different
+  // planes only — a plane's own ring never disagrees with itself).
+  const parent = segments.map((_, index) => index);
+  const find = (index: number): number => {
+    let root = index;
+    while (parent[root] !== root) root = parent[root]!;
+    while (parent[index] !== index) {
+      const next = parent[index]!;
+      parent[index] = root;
+      index = next;
+    }
+    return root;
+  };
+  for (let i = 0; i < segments.length; i++) {
+    for (let j = i + 1; j < segments.length; j++) {
+      const first = segments[i]!;
+      const second = segments[j]!;
+      if (first.planeIndex === second.planeIndex) continue;
+      if (!sameSegment(first.a, first.b, second.a, second.b)) continue;
+      const rootI = find(i);
+      const rootJ = find(j);
+      if (rootI !== rootJ) parent[rootI] = rootJ;
+    }
+  }
+  const groups = new Map<number, SegmentRef[]>();
+  segments.forEach((segment, index) => {
+    const root = find(index);
+    groups.set(root, [...(groups.get(root) ?? []), segment]);
+  });
+  const resolved = new Map<string, EdgeType>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const classes = new Set(group.map((segment) => segment.type));
+    if (classes.size < 2) continue;
+    const changedClasses = [...new Set(group.filter((s) => s.changed).map((s) => s.type))];
+    let winner: EdgeType | null = null;
+    if (changedClasses.length === 1) {
+      winner = changedClasses[0]!;
+    } else if (changedClasses.length > 1) {
+      winner =
+        SHARED_EDGE_PRECEDENCE.find((type) => changedClasses.includes(type)) ?? changedClasses[0]!;
+    }
+    if (!winner) continue;
+    for (const segment of group) {
+      resolved.set(`${segment.planeIndex}:${segment.segmentIndex}`, winner);
+    }
+  }
+  if (resolved.size === 0) return updatedPlanes;
+  return updatedPlanes.map((plane, planeIndex) => {
+    const edges = plane.edges.map((type, segmentIndex) => {
+      const winner = resolved.get(`${planeIndex}:${segmentIndex}`);
+      return winner ?? type;
+    });
+    return edges.every((type, index) => type === plane.edges[index]) ? plane : { ...plane, edges };
   });
 }
 
@@ -623,9 +795,13 @@ function recomputeAreaCheck(
 /**
  * Update one drawing's totals from a fresh candidate, keeping its
  * geometry verbatim: per-segment edge classes transplanted from
- * the matching candidate planes, the service edge totals taken
- * from the candidate, and the service-area comparison recomputed
- * against this drawing's own measured area. The stamp becomes
+ * the matching candidate planes (geometrically, so a re-cut ring
+ * still transfers), the service edge totals taken from the
+ * candidate, and the service-area comparison recomputed against
+ * this drawing's own measured area. Shared edges are reconciled
+ * to one class per seam before the drawing is returned, so the
+ * geometry validation at save time can never reject a transplant
+ * for two sides of one seam disagreeing. The stamp becomes
  * the current pipeline version under the pipeline_refresh origin,
  * with drawing_ready carried from the stored stamp — the roof
  * itself was not re-measured into a new shape, so its readiness
@@ -634,7 +810,10 @@ function recomputeAreaCheck(
 function updateDrawingTotals(stored: RoofDrawing, candidate: RoofDrawing): RoofDrawing {
   const updated: RoofDrawing = {
     ...stored,
-    planes: transplantPlaneClasses(stored.planes, candidate.planes),
+    planes: reconcileSharedEdgeClasses(
+      stored.planes,
+      transplantPlaneClasses(stored.planes, candidate.planes),
+    ),
     ...(candidate.service_edge_lengths_lf
       ? { service_edge_lengths_lf: candidate.service_edge_lengths_lf }
       : {}),
