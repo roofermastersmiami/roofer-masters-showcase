@@ -360,11 +360,98 @@ export function formatMeasurementAddress(raw: string): string {
 }
 
 /**
- * True when two strings name the same property — the long geocoded
- * form and the short CRM form, either direction. The house number
- * anchors the match, so a neighbour on the same street still fails;
- * a missing ZIP or state on one side does not break it.
+ * A comma-separated segment that could belong to an address: a ZIP, a
+ * state, a county, a country, a street piece, or one to three
+ * capitalized words (a city like "West Park"). A segment with a
+ * lowercase word in it ("deleted by …", "call me tomorrow") is not
+ * one, so a sentence after the address stops the span instead of
+ * being swallowed into it.
  */
+function isAddressLikeSegment(segment: string): boolean {
+  const value = segment.trim();
+  if (!value || value.length > 48) return false;
+  if (/\b\d{5}(-\d{4})?\b/.test(value)) return true;
+  if (/^[A-Za-z]{2}$/.test(value)) return true;
+  if (US_STATE_NAMES[value.toLowerCase()]) return true;
+  if (COUNTRY_SEGMENTS.has(normalizeCountrySegment(value))) return true;
+  if (/county/i.test(value)) return true;
+  const words = value.replace(/[.,]/g, " ").split(/\s+/).filter(Boolean);
+  if (words.some((word) => STREET_WORD_DISPLAY[word.toLowerCase()])) return true;
+  return (
+    words.length >= 1 &&
+    words.length <= 3 &&
+    words.every((word) => /^[A-Z][A-Za-z.'-]*$/.test(word))
+  );
+}
+
+/**
+ * The address starting at `start` in `text`, if the text there really
+ * is one: the comma-separated segments from the house number while
+ * each next segment still looks like part of an address, stopping at
+ * a parenthesis, a dash separator, or a line break. A lone segment
+ * must end on a street suffix, a direction, or a ZIP — otherwise a
+ * sentence that merely starts with a house number ("18100 SW 139th
+ * Ct call me") is left alone. The candidate is validated through the
+ * same parser as the card formatter, so a date or an order id
+ * ("Dec 5, 2026") never formats.
+ */
+function addressSpanAt(text: string, start: number): { raw: string; formatted: string } | null {
+  let end = text.length;
+  for (const terminator of [" — ", " (", ")", "\n"]) {
+    const at = text.indexOf(terminator, start);
+    if (at !== -1 && at < end) end = at;
+  }
+  const region = text.slice(start, end);
+  const parts = region.split(",");
+  let taken = 0;
+  let takenLength = 0;
+  let offset = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const segment = parts[i]!.trim();
+    if (!segment) break;
+    if (i > 0 && !isAddressLikeSegment(segment)) break;
+    taken += 1;
+    takenLength = offset + parts[i]!.length;
+    offset += parts[i]!.length + 1;
+  }
+  if (!taken) return null;
+  const raw = region.slice(0, takenLength).trimEnd();
+  if (taken === 1) {
+    const lastToken = raw.split(/\s+/).pop() ?? "";
+    const lower = lastToken.toLowerCase().replace(/[.,]/g, "");
+    if (!STREET_WORD_DISPLAY[lower] && !/^\d{5}(-\d{4})?$/.test(lastToken)) return null;
+  }
+  const parsed = parseMeasurementAddress(raw);
+  if (!parsed.street) return null;
+  if (!parsed.city && !parsed.state && !parsed.zip && taken !== 1) return null;
+  return { raw, formatted: formatMeasurementAddress(raw) };
+}
+
+/**
+ * Format every address embedded in a longer string — an activity-feed
+ * body, a call note, a sentence — and leave every other word exactly
+ * as stored. The stored bodies are pre-composed ("New lead received:
+ * <name>", "<address> (<title>) — <order id> — deleted by …"), so
+ * the address has no field of its own: each span is found by its
+ * house number and formatted by the same parser the report cards
+ * use. Text with no address in it comes back untouched.
+ */
+export function formatAddressesInText(text: string): string {
+  if (!text) return text;
+  const starts = [...text.matchAll(/\b\d{1,6}(?=\s+[A-Za-z]|\s*,)/g)];
+  if (!starts.length) return text;
+  let out = "";
+  let cursor = 0;
+  for (const match of starts) {
+    const start = match.index ?? 0;
+    if (start < cursor) continue;
+    const span = addressSpanAt(text, start);
+    if (!span) continue;
+    out += text.slice(cursor, start) + span.formatted;
+    cursor = start + span.raw.length;
+  }
+  return out + text.slice(cursor);
+}
 export function isSamePropertyAddress(a: string, b: string): boolean {
   const left = parseMeasurementAddress(a);
   const right = parseMeasurementAddress(b);

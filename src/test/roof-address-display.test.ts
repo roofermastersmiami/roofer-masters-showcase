@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatAddressesInText,
   formatMeasurementAddress,
   isSamePropertyAddress,
   parseMeasurementAddress,
@@ -191,5 +192,67 @@ describe("pickDisplayAddress", () => {
 
   it("returns empty when there is nothing to show", () => {
     expect(pickDisplayAddress([null, undefined, "  "])).toBe("");
+  });
+});
+
+describe("formatAddressesInText (Dashboard activity feed, 2026-12-06)", () => {
+  it("formats the exact long form seen in the Dashboard activity feed", () => {
+    expect(
+      formatAddressesInText(
+        "18100, Southwest 139th Court, Miami, Miami-Dade County, Florida, 33177, United States",
+      ),
+    ).toBe("18100 SW 139th Ct, Miami, FL 33177");
+  });
+
+  it("formats the address inside a lead-received sentence and leaves the rest alone", () => {
+    expect(
+      formatAddressesInText(
+        "New lead received: 18100, Southwest 139th Court, Miami, Miami-Dade County, Florida, 33177, United States",
+      ),
+    ).toBe("New lead received: 18100 SW 139th Ct, Miami, FL 33177");
+  });
+
+  it("formats the short all-caps form to the same title-cased line", () => {
+    expect(formatAddressesInText("New lead received: 2602 W 71ST PL, HIALEAH, FL, 33016")).toBe(
+      "New lead received: 2602 W 71st Pl, Hialeah, FL 33016",
+    );
+  });
+
+  it("formats the long West 71st form", () => {
+    expect(
+      formatAddressesInText(
+        "New lead received: 2602, West 71st Place, Hialeah, Miami-Dade County, Florida, 33016, United States",
+      ),
+    ).toBe("New lead received: 2602 W 71st Pl, Hialeah, FL 33016");
+  });
+
+  it("formats a street-only name", () => {
+    expect(formatAddressesInText("New lead received: 3062 SW 189 AVE")).toBe(
+      "New lead received: 3062 SW 189 Ave",
+    );
+  });
+
+  it("formats both copies in the deletion-audit body and keeps the ids and date verbatim", () => {
+    expect(
+      formatAddressesInText(
+        "18100, Southwest 139th Court, Miami, Miami-Dade County, Florida, 33177, United States (18100, Southwest 139th Court, Miami, Miami-Dade County, Florida, 33177, United States) — ca80cc8d-de3c-48ba-86ce-7f7f6718432e — deleted by 1c633ded-fb54-455c-939a-9af3321c6016 on 2026-12-06T01:56:00.330505Z",
+      ),
+    ).toBe(
+      "18100 SW 139th Ct, Miami, FL 33177 (18100 SW 139th Ct, Miami, FL 33177) — ca80cc8d-de3c-48ba-86ce-7f7f6718432e — deleted by 1c633ded-fb54-455c-939a-9af3321c6016 on 2026-12-06T01:56:00.330505Z",
+    );
+  });
+
+  it("leaves entries with no address untouched", () => {
+    expect(formatAddressesInText("Sales stage manually recorded: estimate_sent")).toBe(
+      "Sales stage manually recorded: estimate_sent",
+    );
+    expect(formatAddressesInText("")).toBe("");
+  });
+
+  it("does not mistake a date or a sentence starting with a house number for an address", () => {
+    expect(formatAddressesInText("Report viewed on Dec 5, 2026")).toBe(
+      "Report viewed on Dec 5, 2026",
+    );
+    expect(formatAddressesInText("18100 SW 139th Ct call me")).toBe("18100 SW 139th Ct call me");
   });
 });
