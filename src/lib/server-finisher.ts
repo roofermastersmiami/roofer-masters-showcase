@@ -304,7 +304,7 @@ async function claimFinishOrderOrResume(
  * Whether the tick's own refresh is in flight on this order:
  * the tick's lane marker plus its own recent progress, or the
  * lane reset one tick ago (no job yet — the browser never clears
- * provider_reference, so a null job id with the tick's lane
+ * provider_reference, so an empty job id with the tick's lane
  * marker can only be the tick's own). The browser engine never
  * writes finish_state, so neither condition can be the browser's.
  */
@@ -1028,9 +1028,15 @@ async function processRefreshOrder(ctx: TickContext, order: FinisherOrderRow): P
   if (freshState.lane !== "refresh") {
     // First refresh tick for this report: clear the finish lane's
     // job id and machine state so the poll below can only ever
-    // see the refresh job.
+    // see the refresh job. The clear writes the column's empty
+    // default, never NULL: provider_reference is NOT NULL
+    // (migration 0019), and the NULL write threw on every first
+    // refresh tick in production (the 2026-12-06 tick summary for
+    // Miramar's report) — the lane could never start, so an
+    // awaiting-pipeline report re-failed silently every claim
+    // cycle instead of re-measuring.
     await updateFinisherOrder(ctx.db, fresh.id, {
-      provider_reference: null,
+      provider_reference: "",
       finish_state: { lane: "refresh", resubmits: 0 },
     });
     ctx.summary.pending.push(order.id);
