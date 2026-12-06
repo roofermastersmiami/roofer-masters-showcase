@@ -13,7 +13,13 @@ import {
   totalsDiffer,
   totalsOnlyUpdate,
 } from "@/lib/report-refresh";
-import { drawingSchema, type RoofDrawing, type RoofPlane } from "@/lib/roof-geometry";
+import {
+  drawingSchema,
+  measureDrawing,
+  type EdgeType,
+  type RoofDrawing,
+  type RoofPlane,
+} from "@/lib/roof-geometry";
 
 type RefreshOrderFacts = Parameters<typeof planReportRefresh>[0]["order"];
 
@@ -874,5 +880,301 @@ describe("totalsOnlyUpdate", () => {
     const candidate = candidateDrawing();
     const updated = totalsOnlyUpdate(stored, candidate);
     expect(evaluateRemeasure(drawingFacts(updated), drawingFacts(candidate))).toBe("verified");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Shared-edge reconciliation (2602 W 71st Pl, Dec 2026): the stored
+// totals refresh STOPPED with "Shared edges must have matching
+// classifications". The stored facet-2 ring has 13 points; the 5j
+// candidate's has 12 — a re-cut ring — so the old index-copy
+// transplant refused the whole plane, leaving its stale pre-5j
+// 'hip' on the patio-cover seam while the matching neighbour took
+// the candidate's 'pitch_change'. The updated drawing then failed
+// the geometry validation at save time and the refresh died. The
+// fixtures below are synthetic (no customer data) but shaped
+// exactly like that failure: two adjacent flat facets sharing one
+// seam, the stored side calling it a hip, the candidate calling
+// it a pitch change, and the big facet's ring re-cut by one
+// collinear vertex between the two versions.
+// ---------------------------------------------------------------------------
+
+describe("totalsOnlyUpdate shared-edge reconciliation", () => {
+  const PRE_5J_TOTALS = {
+    ridge: 68.6,
+    hip: 0,
+    valley: 72,
+    eave: 112.8,
+    rake: 86.9,
+    pitch_change: 0,
+  };
+  const POST_5J_TOTALS = {
+    ridge: 68.6,
+    hip: 0,
+    valley: 44.1,
+    eave: 112.8,
+    rake: 86.9,
+    pitch_change: 0,
+    cover_junction: 27.8,
+  };
+
+  function ringPlane(id: string, ring: Array<[number, number]>, edges: EdgeType[]): RoofPlane {
+    return {
+      id,
+      name: id,
+      points: ring.map(([x, z]) => ({ x, y: 10, z })),
+      edges,
+    };
+  }
+
+  // Stored big facet: 40x20 ft, 13 points — extra collinear
+  // vertices on the bottom and left edges. Segment 4 is the seam
+  // shared with the small facet: (40,0)-(40,20), a 'hip' in the
+  // pre-5j geometric derivation.
+  const BIG_RING: Array<[number, number]> = [
+    [0, 0],
+    [10, 0],
+    [20, 0],
+    [30, 0],
+    [40, 0],
+    [40, 20],
+    [30, 20],
+    [20, 20],
+    [10, 20],
+    [0, 20],
+    [0, 15],
+    [0, 10],
+    [0, 5],
+  ];
+  const BIG_STORED_EDGES: EdgeType[] = [
+    "eave",
+    "eave",
+    "eave",
+    "eave",
+    "hip",
+    "eave",
+    "eave",
+    "eave",
+    "eave",
+    "eave",
+    "rake",
+    "rake",
+    "rake",
+  ];
+  // Candidate big facet: the same 40x20 ft outline with the
+  // collinear (20,0) vertex dropped — 12 points. Segment 3 is
+  // the same physical seam, now a 'pitch_change' (the service's
+  // cover_junction).
+  const BIG_CANDIDATE_RING: Array<[number, number]> = [
+    [0, 0],
+    [10, 0],
+    [30, 0],
+    [40, 0],
+    [40, 20],
+    [30, 20],
+    [20, 20],
+    [10, 20],
+    [0, 20],
+    [0, 15],
+    [0, 10],
+    [0, 5],
+  ];
+  const BIG_CANDIDATE_EDGES: EdgeType[] = [
+    "eave",
+    "eave",
+    "eave",
+    "pitch_change",
+    "eave",
+    "eave",
+    "eave",
+    "eave",
+    "rake",
+    "rake",
+    "rake",
+    "rake",
+  ];
+  // Small facet: 20x20 ft to the east, sharing the (40,0)-(40,20)
+  // seam as its segment 3.
+  const SMALL_RING: Array<[number, number]> = [
+    [40, 0],
+    [60, 0],
+    [60, 20],
+    [40, 20],
+  ];
+
+  function storedDrawing(): RoofDrawing {
+    return makeDrawing({
+      planes: [
+        ringPlane("big", BIG_RING, BIG_STORED_EDGES),
+        ringPlane("small", SMALL_RING, ["eave", "rake", "eave", "hip"]),
+      ],
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+    });
+  }
+
+  function candidateDrawing(
+    overrides: {
+      bigEdges?: EdgeType[];
+      bigRing?: Array<[number, number]>;
+      smallEdges?: EdgeType[];
+    } = {},
+  ): RoofDrawing {
+    return makeDrawing({
+      planes: [
+        ringPlane(
+          "big",
+          overrides.bigRing ?? BIG_CANDIDATE_RING,
+          overrides.bigEdges ?? BIG_CANDIDATE_EDGES,
+        ),
+        ringPlane(
+          "small",
+          SMALL_RING,
+          overrides.smallEdges ?? ["eave", "rake", "eave", "pitch_change"],
+        ),
+      ],
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: true,
+      },
+      service_edge_lengths_lf: POST_5J_TOTALS,
+      service_area_check: {
+        service_area_sqft: 1975.1,
+        converted_area_sqft: 2280.2,
+        delta_pct: 15.45,
+        within_tolerance: false,
+      },
+    });
+  }
+
+  it("completes the 2602 totals update when the big facet's ring was re-cut", () => {
+    const stored = storedDrawing();
+    const candidate = candidateDrawing();
+    expect(evaluateRemeasure(drawingFacts(stored), drawingFacts(candidate))).toBe("totals");
+    const updated = totalsOnlyUpdate(stored, candidate);
+    // The stored points stay verbatim on both planes.
+    expect(updated.planes[0]!.points).toEqual(stored.planes[0]!.points);
+    expect(updated.planes[1]!.points).toEqual(stored.planes[1]!.points);
+    // The re-cut plane still takes the candidate's classes,
+    // segment by segment — its seam stops being a stale hip.
+    expect(updated.planes[0]!.edges[4]).toBe("pitch_change");
+    expect(updated.planes[1]!.edges[3]).toBe("pitch_change");
+    // The totals move to the 5j numbers, and the drawing the
+    // save path validates no longer throws on the shared seam.
+    expect(updated.service_edge_lengths_lf).toEqual(POST_5J_TOTALS);
+    expect(() => measureDrawing(updated)).not.toThrow();
+    expect(evaluateRemeasure(drawingFacts(updated), drawingFacts(candidate))).toBe("verified");
+  });
+
+  it("reconciles a seam whose stored segment spans a candidate split", () => {
+    const stored = storedDrawing();
+    // The candidate splits the seam into two segments with
+    // different classes — the stored seam segment spans both, so
+    // the geometric transplant leaves it a 'hip' while the small
+    // facet takes 'pitch_change'. The reconciliation must settle
+    // the seam to the fresh verdict instead of failing the save.
+    const splitRing: Array<[number, number]> = [
+      [0, 0],
+      [10, 0],
+      [30, 0],
+      [40, 0],
+      [40, 10],
+      [40, 20],
+      [30, 20],
+      [20, 20],
+      [10, 20],
+      [0, 20],
+      [0, 15],
+      [0, 10],
+      [0, 5],
+    ];
+    const splitEdges: EdgeType[] = [
+      "eave",
+      "eave",
+      "eave",
+      "valley",
+      "pitch_change",
+      "eave",
+      "eave",
+      "eave",
+      "eave",
+      "rake",
+      "rake",
+      "rake",
+      "rake",
+    ];
+    const candidate = candidateDrawing({ bigEdges: splitEdges, bigRing: splitRing });
+    const updated = totalsOnlyUpdate(stored, candidate);
+    // The spanning segment is settled to the fresh verdict, and
+    // every other segment keeps the class of the candidate
+    // segment it lies on — nothing is scrambled by ring index.
+    expect(updated.planes[0]!.edges).toEqual([
+      "eave",
+      "eave",
+      "eave",
+      "eave",
+      "pitch_change",
+      "eave",
+      "eave",
+      "eave",
+      "eave",
+      "rake",
+      "rake",
+      "rake",
+      "rake",
+    ]);
+    expect(updated.planes[1]!.edges[3]).toBe("pitch_change");
+    expect(updated.service_edge_lengths_lf).toEqual(POST_5J_TOTALS);
+    expect(() => measureDrawing(updated)).not.toThrow();
+  });
+
+  it("picks one class deterministically when both sides took fresh classes that disagree", () => {
+    const stored = storedDrawing();
+    // A synthetic inconsistent candidate: both sides of the seam
+    // took fresh classes, but different ones. The fixed
+    // precedence settles it (valley over pitch_change) and the
+    // drawing still validates.
+    const candidate = candidateDrawing({ smallEdges: ["eave", "rake", "eave", "valley"] });
+    const updated = totalsOnlyUpdate(stored, candidate);
+    expect(updated.planes[0]!.edges[4]).toBe("valley");
+    expect(updated.planes[1]!.edges[3]).toBe("valley");
+    expect(() => measureDrawing(updated)).not.toThrow();
+  });
+
+  it("maps classes geometrically when the candidate ring starts at a different vertex", () => {
+    // One quad, same points, candidate ring rotated by one
+    // vertex with its classes rotated to match: an index copy
+    // would scramble the classes; the geometric mapping must
+    // not. The candidate also reclassifies the right edge.
+    const ring: Array<[number, number]> = [
+      [0, 0],
+      [20, 0],
+      [20, 20],
+      [0, 20],
+    ];
+    const stored = makeDrawing({
+      planes: [ringPlane("p1", ring, ["eave", "rake", "eave", "rake"])],
+      pipeline: { version: 2, origin: "auto_measurement", drawing_ready: true },
+      service_edge_lengths_lf: PRE_5J_TOTALS,
+    });
+    const rotatedRing: Array<[number, number]> = [
+      [20, 0],
+      [20, 20],
+      [0, 20],
+      [0, 0],
+    ];
+    const candidate = makeDrawing({
+      planes: [ringPlane("p1", rotatedRing, ["ridge", "eave", "rake", "eave"])],
+      pipeline: {
+        version: MEASUREMENT_PIPELINE_VERSION,
+        origin: "auto_measurement",
+        drawing_ready: true,
+      },
+      service_edge_lengths_lf: POST_5J_TOTALS,
+    });
+    const updated = totalsOnlyUpdate(stored, candidate);
+    expect(updated.planes[0]!.edges).toEqual(["eave", "ridge", "eave", "rake"]);
+    expect(() => measureDrawing(updated)).not.toThrow();
   });
 });
