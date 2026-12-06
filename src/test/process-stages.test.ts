@@ -330,3 +330,69 @@ describe("buildProcessStages counts", () => {
     expect(view.recent[1]!.label).toBe("Later task");
   });
 });
+
+describe("buildProcessStages address display", () => {
+  // The exact long geocoded form the Dashboard showed for the 18100 lead
+  // and its measurement order before this fix (verified live, Dec 6).
+  const LONG_FORM =
+    "18100, Southwest 139th Court, Miami, Miami-Dade County, Florida, 33177, United States";
+  const SHORT_FORM = "18100 SW 139th Ct, Miami, FL 33177";
+
+  it("shows the short form in the Lead arrives stage for an address-named lead", () => {
+    const data: ProcessData = {
+      ...empty,
+      leads: [
+        {
+          id: "1",
+          name: LONG_FORM,
+          address: LONG_FORM,
+          created_at: "2026-12-05T18:30:00Z",
+          status: "new",
+          pipeline_stage: "new",
+        },
+      ],
+    };
+    const view = stage(data, "lead");
+    expect(view.recent[0]).toEqual({ label: SHORT_FORM, detail: SHORT_FORM });
+  });
+
+  it("keeps a person's name in Lead arrives and shortens only the address detail", () => {
+    const data: ProcessData = {
+      ...empty,
+      leads: [
+        {
+          id: "1",
+          name: "Maria Piega",
+          address: LONG_FORM,
+          created_at: "2026-12-05T18:30:00Z",
+          status: "new",
+          pipeline_stage: "new",
+        },
+        {
+          id: "2",
+          name: "No Address Yet",
+          address: null,
+          created_at: "2026-12-04T18:30:00Z",
+          status: "new",
+          pipeline_stage: "new",
+        },
+      ],
+    };
+    const view = stage(data, "lead");
+    expect(view.recent[0]).toEqual({ label: "Maria Piega", detail: SHORT_FORM });
+    expect(view.recent[1]).toEqual({ label: "No Address Yet", detail: "No address yet" });
+  });
+
+  it("shows the short form in the Roof measurement stage for a long-form order address", () => {
+    const data: ProcessData = {
+      ...empty,
+      orders: [
+        { id: "1", address: LONG_FORM, status: "received", created_at: "2026-12-05T18:30:00Z" },
+        { id: "2", address: LONG_FORM, status: "requested", created_at: "2026-12-04T18:30:00Z" },
+      ],
+    };
+    const view = stage(data, "measurement");
+    expect(view.recent[0]).toEqual({ label: SHORT_FORM, detail: "Report ready" });
+    expect(view.recent[1]).toEqual({ label: SHORT_FORM, detail: "Measuring automatically" });
+  });
+});
