@@ -73,6 +73,11 @@ describe("nightly data export migration 0095", () => {
     for (const table of ["leads", "crm_customers", "roof_jobs", "roof_report_orders", "crm_invoices"]) {
       expect(migration).toContain(`FROM public.${table}`);
     }
+    // crm_company_branding stays out of the SQL gate: in the
+    // migration history it is keyed by owner_user_id, not
+    // company_id, so referencing it would fail the replay.
+    const gateBody = migration.slice(migration.indexOf("crm_data_export_work_pending()"));
+    expect(gateBody).not.toContain("crm_company_branding");
   });
 
   it("documents the nightly cron wiring instead of creating the job in SQL", () => {

@@ -39,7 +39,13 @@
 --    src/lib/data-export.ts is authoritative per company and also
 --    covers the indirectly scoped entities — drawings,
 --    appointments, receptionist logs, sign templates — whose
---    parents' timestamps move with them).
+--    parents' timestamps move with them). One deliberate omission:
+--    crm_company_branding is not in the SQL gate — in the migration
+--    history that table is keyed by owner_user_id, not company_id,
+--    so a company_id probe would not even parse on a replayed
+--    schema; branding-only edits are rare, ride along with the
+--    record activity the gate does watch, and are always covered
+--    by the in-app gate and the on-demand download.
 --
 -- The bundle itself is assembled by the app (src/lib/
 -- data-export.server.ts): every company-scoped entity as JSON +
@@ -142,7 +148,6 @@ AS $$
     SELECT company_id, max(ts) AS latest
     FROM (
       SELECT id AS company_id, created_at AS ts FROM public.crm_companies
-      UNION ALL SELECT company_id, updated_at FROM public.crm_company_branding
       UNION ALL SELECT company_id, created_at FROM public.crm_company_memberships
       UNION ALL SELECT company_id, updated_at FROM public.crm_company_permit_settings
       UNION ALL SELECT company_id, created_at FROM public.crm_customers
