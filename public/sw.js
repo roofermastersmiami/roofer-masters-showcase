@@ -15,7 +15,7 @@
  * Page navigations are network-first: online, Fredy always gets the
  * current app; the cache is only an offline fallback.
  */
-const VERSION = "rm-crm-v4";
+const VERSION = "rm-crm-v5";
 const STATIC_CACHE = `static-${VERSION}`;
 const PAGE_CACHE = `pages-${VERSION}`;
 const APP_SHELL = [
@@ -25,7 +25,7 @@ const APP_SHELL = [
   "/icons/icon-512.png",
   "/icons/maskable-512.png",
   "/apple-touch-icon.png",
-  "/apple-touch-icon-v2.png",
+  "/apple-touch-icon-v3.png",
   "/favicon.png",
 ];
 
@@ -74,7 +74,7 @@ function isStaticAsset(url) {
     url.pathname === "/manifest.webmanifest" ||
     url.pathname === "/favicon.png" ||
     url.pathname === "/apple-touch-icon.png" ||
-    url.pathname === "/apple-touch-icon-v2.png"
+    url.pathname === "/apple-touch-icon-v3.png"
   );
 }
 
