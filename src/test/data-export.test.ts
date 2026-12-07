@@ -116,7 +116,13 @@ function seedCompany(store: MemoryStore, companyId: string, marker: string) {
     { id: companyId, name: `Company ${marker}`, slug: marker, created_at: T0 },
   ]);
   store.seed("crm_company_memberships", [
-    { id: `${marker}-membership`, company_id: companyId, user_id: `${marker}-user`, role: "owner", created_at: T0 },
+    {
+      id: `${marker}-membership`,
+      company_id: companyId,
+      user_id: `${marker}-user`,
+      role: "owner",
+      created_at: T0,
+    },
   ]);
   store.seed("crm_customers", [
     { id: `${marker}-customer`, company_id: companyId, name: `Customer ${marker}`, created_at: T0 },
@@ -128,7 +134,13 @@ function seedCompany(store: MemoryStore, companyId: string, marker: string) {
     { id: leadId, company_id: companyId, name: `Lead ${marker}`, created_at: T0, updated_at: T0 },
   ]);
   store.seed("lead_messages", [
-    { id: `${marker}-message`, company_id: companyId, lead_id: leadId, body: "hello", created_at: T0 },
+    {
+      id: `${marker}-message`,
+      company_id: companyId,
+      lead_id: leadId,
+      body: "hello",
+      created_at: T0,
+    },
   ]);
   store.seed("roof_jobs", [
     {
@@ -164,13 +176,25 @@ function seedCompany(store: MemoryStore, companyId: string, marker: string) {
     },
   ]);
   store.seed("appointments", [
-    { id: `${marker}-appointment`, lead_id: leadId, start_time: T0, created_at: T0, updated_at: T0 },
+    {
+      id: `${marker}-appointment`,
+      lead_id: leadId,
+      start_time: T0,
+      created_at: T0,
+      updated_at: T0,
+    },
   ]);
   store.seed("receptionist_logs", [
     { id: `${marker}-log`, lead_id: leadId, message: "call", created_at: T0 },
   ]);
   store.seed("pdf_sign_templates", [
-    { id: `${marker}-template`, created_by: `${marker}-user`, name: "Signoff", created_at: T0, updated_at: T0 },
+    {
+      id: `${marker}-template`,
+      created_by: `${marker}-user`,
+      name: "Signoff",
+      created_at: T0,
+      updated_at: T0,
+    },
   ]);
   store.seed("proposal_shares", [
     {
@@ -297,9 +321,7 @@ describe("nightly data export pipeline", () => {
     expect(ready).toHaveLength(EXPORT_RETENTION);
     expect(store.bundles.size).toBe(EXPORT_RETENTION);
     // The oldest seeded bundle is the one that went away.
-    expect(
-      [...store.bundles.keys()].some((path) => path.includes("000000000010")),
-    ).toBe(false);
+    expect([...store.bundles.keys()].some((path) => path.includes("000000000010"))).toBe(false);
   });
 
   it("blanks live capability tokens inside the bundle", async () => {
@@ -334,7 +356,8 @@ describe("nightly data export pipeline", () => {
     store.fetchEntityRows = async (entity, companyId, scopeIds) => {
       if (entity.table === "leads") throw new Error("boom");
       return original(entity, companyId, scopeIds);
-    };    const outcome = await runCompanyExport(store, COMPANY_A);
+    };
+    const outcome = await runCompanyExport(store, COMPANY_A);
     expect(outcome.status).toBe("failed");
     expect(store.exports.some((entry) => entry.status === "failed")).toBe(true);
   });
@@ -379,28 +402,36 @@ describe("export registry completeness", () => {
       resolve(process.cwd(), "src/integrations/supabase/types.ts"),
       "utf8",
     );
-    const tables = [...types.matchAll(/^      (\w+): \{\n        Row: \{([\s\S]*?)\n        \}/gm)].map(
-      ([, name, row]) => ({
-        name,
-        columns: [...row.matchAll(/^          (\w+):/gm)].map((m) => m[1]),
-      }),
-    );
+    const tables = [
+      ...types.matchAll(/^      (\w+): \{\n        Row: \{([\s\S]*?)\n        \}/gm),
+    ].map(([, name, row]) => ({
+      name,
+      columns: [...row.matchAll(/^          (\w+):/gm)].map((m) => m[1]),
+    }));
     // Platform tables that are deliberately NOT in a company
     // bundle, with the reason recorded in EXPORT_EXCLUSIONS.
-    const excluded = new Set(["site_content", "user_roles", "roof_cost_catalog", "instant_roof_rates"]);
+    const excluded = new Set([
+      "site_content",
+      "user_roles",
+      "roof_cost_catalog",
+      "instant_roof_rates",
+    ]);
     const exported = new Set(EXPORT_ENTITIES.map((entity) => entity.table));
     for (const table of tables) {
       if (excluded.has(table.name)) {
         expect(exported.has(table.name), table.name).toBe(false);
         continue;
       }
-      expect(exported.has(table.name), `table ${table.name} must be exported or excluded`).toBe(true);
+      expect(exported.has(table.name), `table ${table.name} must be exported or excluded`).toBe(
+        true,
+      );
       // The sharp pin: any table carrying a company_id column must
       // be in the bundle — no company data can be left behind.
       if (table.columns.includes("company_id")) {
-        expect(exported.has(table.name), `company-scoped table ${table.name} must be exported`).toBe(
-          true,
-        );
+        expect(
+          exported.has(table.name),
+          `company-scoped table ${table.name} must be exported`,
+        ).toBe(true);
       }
     }
     // And the registry names no table the schema does not have.

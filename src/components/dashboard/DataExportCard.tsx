@@ -45,8 +45,8 @@ export function DataExportCard() {
       <h2 className="text-lg font-semibold">Your data</h2>
       <p className="mb-4 mt-1 max-w-2xl text-sm text-muted-foreground">
         Your data is never locked away from you. Every night the CRM exports your whole company —
-        customers, leads, jobs, measurement reports, proposals, invoices and permits — into one file.
-        Download a copy whenever you like and keep it somewhere that's yours.
+        customers, leads, jobs, measurement reports, proposals, invoices and permits — into one
+        file. Download a copy whenever you like and keep it somewhere that's yours.
       </p>
       {status.isPending ? (
         <p className="text-sm text-muted-foreground">Checking your latest export…</p>

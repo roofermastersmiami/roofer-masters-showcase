@@ -50,9 +50,8 @@ export const Route = createFileRoute("/api/data-export")({
         if (error || !settings || (settings as { secret?: unknown }).secret !== secret) {
           return new Response("Invalid export secret", { status: 401 });
         }
-        const { createSupabaseExportStore, runNightlyExports } = await import(
-          "@/lib/data-export.server"
-        );
+        const { createSupabaseExportStore, runNightlyExports } =
+          await import("@/lib/data-export.server");
         const outcomes = await runNightlyExports(
           createSupabaseExportStore(supabaseAdmin as unknown as SupabaseClient),
         );
@@ -62,7 +61,10 @@ export const Route = createFileRoute("/api/data-export")({
         const secret = request.headers.get("x-export-secret");
         if (!secret) return new Response("Missing export secret", { status: 401 });
         const companyId = new URL(request.url).searchParams.get("company_id");
-        if (!companyId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(companyId)) {
+        if (
+          !companyId ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(companyId)
+        ) {
           return new Response("A valid company_id query parameter is required", { status: 400 });
         }
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -75,9 +77,8 @@ export const Route = createFileRoute("/api/data-export")({
         if (error || !settings || (settings as { secret?: unknown }).secret !== secret) {
           return new Response("Invalid export secret", { status: 401 });
         }
-        const { createSupabaseExportStore, ensureCompanyDownload } = await import(
-          "@/lib/data-export.server"
-        );
+        const { createSupabaseExportStore, ensureCompanyDownload } =
+          await import("@/lib/data-export.server");
         try {
           const download = await ensureCompanyDownload(
             createSupabaseExportStore(supabaseAdmin as unknown as SupabaseClient),

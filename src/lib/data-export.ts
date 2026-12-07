@@ -65,7 +65,12 @@ const company = (
  * export.
  */
 export const EXPORT_ENTITIES: readonly ExportEntity[] = [
-  { key: "company", table: "crm_companies", scope: { kind: "self" }, timestampColumn: "created_at" },
+  {
+    key: "company",
+    table: "crm_companies",
+    scope: { kind: "self" },
+    timestampColumn: "created_at",
+  },
   company("company_branding", "crm_company_branding", "updated_at"),
   company("company_memberships", "crm_company_memberships", "created_at"),
   company("company_permit_settings", "crm_company_permit_settings", "updated_at"),
@@ -148,7 +153,11 @@ export function redactRow(entity: ExportEntity, row: ExportRow): ExportRow {
 function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   const text =
-    typeof value === "string" ? value : typeof value === "object" ? JSON.stringify(value) : String(value);
+    typeof value === "string"
+      ? value
+      : typeof value === "object"
+        ? JSON.stringify(value)
+        : String(value);
   return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
@@ -183,7 +192,10 @@ export function exportWatermark(data: ExportData): string | null {
   return latest;
 }
 
-export function isExportDue(lastWatermark: string | null, currentWatermark: string | null): boolean {
+export function isExportDue(
+  lastWatermark: string | null,
+  currentWatermark: string | null,
+): boolean {
   if (lastWatermark === null) return true;
   if (currentWatermark === null) return false;
   return currentWatermark > lastWatermark;

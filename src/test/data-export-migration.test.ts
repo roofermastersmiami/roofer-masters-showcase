@@ -47,7 +47,9 @@ describe("nightly data export migration 0095", () => {
     expect(migration).toMatch(
       /REVOKE ALL ON TABLE public\.crm_export_settings FROM PUBLIC, anon, authenticated/,
     );
-    expect(migration).toMatch(/INSERT INTO public\.crm_export_settings \(id\) VALUES \('default'\)/);
+    expect(migration).toMatch(
+      /INSERT INTO public\.crm_export_settings \(id\) VALUES \('default'\)/,
+    );
   });
 
   it("creates the private bundle bucket with an own-company read policy", () => {
@@ -58,7 +60,9 @@ describe("nightly data export migration 0095", () => {
   });
 
   it("adds the work-pending gate and grants it to postgres only", () => {
-    expect(migration).toMatch(/CREATE OR REPLACE FUNCTION public\.crm_data_export_work_pending\(\)/);
+    expect(migration).toMatch(
+      /CREATE OR REPLACE FUNCTION public\.crm_data_export_work_pending\(\)/,
+    );
     expect(migration).toMatch(/RETURNS boolean/);
     expect(migration).toMatch(/STABLE/);
     expect(migration).toMatch(/status = 'ready'/);
@@ -70,7 +74,13 @@ describe("nightly data export migration 0095", () => {
     );
     // The gate watches the company's records, including the money
     // tables and the report orders a restore is built from.
-    for (const table of ["leads", "crm_customers", "roof_jobs", "roof_report_orders", "crm_invoices"]) {
+    for (const table of [
+      "leads",
+      "crm_customers",
+      "roof_jobs",
+      "roof_report_orders",
+      "crm_invoices",
+    ]) {
       expect(migration).toContain(`FROM public.${table}`);
     }
     // crm_company_branding stays out of the SQL gate: in the

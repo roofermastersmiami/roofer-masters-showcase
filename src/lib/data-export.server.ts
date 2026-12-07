@@ -75,7 +75,12 @@ async function fetchCompanyData(
   companyId: string,
 ): Promise<{ data: ExportData; companyRow: ExportRow | null }> {
   const data = new Map<string, readonly ExportRow[]>();
-  const scopeIds = { leadIds: [] as string[], propertyIds: [] as string[], orderIds: [] as string[], memberIds: [] as string[] };
+  const scopeIds = {
+    leadIds: [] as string[],
+    propertyIds: [] as string[],
+    orderIds: [] as string[],
+    memberIds: [] as string[],
+  };
   let companyRow: ExportRow | null = null;
   for (const entity of EXPORT_ENTITIES) {
     const rows = await store.fetchEntityRows(entity, companyId, scopeIds);
