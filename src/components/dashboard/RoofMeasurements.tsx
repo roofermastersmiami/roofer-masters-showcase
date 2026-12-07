@@ -52,6 +52,8 @@ import {
 import { loadReportAerial } from "@/lib/report-aerial.functions";
 import { ROOF_FEATURE_LEGEND } from "@/lib/roof-feature-styles";
 import { isSamePropertyAddress, pickDisplayAddress } from "@/lib/roof-address-display";
+import { refreshFieldsOf } from "@/lib/report-refresh";
+import { ReportConfidenceBadge } from "./ReportConfidenceBadge";
 import {
   getMeasurementActivitySnapshot,
   subscribeMeasurementActivity,
@@ -437,6 +439,13 @@ export function RoofMeasurements({
   const entries = structureEntries(d);
   const picked = pickedStructureDrawing(entries, pickedStructureKey);
   const displayDrawing = picked?.drawing ?? d;
+  // The confidence badge's order-level signal (CRM improvement #3):
+  // the refresh sweep's durable state for this report, read the same
+  // way the report cards read it. The drawing-level signals come
+  // from the displayed drawing itself.
+  const reportRefreshState = report
+    ? refreshFieldsOf(report as unknown as Record<string, unknown>).refresh_state
+    : null;
   // The order's confirmed measurement pin for the 3D/2D scene, in
   // drawing coordinates — the scene marks it instead of the
   // footprint centroid. Only for the main drawing: a picked
@@ -974,6 +983,13 @@ export function RoofMeasurements({
               ? `${displayMeasurement.area.toFixed(1)} sq ft`
               : "0.0 sq ft"}
           </p>
+          {hasMeasurement && (
+            <ReportConfidenceBadge
+              drawing={displayDrawing}
+              refreshState={reportRefreshState}
+              className="mt-1"
+            />
+          )}
         </div>
         <div>
           <p className="text-xs text-muted-foreground">Roofing squares</p>

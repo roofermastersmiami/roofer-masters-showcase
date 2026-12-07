@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { ArrowRight, Eye, FileText, MapPin, RotateCcw, Search } from "lucide-react";
@@ -15,6 +15,8 @@ import { roofOrdersQuery, type RoofOrder } from "./roof-orders-data";
 import { Empty, SectionHeading } from "./CrmControls";
 import { useCrm } from "./CrmContext";
 import { isReportPdfStale } from "@/lib/roof-report-pdf";
+import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
+import { ReportConfidenceBadge } from "./ReportConfidenceBadge";
 import { AWAITING_PIPELINE_NOTE, refreshFieldsOf } from "@/lib/report-refresh";
 import { formatMeasurementAddress, isSamePropertyAddress } from "@/lib/roof-address-display";
 import { retryRoofOrder } from "@/lib/roof-orders.functions";
@@ -78,6 +80,18 @@ export function RoofReports({
   }
 
   const query = search.trim().toLocaleLowerCase();
+  // Parsed drawings by id, for the confidence badge on each card
+  // (CRM improvement #3): the badge reads the drawing's stored
+  // service check and pipeline stamp, so a card whose drawing does
+  // not parse simply shows no badge.
+  const drawingById = useMemo(() => {
+    const map = new Map<string, RoofDrawing>();
+    for (const row of drawings.data ?? []) {
+      const parsed = drawingSchema.safeParse(row.geometry);
+      if (parsed.success) map.set(row.id, parsed.data);
+    }
+    return map;
+  }, [drawings.data]);
   const rows = (orders.data ?? []).filter((row) => {
     const customerName =
       customers.data?.find((customer) => customer.id === row.customer_id)?.name ?? "";
@@ -141,6 +155,7 @@ export function RoofReports({
             // a fuller measurement — says so on the card instead of
             // silently looking current.
             const refreshFields = refreshFieldsOf(row as unknown as Record<string, unknown>);
+            const cardDrawing = row.drawing_id ? drawingById.get(row.drawing_id) : undefined;
             const refreshNote =
               !autoState && refreshFields.refresh_state !== "current"
                 ? (refreshFields.refresh_note ??
@@ -222,6 +237,14 @@ export function RoofReports({
                       {" · "}
                       {reportDate}
                     </p>
+                  )}
+                  {cardDrawing && (
+                    <div className="mt-3">
+                      <ReportConfidenceBadge
+                        drawing={cardDrawing}
+                        refreshState={refreshFields.refresh_state}
+                      />
+                    </div>
                   )}
                   {refreshNote && (
                     <p
