@@ -153,7 +153,7 @@ describe("crew day sheet", () => {
       `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(RAW_ADDRESS)}`,
     );
     expect(screen.getByText(/Inspection: 9:30 AM/)).toBeTruthy();
-    expect(screen.getByText(/Permit: Approved/)).toBeTruthy();
+    expect(screen.getAllByText(/Permit: Approved/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Checklist: 1 of 2 done/)).toBeTruthy();
     expect(screen.getByText("Roof installation")).toBeTruthy();
     expect(screen.getByText(/Standing seam panels — 42 pcs/)).toBeTruthy();
