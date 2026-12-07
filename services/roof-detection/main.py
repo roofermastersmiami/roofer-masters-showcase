@@ -87,6 +87,33 @@ COVERAGE_EVIDENCE_RESIDUAL_M = float(os.getenv("COVERAGE_EVIDENCE_RESIDUAL_M", "
 MERGE_NORMAL_ANGLE_DEG = float(os.getenv("MERGE_NORMAL_ANGLE_DEG", "4"))
 MERGE_PLANE_OFFSET_M = float(os.getenv("MERGE_PLANE_OFFSET_M", "0.107"))
 MERGE_HULL_GAP_M = float(os.getenv("MERGE_HULL_GAP_M", "1.0"))
+# Own-territory plane refit (Miramar 3062 fitting-stage experiment,
+# 2026-12-07): a RANSAC plane is fitted over its inlier cluster, which
+# can span ground the hull resolution later assigns to other facets —
+# the plane that enters resolution can be a compromise over a
+# fragmented claim rather than the face its resolved polygon actually
+# covers, and every seam that facet touches inherits the compromise
+# (Miramar's facets 4 and 8: their resolved territories' own points
+# sit 0.021–0.026 m median off the fitted planes, and a trimmed refit
+# on those points halves the error). After resolution, each facet's
+# plane is therefore refit on the points its OWN resolved territory
+# supports — points inside its polygon that this plane explains
+# better than every other resolved plane, within
+# REFIT_EVIDENCE_RESID_M — by trimmed least squares. The refit is
+# accepted only when it is decisively better on that pool (median
+# residual improves by at least REFIT_MIN_IMPROVEMENT and the fitted
+# plane was measurably off its own territory to begin with), so a
+# facet whose plane already describes its territory — the ordinary
+# case — keeps its fitted plane exactly.
+REFIT_EVIDENCE_RESID_M = float(os.getenv("REFIT_EVIDENCE_RESID_M", "0.30"))
+REFIT_TRIM_RESID_M = float(os.getenv("REFIT_TRIM_RESID_M", "0.12"))
+REFIT_TRIM_PASSES = int(os.getenv("REFIT_TRIM_PASSES", "2"))
+REFIT_MIN_POOL_POINTS = int(os.getenv("REFIT_MIN_POOL_POINTS", "40"))
+REFIT_MIN_OLD_MEDIAN_M = float(os.getenv("REFIT_MIN_OLD_MEDIAN_M", "0.015"))
+REFIT_MIN_IMPROVEMENT = float(os.getenv("REFIT_MIN_IMPROVEMENT", "0.15"))
+REFIT_MAX_PITCH_CHANGE_DEG = float(
+    os.getenv("REFIT_MAX_PITCH_CHANGE_DEG", "3.0")
+)
 # Overhang ring evidence: the fitting pool stops at the footprint + 0.75 m
 # clip, but a roof's eaves can extend past it, and that outer strip then has
 # no points a facet may grow on — Miramar's remaining deficit includes
@@ -3135,6 +3162,83 @@ def _canopy_dominated_surround(
     )
 
 
+def _refit_compromise_planes(
+    resolved: list[dict[str, Any]], points: np.ndarray
+) -> None:
+    """Refit resolved facets' planes on their own territory's points.
+
+    For each record, the pool is the points inside its resolved
+    polygon that the record's plane explains better than every other
+    resolved plane (argmin residual) within REFIT_EVIDENCE_RESID_M.
+    A trimmed least-squares refit (REFIT_TRIM_PASSES passes at
+    REFIT_TRIM_RESID_M) replaces the plane only when the fitted plane
+    was measurably off that pool (median residual at least
+    REFIT_MIN_OLD_MEDIAN_M) and the refit explains the pool
+    decisively better (median residual improves by at least
+    REFIT_MIN_IMPROVEMENT) without swinging the pitch by more than
+    REFIT_MAX_PITCH_CHANGE_DEG — the signatures of a compromise fit
+    being corrected, as opposed to a good plane being nudged.
+    Records that fail any gate keep their fitted plane untouched.
+    """
+    if len(resolved) < 2 or points is None or len(points) == 0:
+        return
+    pts = np.asarray(points, dtype=float)
+    xs, ys, zs = pts[:, 0], pts[:, 1], pts[:, 2]
+    residuals = np.vstack([
+        np.abs(zs - (float(r["a"]) * xs + float(r["b"]) * ys + float(r["c"])))
+        for r in resolved
+    ])
+    best = np.argmin(residuals, axis=0)
+    for index, record in enumerate(resolved):
+        inside = contains_xy(
+            record["polygon"].buffer(0.02), xs, ys
+        )
+        pool_mask = (
+            inside
+            & (best == index)
+            & (residuals[index] <= REFIT_EVIDENCE_RESID_M)
+        )
+        pool = pts[pool_mask]
+        if len(pool) < REFIT_MIN_POOL_POINTS:
+            continue
+        old_median = float(np.median(residuals[index][pool_mask]))
+        if old_median < REFIT_MIN_OLD_MEDIAN_M:
+            continue
+        keep = pool
+        new_plane: tuple[float, float, float] | None = None
+        for _ in range(REFIT_TRIM_PASSES + 1):
+            if len(keep) < REFIT_MIN_POOL_POINTS:
+                new_plane = None
+                break
+            a, b, c, _rmse = _fit_plane_lsq(keep)
+            new_plane = (a, b, c)
+            keep_resid = np.abs(
+                keep[:, 2] - (a * keep[:, 0] + b * keep[:, 1] + c)
+            )
+            keep = keep[keep_resid <= REFIT_TRIM_RESID_M]
+        if new_plane is None:
+            continue
+        a, b, c = new_plane
+        new_resid = np.abs(zs[pool_mask] - (a * xs[pool_mask] + b * ys[pool_mask] + c))
+        new_median = float(np.median(new_resid))
+        if new_median > (1.0 - REFIT_MIN_IMPROVEMENT) * old_median:
+            continue
+        slope = math.hypot(a, b)
+        pitch = math.degrees(math.atan(slope))
+        if pitch > 55.0 or abs(pitch - float(record["pitch"])) > REFIT_MAX_PITCH_CHANGE_DEG:
+            continue
+        record["a"] = float(a)
+        record["b"] = float(b)
+        record["c"] = float(c)
+        record["pitch"] = pitch
+        record["pitch_rise"] = slope * 12.0
+        record["azimuth"] = (math.degrees(math.atan2(-a, -b)) + 360.0) % 360.0
+        record["point_count"] = int(len(pool))
+        record["fit_rmse_m"] = round(
+            float(np.sqrt(np.mean(np.square(new_resid)))), 4
+        )
+
+
 def _fit_facets(
     points: np.ndarray,
     footprint: Polygon | None = None,
@@ -3330,6 +3434,13 @@ def _fit_facets(
                 "c": float(model.intercept_),
             })
             accepted_union = part if accepted_union is None else accepted_union.union(part)
+
+    # Refit compromise planes on their own resolved territory (see
+    # the REFIT_* constants): the planes entering the passes below —
+    # coverage completion, pair classification, labelling — should be
+    # the planes their facets' own points support, not the RANSAC
+    # cluster's compromise.
+    _refit_compromise_planes(resolved, points)
 
     # A near-flat candidate fitted to a resampled scan's fill sheet can
     # hold a hull spanning the whole building; drop it when the real
