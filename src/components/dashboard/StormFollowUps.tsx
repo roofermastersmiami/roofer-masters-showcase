@@ -1,6 +1,16 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, CloudLightning, Copy, Mail, MessageSquareText, RefreshCw, X } from "lucide-react";
+import { useServerFn } from "@tanstack/react-start";
+import {
+  Check,
+  CloudLightning,
+  Copy,
+  Mail,
+  MapPin,
+  MessageSquareText,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -17,6 +27,13 @@ import {
 } from "@/lib/storm-followups";
 import { customersQuery, propertiesQuery } from "./foundation-data";
 import { Field, SectionHeading, Empty } from "./CrmControls";
+import { StormMode } from "./StormMode";
+import { sendStormBulkCheckIn } from "@/lib/storm-email.functions";
+import {
+  coordinatesFromDrawingGeometry,
+  zipOfAddress,
+  type StormModePerson,
+} from "@/lib/storm-mode";
 import type { Lead } from "./data";
 
 // crm_storm_events / crm_storm_followups arrive with migration 0096;
@@ -60,6 +77,39 @@ const stormEventsQuery = {
   },
 };
 
+type DrawingRow = { property_id: string; geometry: unknown };
+type InvoiceValueRow = {
+  lead_id: string | null;
+  property_id: string | null;
+  total_cents: number;
+  status: string;
+};
+
+/** Roof drawings carry the only coordinates the CRM stores (geo_reference per property). */
+const drawingsQuery = {
+  queryKey: ["roof-drawings-storm-mode"] as const,
+  queryFn: async (): Promise<DrawingRow[]> => {
+    const { data, error } = await db
+      .from("roof_drawings")
+      .select("property_id, geometry")
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+    return (data ?? []) as DrawingRow[];
+  },
+};
+
+/** Invoice totals are a person's recorded value for canvassing order. */
+const invoiceValuesQuery = {
+  queryKey: ["crm-invoice-values-storm-mode"] as const,
+  queryFn: async (): Promise<InvoiceValueRow[]> => {
+    const { data, error } = await db
+      .from("crm_invoices")
+      .select("lead_id, property_id, total_cents, status");
+    if (error) throw error;
+    return (data ?? []) as InvoiceValueRow[];
+  },
+};
+
 const stormFollowupsQuery = {
   queryKey: ["crm-storm-followups"] as const,
   queryFn: async (): Promise<StormFollowupRow[]> => {
@@ -95,6 +145,10 @@ export function StormFollowUps({
   const properties = useQuery(propertiesQuery);
   const events = useQuery(stormEventsQuery);
   const followups = useQuery(stormFollowupsQuery);
+  const drawings = useQuery(drawingsQuery);
+  const invoiceValues = useQuery(invoiceValuesQuery);
+  const bulkCheckIn = useServerFn(sendStormBulkCheckIn);
+  const [stormModeId, setStormModeId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -278,6 +332,87 @@ export function StormFollowUps({
     };
   }
 
+  /**
+   * Storm Mode people for one event: the flagged rows resolved to a
+   * person plus — only where the CRM actually holds them — the
+   * coordinates from a roof drawing on one of their properties and
+   * the recorded invoice total. No coordinates are invented: a
+   * person without a drawing gets lat/lon null and is canvassed by
+   * ZIP (src/lib/storm-mode.ts documents the ordering rule).
+   */
+  function peopleFor(event: StormEventRow, rows: StormFollowupRow[]): StormModePerson[] {
+    return rows.map((row) => {
+      const person = displayFor(row);
+      const customerProperties = row.customer_id
+        ? (properties.data ?? []).filter((p) => p.customer_id === row.customer_id)
+        : [];
+      const inArea =
+        customerProperties.find((p) => event.zips.includes(zipOfAddress(p.address))) ??
+        customerProperties[0];
+      let coords: { lat: number; lon: number } | null = null;
+      for (const property of customerProperties) {
+        const drawing = (drawings.data ?? []).find((d) => d.property_id === property.id);
+        coords = drawing ? coordinatesFromDrawingGeometry(drawing.geometry) : null;
+        if (coords) break;
+      }
+      const leadIds = new Set([row.lead_id, person.leadId].filter(Boolean) as string[]);
+      const propertyIds = new Set(customerProperties.map((p) => p.id));
+      const valueCents = (invoiceValues.data ?? [])
+        .filter(
+          (inv) =>
+            inv.status !== "void" &&
+            ((inv.lead_id && leadIds.has(inv.lead_id)) ||
+              (inv.property_id && propertyIds.has(inv.property_id))),
+        )
+        .reduce((sum, inv) => sum + (inv.total_cents ?? 0), 0);
+      return {
+        followupId: row.id,
+        kind: row.customer_id ? ("customer" as const) : ("lead" as const),
+        name: person.name,
+        email: person.email,
+        address: inArea?.address ?? person.address,
+        zip: zipOfAddress(inArea?.address ?? person.address),
+        status: row.status,
+        lat: coords?.lat ?? null,
+        lon: coords?.lon ?? null,
+        valueCents,
+      };
+    });
+  }
+
+  /**
+   * One tap → the SMTP-gated bulk check-in. Honest outcomes: when
+   * the server email isn't configured the summary comes back with
+   * sent 0 / skipped N and we say exactly that — the follow-ups
+   * stay pending and nothing claims a delivery.
+   */
+  async function bulkEmail(event: StormEventRow) {
+    setBusy(true);
+    try {
+      const result = await bulkCheckIn({ data: { storm_event_id: event.id } });
+      await refresh();
+      if (!result.smtpConfigured) {
+        toast.warning(
+          `Email isn't set up on the server yet — ${result.skipped} check-in${result.skipped === 1 ? " was" : "s were"} recorded as not sent and ${result.skipped === 1 ? "stays" : "stay"} pending.`,
+        );
+      } else if (result.sent > 0) {
+        toast.success(
+          `${result.sent} storm check-in${result.sent === 1 ? "" : "s"} emailed${result.failed ? `, ${result.failed} failed` : ""}.`,
+        );
+      } else if (result.failed > 0) {
+        toast.error(
+          `${result.failed} check-in${result.failed === 1 ? "" : "s"} could not be sent.`,
+        );
+      } else {
+        toast.success("No pending check-ins with an email address for this storm.");
+      }
+    } catch {
+      toast.error("Could not run the bulk check-in");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="mt-10 border-t border-border pt-6" aria-label="Storm follow-ups">
       <SectionHeading
@@ -353,7 +488,22 @@ export function StormFollowUps({
                   >
                     <RefreshCw /> Find anyone new
                   </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setStormModeId(stormModeId === event.id ? null : event.id)}
+                  >
+                    <MapPin /> {stormModeId === event.id ? "Hide Storm Mode" : "Storm Mode"}
+                  </Button>
                 </div>
+                {stormModeId === event.id && (
+                  <StormMode
+                    stormName={event.name}
+                    people={peopleFor(event, rows)}
+                    busy={busy}
+                    onBulkEmail={() => void bulkEmail(event)}
+                  />
+                )}
                 {!rows.length ? (
                   <p className="text-sm text-muted-foreground">
                     Nobody in your records is in those ZIPs.

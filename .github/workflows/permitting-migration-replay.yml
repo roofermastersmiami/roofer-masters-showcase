@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 110) throw new Error(`Expected 110 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 111) throw new Error(`Expected 111 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/110: ${item.tag}`);
+            console.log(`Applying ${item.index}/111: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/110: ${item.tag}`);
+            console.log(`Applying ${item.index}/111: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 110 migrations and Permitting schema/security
+      - name: Verify all 111 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 110 THEN
-              RAISE EXCEPTION 'Expected 110 applied migrations, found %', applied_count;
+            IF applied_count <> 111 THEN
+              RAISE EXCEPTION 'Expected 111 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 110 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 111 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 110 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 111 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -563,6 +563,76 @@ jobs:
             RAISE NOTICE 'Verified homeowner portal (0109): schema, company policies, no anon grants, and per-job token isolation.';
           END
           $verify_portal$;
+          SQL
+
+      - name: Verify storm mode email event log (0110)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_storm_mode$
+          DECLARE
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            cust uuid;
+            storm uuid;
+            followup uuid;
+          BEGIN
+            IF to_regclass('public.crm_storm_email_events') IS NULL THEN
+              RAISE EXCEPTION 'crm_storm_email_events table missing (0110)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_storm_email_events'
+                AND policyname = 'Company members read storm email events'
+            ) THEN
+              RAISE EXCEPTION 'crm_storm_email_events company policy missing (0110)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name = 'crm_storm_email_events'
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on crm_storm_email_events (0110)';
+            END IF;
+
+            -- One flagged customer for the fixture company, one bulk
+            -- attempt recorded as skipped (email not configured).
+            INSERT INTO public.crm_customers (name, company_id)
+            VALUES ('Storm Mode Replay Customer', fixture_company) RETURNING id INTO cust;
+            INSERT INTO public.crm_storm_events (company_id, name, storm_date, zips)
+            VALUES (fixture_company, 'Replay Storm', DATE '2026-10-09', ARRAY['33177'])
+            RETURNING id INTO storm;
+            INSERT INTO public.crm_storm_followups (company_id, storm_event_id, customer_id, status)
+            VALUES (fixture_company, storm, cust, 'pending') RETURNING id INTO followup;
+            INSERT INTO public.crm_storm_email_events
+              (company_id, storm_event_id, followup_id, recipient, status, detail)
+            VALUES (fixture_company, storm, followup, 'replay@example.com', 'skipped',
+                    'Email is not configured on the server');
+
+            -- The skipped attempt is logged against exactly this
+            -- follow-up and company, and the follow-up stays pending —
+            -- a skipped attempt never claims a delivery.
+            IF (SELECT count(*) FROM public.crm_storm_email_events
+                WHERE followup_id = followup AND status = 'skipped') <> 1 THEN
+              RAISE EXCEPTION 'Storm email event not recorded for its follow-up (0110)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM public.crm_storm_followups
+              WHERE id = followup AND status = 'pending'
+            ) THEN
+              RAISE EXCEPTION 'Skipped storm attempt must leave the follow-up pending (0110)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.crm_storm_email_events
+              WHERE followup_id = followup AND company_id <> fixture_company
+            ) THEN
+              RAISE EXCEPTION 'Storm email event leaked across companies (0110)';
+            END IF;
+
+            RAISE NOTICE 'Verified storm mode (0110): email event log, company policy, no anon grants, skipped attempts keep follow-ups pending.';
+          END
+          $verify_storm_mode$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline
