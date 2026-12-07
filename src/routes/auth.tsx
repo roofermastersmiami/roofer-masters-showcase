@@ -124,7 +124,7 @@ function AuthPage() {
               "Automatic roof measurements from any address",
               "Proposals, permits and invoices in one workspace",
               "Draw-schedule invoicing and $5 bank payments",
-              "No per-report fees — measurements are included",
+              "Measurement allowances on every plan — unlimited on Scale",
             ].map((item) => (
               <li key={item} className="flex items-start gap-2.5 text-sm text-navy-foreground/85">
                 <Check className="mt-0.5 size-4 shrink-0 text-primary-glow" />
