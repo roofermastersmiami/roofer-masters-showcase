@@ -145,6 +145,12 @@ jobs:
         run: |
           createdb -h localhost -U postgres crm_permit_trigger_acl_test
           psql "postgresql://postgres@localhost:5432/crm_permit_trigger_acl_test" -v ON_ERROR_STOP=1 -f scripts/test-trigger-function-acl.sql
+      - name: Run finisher tick gate refresh in-flight PostgreSQL integration test
+        env:
+          PGPASSWORD: postgres
+        run: |
+          createdb -h localhost -U postgres crm_finisher_gate_test
+          psql "postgresql://postgres@localhost:5432/crm_finisher_gate_test" -v ON_ERROR_STOP=1 -f scripts/test-finisher-gate-refresh-inflight.sql
       - name: Run lint checks (baseline audit)
         run: npm run lint
         continue-on-error: true
