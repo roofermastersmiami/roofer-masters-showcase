@@ -25,6 +25,7 @@ const SECTION_TITLES: Record<string, string> = {
   "pdf-tools": "PDF studio",
   estimates: "Quick estimator",
   jobs: "Projects & production",
+  "day-sheet": "Crew day sheet",
   invoices: "Invoices & payments",
   followups: "Tasks & follow-ups",
   sales: "Sales reporting",
