@@ -15,18 +15,18 @@ const replayWorkflow = readFileSync(
 );
 
 describe("finisher lazy tick gate migration 0093", () => {
-  it("registers migration 0093 after 0092 and bumps the replay counts to 94", () => {
+  it("registers migration 0093 after 0092 and bumps the replay counts to 95", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 93);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 92);
     expect(entry).toMatchObject({ idx: 93, tag: "0093_finisher_lazy_tick_gate" });
     expect(previous).toMatchObject({ idx: 92, tag: "0092_normalize_address_zip_fix" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(94);
-    expect(replayWorkflow).toContain("journal.entries.length !== 94");
-    expect(replayWorkflow).toContain("Expected 94 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 94");
+    expect(journal.entries).toHaveLength(95);
+    expect(replayWorkflow).toContain("journal.entries.length !== 95");
+    expect(replayWorkflow).toContain("Expected 95 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 95");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 94",
+      "max(sequence_no) FROM public.migration_replay_history) <> 95",
     );
   });
 
