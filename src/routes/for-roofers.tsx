@@ -17,7 +17,6 @@ import {
   Star,
   TrendingDown,
 } from "lucide-react";
-import heroImg from "@/assets/hero-metal-roof.webp";
 import aerialImg from "@/assets/metal-install-aerial.webp";
 import proofImg from "@/assets/nc-finished-metal.webp";
 import measureAerial from "@/assets/crm-measure-aerial.webp";
@@ -110,6 +109,180 @@ function ParallaxImage({
 }
 
 // ---------------------------------------------------------------------------
+// Motion video — a real job clip that stays silent and only moves when it
+// should: eager clips (the hero) load immediately; the rest lazy-load and
+// play only while on screen, and pause when scrolled away. For
+// prefers-reduced-motion nothing is fetched and the poster frame stands in.
+// ---------------------------------------------------------------------------
+
+function MotionVideo({
+  src,
+  poster,
+  label,
+  className,
+  eager = false,
+}: {
+  src: string;
+  poster: string;
+  label?: string;
+  className?: string;
+  eager?: boolean;
+}) {
+  const reduced = usePrefersReducedMotion();
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [shouldLoad, setShouldLoad] = useState(eager);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || reduced || eager) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting) {
+            setShouldLoad(true);
+            v.play().catch(() => {});
+          } else {
+            v.pause();
+          }
+        }
+      },
+      { threshold: 0.25 },
+    );
+    io.observe(v);
+    return () => io.disconnect();
+  }, [reduced, eager]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || reduced || !shouldLoad) return;
+    v.play().catch(() => {});
+  }, [shouldLoad, reduced]);
+
+  return (
+    <video
+      ref={videoRef}
+      src={reduced || !shouldLoad ? undefined : src}
+      poster={poster}
+      autoPlay={eager && !reduced}
+      muted
+      loop
+      playsInline
+      preload={eager ? "metadata" : "none"}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+      className={className}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Count-up — a figure that ticks up to its final value the first time it
+// scrolls into view. The server-rendered and final text are always the true
+// figure; the animation is presentation only. Reduced motion (or no
+// IntersectionObserver) shows the final value immediately.
+// ---------------------------------------------------------------------------
+
+const formatDollars = (n: number) => `$${n}`;
+
+function CountUp({
+  value,
+  format,
+  duration = 1100,
+}: {
+  value: number;
+  format: (n: number) => string;
+  duration?: number;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const reduced = usePrefersReducedMotion();
+  const [display, setDisplay] = useState(() => format(value));
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || reduced || typeof IntersectionObserver === "undefined") {
+      setDisplay(format(value));
+      return;
+    }
+    let raf = 0;
+    let start = 0;
+    let done = false;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (done || !entries.some((e) => e.isIntersecting)) return;
+        done = true;
+        io.disconnect();
+        const tick = (t: number) => {
+          if (!start) start = t;
+          const p = Math.min(1, (t - start) / duration);
+          const eased = 1 - Math.pow(1 - p, 3);
+          setDisplay(format(Math.round(value * eased)));
+          if (p < 1) raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+      },
+      { threshold: 0.4 },
+    );
+    io.observe(el);
+    return () => {
+      io.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [reduced, value, duration, format]);
+
+  return <span ref={ref}>{display}</span>;
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline progress — the automation story's connector line draws itself
+// downward as the reader scrolls through the steps. Pure placement: the
+// steps and their text are untouched. Reduced motion shows the line full.
+// ---------------------------------------------------------------------------
+
+function PipelineProgress() {
+  const ref = useRef<HTMLDivElement>(null);
+  const reduced = usePrefersReducedMotion();
+
+  useEffect(() => {
+    const el = ref.current;
+    const parent = el?.parentElement;
+    if (!el || !parent) return;
+    if (reduced) {
+      el.style.transform = "translateX(-50%) scaleY(1)";
+      return;
+    }
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const r = parent.getBoundingClientRect();
+      const vh = window.innerHeight || 1;
+      const total = Math.max(1, r.height - vh * 0.4);
+      const p = Math.max(0, Math.min(1, (vh * 0.65 - r.top) / total));
+      el.style.transform = `translateX(-50%) scaleY(${p.toFixed(3)})`;
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [reduced]);
+
+  return (
+    <div
+      ref={ref}
+      aria-hidden="true"
+      style={{ transform: "translateX(-50%) scaleY(0)" }}
+      className="absolute bottom-6 left-[22px] top-2 w-0.5 origin-top bg-gradient-to-b from-primary via-primary/70 to-primary/30"
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
 // The magic moment: one real address, before and after the CRM measures it.
 // Aerial photo on one side, the measurement drawing the CRM produced on the
 // other — same roof, same frame. Interaction runs through a native range
@@ -118,6 +291,7 @@ function ParallaxImage({
 
 function MeasureSlider() {
   const [pos, setPos] = useState(50);
+  const [touched, setTouched] = useState(false);
   return (
     <div className="relative mx-auto max-w-2xl select-none overflow-hidden rounded-3xl shadow-elegant ring-1 ring-navy-foreground/20 focus-within:ring-2 focus-within:ring-primary-glow">
       <img
@@ -145,7 +319,12 @@ function MeasureSlider() {
         aria-hidden="true"
       >
         <div className="absolute inset-y-0 -left-px w-0.5 bg-white shadow-[0_0_12px_rgba(0,0,0,0.45)]" />
-        <div className="absolute top-1/2 flex size-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-white shadow-elegant ring-1 ring-black/10">
+        <div
+          className={cn(
+            "absolute top-1/2 flex size-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-white shadow-elegant ring-1 ring-black/10",
+            !touched && "animate-pulse-ring",
+          )}
+        >
           <ChevronsLeftRight className="size-5 text-primary" />
         </div>
       </div>
@@ -155,7 +334,10 @@ function MeasureSlider() {
         max={100}
         step={0.1}
         value={pos}
-        onChange={(e) => setPos(Number(e.target.value))}
+        onChange={(e) => {
+          setPos(Number(e.target.value));
+          setTouched(true);
+        }}
         aria-label="Drag to reveal the measurement drawing over the aerial photo"
         className="absolute inset-0 z-20 h-full w-full cursor-ew-resize appearance-none bg-transparent opacity-0 [touch-action:pan-y]"
       />
@@ -307,14 +489,14 @@ const COMPARISON: { label: string; roofr: string; ours: string }[] = [
 const PLANS = [
   {
     name: "Starter",
-    price: "$79/mo",
+    amount: 79,
     blurb: "For a solo roofer: the full CRM, roof measurements included, one workspace.",
     featured: false,
     badge: null as string | null,
   },
   {
     name: "Pro",
-    price: "$149/mo",
+    amount: 149,
     blurb:
       "For a growing company: team seats, proposals, permitting and priority measurement queue.",
     featured: true,
@@ -322,7 +504,7 @@ const PLANS = [
   },
   {
     name: "Scale",
-    price: "$249/mo",
+    amount: 249,
     blurb: "For multi-crew operations: everything in Pro, more seats and multiple workspaces.",
     featured: false,
     badge: null as string | null,
@@ -332,19 +514,19 @@ const PLANS = [
 function ForRoofersPage() {
   const reduced = usePrefersReducedMotion();
   const heroWrapRef = useRef<HTMLDivElement>(null);
-  const heroImgRef = useRef<HTMLImageElement>(null);
+  const heroMediaRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const wrap = heroWrapRef.current;
-    const img = heroImgRef.current;
-    if (!wrap || !img || reduced) return;
+    const media = heroMediaRef.current;
+    if (!wrap || !media || reduced) return;
     let raf = 0;
     const update = () => {
       raf = 0;
       const r = wrap.getBoundingClientRect();
       const vh = window.innerHeight || 1;
       const progress = Math.max(0, Math.min(1, -r.top / vh));
-      img.style.transform = `translateY(${(progress * 64).toFixed(1)}px) scale(1.12)`;
+      media.style.transform = `translateY(${(progress * 64).toFixed(1)}px) scale(1.12)`;
     };
     const onScroll = () => {
       if (!raf) raf = requestAnimationFrame(update);
@@ -361,32 +543,43 @@ function ForRoofersPage() {
 
   return (
     <>
-      {/* Hero — custom (modeled on PageHero) so the imagery can parallax. */}
+      {/* Hero — video-led: a real drone flyover plays behind the headline,
+          with the poster's still frame (and the navy gradient) keeping the
+          type legible. Reduced motion never fetches the clip. */}
       <section className="relative isolate overflow-hidden bg-navy text-navy-foreground">
         <div ref={heroWrapRef} className="absolute inset-0 -z-10 overflow-hidden">
-          <img
-            ref={heroImgRef}
-            src={heroImg}
-            alt=""
-            aria-hidden="true"
-            fetchPriority="high"
-            className="size-full object-cover will-change-transform"
-          />
+          <div ref={heroMediaRef} className="absolute inset-0 will-change-transform">
+            <MotionVideo
+              eager
+              src="/videos/drone-flyover.mp4"
+              poster="/videos/flyover-poster.webp"
+              className="size-full object-cover"
+            />
+          </div>
         </div>
         <div className="bg-gradient-hero absolute inset-0 -z-10" />
         <div className="mx-auto max-w-7xl px-4 pb-20 pt-24 sm:px-6 md:pb-32 md:pt-36">
           <p className="eyebrow animate-fade-up text-primary-glow">Roofer Masters CRM</p>
-          <h1 className="animate-fade-up mt-5 max-w-4xl text-5xl font-black leading-[1.01] sm:text-6xl md:text-7xl">
+          <h1
+            className="animate-fade-up mt-5 max-w-4xl text-5xl font-black leading-[1.01] sm:text-6xl md:text-7xl"
+            style={{ animationDelay: "90ms" }}
+          >
             Enter an address.{" "}
             <span className="text-gradient-primary">
               Get the measurement, the price and the proposal.
             </span>
           </h1>
-          <p className="animate-fade-up mt-6 max-w-2xl text-lg leading-relaxed text-navy-foreground/85 sm:text-xl">
+          <p
+            className="animate-fade-up mt-6 max-w-2xl text-lg leading-relaxed text-navy-foreground/85 sm:text-xl"
+            style={{ animationDelay: "180ms" }}
+          >
             The CRM turns one address into a measured roof, a priced proposal and a permit-ready
             packet — automatically, while you're still on the phone with the homeowner.
           </p>
-          <div className="animate-fade-up mt-9 flex flex-col gap-3 sm:flex-row">
+          <div
+            className="animate-fade-up mt-9 flex flex-col gap-3 sm:flex-row"
+            style={{ animationDelay: "270ms" }}
+          >
             <Button asChild variant="light" size="xl">
               <Link to="/auth">
                 Create your account <ArrowRight />
@@ -396,18 +589,70 @@ function ForRoofersPage() {
               <a href="#pricing">See pricing</a>
             </Button>
           </div>
-          <p className="animate-fade-up mt-5 text-sm text-navy-foreground/70">
+          <p
+            className="animate-fade-up mt-5 text-sm text-navy-foreground/70"
+            style={{ animationDelay: "360ms" }}
+          >
             Every new account starts with a 30-day Pro trial.
           </p>
         </div>
       </section>
 
+      {/* Cinema band — real jobs, moving. Two clips shot on Roofer Masters
+          roofs, playing silently while on screen. */}
+      <section className="bg-navy pb-20 text-navy-foreground md:pb-28">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <Reveal>
+            <p className="text-center text-sm font-semibold uppercase tracking-[0.2em] text-navy-foreground/60">
+              Shot on real Roofer Masters jobs
+            </p>
+          </Reveal>
+          <div className="mx-auto mt-10 grid max-w-3xl gap-5 sm:grid-cols-2">
+            <Reveal className="overflow-hidden rounded-[2rem] shadow-elegant ring-1 ring-navy-foreground/15">
+              <figure>
+                <MotionVideo
+                  src="/videos/reel-wash.mp4"
+                  poster="/videos/reel-wash-poster.webp"
+                  label="Final wash on a new standing-seam roof"
+                  className="aspect-[9/16] w-full object-cover"
+                />
+                <figcaption className="bg-navy-foreground/5 px-5 py-4 text-sm font-semibold text-navy-foreground/85">
+                  Final wash on a new standing-seam roof
+                </figcaption>
+              </figure>
+            </Reveal>
+            <Reveal
+              delay={140}
+              className="overflow-hidden rounded-[2rem] shadow-elegant ring-1 ring-navy-foreground/15"
+            >
+              <figure>
+                <MotionVideo
+                  src="/videos/reel-tearoff.mp4"
+                  poster="/videos/reel-tearoff-poster.webp"
+                  label="Tear-off day: old shingles coming up"
+                  className="aspect-[9/16] w-full object-cover"
+                />
+                <figcaption className="bg-navy-foreground/5 px-5 py-4 text-sm font-semibold text-navy-foreground/85">
+                  Tear-off day: old shingles coming up
+                </figcaption>
+              </figure>
+            </Reveal>
+          </div>
+        </div>
+      </section>
+
       {/* Features */}
       <section className="mx-auto max-w-7xl px-4 py-20 sm:px-6 md:py-28">
-        <SectionHeading eyebrow="What it does" title="The office work, done for you" align="center">
-          Everything between the phone call and the paid invoice — in one workspace, built for
-          roofing companies.
-        </SectionHeading>
+        <Reveal>
+          <SectionHeading
+            eyebrow="What it does"
+            title="The office work, done for you"
+            align="center"
+          >
+            Everything between the phone call and the paid invoice — in one workspace, built for
+            roofing companies.
+          </SectionHeading>
+        </Reveal>
         <div className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {FEATURES.map(({ icon: Icon, title, text }, i) => (
             <Reveal
@@ -430,11 +675,13 @@ function ForRoofersPage() {
       {/* The magic moment — the slider */}
       <section className="bg-gradient-navy py-20 text-navy-foreground md:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
-          <SectionHeading light align="center" eyebrow="The magic moment" title="Drag it.">
-            This is a real measurement this CRM produced — the aerial photo it started with on one
-            side, the measured drawing on the other. Sections, pitches and totals, before anyone
-            climbs a ladder.
-          </SectionHeading>
+          <Reveal>
+            <SectionHeading light align="center" eyebrow="The magic moment" title="Drag it.">
+              This is a real measurement this CRM produced — the aerial photo it started with on one
+              side, the measured drawing on the other. Sections, pitches and totals, before anyone
+              climbs a ladder.
+            </SectionHeading>
+          </Reveal>
           <Reveal className="mt-12">
             <MeasureSlider />
           </Reveal>
@@ -447,13 +694,15 @@ function ForRoofersPage() {
       {/* The automation — sticky scroll story */}
       <section className="mx-auto max-w-7xl px-4 py-20 sm:px-6 md:py-28 lg:grid lg:grid-cols-[1fr_1.15fr] lg:gap-16">
         <div className="lg:sticky lg:top-24 lg:self-start">
-          <SectionHeading
-            eyebrow="The automation"
-            title="You type an address. The office work does itself."
-          >
-            Watch the chain: one typed address sets off the measurement, the pricing, the proposal,
-            the permit packet and the invoice — with zero hands in between.
-          </SectionHeading>
+          <Reveal>
+            <SectionHeading
+              eyebrow="The automation"
+              title="You type an address. The office work does itself."
+            >
+              Watch the chain: one typed address sets off the measurement, the pricing, the
+              proposal, the permit packet and the invoice — with zero hands in between.
+            </SectionHeading>
+          </Reveal>
           <ParallaxImage
             src={aerialImg}
             alt="Aerial view of a metal roof installation in progress"
@@ -466,8 +715,9 @@ function ForRoofersPage() {
             className="absolute bottom-6 left-[22px] top-2 w-px bg-gradient-to-b from-primary/50 via-border to-transparent"
             aria-hidden="true"
           />
+          <PipelineProgress />
           {PIPELINE.map((step, i) => (
-            <Reveal key={step.title} className="relative flex gap-5 pb-8 last:pb-0">
+            <Reveal key={step.title} delay={i * 110} className="relative flex gap-5 pb-8 last:pb-0">
               <span
                 className={
                   step.yours
@@ -500,10 +750,12 @@ function ForRoofersPage() {
       {/* Time saved */}
       <section className="bg-gradient-steel py-20 md:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
-          <SectionHeading eyebrow="Time saved" title="By hand, or by itself" align="center">
-            Typical numbers, honestly framed — every company's week looks different, but the
-            measuring and paperwork time goes to the server either way.
-          </SectionHeading>
+          <Reveal>
+            <SectionHeading eyebrow="Time saved" title="By hand, or by itself" align="center">
+              Typical numbers, honestly framed — every company's week looks different, but the
+              measuring and paperwork time goes to the server either way.
+            </SectionHeading>
+          </Reveal>
           <div className="mx-auto mt-12 max-w-5xl overflow-hidden rounded-3xl border border-border bg-card shadow-card">
             <div className="hidden grid-cols-[1fr_1fr_1fr] gap-px border-b border-border bg-border md:grid">
               <div className="bg-card px-6 py-4 text-xs font-bold uppercase tracking-wider text-muted-foreground">
@@ -557,10 +809,12 @@ function ForRoofersPage() {
       {/* Comparison vs Roofr */}
       <section className="bg-gradient-navy py-20 text-navy-foreground md:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
-          <SectionHeading light align="center" eyebrow="The comparison" title="No meter running">
-            Roofr charges for the subscription and then again for every measurement report. This CRM
-            was built so the meter never runs.
-          </SectionHeading>
+          <Reveal>
+            <SectionHeading light align="center" eyebrow="The comparison" title="No meter running">
+              Roofr charges for the subscription and then again for every measurement report. This
+              CRM was built so the meter never runs.
+            </SectionHeading>
+          </Reveal>
           <div className="mx-auto mt-12 grid max-w-4xl gap-5 md:grid-cols-2">
             <Reveal className="rounded-2xl border border-navy-foreground/10 bg-navy-foreground/5 p-7 backdrop-blur">
               <h3 className="text-lg font-extrabold text-navy-foreground/80">Roofr</h3>
@@ -600,9 +854,15 @@ function ForRoofersPage() {
 
       {/* Pricing */}
       <section id="pricing" className="mx-auto max-w-7xl scroll-mt-24 px-4 py-20 sm:px-6 md:py-28">
-        <SectionHeading eyebrow="Pricing" title="One price. Measurements included." align="center">
-          Every plan includes roof measurements — no per-report fees, ever.
-        </SectionHeading>
+        <Reveal>
+          <SectionHeading
+            eyebrow="Pricing"
+            title="One price. Measurements included."
+            align="center"
+          >
+            Every plan includes roof measurements — no per-report fees, ever.
+          </SectionHeading>
+        </Reveal>
         <div className="mt-12 grid items-stretch gap-5 lg:grid-cols-3">
           {PLANS.map((plan, i) => (
             <Reveal
@@ -621,7 +881,7 @@ function ForRoofersPage() {
               )}
               <h3 className="text-xl font-extrabold text-foreground">{plan.name}</h3>
               <p className="mt-3 text-5xl font-black text-foreground">
-                {plan.price.split("/")[0]}
+                <CountUp value={plan.amount} format={formatDollars} />
                 <span className="text-lg font-bold text-muted-foreground">/mo</span>
               </p>
               <p className="mt-4 flex-1 leading-relaxed text-muted-foreground">{plan.blurb}</p>
