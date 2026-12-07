@@ -39,7 +39,14 @@ import {
   itemSchema,
   type InvoiceItem,
 } from "@/lib/crm-schema";
-import { invoicesQuery, paymentsQuery, type Invoice } from "./operations-data";
+import { invoicesQuery, paymentsQuery, installmentsQuery, type Invoice } from "./operations-data";
+import { setInvoiceInstallments } from "@/lib/invoice-installments.functions";
+import {
+  DEFAULT_DRAW_SCHEDULE,
+  computeInstallmentAmounts,
+  installmentStatus,
+  type InstallmentInput,
+} from "@/lib/invoice-installments";
 import { proposalsQuery } from "./proposal-data";
 import { downloadPdf } from "./proposal-data";
 import { CustomerSelect, Field, NumberField, Choice, Empty, SectionHeading } from "./CrmControls";
@@ -411,6 +418,17 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
   const change = useServerFn(changeInvoiceStatus);
   const cancel = useServerFn(cancelInvoiceCheckout);
   const payments = useQuery(paymentsQuery);
+  const installments = useQuery(installmentsQuery);
+  const schedule = (installments.data ?? [])
+    .filter((row) => row.invoice_id === invoice.id)
+    .map((row) => ({
+      position: row.position,
+      name: row.name,
+      percent: Number(row.percent),
+      amount_cents: row.amount_cents,
+      paid_cents: row.paid_cents,
+      due_date: row.due_date,
+    }));
   const [busy, setBusy] = useState(false);
   const [record, setRecord] = useState(false);
   const [amount, setAmount] = useState((invoice.total_cents - invoice.paid_cents) / 100);
@@ -494,6 +512,18 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
             {money(invoice.total_cents - invoice.paid_cents)}
           </span>
         </div>
+        {invoice.status !== "void" && (
+          <DrawSchedule
+            invoice={invoice}
+            schedule={schedule}
+            onSaved={() =>
+              Promise.all([
+                qc.invalidateQueries({ queryKey: ["invoice-installments"] }),
+                qc.invalidateQueries({ queryKey: ["crm-invoices"] }),
+              ])
+            }
+          />
+        )}
         <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
@@ -502,7 +532,10 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
               void action(async () => {
                 const { generateInvoicePdf } = await import("@/lib/invoice-pdf");
                 downloadPdf(
-                  await generateInvoicePdf(invoice, invoice.customer_address),
+                  await generateInvoicePdf(
+                    { ...invoice, installments: schedule },
+                    invoice.customer_address,
+                  ),
                   `Invoice RM-${invoice.number}`,
                 );
               }, "Invoice downloaded")
@@ -661,5 +694,201 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * Draw schedule editor (payment build phase 2, migration 0103).
+ * The schedule replaces the deposit + balance split: the customer
+ * link collects the currently-due draw, and recorded payments fill
+ * the draws oldest-first. It can only be set or changed before the
+ * invoice takes any money — after that it is shown read-only with
+ * each draw's derived status, so the promise the customer saw can
+ * never be rewritten underneath a payment.
+ */
+function DrawSchedule({
+  invoice,
+  schedule,
+  onSaved,
+}: {
+  invoice: Invoice;
+  schedule: {
+    position: number;
+    name: string;
+    percent: number;
+    amount_cents: number;
+    paid_cents: number;
+    due_date: string | null;
+  }[];
+  onSaved: () => Promise<unknown>;
+}) {
+  const save = useServerFn(setInvoiceInstallments);
+  const [editing, setEditing] = useState(false);
+  const [rows, setRows] = useState<InstallmentInput[]>([]);
+  const [busy, setBusy] = useState(false);
+  const today = new Date().toISOString().slice(0, 10);
+  const canEdit = invoice.paid_cents === 0 && invoice.status !== "void";
+  const percentSum = rows.reduce((sum, row) => sum + (Number(row.percent) || 0), 0);
+  const previewAmounts = computeInstallmentAmounts(
+    invoice.total_cents,
+    rows.map((row) => Number(row.percent) || 0),
+  );
+
+  function openEditor() {
+    setRows(
+      schedule.length
+        ? schedule.map((row) => ({
+            name: row.name,
+            percent: row.percent,
+            due_date: row.due_date,
+          }))
+        : DEFAULT_DRAW_SCHEDULE.map((row) => ({ ...row })),
+    );
+    setEditing(true);
+  }
+
+  async function onSaveSchedule() {
+    setBusy(true);
+    try {
+      await save({ data: { invoice_id: invoice.id, installments: rows } });
+      await onSaved();
+      setEditing(false);
+      toast.success("Draw schedule saved");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not save the draw schedule");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="border-b border-border py-4">
+      <div className="flex items-center justify-between">
+        <h3 className="font-semibold text-foreground">Draw schedule</h3>
+        {canEdit && !editing && (
+          <Button variant="outline" size="sm" onClick={openEditor}>
+            {schedule.length ? "Edit schedule" : "Add draw schedule"}
+          </Button>
+        )}
+      </div>
+      {!editing && schedule.length === 0 && (
+        <p className="mt-1 text-sm text-muted-foreground">
+          No schedule — this invoice collects a deposit, then the balance.
+        </p>
+      )}
+      {!editing &&
+        schedule.map((row) => (
+          <div
+            key={row.position}
+            className="flex flex-wrap justify-between gap-2 border-b border-border py-2 text-sm last:border-0"
+          >
+            <span>
+              {row.name}
+              {row.due_date && (
+                <span className="text-muted-foreground"> · due {row.due_date}</span>
+              )}
+              <span className="ml-2 capitalize text-primary">
+                {installmentStatus(row, today)}
+              </span>
+            </span>
+            <span>
+              {money(row.paid_cents)} / {money(row.amount_cents)}
+            </span>
+          </div>
+        ))}
+      {editing && (
+        <form
+          className="mt-3 grid gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onSaveSchedule();
+          }}
+        >
+          {rows.map((row, index) => (
+            <div key={index} className="grid grid-cols-[1fr_90px_150px_auto] items-end gap-2">
+              <Field label={index === 0 ? "Draw name" : ""}>
+                <Input
+                  aria-label="Draw name"
+                  required
+                  maxLength={120}
+                  value={row.name}
+                  onChange={(e) =>
+                    setRows(rows.map((r, i) => (i === index ? { ...r, name: e.target.value } : r)))
+                  }
+                />
+              </Field>
+              <Field label={index === 0 ? "% of total" : ""}>
+                <Input
+                  aria-label="Percent of total"
+                  type="number"
+                  min={0.1}
+                  max={100}
+                  step="0.1"
+                  required
+                  value={row.percent}
+                  onChange={(e) =>
+                    setRows(
+                      rows.map((r, i) =>
+                        i === index ? { ...r, percent: Number(e.target.value) } : r,
+                      ),
+                    )
+                  }
+                />
+              </Field>
+              <Field label={index === 0 ? "Due date" : ""}>
+                <Input
+                  aria-label="Due date"
+                  type="date"
+                  value={row.due_date ?? ""}
+                  onChange={(e) =>
+                    setRows(
+                      rows.map((r, i) =>
+                        i === index ? { ...r, due_date: e.target.value || null } : r,
+                      ),
+                    )
+                  }
+                />
+              </Field>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={rows.length <= 1}
+                onClick={() => setRows(rows.filter((_, i) => i !== index))}
+              >
+                <X />
+              </Button>
+              <p className="col-span-4 text-xs text-muted-foreground">
+                Collects {money(previewAmounts[index] ?? 0)}
+              </p>
+            </div>
+          ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={rows.length >= 12}
+              onClick={() =>
+                setRows([...rows, { name: "", percent: 0, due_date: null }])
+              }
+            >
+              <Plus /> Add draw
+            </Button>
+            <span
+              className={`text-sm ${Math.abs(percentSum - 100) <= 0.01 ? "text-muted-foreground" : "font-semibold text-destructive"}`}
+            >
+              Percents add up to {percentSum.toFixed(1)}% — they must total 100%.
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <Button type="submit" disabled={busy || Math.abs(percentSum - 100) > 0.01}>
+              {busy ? "Saving…" : "Save schedule"}
+            </Button>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
+    </div>
   );
 }

@@ -24,6 +24,13 @@ export async function generateInvoicePdf(
     notes: string;
     /** crm_invoices.language (migration 0098); absent on older rows. */
     language?: string | null;
+    /** Draw schedule (migration 0103); absent/empty for deposit + balance invoices. */
+    installments?: {
+      name: string;
+      amount_cents: number;
+      paid_cents: number;
+      due_date: string | null;
+    }[];
   },
   address = "",
   language?: DocumentLanguage,
@@ -90,6 +97,14 @@ export async function generateInvoicePdf(
   line(`${docText(lang, "depositRequested")}: ${money(invoice.deposit_cents)}`);
   line(`${docText(lang, "paymentsRecorded")}: ${money(invoice.paid_cents)}`);
   line(`${docText(lang, "balanceDue")}: ${money(invoice.total_cents - invoice.paid_cents)}`, true);
+  if (invoice.installments?.length) {
+    y -= 15;
+    line(docText(lang, "drawSchedule"), true);
+    for (const installment of invoice.installments)
+      line(
+        `${installment.name}: ${money(installment.paid_cents)} / ${money(installment.amount_cents)}`,
+      );
+  }
   if (invoice.notes) {
     y -= 15;
     line(invoice.notes);

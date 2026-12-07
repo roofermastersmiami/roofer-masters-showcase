@@ -16,7 +16,7 @@ import type { PaymentEnvironment, PaymentProviderDescriptor } from "./provider";
 export interface CreateInvoiceCheckoutInput {
   /** The invoice's unguessable capability token. */
   token: string;
-  kind: "deposit" | "balance";
+  kind: "deposit" | "balance" | "installment";
   environment: PaymentEnvironment;
   /** Request origin, used by hosted/embedded checkout return URLs. */
   origin: string;

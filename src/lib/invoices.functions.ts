@@ -153,13 +153,15 @@ export const getSharedInvoice = createServerFn({ method: "GET" })
     // settings tables not existing yet) means not offered, and the
     // page renders exactly as it always has.
     let achAvailable = false;
+    let invoiceId: string | null = null;
     try {
       const companyResult = await (supabaseAdmin as any)
         .from("crm_invoices")
-        .select("company_id")
+        .select("id,company_id")
         .eq("token", data.token)
         .maybeSingle();
       const companyId = companyResult.data?.company_id as string | null | undefined;
+      invoiceId = (companyResult.data?.id as string | null | undefined) ?? null;
       if (!companyResult.error && companyId) {
         const { resolveCompanyPaymentOptions } = await import("./payments/provider.server");
         const environment = invoice.environment === "live" ? "live" : "sandbox";
@@ -169,5 +171,38 @@ export const getSharedInvoice = createServerFn({ method: "GET" })
     } catch {
       achAvailable = false;
     }
-    return { ...invoice, language, ach_available: achAvailable };
+    // Draw schedule (phase 2, migration 0103): the public-safe draw
+    // rows ride along so the page can collect the currently-due
+    // installment. Tolerant like the reads above — before the
+    // migration applies there are simply no rows, and the page falls
+    // back to deposit + balance exactly as before.
+    let installments: {
+      position: number;
+      name: string;
+      percent: number;
+      amount_cents: number;
+      paid_cents: number;
+      due_date: string | null;
+    }[] = [];
+    try {
+      if (invoiceId) {
+        const instResult = await (supabaseAdmin as any)
+          .from("crm_invoice_installments")
+          .select("position,name,percent,amount_cents,paid_cents,due_date")
+          .eq("invoice_id", invoiceId)
+          .order("position", { ascending: true });
+        if (!instResult.error && Array.isArray(instResult.data))
+          installments = instResult.data.map((row: Record<string, unknown>) => ({
+            position: Number(row["position"]),
+            name: String(row["name"] ?? ""),
+            percent: Number(row["percent"]),
+            amount_cents: Number(row["amount_cents"]),
+            paid_cents: Number(row["paid_cents"]),
+            due_date: (row["due_date"] as string | null) ?? null,
+          }));
+      }
+    } catch {
+      installments = [];
+    }
+    return { ...invoice, language, ach_available: achAvailable, installments };
   });

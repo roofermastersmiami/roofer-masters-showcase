@@ -74,6 +74,40 @@ export const paymentsQuery = queryOptions({
     return data ?? [];
   },
 });
+/**
+ * Draw schedules (migration 0103) for every invoice the caller can
+ * see. The table is not in the generated types yet, and the read is
+ * deliberately tolerant: before the migration applies, the query
+ * resolves to no schedules and every invoice keeps its deposit +
+ * balance behavior.
+ */
+export interface InvoiceInstallmentRow {
+  id: string;
+  company_id: string;
+  invoice_id: string;
+  position: number;
+  name: string;
+  percent: number | string;
+  amount_cents: number;
+  paid_cents: number;
+  due_date: string | null;
+}
+export const installmentsQuery = queryOptions({
+  queryKey: ["invoice-installments"],
+  queryFn: async (): Promise<InvoiceInstallmentRow[]> => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data, error } = await (supabase as any)
+        .from("crm_invoice_installments")
+        .select("*")
+        .order("position", { ascending: true });
+      if (error) return [];
+      return (data ?? []) as InvoiceInstallmentRow[];
+    } catch {
+      return [];
+    }
+  },
+});
 export const allSharesQuery = queryOptions({
   queryKey: ["all-proposal-shares"],
   queryFn: async () => {
