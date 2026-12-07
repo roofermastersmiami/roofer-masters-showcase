@@ -13,7 +13,8 @@ import {
 import heroImg from "@/assets/hero-metal-roof.webp";
 import beforeMetal from "@/assets/before-metal.webp";
 import beforeShingle from "@/assets/before-shingle.webp";
-import shingleImg from "@/assets/service-shingle.webp";
+import ncFinished from "@/assets/nc-finished-metal.webp";
+import ncDarkFinished from "@/assets/nc-dark-metal-finished.webp";
 import crewImg from "@/assets/about-crew.webp";
 import { Button } from "@/components/ui/button";
 import { LeadForm } from "@/components/site/LeadForm";
@@ -54,9 +55,9 @@ function Home() {
       <section className="relative isolate overflow-hidden bg-navy text-navy-foreground">
         <img
           src={heroImg}
-          alt="Drone aerial view of a new charcoal standing seam metal roof on a Homestead, Florida home"
-          width={1920}
-          height={1088}
+          alt="Drone aerial view of a finished silver standing-seam metal roof installed by Roofer Masters in South Florida"
+          width={1280}
+          height={720}
           fetchPriority="high"
           className="animate-kenburns absolute inset-0 -z-10 size-full object-cover"
         />
@@ -206,17 +207,17 @@ function Home() {
             <Reveal>
               <BeforeAfter
                 before={beforeMetal}
-                after={heroImg}
-                alt="storm-damaged tile roof replaced with standing seam metal"
-                caption="Tile to standing seam metal · Homestead"
+                after={ncFinished}
+                alt="new-construction home: pink underlayment and first metal panels, then the finished brown standing-seam roof"
+                caption="New construction · underlayment to finished metal roof"
               />
             </Reveal>
             <Reveal delay={120}>
               <BeforeAfter
                 before={beforeShingle}
-                after={shingleImg}
-                alt="worn shingle roof replaced with new architectural shingles"
-                caption="Full shingle replacement · Kendall"
+                after={ncDarkFinished}
+                alt="new-construction metal roof with panels still going on, then the finished dark standing-seam roof"
+                caption="New construction · panels going on to finished metal roof"
               />
             </Reveal>
           </div>
@@ -235,7 +236,7 @@ function Home() {
         <Reveal className="relative">
           <img
             src={crewImg}
-            alt="The Roofer Masters crew in front of a finished metal roof"
+            alt="Roofer Masters crew working across a stripped roof deck, seen from a drone"
             loading="lazy"
             className="aspect-[4/3] w-full rounded-3xl object-cover shadow-elegant"
           />
