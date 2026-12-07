@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ImageOff, Plus, Trash2, Save } from "lucide-react";
 import { toast } from "sonner";
@@ -11,7 +11,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { COST_CATEGORIES } from "@/lib/advanced-estimate";
 import { ROOF_TYPES } from "@/lib/instant-estimate-schema";
 import { money } from "@/lib/crm-schema";
-import { costCatalogQuery } from "./cost-data";
+import { entriesForItem } from "@/lib/price-watch";
+import { costCatalogQuery, priceHistoryQuery, recordCatalogPrice } from "./cost-data";
+import { PriceWatchBadges, PriceWatchPanel, RecordPriceForm } from "./PriceWatch";
 import { Field, Choice, SectionHeading } from "./CrmControls";
 
 /** Short tab label for a roof system: "Metal Roof" → "Metal", "TPO" → "TPO". */
@@ -21,6 +23,7 @@ type RoofSystem = (typeof ROOF_TYPES)[number];
 
 export function CostCatalog() {
   const catalog = useQuery(costCatalogQuery),
+    priceHistory = useQuery(priceHistoryQuery),
     qc = useQueryClient();
   const [activeSystem, setActiveSystem] = useState<RoofSystem>("Metal Roof");
   const [form, setForm] = useState({
@@ -37,6 +40,7 @@ export function CostCatalog() {
   async function invalidateCatalog() {
     await qc.invalidateQueries({ queryKey: ["roof-cost-catalog"] });
     await qc.invalidateQueries({ queryKey: ["roof-material-templates"] });
+    await qc.invalidateQueries({ queryKey: ["roof-cost-catalog-price-history"] });
   }
   async function save() {
     if (!form.item.trim() || !form.system.trim() || form.price < 0) {
@@ -53,6 +57,7 @@ export function CostCatalog() {
       description: form.description.trim(),
       photo_url: form.photo_url.trim() || null,
     };
+    const previous = id ? rows.find((row) => row.id === id) : undefined;
     // description/photo_url are added by migration 0071; the generated
     // client types predate them, so cast to the generated shapes.
     const result = id
@@ -62,10 +67,28 @@ export function CostCatalog() {
           .eq("id", id)
       : await supabase
           .from("roof_cost_catalog")
-          .insert(data as unknown as Database["public"]["Tables"]["roof_cost_catalog"]["Insert"]);
+          .insert(data as unknown as Database["public"]["Tables"]["roof_cost_catalog"]["Insert"])
+          .select("id");
     setBusy(false);
     if (result.error) toast.error("Could not save price");
     else {
+      // Supplier price watch (#8): a price changed through this form is
+      // a price check too — record it in the history so the watch sees
+      // every move, whichever door it came through. The RPC re-applies
+      // the same unit_cents, so a history failure never undoes the save.
+      const savedId = id ?? (result.data?.[0] as { id?: string } | undefined)?.id;
+      if (savedId && (!previous || previous.unit_cents !== data.unit_cents)) {
+        try {
+          await recordCatalogPrice({
+            itemId: savedId,
+            unitCents: data.unit_cents,
+            source: "",
+            markVerified: false,
+          });
+        } catch {
+          toast.warning("Price saved — the price-watch entry could not be recorded");
+        }
+      }
       await invalidateCatalog();
       setId(null);
       setForm({ ...form, item: "", price: 0, description: "", photo_url: "" });
@@ -73,6 +96,8 @@ export function CostCatalog() {
     }
   }
   const rows = catalog.data ?? [];
+  const historyEntries = priceHistory.data ?? [];
+  const [historyFor, setHistoryFor] = useState<string | null>(null);
   const visibleRows = rows.filter((c) => c.system === activeSystem);
   // Prices whose stored system matches no tab (a typo or different
   // spelling typed while the field was free text) are invisible in the
@@ -94,6 +119,7 @@ export function CostCatalog() {
   return (
     <div>
       <SectionHeading title="Material & labor prices" />
+      <PriceWatchPanel rows={rows} entries={historyEntries} />
       <form
         className="mb-8 grid gap-4 sm:grid-cols-3"
         onSubmit={(e) => {
@@ -191,58 +217,127 @@ export function CostCatalog() {
             </tr>
           </thead>
           <tbody>
-            {visibleRows.map((c) => (
-              <tr key={c.id} className="border-t border-border">
-                <td className="py-4">
-                  {c.photo_url ? (
-                    <img
-                      src={c.photo_url}
-                      alt={c.item}
-                      loading="lazy"
-                      className="h-12 w-16 rounded object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-12 w-16 items-center justify-center rounded bg-muted text-muted-foreground">
-                      <ImageOff className="size-5" />
-                    </div>
+            {visibleRows.map((c) => {
+              const itemEntries = entriesForItem(historyEntries, c.id);
+              const expanded = historyFor === c.id;
+              return (
+                <Fragment key={c.id}>
+                  <tr className="border-t border-border">
+                    <td className="py-4">
+                      {c.photo_url ? (
+                        <img
+                          src={c.photo_url}
+                          alt={c.item}
+                          loading="lazy"
+                          className="h-12 w-16 rounded object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-12 w-16 items-center justify-center rounded bg-muted text-muted-foreground">
+                          <ImageOff className="size-5" />
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-4">
+                      <p className="font-semibold">{c.item}</p>
+                      <p className="text-xs text-muted-foreground">{c.system}</p>
+                      {c.description && (
+                        <p className="mt-1 max-w-md text-xs text-muted-foreground">
+                          {c.description}
+                        </p>
+                      )}
+                    </td>
+                    <td>{c.category.replaceAll("_", " ")}</td>
+                    <td>
+                      {money(c.unit_cents)} / {c.unit}
+                      <PriceWatchBadges item={c} entries={historyEntries} />
+                    </td>
+                    <td className="text-right">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-label={`Price history for ${c.item}`}
+                        onClick={() => setHistoryFor(expanded ? null : c.id)}
+                      >
+                        History
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => editRow(c)}>
+                        Edit
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title="Delete catalog item"
+                        aria-label="Delete catalog item"
+                        onClick={async () => {
+                          if (
+                            !confirm(
+                              "Delete this catalog price? Saved estimates keep their prices.",
+                            )
+                          )
+                            return;
+                          const { error } = await supabase
+                            .from("roof_cost_catalog")
+                            .delete()
+                            .eq("id", c.id);
+                          if (error) toast.error("Could not delete item");
+                          else await invalidateCatalog();
+                        }}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </td>
+                  </tr>
+                  {expanded && (
+                    <tr className="border-t border-border bg-muted/30">
+                      <td colSpan={5} className="px-4 py-4">
+                        <p className="text-sm font-semibold">Price history</p>
+                        {c.price_verified_at ? (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Checked against an invoice on{" "}
+                            {new Date(c.price_verified_at).toLocaleDateString("en-US", {
+                              month: "short",
+                              day: "numeric",
+                              year: "numeric",
+                            })}
+                            .
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-xs text-amber-700">
+                            Never checked against an invoice — this is still a planning price.
+                          </p>
+                        )}
+                        {itemEntries.length ? (
+                          <ul className="mt-2 grid gap-1 text-sm">
+                            {itemEntries
+                              .slice()
+                              .reverse()
+                              .map((entry) => (
+                                <li key={entry.id}>
+                                  {money(entry.unit_cents)} / {c.unit} ·{" "}
+                                  {new Date(entry.recorded_at).toLocaleDateString("en-US", {
+                                    month: "short",
+                                    day: "numeric",
+                                    year: "numeric",
+                                  })}
+                                  {entry.source ? ` · ${entry.source}` : ""}
+                                </li>
+                              ))}
+                          </ul>
+                        ) : (
+                          <p className="mt-2 text-sm text-muted-foreground">
+                            No prices recorded yet. Record the first one from a supplier invoice or
+                            quote.
+                          </p>
+                        )}
+                        <div className="mt-3">
+                          <RecordPriceForm item={c} />
+                        </div>
+                      </td>
+                    </tr>
                   )}
-                </td>
-                <td className="py-4">
-                  <p className="font-semibold">{c.item}</p>
-                  <p className="text-xs text-muted-foreground">{c.system}</p>
-                  {c.description && (
-                    <p className="mt-1 max-w-md text-xs text-muted-foreground">{c.description}</p>
-                  )}
-                </td>
-                <td>{c.category.replaceAll("_", " ")}</td>
-                <td>
-                  {money(c.unit_cents)} / {c.unit}
-                </td>
-                <td className="text-right">
-                  <Button size="sm" variant="outline" onClick={() => editRow(c)}>
-                    Edit
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    title="Delete catalog item"
-                    aria-label="Delete catalog item"
-                    onClick={async () => {
-                      if (!confirm("Delete this catalog price? Saved estimates keep their prices."))
-                        return;
-                      const { error } = await supabase
-                        .from("roof_cost_catalog")
-                        .delete()
-                        .eq("id", c.id);
-                      if (error) toast.error("Could not delete item");
-                      else await invalidateCatalog();
-                    }}
-                  >
-                    <Trash2 />
-                  </Button>
-                </td>
-              </tr>
-            ))}
+                </Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>
