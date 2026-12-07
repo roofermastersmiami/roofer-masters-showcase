@@ -1,3 +1,12 @@
+// tenant-audit: reviewed — change-order create and approval-recording.
+// Both functions run on the caller's RLS-scoped client (no service
+// role). Tenant ownership is never taken from client input: creation
+// resolves company_id from the referenced job, approval resolves it
+// from the stored order, and each verifies the caller's membership in
+// that company with a money role (owner/admin/accounting) before any
+// write. The approval update is additionally scoped by company_id and
+// a draft/pending status guard, and the crm_activity entry inherits
+// the order's company_id and the job's own lead_id.
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { changeOrderApprovalSchema, changeOrderSchema } from "./instant-estimate-schema";
