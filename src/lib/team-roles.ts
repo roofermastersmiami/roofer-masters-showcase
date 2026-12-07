@@ -35,6 +35,7 @@ export const CRM_SECTION_IDS = [
   "pdf-tools",
   "estimates",
   "jobs",
+  "day-sheet",
   "invoices",
   "followups",
   "sales",
@@ -63,6 +64,9 @@ export const SECTION_ROLES: Record<string, readonly R[]> = {
   "detailed-estimator": ["accounting"],
   prices: ["accounting"],
   jobs: ["office", "production_manager", "accounting"],
+  // The day sheet reads the same job rows as Projects & production,
+  // so it opens for exactly the roles that can read jobs client-side.
+  "day-sheet": ["office", "production_manager", "accounting"],
   invoices: ["accounting"],
   sales: ["accounting"],
   expenses: ["accounting"],

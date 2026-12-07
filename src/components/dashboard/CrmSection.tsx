@@ -18,6 +18,7 @@ import { Proposals } from "./Proposals";
 import { PdfStudio } from "./PdfStudio";
 import { Estimates } from "./Estimates";
 import { Jobs } from "./Jobs";
+import { DaySheet } from "./DaySheet";
 import { Invoices } from "./Invoices";
 import { FollowUps } from "./FollowUps";
 import { SalesReport } from "./SalesReport";
@@ -104,6 +105,8 @@ export function CrmSection({ section }: { section: string }) {
       return <PdfStudio />;
     case "jobs":
       return <Jobs leads={leads} />;
+    case "day-sheet":
+      return <DaySheet leads={leads} />;
     case "invoices":
       return <Invoices leads={leads} />;
     case "followups":
