@@ -143,7 +143,7 @@ function Home() {
         <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
           <SectionHeading
             eyebrow="What we do"
-            title="Roofing services for every South Florida home"
+            title="Roof services for every South Florida home"
           >
             From metal roof installation in Homestead to roof replacement across Miami-Dade and
             Broward, one local crew handles it all.
