@@ -598,49 +598,6 @@ function ForRoofersPage() {
         </div>
       </section>
 
-      {/* Cinema band — real jobs, moving. Two clips shot on Roofer Masters
-          roofs, playing silently while on screen. */}
-      <section className="bg-navy pb-20 text-navy-foreground md:pb-28">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6">
-          <Reveal>
-            <p className="text-center text-sm font-semibold uppercase tracking-[0.2em] text-navy-foreground/60">
-              Shot on real Roofer Masters jobs
-            </p>
-          </Reveal>
-          <div className="mx-auto mt-10 grid max-w-3xl gap-5 sm:grid-cols-2">
-            <Reveal className="overflow-hidden rounded-[2rem] shadow-elegant ring-1 ring-navy-foreground/15">
-              <figure>
-                <MotionVideo
-                  src="/videos/reel-wash.mp4"
-                  poster="/videos/reel-wash-poster.webp"
-                  label="Final wash on a new standing-seam roof"
-                  className="aspect-[9/16] w-full object-cover"
-                />
-                <figcaption className="bg-navy-foreground/5 px-5 py-4 text-sm font-semibold text-navy-foreground/85">
-                  Final wash on a new standing-seam roof
-                </figcaption>
-              </figure>
-            </Reveal>
-            <Reveal
-              delay={140}
-              className="overflow-hidden rounded-[2rem] shadow-elegant ring-1 ring-navy-foreground/15"
-            >
-              <figure>
-                <MotionVideo
-                  src="/videos/reel-tearoff.mp4"
-                  poster="/videos/reel-tearoff-poster.webp"
-                  label="Tear-off day: old shingles coming up"
-                  className="aspect-[9/16] w-full object-cover"
-                />
-                <figcaption className="bg-navy-foreground/5 px-5 py-4 text-sm font-semibold text-navy-foreground/85">
-                  Tear-off day: old shingles coming up
-                </figcaption>
-              </figure>
-            </Reveal>
-          </div>
-        </div>
-      </section>
-
       {/* Features */}
       <section className="mx-auto max-w-7xl px-4 py-20 sm:px-6 md:py-28">
         <Reveal>
