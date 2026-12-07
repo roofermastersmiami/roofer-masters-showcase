@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { jobsQuery } from "./operations-data";
 import type { Lead } from "./data";
 import { PermitRecords } from "./PermitRecords";
+import { PermitRadar } from "./PermitRadar";
 import { useRoles } from "./RolesContext";
 import {
   getRecordedBudgetForNocScreening,
@@ -83,8 +84,29 @@ export function Permitting({ leads }: { leads: Lead[] }) {
   // application rows).
   const permitData = permitWorkspace.data as
     | {
-        applications: Array<{ id: string; application_status: string }>;
-        inspections: Array<{ scheduling_status: string; scheduled_at: string | null }>;
+        applications: Array<{
+          id: string;
+          company_id: string;
+          application_status: string;
+          permit_type: string;
+          permit_number: string | null;
+          jurisdiction_name: string;
+          roof_job_id: string;
+          submitted_at: string | null;
+          expires_at: string | null;
+          updated_at: string;
+          created_at: string;
+        }>;
+        inspections: Array<{
+          id: string;
+          company_id: string;
+          application_id: string;
+          inspection_type: string;
+          scheduling_status: string;
+          scheduled_at: string | null;
+          completed_at: string | null;
+        }>;
+        jobs: Array<{ id: string; company_id: string; title: string }>;
         approvals: Array<{
           permit_application_id: string;
           approval_status: string;
@@ -281,6 +303,14 @@ export function Permitting({ leads }: { leads: Lead[] }) {
         </p>
       )}
 
+      {canManagePermitRecords && permitData && (
+        <PermitRadar
+          applications={permitData.applications}
+          inspections={permitData.inspections}
+          jobs={permitData.jobs}
+        />
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Job-level permit flags</CardTitle>
@@ -402,7 +432,9 @@ export function Permitting({ leads }: { leads: Lead[] }) {
       </Card>
 
       {canManagePermitRecords ? (
-        <PermitRecords />
+        <div id="permit-records" className="scroll-mt-6">
+          <PermitRecords />
+        </div>
       ) : (
         <Card>
           <CardHeader>
