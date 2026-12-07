@@ -708,6 +708,13 @@
       "when": 1797710400010,
       "tag": "0100_signup_onboarding_billing",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1797710400011,
+      "tag": "0101_finisher_gate_refresh_inflight",
+      "breakpoints": true
     }
   ]
 }

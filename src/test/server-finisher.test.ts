@@ -496,4 +496,99 @@ describe("server-side finisher tick", () => {
     expect(row["refresh_state"]).toBe("current");
     expect(row["refresh_measurement_version"]).toBe(3);
   });
+
+  it("resumes its own claimed refresh across ticks and completes it (the Miramar state)", async () => {
+    // The exact state Miramar's report sat in on 2026-12-07: an
+    // earlier tick claimed the refresh and reset the lane
+    // (finish_state lane marker, provider_reference cleared),
+    // then no attempt was ever recorded — refresh_attempted_at
+    // still NULL under a fresh refresh claim. The tick must
+    // resume its OWN refresh past its own claim instead of
+    // standing down for the 6-hour claim window; in production
+    // the pg_cron gate (migration 0101) is what keeps the ticks
+    // coming while this state lasts.
+    const drawing = convertedFixtureDrawing();
+    const staleDrawing = { ...drawing, pipeline: undefined };
+    store.tables["roof_drawings"] = [
+      {
+        id: DRAWING_ID,
+        property_id: PROPERTY_ID,
+        title: "Roof measurement report",
+        geometry: staleDrawing,
+        revision: 1,
+        parent_id: null,
+        media: [],
+        report_order_id: ORDER_ID,
+      },
+    ];
+    store.tables["roof_report_orders"] = [
+      makeOrder({
+        status: "received",
+        drawing_id: DRAWING_ID,
+        file_path: `roof-report/${ORDER_ID}/${DRAWING_ID}-old.pdf`,
+        refresh_state: "awaiting_pipeline",
+        refresh_measurement_version: 2,
+        refresh_generation: 2,
+        refresh_attempted_at: null,
+        refresh_claimed_at: new Date().toISOString(),
+        provider_reference: "",
+        finish_state: { lane: "refresh", resubmits: 0 },
+      }),
+    ];
+    jobStates["job-1"] = { status: "complete", result: FIXTURE };
+
+    const first = await runFinisherTick({ db: store as never });
+    expect(first.pending).toContain(ORDER_ID);
+    expect(first.skipped).not.toContainEqual({ id: ORDER_ID, reason: "no-refresh-due" });
+    // The resumed refresh submitted its service job on this tick.
+    expect(orderRow(ORDER_ID)["provider_reference"]).toBe("job-1");
+    expect(parseFinishState(orderRow(ORDER_ID)["finish_state"]).progress_key).toBe("queued");
+
+    const second = await runFinisherTick({ db: store as never });
+    expect(second.refreshed).toContain(ORDER_ID);
+    const row = orderRow(ORDER_ID);
+    expect(row["refresh_state"]).toBe("current");
+    expect(row["refresh_measurement_version"]).toBe(3);
+    expect(row["refresh_attempted_at"]).not.toBeNull();
+  });
+
+  it("does not resume a refresh claimed by another session (no lane marker)", async () => {
+    // A fresh claim WITHOUT the tick's lane marker belongs to
+    // another session (the browser engine never writes
+    // finish_state): the claim gate must keep applying, or two
+    // runners would measure the same report at once.
+    const drawing = convertedFixtureDrawing();
+    const staleDrawing = { ...drawing, pipeline: undefined };
+    store.tables["roof_drawings"] = [
+      {
+        id: DRAWING_ID,
+        property_id: PROPERTY_ID,
+        title: "Roof measurement report",
+        geometry: staleDrawing,
+        revision: 1,
+        parent_id: null,
+        media: [],
+        report_order_id: ORDER_ID,
+      },
+    ];
+    store.tables["roof_report_orders"] = [
+      makeOrder({
+        status: "received",
+        drawing_id: DRAWING_ID,
+        file_path: `roof-report/${ORDER_ID}/${DRAWING_ID}-old.pdf`,
+        refresh_state: "awaiting_pipeline",
+        refresh_measurement_version: 2,
+        refresh_generation: 2,
+        refresh_attempted_at: null,
+        refresh_claimed_at: new Date().toISOString(),
+        provider_reference: "",
+        finish_state: {},
+      }),
+    ];
+    const summary = await runFinisherTick({ db: store as never });
+    expect(summary.skipped).toContainEqual({ id: ORDER_ID, reason: "no-refresh-due" });
+    expect(summary.pending).not.toContain(ORDER_ID);
+    expect(fetchCalls).toEqual([]);
+    expect(orderRow(ORDER_ID)["provider_reference"]).toBe("");
+  });
 });
