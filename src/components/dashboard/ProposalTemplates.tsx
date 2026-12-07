@@ -30,12 +30,14 @@ import { ROOF_TYPES } from "@/lib/instant-estimate-schema";
 import { money } from "@/lib/crm-schema";
 import { proposalSchema } from "@/lib/proposal-schema";
 import { generateProposalPdf } from "@/lib/proposal-pdf";
+import { friendlyError } from "@/lib/zod-error";
 import {
   EDGE_KINDS,
   EDGE_LABELS,
   QTY_KINDS,
   QTY_KIND_LABELS,
   fillProposalFromTemplate,
+  findUnresolvedPlaceholders,
   proposalTemplateContentSchema,
   proposalTemplateSeedFor,
   resolveSeedTemplate,
@@ -716,6 +718,18 @@ function CreateFromTemplateDialog({
 
   async function create() {
     if (!filled) return;
+    // Last gate before the customer: template seeds carry bracketed
+    // "[… — edit]" placeholders, and a proposal created without
+    // filling them prints the instructions themselves to the
+    // homeowner. Warn prominently and let the roofer decide.
+    const unresolved = findUnresolvedPlaceholders(`${filled.scope_text}\n${filled.terms_text}`);
+    if (
+      unresolved.length &&
+      !confirm(
+        `This proposal still has unfilled template placeholders:\n\n${unresolved.slice(0, 5).join("\n")}${unresolved.length > 5 ? `\n…and ${unresolved.length - 5} more` : ""}\n\nThey will be printed in the customer's proposal exactly as written. Create it anyway?`,
+      )
+    )
+      return;
     setBusy(true);
     try {
       const amountDollars =
@@ -743,7 +757,7 @@ function CreateFromTemplateDialog({
       toast.success("Proposal draft created from the template");
       onCreated();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not create the proposal");
+      toast.error(friendlyError(e, "Could not create the proposal"));
     } finally {
       setBusy(false);
     }

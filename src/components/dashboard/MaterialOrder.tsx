@@ -196,7 +196,10 @@ Roofer Masters · 305-942-3093`;
   }
   function print() {
     const w = window.open("", "_blank");
-    if (!w) return;
+    if (!w) {
+      toast.error("Your browser blocked the print window — allow popups for this site and try again.");
+      return;
+    }
     w.document.write(
       `<pre style="font:14px sans-serif;white-space:pre-wrap">${escapeMaterialOrderHtml(text)}</pre>`,
     );
@@ -455,13 +458,23 @@ Roofer Masters · 305-942-3093`;
         >
           <FileDown /> Takeoff PDF
         </Button>
-        <Button variant="outline" asChild disabled={!lines.length}>
-          <a
-            href={`mailto:?subject=${encodeURIComponent(`Material order – ${title}`)}&body=${encodeURIComponent(text)}`}
-          >
+        {/* A disabled Button with asChild does not disable the anchor
+            inside it, so with no order lines the mailto stayed live and
+            composed an empty order. Render a truly disabled button
+            until there is something to send. */}
+        {lines.length ? (
+          <Button variant="outline" asChild>
+            <a
+              href={`mailto:?subject=${encodeURIComponent(`Material order – ${title}`)}&body=${encodeURIComponent(text)}`}
+            >
+              <Mail /> Email to supplier
+            </a>
+          </Button>
+        ) : (
+          <Button variant="outline" disabled>
             <Mail /> Email to supplier
-          </a>
-        </Button>
+          </Button>
+        )}
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
         Quantities are estimates — confirm with your supplier before ordering.

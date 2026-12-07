@@ -110,7 +110,7 @@ export function Estimates({
       const linkedEstimate = estimates.data?.find((e) => e.id === selectedEstimateId);
       if (linkedEstimate && linkedEstimate.company_id !== proposalLead.company_id)
         throw new Error("The estimate and customer belong to different companies");
-      const scope = `${input.sqft} sq ft (${result.squares.toFixed(2)} roofing squares).\nMaterial allowance: ${result.materialSquares.toFixed(2)} squares, including ${input.waste}% waste.\n${category} roofing work; final scope and measurements subject to inspection. Internal costs and profit are excluded from this customer-facing proposal.`;
+      const scope = `${input.sqft} sq ft (${result.squares.toFixed(2)} roofing squares).\nMaterial allowance: ${result.materialSquares.toFixed(2)} squares, including ${input.waste}% waste.\n${category} roofing work; final scope and measurements subject to inspection.`;
       const details = proposalSchema.parse({
         title,
         category,

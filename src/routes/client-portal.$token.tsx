@@ -274,7 +274,7 @@ function ClientPortal() {
                   <h3 className="break-words text-lg font-bold">{p.title}</h3>
                   <p className="mt-2 text-sm text-muted-foreground">
                     {p.category}
-                    {p.amount !== null ? ` · ${money(p.amount * 100)}` : ""}
+                    {p.amount !== null ? ` · ${money(Math.round(p.amount * 100))}` : ""}
                   </p>
                   <p className="mt-5 flex items-center gap-2 font-semibold text-primary">
                     <BadgeCheck className="size-5" /> Signed by {p.signedName}

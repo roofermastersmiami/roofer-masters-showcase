@@ -128,7 +128,16 @@ export function Invoices({ leads }: { leads: Lead[] }) {
                 </p>
               </div>
               <div className="text-right">
-                <p className="font-bold text-foreground">{money(i.total_cents - i.paid_cents)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {i.status === "draft" || i.status === "void" ? "Total" : "Balance due"}
+                </p>
+                <p className="font-bold text-foreground">
+                  {money(
+                    i.status === "draft" || i.status === "void"
+                      ? i.total_cents
+                      : i.total_cents - i.paid_cents,
+                  )}
+                </p>
                 <p
                   className={`text-xs capitalize ${invoiceState(i) === "overdue" ? "text-destructive" : "text-muted-foreground"}`}
                 >
@@ -180,7 +189,17 @@ function InvoiceComposer({
   const [due, setDue] = useState(new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10));
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
-  const totals = invoiceTotals(items, tax);
+  // invoiceTotals validates every line (description, quantity, price),
+  // so mid-edit states — a just-added blank line, a cleared description,
+  // a zeroed quantity — throw. The composer must never crash on typing:
+  // totals are shown only while the lines are valid, and Save stays
+  // disabled until they are.
+  let totals: ReturnType<typeof invoiceTotals> | null = null;
+  try {
+    totals = invoiceTotals(items, tax);
+  } catch {
+    totals = null;
+  }
   function chooseProposal(id: string) {
     setProposal(id === "none" ? "" : id);
     const p = proposals.data?.find((p) => p.id === id);
@@ -224,7 +243,7 @@ function InvoiceComposer({
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>New invoice</DialogTitle>
-          <DialogDescription>Roofer Masters</DialogDescription>
+          <DialogDescription>Items, tax, deposit and due date for this invoice.</DialogDescription>
         </DialogHeader>
         <form
           className="space-y-5"
@@ -338,15 +357,24 @@ function InvoiceComposer({
           </Field>
           <div className="flex flex-wrap justify-between gap-3 border-t border-border pt-4">
             <div>
-              <p className="text-sm text-muted-foreground">
-                Subtotal {money(totals.subtotal)} · Tax {money(totals.tax)}
-              </p>
-              <p className="text-xl font-bold text-foreground">Total {money(totals.total)}</p>
-              <p className="text-sm text-muted-foreground">
-                Deposit {money(Math.round((totals.total * deposit) / 100))}
-              </p>
+              {totals ? (
+                <>
+                  <p className="text-sm text-muted-foreground">
+                    Subtotal {money(totals.subtotal)} · Tax {money(totals.tax)}
+                  </p>
+                  <p className="text-xl font-bold text-foreground">Total {money(totals.total)}</p>
+                  <p className="text-sm text-muted-foreground">
+                    Deposit {money(Math.round((totals.total * deposit) / 100))}
+                  </p>
+                </>
+              ) : (
+                <p className="max-w-xs text-sm text-muted-foreground">
+                  Every item needs a description, a quantity above 0 and a price before the totals
+                  can be calculated.
+                </p>
+              )}
             </div>
-            <Button type="submit" disabled={busy || !customer}>
+            <Button type="submit" disabled={busy || !customer || !totals}>
               <Receipt /> {busy ? "Saving…" : "Save draft"}
             </Button>
           </div>
@@ -385,9 +413,13 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
     }
   }
   async function recordPayment() {
+    const balanceCents = invoice.total_cents - invoice.paid_cents;
+    const amountCents = dollarsToCents(amount);
+    if (!(amountCents > 0) || amountCents > balanceCents)
+      throw new Error(`Enter an amount up to the balance due of ${money(balanceCents)}`);
     const { error } = await supabase.rpc("record_invoice_payment", {
       p_invoice_id: invoice.id,
-      p_amount_cents: dollarsToCents(amount),
+      p_amount_cents: amountCents,
       p_method: method,
       p_reference: reference,
       p_received_at: new Date(`${received}T12:00:00`).toISOString(),
@@ -499,7 +531,17 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
                 </a>
               </Button>
               {invoice.paid_cents < invoice.total_cents && (
-                <Button disabled={busy} onClick={() => setRecord(!record)}>
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    // Always open the form on the balance as it stands
+                    // now — after a partial payment the amount left over
+                    // from the last opening would overstate what's due.
+                    if (!record)
+                      setAmount((invoice.total_cents - invoice.paid_cents) / 100);
+                    setRecord(!record);
+                  }}
+                >
                   <CreditCard /> Record payment
                 </Button>
               )}

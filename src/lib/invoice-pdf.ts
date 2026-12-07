@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { itemSchema, money } from "./crm-schema";
+import { formatMeasurementAddress, isSamePropertyAddress } from "./roof-address-display";
 import { z } from "zod";
 import type { Json } from "@/integrations/supabase/types";
 export async function generateInvoicePdf(
@@ -57,11 +58,18 @@ export async function generateInvoicePdf(
   y -= 15;
   line(`INVOICE RM-${invoice.number}`, true);
   line(invoice.title);
-  line(`Bill to: ${invoice.customer_name}`);
-  if (address) line(address);
+  // Same rule as the proposal PDF: a customer named with the property
+  // address itself gets the address once, in its short form — never the
+  // name and the raw long-form address back to back.
+  if (address && isSamePropertyAddress(invoice.customer_name, address)) {
+    line(`Bill to: ${formatMeasurementAddress(address)}`);
+  } else {
+    line(`Bill to: ${invoice.customer_name}`);
+    if (address) line(formatMeasurementAddress(address));
+  }
   line(`Due: ${invoice.due_date}`);
   y -= 15;
-  for (const item of z.array(itemSchema).parse(invoice.items))
+  for (const item of z.array(itemSchema).safeParse(invoice.items).data ?? [])
     line(
       `${item.description} | ${item.quantity} x ${money(item.unit_cents)} = ${money(Math.round(item.quantity * item.unit_cents))}`,
     );

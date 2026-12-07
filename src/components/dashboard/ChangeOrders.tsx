@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, Choice } from "./CrmControls";
+import { friendlyError } from "@/lib/zod-error";
 import { createChangeOrder } from "@/lib/change-orders.functions";
 import { changeOrderSchema } from "@/lib/instant-estimate-schema";
 import { money } from "@/lib/crm-schema";
@@ -54,7 +55,7 @@ export function ChangeOrders({ jobId, email }: { jobId: string; email: string })
       setStatus("draft");
       toast.success("Change order saved");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not save change order");
+      toast.error(friendlyError(err, "Could not save change order"));
     } finally {
       setBusy(false);
     }
