@@ -11,7 +11,7 @@ export function CtaBand({ title = "Ready for a roof built to last?" }: { title?:
       <Reveal className="relative mx-auto max-w-6xl overflow-hidden rounded-3xl bg-gradient-navy px-6 py-14 text-center text-navy-foreground shadow-elegant sm:px-12 md:py-20">
         <div className="grid-lines pointer-events-none absolute inset-0" />
         <div className="relative">
-          <p className="eyebrow text-primary-glow">Free estimates · Hablamos español</p>
+          <p className="eyebrow text-primary-glow">Honest, written estimates · Hablamos español</p>
           <h2 className="mx-auto mt-4 max-w-3xl text-3xl font-black leading-tight sm:text-5xl">
             {title}
           </h2>

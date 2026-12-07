@@ -152,7 +152,7 @@ export const SERVICES: Service[] = [
 
 export const SERVICE_OPTIONS = [
   ...SERVICES.map((s) => s.name),
-  "Free Roof Inspection",
+  "Roof Inspection",
   "Other / Not sure",
 ];
 

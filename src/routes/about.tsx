@@ -125,7 +125,7 @@ function AboutPage() {
           <h2 className="mt-4 text-4xl font-black text-foreground sm:text-5xl">Hablamos español</h2>
           <p className="mt-4 text-muted-foreground sm:text-lg">
             Nuestro equipo habla inglés y español. Llámenos o escríbanos por WhatsApp para una
-            inspección y un presupuesto gratis. Our bilingual team makes every step easy.
+            inspección y un presupuesto por escrito. Our bilingual team makes every step easy.
           </p>
         </Reveal>
         <Reveal

@@ -15,8 +15,8 @@ export const Route = createFileRoute("/contact")({
   validateSearch: z.object({ service: z.string().max(100).optional() }),
   head: () => ({
     meta: pageMeta(
-      "Contact Roofer Masters | Free Roofing Estimate Miami-Dade & Broward",
-      "Call 305-942-3093, WhatsApp or send a message for a free roofing estimate. Open Mon–Fri 8 AM–5 PM and Sat 10 AM–1 PM. Hablamos español.",
+      "Contact Roofer Masters | Roofing Estimate Miami-Dade & Broward",
+      "Call 305-942-3093, WhatsApp or send a message for a roofing estimate. Open Mon–Fri 8 AM–5 PM and Sat 10 AM–1 PM. Hablamos español.",
     ),
   }),
   component: ContactPage,
@@ -27,7 +27,7 @@ function ContactPage() {
   return (
     <>
       <PageHero eyebrow="Contact" title="Let's talk about your roof" image={heroImg}>
-        Free estimates across Miami-Dade and Broward. Call, WhatsApp or send us a message.
+        Estimates across Miami-Dade and Broward. Call, WhatsApp or send us a message.
       </PageHero>
 
       <section className="mx-auto grid max-w-7xl gap-10 px-4 py-16 sm:px-6 md:py-24 lg:grid-cols-[1.2fr_1fr]">

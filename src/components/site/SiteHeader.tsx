@@ -119,7 +119,7 @@ export function SiteHeader() {
               </Button>
               <Button asChild variant="outline" size="tap">
                 <Link to="/contact" onClick={() => setOpen(false)}>
-                  Request a free estimate
+                  Request an estimate
                 </Link>
               </Button>
               <p className="pt-2 text-center text-sm font-semibold text-muted-foreground">

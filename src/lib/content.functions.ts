@@ -8,7 +8,7 @@ export const CONTENT_DEFAULTS = {
   hero_headline: "Storm-Ready Roofs Built for Miami-Dade & Broward",
   hero_subheadline:
     "Metal, tile, shingle and flat roofing installed by a local Homestead crew that treats every roof like a masterpiece.",
-  announcement: "Free roof inspections across Miami-Dade & Broward · Hablamos español",
+  announcement: "Roof inspections across Miami-Dade & Broward · Hablamos español",
 };
 export type SiteContent = typeof CONTENT_DEFAULTS;
 export const CONTENT_KEYS = Object.keys(CONTENT_DEFAULTS) as (keyof SiteContent)[];

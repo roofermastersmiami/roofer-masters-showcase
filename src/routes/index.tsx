@@ -43,7 +43,7 @@ const TRUST = [
   { icon: MapPin, title: "Local to Homestead", text: "Miami-Dade & Broward" },
   { icon: CloudLightning, title: "Storm-ready", text: "Built for hurricane season" },
   { icon: Languages, title: "Hablamos español", text: "Bilingual crew & office" },
-  { icon: ShieldCheck, title: "Free estimates", text: "Honest, written quotes" },
+  { icon: ShieldCheck, title: "Written estimates", text: "Honest, itemized quotes" },
 ];
 
 function Home() {
@@ -119,7 +119,7 @@ function Home() {
             <LeadForm
               source="callback"
               title="Request a Call Back"
-              subtitle="Free estimate · We'll call you to talk about your roof."
+              subtitle="We'll call you back to talk about your roof."
               compact
             />
           </div>
