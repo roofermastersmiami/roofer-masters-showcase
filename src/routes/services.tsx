@@ -1,6 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Check, Phone } from "lucide-react";
 import heroImg from "@/assets/service-metal.webp";
+import galleryMetalTopdown from "@/assets/gallery-metal-topdown.webp";
+import galleryNcDrone from "@/assets/gallery-nc-drone.webp";
+import galleryBasesheetDrone from "@/assets/gallery-basesheet-drone.webp";
 import { PageHero } from "@/components/site/PageHero";
 import { Reveal } from "@/components/site/Reveal";
 import { CtaBand } from "@/components/site/CtaBand";
@@ -100,6 +103,49 @@ function ServicesPage() {
           </section>
         ))}
       </div>
+
+      <section className="mx-auto max-w-7xl px-4 pb-20 sm:px-6 md:pb-28">
+        <p className="eyebrow text-primary">From the drone</p>
+        <h2 className="mt-3 text-3xl font-black text-foreground sm:text-4xl">
+          Our roofs, seen from above
+        </h2>
+        <div className="mt-10 grid gap-5 md:grid-cols-3">
+          {[
+            {
+              src: galleryMetalTopdown,
+              alt: "Finished charcoal standing-seam metal roof seen straight down from a drone",
+              caption: "Finished standing-seam metal, drone top-down",
+            },
+            {
+              src: galleryBasesheetDrone,
+              alt: "Crew fastening nailed base sheet across a full roof deck, drone view",
+              caption: "Base sheet going down before the new roof",
+            },
+            {
+              src: galleryNcDrone,
+              alt: "Finished brown standing-seam metal roof on a new-construction home, drone view",
+              caption: "New-construction metal roof, finished",
+            },
+          ].map((p, i) => (
+            <Reveal key={p.src} delay={i * 100}>
+              <figure>
+                <img
+                  src={p.src}
+                  alt={p.alt}
+                  loading="lazy"
+                  className="aspect-[4/3] w-full rounded-3xl object-cover shadow-elegant"
+                />
+                <figcaption className="mt-2 text-sm font-semibold text-muted-foreground">
+                  {p.caption}
+                </figcaption>
+              </figure>
+            </Reveal>
+          ))}
+        </div>
+        <Link to="/gallery" className="mt-8 inline-block font-bold text-primary">
+          See the full gallery →
+        </Link>
+      </section>
 
       <CtaBand title="Not sure which roof is right for you?" />
     </>

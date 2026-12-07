@@ -221,6 +221,24 @@ function Home() {
               />
             </Reveal>
           </div>
+          <Reveal className="mt-8">
+            <figure>
+              <video
+                src="/videos/drone-flyover.mp4"
+                poster="/videos/flyover-poster.webp"
+                autoPlay
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                aria-label="Drone flyover of a white standing-seam metal roof being installed"
+                className="aspect-video w-full rounded-3xl object-cover shadow-elegant"
+              />
+              <figcaption className="mt-3 text-center text-sm font-semibold text-navy-foreground/80">
+                Drone flyover · a white standing-seam roof going on, panel by panel
+              </figcaption>
+            </figure>
+          </Reveal>
           <div className="mt-10 text-center">
             <Button asChild variant="light" size="xl">
               <Link to="/gallery">

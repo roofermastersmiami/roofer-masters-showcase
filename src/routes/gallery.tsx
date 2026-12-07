@@ -13,6 +13,10 @@ import droneTile from "@/assets/gallery-drone-tile.webp";
 import crewImg from "@/assets/about-crew.webp";
 import reelImg from "@/assets/reel-underlayment.webp";
 import metalImg from "@/assets/service-metal.webp";
+import galleryMetalTopdown from "@/assets/gallery-metal-topdown.webp";
+import galleryNcDrone from "@/assets/gallery-nc-drone.webp";
+import galleryBasesheetDrone from "@/assets/gallery-basesheet-drone.webp";
+import galleryShingleInstall from "@/assets/gallery-shingle-install.webp";
 import tileImg from "@/assets/service-tile.webp";
 import shingleImg from "@/assets/service-shingle.webp";
 import flatImg from "@/assets/service-flat.webp";
@@ -124,13 +128,51 @@ const PHOTOS: {
     alt: "Tile replacement work in progress on a barrel tile roof",
     cat: "Installations",
   },
+  {
+    src: galleryMetalTopdown,
+    alt: "Finished charcoal standing-seam metal roof seen straight down from a drone",
+    cat: "Drone shots",
+    wide: true,
+  },
+  {
+    src: galleryNcDrone,
+    alt: "Finished brown standing-seam metal roof on a new-construction home, drone view",
+    cat: "Drone shots",
+  },
+  {
+    src: galleryBasesheetDrone,
+    alt: "Crew fastening nailed base sheet across a full roof deck, drone view",
+    cat: "Installations",
+    wide: true,
+  },
+  {
+    src: galleryShingleInstall,
+    alt: "Shingle bundles staged on a nailed-down base sheet deck, ready to install",
+    cat: "Installations",
+    tall: true,
+  },
 ];
 
-const REELS = [
-  { poster: reelImg, title: "Dry-in day: underlayment going down", platform: "instagram" as const },
-  { poster: metalImg, title: "Seaming a standing seam metal roof", platform: "tiktok" as const },
-  { poster: replacementImg, title: "Full tear-off in under a day", platform: "instagram" as const },
-  { poster: droneTile, title: "Drone reveal: finished flat roof", platform: "tiktok" as const },
+const REELS: {
+  poster: string;
+  title: string;
+  platform: "instagram" | "tiktok";
+  video?: string;
+}[] = [
+  {
+    video: "/videos/reel-tearoff.mp4",
+    poster: "/videos/reel-tearoff-poster.webp",
+    title: "Tear-off day: old shingles coming up",
+    platform: "instagram",
+  },
+  {
+    video: "/videos/reel-wash.mp4",
+    poster: "/videos/reel-wash-poster.webp",
+    title: "Final wash on a new standing-seam roof",
+    platform: "tiktok",
+  },
+  { poster: reelImg, title: "Dry-in day: underlayment going down", platform: "instagram" },
+  { poster: droneTile, title: "Drone reveal: finished flat roof", platform: "tiktok" },
 ];
 
 function GalleryPage() {
@@ -182,33 +224,62 @@ function GalleryPage() {
               const href =
                 r.platform === "instagram" ? BUSINESS.socials.instagram : BUSINESS.socials.tiktok;
               const Icon = r.platform === "instagram" ? InstagramIcon : TikTokIcon;
+              const cardClass =
+                "group relative block aspect-[9/16] overflow-hidden rounded-2xl bg-charcoal shadow-elegant";
               return (
                 <Reveal
                   key={r.title}
                   delay={i * 90}
                   className="w-[62%] shrink-0 snap-center sm:w-[40%] md:w-auto"
                 >
-                  <a
-                    href={href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="group relative block aspect-[9/16] overflow-hidden rounded-2xl bg-charcoal shadow-elegant"
-                  >
-                    <img
-                      src={r.poster}
-                      alt={r.title}
-                      loading="lazy"
-                      className="absolute inset-0 size-full object-cover transition duration-700 group-hover:scale-105"
-                    />
-                    <div className="bg-gradient-fade-bottom absolute inset-0" />
-                    <span className="absolute right-3 top-3 grid size-9 place-items-center rounded-full bg-navy/60 backdrop-blur">
-                      <Icon className="size-4" />
-                    </span>
-                    <span className="absolute left-1/2 top-1/2 grid size-16 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-card/90 text-primary shadow-elegant transition group-hover:scale-110">
-                      <Play className="ml-1 size-7 fill-current" />
-                    </span>
-                    <p className="absolute inset-x-0 bottom-0 p-4 text-sm font-bold">{r.title}</p>
-                  </a>
+                  {r.video ? (
+                    <div className={cardClass}>
+                      <video
+                        src={r.video}
+                        poster={r.poster}
+                        autoPlay
+                        muted
+                        loop
+                        playsInline
+                        preload="metadata"
+                        aria-label={r.title}
+                        className="absolute inset-0 size-full object-cover"
+                      />
+                      <div className="bg-gradient-fade-bottom pointer-events-none absolute inset-0" />
+                      <a
+                        href={href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Watch more on ${r.platform}`}
+                        className="absolute right-3 top-3 grid size-9 place-items-center rounded-full bg-navy/60 backdrop-blur"
+                      >
+                        <Icon className="size-4" />
+                      </a>
+                      <p className="absolute inset-x-0 bottom-0 p-4 text-sm font-bold">{r.title}</p>
+                    </div>
+                  ) : (
+                    <a
+                      href={href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={cardClass}
+                    >
+                      <img
+                        src={r.poster}
+                        alt={r.title}
+                        loading="lazy"
+                        className="absolute inset-0 size-full object-cover transition duration-700 group-hover:scale-105"
+                      />
+                      <div className="bg-gradient-fade-bottom absolute inset-0" />
+                      <span className="absolute right-3 top-3 grid size-9 place-items-center rounded-full bg-navy/60 backdrop-blur">
+                        <Icon className="size-4" />
+                      </span>
+                      <span className="absolute left-1/2 top-1/2 grid size-16 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-card/90 text-primary shadow-elegant transition group-hover:scale-110">
+                        <Play className="ml-1 size-7 fill-current" />
+                      </span>
+                      <p className="absolute inset-x-0 bottom-0 p-4 text-sm font-bold">{r.title}</p>
+                    </a>
+                  )}
                 </Reveal>
               );
             })}
