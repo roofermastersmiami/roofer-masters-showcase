@@ -488,6 +488,8 @@ def _footprint_match_fields(metadata: dict[str, Any]) -> dict[str, Any]:
         fields["address_to_footprint_distance_m"] = round(float(distance), 2)
     if metadata.get("candidate_id"):
         fields["candidate_id"] = metadata["candidate_id"]
+    if metadata.get("footprint_hash"):
+        fields["footprint_hash"] = metadata["footprint_hash"]
     if isinstance(metadata.get("selection"), dict):
         fields["selection"] = metadata["selection"]
     return fields
@@ -1418,15 +1420,27 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         if distance_m > CANDIDATE_SEARCH_RADIUS_M:
             rejected_by_distance += 1
             continue
+        geometry_hash = hashlib.sha256(polygon.wkb).hexdigest()
         candidate_identity = (
             f"{source_metadata.get('provider', '')}:"
             f"{source_metadata.get('source_id', '')}:"
-            f"{hashlib.sha256(polygon.wkb).hexdigest()[:16]}"
+            f"{geometry_hash[:16]}"
         )
         candidate_id = hashlib.sha256(candidate_identity.encode("utf-8")).hexdigest()[:24]
         metadata = {
             **source_metadata,
             "candidate_id": candidate_id,
+            # Provider-independent fingerprint of the footprint
+            # GEOMETRY alone (the full SHA-256 of the polygon's WKB).
+            # candidate_id cannot serve this purpose — it also mixes
+            # the provider and source id, so it changes when the same
+            # building is picked from a different source even if the
+            # polygon is identical. Consumers compare footprint_hash
+            # across runs of one address to flag that the footprint
+            # itself changed (a provider redrawing its polygon is
+            # exactly how West Park's error swung +7.3% -> +20.9%
+            # between two Broward footprints of the same house).
+            "footprint_hash": geometry_hash,
             "address_point_inside_footprint": polygon.contains(address_point),
             "address_to_footprint_distance_m": round(distance_m, 2),
             "area_sqft": round(area_sqft, 1),
@@ -1559,6 +1573,7 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
                     "candidates": [
                         {
                             "candidate_id": row[2]["candidate_id"],
+                            "footprint_hash": row[2].get("footprint_hash"),
                             "provider": row[2].get("provider"),
                             "source_id": row[2].get("source_id"),
                             "area_sqft": row[2]["area_sqft"],
@@ -1626,6 +1641,17 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         if isinstance(parcel, dict) and parcel.get("status") == "matched":
             score += 40.0
             basis.append("parcel membership")
+        if meta.get("provider") and meta.get("provider") != "OpenStreetMap":
+            # Footprint source discipline: when the measured evidence
+            # is otherwise near-equal, the curated/official polygon
+            # (county GIS, USA Structures) beats the crowdsourced
+            # OpenStreetMap trace of the same building. The term is
+            # deliberately small — the same weight as the
+            # typical-area term below — so it only breaks near-ties
+            # and never overrides containment, address-attribute or
+            # parcel evidence.
+            score += 5.0
+            basis.append("official footprint source (preferred over crowdsourced)")
         score -= min(distance_m, 100.0)
         basis.append(f"{distance_m:.1f} m from the address point")
         area = float(meta.get("area_sqft") or 0.0)

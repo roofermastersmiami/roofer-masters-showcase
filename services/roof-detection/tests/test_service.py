@@ -195,6 +195,20 @@ def test_footprint_match_fields_preserve_address_mismatch_evidence():
     }
 
 
+def test_footprint_match_fields_forward_footprint_hash():
+    from main import _footprint_match_fields
+
+    fields = _footprint_match_fields({
+        "address_point_inside_footprint": True,
+        "footprint_hash": "ab" * 32,
+    })
+    assert fields["footprint_hash"] == "ab" * 32
+    # Absent metadata stays absent — the field is evidence, never invented.
+    assert "footprint_hash" not in _footprint_match_fields(
+        {"address_point_inside_footprint": True}
+    )
+
+
 def test_footprint_match_fields_omit_invalid_distance_values():
     from main import _footprint_match_fields
 

@@ -16,6 +16,7 @@ analysis. These tests pin the replacement behaviour:
   waited for: measurement behaviour is unchanged.
 """
 import asyncio
+import hashlib
 import sys
 import time
 from pathlib import Path
@@ -502,7 +503,8 @@ def test_footprint_selection_parity_with_sequential_implementation(monkeypatch):
     assert metadata["candidate_id"] == "71df8c5fd3d8fdb9eab02450"
     assert metadata["provider"] == "ArcGIS USA Structures"
     assert metadata["source_id"] == 5001
-    assert metadata["selection"]["score"] == 180.0
+    # 180.0 of evidence terms + 5.0 official-source preference (P4).
+    assert metadata["selection"]["score"] == 185.0
     assert metadata["selection"]["candidates_considered"] == 1
     pool = metadata["_candidate_pool"]
     assert [row[2]["candidate_id"] for row in pool] == [
@@ -559,4 +561,84 @@ def test_footprint_parcel_narrowing_parity_with_sequential_implementation(monkey
     assert metadata["candidate_id"] == "fa988b6f9c890722795a468f"
     assert metadata["source_id"] == 102
     assert metadata["parcel_match"]["status"] == "matched"
-    assert metadata["selection"]["score"] == 32.88
+    # 32.88 of evidence terms + 5.0 official-source preference (P4).
+    assert metadata["selection"]["score"] == 37.88
+
+
+# --- Footprint source discipline (P4) --------------------------------
+# When the measured evidence is otherwise near-equal, the official
+# polygon beats the crowdsourced OpenStreetMap trace, and the winner's
+# metadata carries a provider-independent geometry fingerprint.
+
+# Broward square ~10 m east of the Annel test point (25.74705,
+# -80.34425); ~144 m^2, inside the typical-area band.
+_BROWARD_NEAR = Polygon([
+    (-80.34415, 25.746996), (-80.34403, 25.746996),
+    (-80.34403, 25.747104), (-80.34415, 25.747104),
+    (-80.34415, 25.746996),
+])
+# OSM rectangle ~7 m south of the same point; ~120 m^2, same area
+# band, no overlap with the Broward square (dedup keeps both).
+_OSM_NEAR = Polygon([
+    (-80.34431, 25.746897), (-80.34419, 25.746897),
+    (-80.34419, 25.746987), (-80.34431, 25.746987),
+    (-80.34431, 25.746897),
+])
+
+
+def test_official_source_wins_near_tie_over_osm(monkeypatch):
+    # Neither polygon contains the point and neither has address or
+    # parcel evidence; both sit in the typical-area band. On distance
+    # alone OSM wins (-7 m beats -10 m by ~3 points), so a Broward win
+    # proves the +5 official-source preference fired — and only just:
+    # the preference must break near-ties, not override evidence.
+    async def get_handler(url):
+        if "Broward_BuildingFootPrints" in url:
+            return FakeResponse({"features": [_feature(
+                {"OBJECTID": 6001, "AREA": 2600, "COUNTY_NAM": "Broward",
+                 "capture_dates_range": "2020"}, _BROWARD_NEAR)]})
+        return FakeResponse({"features": []})
+
+    async def post_handler(_url):
+        return FakeResponse({"elements": [_osm_element(777, _OSM_NEAR)]})
+
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _client_class(get_handler, post_handler),
+    )
+
+    polygon, metadata = asyncio.run(
+        roof_service.get_footprint(25.74705, -80.34425, "9211 Southwest 24th Terrace")
+    )
+    assert metadata["provider"] == "Broward County Building Footprints"
+    assert any(
+        "official footprint source" in basis
+        for basis in metadata["selection"]["basis"]
+    )
+    # The winner's geometry fingerprint is the full SHA-256 of the
+    # returned polygon's WKB — comparable across runs and providers.
+    assert metadata["footprint_hash"] == hashlib.sha256(polygon.wkb).hexdigest()
+
+
+def test_footprint_hash_tracks_geometry_not_provider(monkeypatch):
+    # With only the OSM candidate answering, it wins — and its hash is
+    # the fingerprint of ITS geometry, different from the Broward
+    # square's hash above even though both describe a house at the
+    # same address point.
+    async def get_handler(_url):
+        return FakeResponse({"features": []})
+
+    async def post_handler(_url):
+        return FakeResponse({"elements": [_osm_element(777, _OSM_NEAR)]})
+
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _client_class(get_handler, post_handler),
+    )
+
+    polygon, metadata = asyncio.run(
+        roof_service.get_footprint(25.74705, -80.34425, "9211 Southwest 24th Terrace")
+    )
+    assert metadata["provider"] == "OpenStreetMap"
+    assert metadata["footprint_hash"] == hashlib.sha256(polygon.wkb).hexdigest()
+    assert metadata["footprint_hash"] != hashlib.sha256(_BROWARD_NEAR.wkb).hexdigest()
