@@ -3,7 +3,10 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { validPdfHeader } from "@/lib/proposal-schema";
 
-export type Proposal = Database["public"]["Tables"]["proposals"]["Row"];
+export type Proposal = Database["public"]["Tables"]["proposals"]["Row"] & {
+  /** proposals.language (migration 0098, CRM improvement #7); absent on rows read before it applies. */
+  language?: string | null;
+};
 export type ProposalShare = Database["public"]["Tables"]["proposal_shares"]["Row"];
 export const proposalsQuery = queryOptions({
   queryKey: ["proposals"],
@@ -13,7 +16,9 @@ export const proposalsQuery = queryOptions({
       .select("*")
       .order("updated_at", { ascending: false });
     if (error) throw error;
-    return data ?? [];
+    // Rows carry `language` once migration 0098 applies; the generated
+    // Row type predates it, so widen to the app-level Proposal type.
+    return (data ?? []) as Proposal[];
   },
 });
 export const proposalSharesQuery = (id: string) =>

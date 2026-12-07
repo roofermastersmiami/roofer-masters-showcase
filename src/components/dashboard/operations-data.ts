@@ -2,7 +2,10 @@ import { queryOptions } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { getStripeEnvironment } from "@/lib/stripe";
-export type Invoice = Database["public"]["Tables"]["crm_invoices"]["Row"];
+export type Invoice = Database["public"]["Tables"]["crm_invoices"]["Row"] & {
+  /** crm_invoices.language (migration 0098, CRM improvement #7); absent on rows read before it applies. */
+  language?: string | null;
+};
 export type Job = Database["public"]["Tables"]["roof_jobs"]["Row"];
 function configuredStripeEnvironment() {
   try {

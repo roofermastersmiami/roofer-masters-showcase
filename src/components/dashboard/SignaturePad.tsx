@@ -1,18 +1,25 @@
 import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Eraser, Check } from "lucide-react";
+import { docText, type DocumentLanguage } from "@/lib/document-language";
 
-export function SignaturePad({ onUse }: { onUse: (bytes: Uint8Array) => void }) {
+export function SignaturePad({
+  onUse,
+  lang = "en",
+}: {
+  onUse: (bytes: Uint8Array) => void;
+  lang?: DocumentLanguage;
+}) {
   const ref = useRef<HTMLCanvasElement>(null);
   const drawing = useRef(false);
   return (
     <div className="grid gap-2">
-      <span className="text-sm font-semibold">Signature</span>
+      <span className="text-sm font-semibold">{docText(lang, "signatureLabel")}</span>
       <canvas
         ref={ref}
         width={480}
         height={150}
-        aria-label="Draw signature"
+        aria-label={docText(lang, "drawSignature")}
         className="aspect-[16/5] w-full touch-none rounded-md border border-border bg-card"
         onPointerDown={(e) => {
           const canvas = ref.current;
@@ -55,7 +62,7 @@ export function SignaturePad({ onUse }: { onUse: (bytes: Uint8Array) => void }) 
           variant="outline"
           onClick={() => ref.current?.getContext("2d")?.clearRect(0, 0, 480, 150)}
         >
-          <Eraser /> Clear
+          <Eraser /> {docText(lang, "clear")}
         </Button>
         <Button
           size="sm"
@@ -66,7 +73,7 @@ export function SignaturePad({ onUse }: { onUse: (bytes: Uint8Array) => void }) 
             }, "image/png");
           }}
         >
-          <Check /> Use signature
+          <Check /> {docText(lang, "useSignature")}
         </Button>
       </div>
     </div>

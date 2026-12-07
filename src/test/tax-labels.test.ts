@@ -38,8 +38,13 @@ describe("tax labels match the math (added on top, never 'included')", () => {
   it("the four relabeled surfaces say plain Tax", () => {
     const read = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
     expect(read("src/components/dashboard/Invoices.tsx")).toContain('label="Tax (%)"');
-    expect(read("src/lib/invoice-pdf.ts")).toContain("Tax: ${money(invoice.tax_cents)}");
-    expect(read("src/routes/invoice.$token.tsx")).toContain("<dt>Tax</dt>");
+    // Since CRM improvement #7 the invoice PDF and the shared invoice
+    // page render this label from the document-language string table;
+    // the guard follows the indirection and pins the table's English
+    // value instead of a literal in each surface.
+    expect(read("src/lib/invoice-pdf.ts")).toContain('docText(lang, "includedTax")');
+    expect(read("src/routes/invoice.$token.tsx")).toContain('{docText(lang, "includedTax")}');
+    expect(read("src/lib/document-language.ts")).toContain('includedTax: "Tax"');
     expect(read("src/components/dashboard/AdvancedEstimator.tsx")).toContain(
       "Tax: ${money(totals.tax)}",
     );

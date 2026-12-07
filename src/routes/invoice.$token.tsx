@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/site/Logo";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { getSharedInvoice } from "@/lib/invoices.functions";
+import { docText, formatDocumentDate, parseDocumentLanguage } from "@/lib/document-language";
 import { createInvoiceCheckout, confirmInvoiceCheckout } from "@/lib/invoice-payments.functions";
 import { getStripe, getStripeEnvironment } from "@/lib/stripe";
 import { money, itemSchema, paymentAmount } from "@/lib/crm-schema";
@@ -49,6 +50,9 @@ function SharedInvoice() {
   const [kind, setKind] = useState<"deposit" | "balance" | null>(null);
   const [checking, setChecking] = useState(false);
   const [paymentMessage, setPaymentMessage] = useState("");
+  // The invoice's own language (migration 0098) drives every generated
+  // string on this page; roofer-typed title/items/notes print as written.
+  const lang = parseDocumentLanguage(invoice?.language);
   useEffect(() => {
     if (!session_id) return;
     let mounted = true;
@@ -63,14 +67,14 @@ function SharedInvoice() {
             "error" in result
               ? result.error
               : result.paid
-                ? "Payment confirmed. Thank you!"
-                : "Payment is processing; your balance will update after confirmation.",
+                ? docText(lang, "paymentConfirmed")
+                : docText(lang, "paymentProcessing"),
           );
           await qc.invalidateQueries({ queryKey: ["shared-invoice", token] });
         }
       } catch (e) {
         if (mounted)
-          setPaymentMessage(e instanceof Error ? e.message : "Could not confirm payment");
+          setPaymentMessage(e instanceof Error ? e.message : docText(lang, "paymentConfirmFailed"));
       } finally {
         if (mounted) setChecking(false);
       }
@@ -78,7 +82,7 @@ function SharedInvoice() {
     return () => {
       mounted = false;
     };
-  }, [token, session_id, confirm, qc]);
+  }, [token, session_id, confirm, qc, lang]);
   if (!invoice)
     return (
       <main className="mx-auto max-w-lg px-6 py-20 text-center">
@@ -106,13 +110,19 @@ function SharedInvoice() {
         <header className="flex flex-wrap justify-between gap-5 border-b border-border pb-8">
           <Logo className="h-20" />
           <div className="text-right">
-            <p className="text-sm font-bold uppercase text-primary">Invoice RM-{invoice.number}</p>
-            <p className="text-sm text-muted-foreground">Due {invoice.due_date}</p>
+            <p className="text-sm font-bold uppercase text-primary">
+              {docText(lang, "invoiceSubjectWord")} RM-{invoice.number}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {docText(lang, "due")} {formatDocumentDate(invoice.due_date, lang)}
+            </p>
           </div>
         </header>
         <h1 className="mt-8 text-3xl font-bold text-foreground">{invoice.title}</h1>
-        <p className="mt-2 text-muted-foreground">Prepared for {invoice.customer_name}</p>
-        {checking && <p className="mt-5 text-primary">Confirming payment…</p>}
+        <p className="mt-2 text-muted-foreground">
+          {docText(lang, "preparedFor")} {invoice.customer_name}
+        </p>
+        {checking && <p className="mt-5 text-primary">{docText(lang, "confirmingPayment")}</p>}
         {paymentMessage && (
           <p
             role="status"
@@ -137,15 +147,15 @@ function SharedInvoice() {
           ))}
         </div>
         <dl className="ml-auto mt-6 grid max-w-sm grid-cols-2 gap-3 text-sm">
-          <dt>Subtotal</dt>
+          <dt>{docText(lang, "subtotal")}</dt>
           <dd className="text-right">{money(invoice.subtotal_cents)}</dd>
-          <dt>Tax</dt>
+          <dt>{docText(lang, "includedTax")}</dt>
           <dd className="text-right">{money(invoice.tax_cents)}</dd>
-          <dt>Invoice total</dt>
+          <dt>{docText(lang, "invoiceTotal")}</dt>
           <dd className="text-right font-bold">{money(invoice.total_cents)}</dd>
-          <dt>Payments recorded</dt>
+          <dt>{docText(lang, "paymentsRecorded")}</dt>
           <dd className="text-right">{money(invoice.paid_cents)}</dd>
-          <dt className="font-bold">Balance due</dt>
+          <dt className="font-bold">{docText(lang, "balanceDue")}</dt>
           <dd className="text-right text-xl font-bold text-primary">{money(balance)}</dd>
         </dl>
         {invoice.notes && (
@@ -159,43 +169,43 @@ function SharedInvoice() {
                 const { generateInvoicePdf } = await import("@/lib/invoice-pdf");
                 downloadPdf(await generateInvoicePdf(invoice), `Invoice RM-${invoice.number}`);
               } catch {
-                toast.error("Could not download invoice");
+                toast.error(docText(lang, "downloadFailed"));
               }
             }}
           >
-            <Download /> Download invoice
+            <Download /> {docText(lang, "downloadInvoice")}
           </Button>
           {balance === 0 ? (
             <p className="flex items-center gap-2 font-semibold text-primary">
-              <BadgeCheck /> Paid in full
+              <BadgeCheck /> {docText(lang, "paidInFull")}
             </p>
           ) : canPay ? (
             <>
               {deposit >= 50 && (
                 <Button onClick={() => setKind("deposit")} disabled={checking}>
-                  <CreditCard /> Pay deposit {money(deposit)}
+                  <CreditCard /> {docText(lang, "payDeposit")} {money(deposit)}
                 </Button>
               )}
               <Button onClick={() => setKind("balance")} disabled={checking}>
-                <CreditCard /> Pay balance {money(balance)}
+                <CreditCard /> {docText(lang, "payBalance")} {money(balance)}
               </Button>
             </>
           ) : (
             <p className="text-sm text-muted-foreground">
-              Online payment is not yet available. Call 305-942-3093 to arrange payment.
+              {docText(lang, "onlinePaymentUnavailable")}
             </p>
           )}
         </div>
         {kind && (
           <section className="mt-10 border-t border-border pt-6">
             <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-xl font-bold">Secure payment</h2>
+              <h2 className="text-xl font-bold">{docText(lang, "securePayment")}</h2>
               <Button variant="ghost" onClick={() => setKind(null)}>
-                Close
+                {docText(lang, "close")}
               </Button>
             </div>
             <ClientOnly>
-              <InvoiceCheckout key={kind} token={token} kind={kind} />
+              <InvoiceCheckout key={kind} token={token} kind={kind} lang={lang} />
             </ClientOnly>
           </section>
         )}
@@ -209,17 +219,25 @@ function SharedInvoice() {
     </>
   );
 }
-function InvoiceCheckout({ token, kind }: { token: string; kind: "deposit" | "balance" }) {
+function InvoiceCheckout({
+  token,
+  kind,
+  lang,
+}: {
+  token: string;
+  kind: "deposit" | "balance";
+  lang: ReturnType<typeof parseDocumentLanguage>;
+}) {
   const create = useServerFn(createInvoiceCheckout);
   const [error, setError] = useState("");
   const fetchClientSecret = async () => {
     try {
       const result = await create({ data: { token, kind, environment: getStripeEnvironment() } });
       if ("error" in result) throw new Error(result.error);
-      if (!result.clientSecret) throw new Error("Payment checkout unavailable");
+      if (!result.clientSecret) throw new Error(docText(lang, "checkoutUnavailable"));
       return result.clientSecret;
     } catch (e) {
-      const message = e instanceof Error ? e.message : "Could not load payment";
+      const message = e instanceof Error ? e.message : docText(lang, "paymentLoadFailed");
       setError(message);
       throw e;
     }
@@ -227,9 +245,7 @@ function InvoiceCheckout({ token, kind }: { token: string; kind: "deposit" | "ba
   if (error)
     return (
       <p role="alert" className="text-sm text-destructive">
-        {error.includes("head office address")
-          ? "Online payment is not ready yet. The business needs to complete its payment account address setup. Call 305-942-3093 to arrange payment."
-          : error}
+        {error.includes("head office address") ? docText(lang, "paymentSetupIncomplete") : error}
       </p>
     );
   return (

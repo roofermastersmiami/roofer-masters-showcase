@@ -53,6 +53,9 @@ export const invoiceSchema = z
       }, "Choose a valid due date"),
     notes: z.string().max(4000),
     environment: z.enum(["sandbox", "live"]),
+    // Customer-document language (CRM improvement #7). Optional with an
+    // English default so every existing caller keeps its exact behavior.
+    language: z.enum(["en", "es"]).default("en"),
   })
   .refine(
     (data) => invoiceTotals(data.items, data.tax_percent).total > 0,

@@ -26,10 +26,18 @@ import {
   starterScope,
   validPdfHeader,
 } from "@/lib/proposal-schema";
+import {
+  parseDocumentLanguage,
+  starterScopeEs,
+  type DocumentLanguage,
+} from "@/lib/document-language";
 import { generateProposalPdf } from "@/lib/proposal-pdf";
 import { friendlyError } from "@/lib/zod-error";
 import { readProposalPdf, uploadProposalPdf, type Proposal } from "./proposal-data";
+import type { Database } from "@/integrations/supabase/types";
 import type { Lead } from "./data";
+
+type ProposalWrite = Database["public"]["Tables"]["proposals"]["Insert"];
 
 export type ComposerConfig = {
   template: boolean;
@@ -59,6 +67,9 @@ export function ProposalComposer({
   );
   const [category, setCategory] = useState<string>(source?.category ?? "Metal Roof");
   const [leadId, setLeadId] = useState(config.existing?.lead_id ?? config.leadId ?? "none");
+  const [language, setLanguage] = useState<DocumentLanguage>(
+    parseDocumentLanguage(source?.language),
+  );
   const [scope, setScope] = useState(
     source?.scope ?? starterScope(source?.category ?? "Metal Roof"),
   );
@@ -70,6 +81,21 @@ export function ProposalComposer({
   );
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
+  function changeLanguage(next: DocumentLanguage) {
+    setLanguage(next);
+    setDirty(true);
+    // An untouched starter scope follows the toggle so the boilerplate
+    // comes out in the document's language. Once the roofer has edited
+    // the scope, their wording is theirs — it is never translated or
+    // rewritten, in either direction.
+    setScope((current) =>
+      current === starterScope(category) || current === starterScopeEs(category)
+        ? next === "es"
+          ? starterScopeEs(category)
+          : starterScope(category)
+        : current,
+    );
+  }
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -99,6 +125,7 @@ export function ProposalComposer({
           await generateProposalPdf(
             details,
             leads.find((l) => l.id === details.lead_id),
+            language,
           ),
         );
         path = newPath;
@@ -115,7 +142,15 @@ export function ProposalComposer({
       const companyId = sourceCompanyId ?? selectedLeadCompanyId;
       if (!companyId)
         throw new Error("Select a customer or a company-owned template before saving");
-      const payload = { ...details, company_id: companyId, file_path: path };
+      // `language` (migration 0098) is not in the generated types yet;
+      // the cast keeps the typed write while the field rides along to
+      // the database at runtime.
+      const payload = {
+        ...details,
+        company_id: companyId,
+        file_path: path,
+        language,
+      } as ProposalWrite;
       const result = config.existing
         ? await supabase
             .from("proposals")
@@ -237,6 +272,25 @@ export function ProposalComposer({
                 </Select>
               </div>
             )}
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="proposal-language">Document language</Label>
+            <Select
+              value={language}
+              onValueChange={(value) => changeLanguage(parseDocumentLanguage(value))}
+            >
+              <SelectTrigger id="proposal-language" className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="en">English</SelectItem>
+                <SelectItem value="es">Español</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              Spanish prints the document&apos;s headings, labels and totals in Spanish. The title,
+              scope and terms stay exactly as you type them — your own wording is never translated.
+            </p>
           </div>
           <div className="grid gap-2">
             <Label htmlFor="proposal-scope">Scope of work</Label>

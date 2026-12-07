@@ -9,6 +9,12 @@ import { Input } from "@/components/ui/input";
 import { Logo } from "@/components/site/Logo";
 import { SignaturePad } from "@/components/dashboard/SignaturePad";
 import { getSharedProposal, signSharedProposal } from "@/lib/proposals.functions";
+import {
+  docText,
+  formatDocumentDateTime,
+  parseDocumentLanguage,
+  type DocumentLanguage,
+} from "@/lib/document-language";
 
 const sharedQuery = (token: string) =>
   queryOptions({
@@ -46,10 +52,12 @@ function SignOff({
   token,
   signedName,
   signedAt,
+  lang,
 }: {
   token: string;
   signedName: string | null;
   signedAt: string | null;
+  lang: DocumentLanguage;
 }) {
   const sign = useServerFn(signSharedProposal);
   const qc = useQueryClient();
@@ -60,31 +68,31 @@ function SignOff({
     return (
       <div className="mt-6 rounded-lg border border-border bg-card p-5">
         <p className="flex items-center gap-2 font-semibold">
-          <BadgeCheck className="text-primary" /> Signed by {signedName}
+          <BadgeCheck className="text-primary" /> {docText(lang, "signedBy")} {signedName}
         </p>
         <p className="mt-1 text-sm text-muted-foreground">
-          on {new Date(signedAt).toLocaleString()}. Roofer Masters will be in touch about next
-          steps.
+          {docText(lang, "signedOn")} {formatDocumentDateTime(signedAt, lang)}.{" "}
+          {docText(lang, "signedFollowUp")}
         </p>
       </div>
     );
   }
   async function submit() {
     if (!name.trim()) {
-      toast.error("Enter your full name");
+      toast.error(docText(lang, "enterFullName"));
       return;
     }
     if (!signature) {
-      toast.error("Draw your signature and tap Use signature");
+      toast.error(docText(lang, "drawSignatureError"));
       return;
     }
     setBusy(true);
     try {
       await sign({ data: { token, name: name.trim(), signature: toDataUrl(signature) } });
       await qc.invalidateQueries({ queryKey: ["shared-proposal", token] });
-      toast.success("Proposal signed — thank you!");
+      toast.success(docText(lang, "signedToast"));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not record your signature");
+      toast.error(e instanceof Error ? e.message : docText(lang, "signError"));
     } finally {
       setBusy(false);
     }
@@ -92,26 +100,23 @@ function SignOff({
   return (
     <div className="mt-6 rounded-lg border border-border bg-card p-5">
       <h2 className="flex items-center gap-2 text-lg font-bold">
-        <PenLine /> Accept and sign
+        <PenLine /> {docText(lang, "acceptAndSign")}
       </h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        To accept this proposal, enter your full name and draw your signature below. The date is
-        recorded automatically.
-      </p>
+      <p className="mt-1 text-sm text-muted-foreground">{docText(lang, "signInstructions")}</p>
       <div className="mt-4 grid gap-4">
         <label className="grid gap-1 text-sm font-semibold">
-          Full name
+          {docText(lang, "fullName")}
           <Input
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Your full name"
+            placeholder={docText(lang, "fullNamePlaceholder")}
             maxLength={120}
             autoComplete="name"
           />
         </label>
-        <SignaturePad onUse={setSignature} />
+        <SignaturePad onUse={setSignature} lang={lang} />
         {signature && (
-          <p className="text-sm font-medium text-primary">Signature captured — ready to sign.</p>
+          <p className="text-sm font-medium text-primary">{docText(lang, "signatureCaptured")}</p>
         )}
         <Button
           onClick={() => {
@@ -119,7 +124,8 @@ function SignOff({
           }}
           disabled={busy}
         >
-          {busy ? <Loader2 className="animate-spin" /> : <PenLine />} Sign proposal
+          {busy ? <Loader2 className="animate-spin" /> : <PenLine />}{" "}
+          {docText(lang, "signProposal")}
         </Button>
       </div>
     </div>
@@ -129,6 +135,9 @@ function SignOff({
 function SharedProposal() {
   const { token } = Route.useParams();
   const { data } = useSuspenseQuery(sharedQuery(token));
+  // The proposal's own language (migration 0098) drives the sign-off
+  // chrome; the document itself is the PDF the roofer generated.
+  const lang = parseDocumentLanguage(data?.language);
   return (
     <div className="min-h-screen bg-muted">
       <header className="border-b border-border bg-card">
@@ -148,7 +157,7 @@ function SharedProposal() {
               <h1 className="break-words text-2xl font-bold">{data.title}</h1>
               <Button asChild>
                 <a href={data.url} target="_blank" rel="noopener noreferrer">
-                  <Download /> Open / download PDF
+                  <Download /> {docText(lang, "openPdf")}
                 </a>
               </Button>
             </div>
@@ -157,7 +166,12 @@ function SharedProposal() {
               title={data.title}
               className="h-[75dvh] w-full border border-border bg-card"
             />
-            <SignOff token={token} signedName={data.signedName} signedAt={data.signedAt} />
+            <SignOff
+              token={token}
+              signedName={data.signedName}
+              signedAt={data.signedAt}
+              lang={lang}
+            />
           </>
         ) : (
           <div className="py-20 text-center">

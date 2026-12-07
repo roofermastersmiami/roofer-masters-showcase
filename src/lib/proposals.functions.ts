@@ -94,6 +94,22 @@ export const getSharedProposal = createServerFn({ method: "GET" })
       .maybeSingle();
     if (proposalError) throw new Error("Could not load shared proposal");
     if (!proposal?.file_path || proposal.is_template) return null;
+    // The proposal's customer-document language (migration 0098) rides
+    // in a separate tolerant read: the generated types predate the
+    // column, and the share page must keep working (in English) until
+    // the migration is applied.
+    let language: string | null = null;
+    try {
+      const langResult = await (supabaseAdmin as any)
+        .from("proposals")
+        .select("language")
+        .eq("id", share.proposal_id)
+        .eq("company_id", share.company_id)
+        .maybeSingle();
+      if (!langResult.error) language = langResult.data?.language ?? null;
+    } catch {
+      language = null;
+    }
     const { data: signed, error: signedError } = await supabaseAdmin.storage
       .from("roofing-proposals")
       .createSignedUrl(proposal.file_path, 60);
@@ -103,6 +119,8 @@ export const getSharedProposal = createServerFn({ method: "GET" })
       url: signed.signedUrl,
       signedName: share.signed_name,
       signedAt: share.signed_at,
+      // So the share/sign page renders in the customer's language.
+      language,
     };
   });
 

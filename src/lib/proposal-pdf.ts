@@ -10,6 +10,7 @@ import {
 } from "pdf-lib";
 import type { ProposalDetails } from "./proposal-schema";
 import { formatMeasurementAddress, isSamePropertyAddress } from "./roof-address-display";
+import { categoryLabel, docText, type DocumentLanguage } from "./document-language";
 
 // PDF ink is document content, not an application theme color.
 const ink = rgb(0.1, 0.12, 0.15);
@@ -43,6 +44,7 @@ async function loadLogoPng(): Promise<Uint8Array> {
 export async function generateProposalPdf(
   details: ProposalDetails,
   customer?: { name: string; address: string | null; email: string | null },
+  language: DocumentLanguage = "en",
 ) {
   const pdf = await PDFDocument.create();
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
@@ -70,7 +72,7 @@ export async function generateProposalPdf(
   }
   if (!logoEmbedded) {
     page.drawText("ROOFER MASTERS", { x: 50, y: 738, font: bold, size: 20, color: brand });
-    page.drawText("YOUR ROOF, OUR MASTERPIECE", {
+    page.drawText(docText(language, "proposalTagline"), {
       x: 50,
       y: 718,
       font: regular,
@@ -118,34 +120,34 @@ export async function generateProposalPdf(
   line("305-942-3093  |  roofermasters@gmail.com", 10);
   y -= 24;
   line(details.title, 19, true);
-  line(details.category, 11);
+  line(categoryLabel(details.category, language), 11);
   if (customer) {
     y -= 12;
     // Auto-created customers are named with the property address
     // itself; printing the name and then the raw address repeats it in
     // its longest geocoder form. Show the address once, formatted.
     if (customer.address && isSamePropertyAddress(customer.name, customer.address)) {
-      line(`Prepared for: ${formatMeasurementAddress(customer.address)}`);
+      line(`${docText(language, "preparedFor")}: ${formatMeasurementAddress(customer.address)}`);
     } else {
-      line(`Prepared for: ${customer.name}`);
+      line(`${docText(language, "preparedFor")}: ${customer.name}`);
       if (customer.address) line(formatMeasurementAddress(customer.address));
     }
     if (customer.email) line(customer.email);
   }
   y -= 20;
-  line("SCOPE OF WORK", 12, true);
-  line(details.scope || "Scope to be confirmed.");
+  line(docText(language, "scopeHeading"), 12, true);
+  line(details.scope || docText(language, "scopeFallback"));
   if (details.amount !== null) {
     y -= 16;
     line(
-      `Proposal total: $${details.amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      `${docText(language, "proposalTotal")}: $${details.amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       14,
       true,
     );
   }
   if (details.terms) {
     y -= 18;
-    line("TERMS & EXCLUSIONS", 12, true);
+    line(docText(language, "termsHeading"), 12, true);
     line(details.terms);
   }
   return pdf.save();
