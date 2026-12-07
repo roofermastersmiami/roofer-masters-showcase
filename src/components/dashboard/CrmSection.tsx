@@ -1,6 +1,7 @@
 import { useRoles } from "./RolesContext";
 import { canOpen, CRM_SECTION_IDS } from "@/lib/team-roles";
 import { TeamAccess } from "./TeamAccess";
+import { Billing } from "./Billing";
 import { CrewJobs } from "./CrewJobs";
 import { RoofReports } from "./RoofReports";
 import { CrmCalendar } from "@/components/CrmCalendar";
@@ -52,6 +53,8 @@ export function CrmSection({ section }: { section: string }) {
       return <AdvancedEstimator />;
     case "team":
       return <TeamAccess />;
+    case "billing":
+      return <Billing />;
     case "my-jobs":
       return <CrewJobs />;
     case "prices":

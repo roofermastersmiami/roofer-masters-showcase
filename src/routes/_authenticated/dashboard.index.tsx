@@ -1,5 +1,6 @@
 import { useRoles } from "@/components/dashboard/RolesContext";
 import { CrewJobs } from "@/components/dashboard/CrewJobs";
+import { OnboardingChecklist } from "@/components/dashboard/Onboarding";
 import { seesMoney, ROLE_LABELS, type TeamRole } from "@/lib/team-roles";
 import { createFileRoute } from "@tanstack/react-router";
 import { CrmOverview } from "@/components/dashboard/CrmOverview";
@@ -22,6 +23,7 @@ function Home() {
   if (!seesMoney(roles))
     return (
       <div>
+        <OnboardingChecklist />
         <h2 className="mb-3 text-2xl font-bold">Welcome</h2>
         <p className="text-muted-foreground">
           Use the menu to open the sections your role (
@@ -30,5 +32,10 @@ function Home() {
         </p>
       </div>
     );
-  return <CrmOverview />;
+  return (
+    <div>
+      <OnboardingChecklist />
+      <CrmOverview />
+    </div>
+  );
 }
