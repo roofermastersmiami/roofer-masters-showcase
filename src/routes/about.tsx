@@ -6,6 +6,7 @@ import heroImg from "@/assets/gallery-drone-tile.webp";
 import { PageHero, SectionHeading } from "@/components/site/PageHero";
 import { Reveal } from "@/components/site/Reveal";
 import { CtaBand } from "@/components/site/CtaBand";
+import { CrewSection } from "@/components/site/CrewSection";
 import { Logo } from "@/components/site/Logo";
 import { pageMeta } from "@/lib/seo";
 
@@ -88,12 +89,14 @@ function AboutPage() {
           />
           <img
             src={metalImg}
-            alt="Close-up of metal roof seaming"
+            alt="Finished standing-seam metal roof with a hand-folded valley"
             loading="lazy"
             className="absolute -bottom-10 -left-4 hidden aspect-square w-44 rounded-2xl border-4 border-card object-cover shadow-elegant sm:block"
           />
         </Reveal>
       </section>
+
+      <CrewSection />
 
       <section className="bg-gradient-navy py-20 text-navy-foreground md:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6">

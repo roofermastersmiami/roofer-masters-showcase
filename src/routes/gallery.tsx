@@ -4,6 +4,11 @@ import { Play, X } from "lucide-react";
 import heroImg from "@/assets/hero-metal-roof.webp";
 import beforeMetal from "@/assets/before-metal.webp";
 import beforeShingle from "@/assets/before-shingle.webp";
+import ncFinished from "@/assets/nc-finished-metal.webp";
+import ncDarkFinished from "@/assets/nc-dark-metal-finished.webp";
+import metalInstallAerial from "@/assets/metal-install-aerial.webp";
+import metalValley from "@/assets/metal-valley-detail.webp";
+import tileWork from "@/assets/tile-work-detail.webp";
 import droneTile from "@/assets/gallery-drone-tile.webp";
 import crewImg from "@/assets/about-crew.webp";
 import reelImg from "@/assets/reel-underlayment.webp";
@@ -45,34 +50,80 @@ const PHOTOS: {
 }[] = [
   {
     src: heroImg,
-    alt: "Drone view of a charcoal standing seam metal roof in Homestead",
+    alt: "Drone aerial of a finished silver standing-seam metal roof",
     cat: "Drone shots",
     wide: true,
   },
   {
     src: droneTile,
-    alt: "Top-down drone shot of a white flat roof in Coral Gables",
-    cat: "Drone shots",
+    alt: "Flat roof installation in progress, base sheet and underlayment going down",
+    cat: "Installations",
   },
-  { src: replacementImg, alt: "Crew tearing off an old shingle roof", cat: "Tear-offs" },
+  {
+    src: replacementImg,
+    alt: "Crew tearing off an old shingle roof, drone view",
+    cat: "Tear-offs",
+  },
   {
     src: reelImg,
-    alt: "Installing self-adhered underlayment on a Miami roof",
+    alt: "Roof deck covered in pink underlayment, seen from above",
     cat: "Installations",
     tall: true,
   },
-  { src: tileImg, alt: "New concrete barrel tile roof", cat: "Finished roofs" },
-  { src: metalImg, alt: "Seaming standing seam metal panels", cat: "Installations" },
-  { src: flatImg, alt: "Drone shot of a white TPO commercial roof in Doral", cat: "Drone shots" },
+  {
+    src: tileImg,
+    alt: "Finished terracotta barrel tile roof with new tiles set in",
+    cat: "Finished roofs",
+  },
+  {
+    src: metalImg,
+    alt: "Finished dark standing-seam metal roof and valley",
+    cat: "Finished roofs",
+  },
+  {
+    src: flatImg,
+    alt: "Finished white flat roof and metal roof on the same home, drone view",
+    cat: "Drone shots",
+  },
   {
     src: shingleImg,
-    alt: "Finished architectural shingle roof in Kendall",
+    alt: "Finished architectural shingle roof, drone view",
     cat: "Finished roofs",
     wide: true,
   },
-  { src: repairsImg, alt: "Repairing storm-damaged roof tiles", cat: "Tear-offs" },
+  {
+    src: repairsImg,
+    alt: "Sealing a roof jack with elastomeric coating on a tile roof",
+    cat: "Installations",
+  },
   { src: guttersImg, alt: "New seamless white gutters and downspout", cat: "Finished roofs" },
-  { src: crewImg, alt: "The Roofer Masters crew at a finished job", cat: "Finished roofs" },
+  {
+    src: crewImg,
+    alt: "The Roofer Masters crew working across a stripped roof deck, drone view",
+    cat: "Installations",
+  },
+  {
+    src: ncFinished,
+    alt: "Finished brown standing-seam metal roof on a new-construction home, drone view",
+    cat: "Drone shots",
+    wide: true,
+  },
+  {
+    src: metalInstallAerial,
+    alt: "White standing-seam metal roof going on over pink underlayment, drone view",
+    cat: "Installations",
+  },
+  {
+    src: metalValley,
+    alt: "Hand-folded valley flashing on a brown standing-seam metal roof",
+    cat: "Installations",
+    tall: true,
+  },
+  {
+    src: tileWork,
+    alt: "Tile replacement work in progress on a barrel tile roof",
+    cat: "Installations",
+  },
 ];
 
 const REELS = [
@@ -101,17 +152,17 @@ function GalleryPage() {
           <Reveal>
             <BeforeAfter
               before={beforeMetal}
-              after={heroImg}
-              alt="tile roof replaced with standing seam metal"
-              caption="Storm-damaged tile → standing seam metal · Homestead"
+              after={ncFinished}
+              alt="new-construction home: pink underlayment and first metal panels, then the finished brown standing-seam roof"
+              caption="New construction · underlayment to finished metal roof"
             />
           </Reveal>
           <Reveal delay={120}>
             <BeforeAfter
               before={beforeShingle}
-              after={shingleImg}
-              alt="old shingle roof replaced with new shingles"
-              caption="Worn shingles → high-wind architectural shingles · Kendall"
+              after={ncDarkFinished}
+              alt="new-construction metal roof with panels still going on, then the finished dark standing-seam roof"
+              caption="New construction · panels going on to finished metal roof"
             />
           </Reveal>
         </div>
@@ -237,6 +288,64 @@ function GalleryPage() {
           </figure>
         </div>
       )}
+
+      {/* New construction */}
+      <section className="bg-muted/60 py-16 md:py-24">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <SectionHeading eyebrow="New construction" title="Roofs for new builds">
+            Builders and homeowners call us while the walls are still going up. Two recent
+            new-construction roofs, from underlayment to finished metal.
+          </SectionHeading>
+          <div className="mt-10 grid gap-8 md:grid-cols-2">
+            {[
+              {
+                before: beforeMetal,
+                after: ncFinished,
+                beforeAlt:
+                  "New-construction home with pink underlayment and the first metal panels going on",
+                afterAlt: "Finished brown standing-seam metal roof on the new-construction home",
+                caption: "Underlayment and first panels → finished brown standing seam",
+              },
+              {
+                before: beforeShingle,
+                after: ncDarkFinished,
+                beforeAlt:
+                  "New-construction metal roof with panels still going on over underlayment",
+                afterAlt: "Finished dark standing-seam metal roof on the new-construction home",
+                caption: "Panels going on → finished dark standing seam, two days later",
+              },
+            ].map((job) => (
+              <Reveal key={job.caption}>
+                <div className="grid grid-cols-2 gap-3">
+                  <figure>
+                    <img
+                      src={job.before}
+                      alt={job.beforeAlt}
+                      loading="lazy"
+                      className="aspect-[4/3] w-full rounded-2xl object-cover shadow-card"
+                    />
+                    <figcaption className="mt-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                      Going on
+                    </figcaption>
+                  </figure>
+                  <figure>
+                    <img
+                      src={job.after}
+                      alt={job.afterAlt}
+                      loading="lazy"
+                      className="aspect-[4/3] w-full rounded-2xl object-cover shadow-card"
+                    />
+                    <figcaption className="mt-2 text-xs font-bold uppercase tracking-wider text-primary">
+                      Finished
+                    </figcaption>
+                  </figure>
+                </div>
+                <p className="mt-3 text-sm font-semibold text-muted-foreground">{job.caption}</p>
+              </Reveal>
+            ))}
+          </div>
+        </div>
+      </section>
 
       <CtaBand title="Want your roof in our gallery?" />
     </>
