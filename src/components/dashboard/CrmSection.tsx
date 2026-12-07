@@ -108,7 +108,11 @@ export function CrmSection({ section }: { section: string }) {
       return <Invoices leads={leads} />;
     case "followups":
       return (
-        <FollowUps leads={leads} onOpenLead={onOpen} onOpenProposals={() => openProposals()} />
+        <FollowUps
+          leads={leads}
+          onOpenLead={onOpen}
+          onOpenProposals={(leadId) => openProposals(leadId)}
+        />
       );
     case "sales":
       return <SalesReport leads={leads} />;

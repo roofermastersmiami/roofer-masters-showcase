@@ -15,6 +15,7 @@ import { JOB_STATUSES, JOB_STATUS_LABELS, type JobStatus } from "@/lib/crm-found
 import { useMoveJobStatus } from "./foundation-data";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useDragClickGuard } from "@/lib/drag-click-guard";
 import { useState } from "react";
 import type { Job } from "./operations-data";
 import type { Lead } from "./data";
@@ -38,6 +39,7 @@ export function JobsBoard({
   onOpen: (job: Job) => void;
 }) {
   const update = useMoveJobStatus();
+  const dragGuard = useDragClickGuard();
   const [activeJob, setActiveJob] = useState<Job | null>(null);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
@@ -50,6 +52,7 @@ export function JobsBoard({
   }
 
   function handleDragEnd(event: DragEndEvent) {
+    dragGuard.markDragEnd();
     setActiveJob(null);
     const { active, over } = event;
     if (!over) return;
@@ -59,12 +62,23 @@ export function JobsBoard({
     update.mutate({ id: job.id, status });
   }
 
+  function handleDragCancel() {
+    dragGuard.markDragEnd();
+    setActiveJob(null);
+  }
+
+  // Same rule as the Pipeline board: the click that belongs to a
+  // just-finished drop must not open the job that was just moved.
+  function openJob(job: Job) {
+    if (dragGuard.shouldOpen()) onOpen(job);
+  }
+
   return (
     <DndContext
       sensors={sensors}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
-      onDragCancel={() => setActiveJob(null)}
+      onDragCancel={handleDragCancel}
     >
       <div className="flex w-full snap-x snap-mandatory gap-4 overflow-x-auto pb-5 min-[1200px]:snap-proximity">
         {JOB_STATUSES.map((status) => (
@@ -73,7 +87,7 @@ export function JobsBoard({
             status={status}
             items={jobs.filter((j) => j.status === status)}
             leads={leads}
-            onOpen={onOpen}
+            onOpen={openJob}
           />
         ))}
       </div>

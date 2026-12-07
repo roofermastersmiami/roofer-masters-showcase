@@ -210,3 +210,25 @@ export const activityQuery = queryOptions({
   },
   refetchInterval: 30000,
 });
+/**
+ * One customer's full activity history. The shared activityQuery above
+ * is the 100 newest rows across every customer (right for the
+ * dashboard's recent-activity panel); filtering that window client-side
+ * made a busy customer's older history silently disappear from their
+ * own page. Keyed under ["crm-activity", leadId] so the existing
+ * ["crm-activity"] invalidations still refresh it.
+ */
+export const leadActivityQuery = (leadId: string) =>
+  queryOptions({
+    queryKey: ["crm-activity", leadId],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("crm_activity")
+        .select("*")
+        .eq("lead_id", leadId)
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (error) throw error;
+      return data ?? [];
+    },
+  });

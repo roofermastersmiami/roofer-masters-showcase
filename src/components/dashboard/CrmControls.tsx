@@ -8,7 +8,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Lead } from "./data";
-import { formatMeasurementAddress } from "@/lib/roof-address-display";
+import { formatMeasurementAddress, isSamePropertyAddress } from "@/lib/roof-address-display";
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="grid min-w-0 gap-1.5 text-sm font-semibold text-foreground">
@@ -90,7 +90,12 @@ export function CustomerSelect({
         { value: "none", label: optional ? "No customer" : "Choose customer" },
         ...leads.map((l) => ({
           value: l.id,
-          label: `${l.name}${l.address ? ` · ${formatMeasurementAddress(l.address)}` : ""}`,
+          // Placeholder leads are named with the address itself —
+          // appending " · <address>" would print it twice.
+          label:
+            l.address && !isSamePropertyAddress(l.name, l.address)
+              ? `${l.name} · ${formatMeasurementAddress(l.address)}`
+              : l.name,
         })),
       ]}
     />
