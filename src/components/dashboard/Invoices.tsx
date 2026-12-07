@@ -784,12 +784,8 @@ function DrawSchedule({
           >
             <span>
               {row.name}
-              {row.due_date && (
-                <span className="text-muted-foreground"> · due {row.due_date}</span>
-              )}
-              <span className="ml-2 capitalize text-primary">
-                {installmentStatus(row, today)}
-              </span>
+              {row.due_date && <span className="text-muted-foreground"> · due {row.due_date}</span>}
+              <span className="ml-2 capitalize text-primary">{installmentStatus(row, today)}</span>
             </span>
             <span>
               {money(row.paid_cents)} / {money(row.amount_cents)}
@@ -867,9 +863,7 @@ function DrawSchedule({
               type="button"
               variant="outline"
               disabled={rows.length >= 12}
-              onClick={() =>
-                setRows([...rows, { name: "", percent: 0, due_date: null }])
-              }
+              onClick={() => setRows([...rows, { name: "", percent: 0, due_date: null }])}
             >
               <Plus /> Add draw
             </Button>

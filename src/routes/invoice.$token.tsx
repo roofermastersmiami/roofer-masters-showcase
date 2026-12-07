@@ -215,7 +215,10 @@ function SharedInvoice() {
             <h2 className="text-lg font-bold">{docText(lang, "drawSchedule")}</h2>
             <div className="mt-3 divide-y divide-border border-y border-border">
               {installments.map((installment) => (
-                <div key={installment.position} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-3">
+                <div
+                  key={installment.position}
+                  className="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-3"
+                >
                   <span className="min-w-0 flex-1 break-words font-semibold text-foreground">
                     {installment.name}
                     {installment.due_date && (

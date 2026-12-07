@@ -12,7 +12,9 @@ import { installmentScheduleSchema } from "./invoice-installments";
 export const setInvoiceInstallments = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) =>
-    z.object({ invoice_id: z.string().uuid(), installments: installmentScheduleSchema }).parse(input),
+    z
+      .object({ invoice_id: z.string().uuid(), installments: installmentScheduleSchema })
+      .parse(input),
   )
   .handler(async ({ data, context }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -35,17 +37,14 @@ export const setInvoiceInstallments = createServerFn({ method: "POST" })
     // generated types predate it, so the call goes through an
     // untyped handle (the pattern the 0098 language reads use).
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data: saved, error } = await (context.supabase as any).rpc(
-      "set_invoice_installments",
-      {
-        p_invoice_id: data.invoice_id,
-        p_installments: data.installments.map((item) => ({
-          name: item.name,
-          percent: item.percent,
-          due_date: item.due_date,
-        })),
-      },
-    );
+    const { data: saved, error } = await (context.supabase as any).rpc("set_invoice_installments", {
+      p_invoice_id: data.invoice_id,
+      p_installments: data.installments.map((item) => ({
+        name: item.name,
+        percent: item.percent,
+        due_date: item.due_date,
+      })),
+    });
     if (error) throw new Error(error.message);
     return { installments: saved };
   });

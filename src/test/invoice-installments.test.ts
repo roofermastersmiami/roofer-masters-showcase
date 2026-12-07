@@ -59,16 +59,14 @@ describe("draw schedule rules", () => {
   });
 
   it("validates schedule input: 1–12 draws, names required, percents sum to 100", () => {
-    expect(
-      installmentScheduleSchema.safeParse([{ name: "Deposit", percent: 100 }]).success,
-    ).toBe(true);
-    expect(
-      installmentScheduleSchema.safeParse([{ name: "Deposit", percent: 90 }]).success,
-    ).toBe(false);
+    expect(installmentScheduleSchema.safeParse([{ name: "Deposit", percent: 100 }]).success).toBe(
+      true,
+    );
+    expect(installmentScheduleSchema.safeParse([{ name: "Deposit", percent: 90 }]).success).toBe(
+      false,
+    );
     expect(installmentScheduleSchema.safeParse([]).success).toBe(false);
-    expect(
-      installmentScheduleSchema.safeParse([{ name: " ", percent: 100 }]).success,
-    ).toBe(false);
+    expect(installmentScheduleSchema.safeParse([{ name: " ", percent: 100 }]).success).toBe(false);
     expect(
       installmentScheduleSchema.safeParse(
         Array.from({ length: 13 }, (_, i) => ({ name: `Draw ${i}`, percent: i === 0 ? 88 : 1 })),
