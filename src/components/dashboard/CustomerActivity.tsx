@@ -76,9 +76,7 @@ export function CustomerActivity({ leadId }: { leadId: string }) {
         <Plus /> Record call note
       </Button>
       <div className="mt-5 grid gap-4">
-        {activity.isPending && (
-          <p className="text-sm text-muted-foreground">Loading activity…</p>
-        )}
+        {activity.isPending && <p className="text-sm text-muted-foreground">Loading activity…</p>}
         {activity.error && <p className="text-destructive">Activity unavailable.</p>}
         {!activity.isPending && !activity.error && !(activity.data ?? []).length && (
           <p className="text-sm text-muted-foreground">

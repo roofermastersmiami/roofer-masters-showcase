@@ -537,8 +537,7 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
                     // Always open the form on the balance as it stands
                     // now — after a partial payment the amount left over
                     // from the last opening would overstate what's due.
-                    if (!record)
-                      setAmount((invoice.total_cents - invoice.paid_cents) / 100);
+                    if (!record) setAmount((invoice.total_cents - invoice.paid_cents) / 100);
                     setRecord(!record);
                   }}
                 >

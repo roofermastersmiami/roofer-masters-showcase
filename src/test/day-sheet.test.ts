@@ -71,10 +71,7 @@ describe("buildDaySheet day selection", () => {
 
 describe("buildDaySheet entry content", () => {
   it("shows the canonical short-form address, not the raw stored form", () => {
-    const sheet = buildDaySheet(
-      [job({ address: "18100 SW 139TH CT, MIAMI, FL, 33177" })],
-      DAY,
-    );
+    const sheet = buildDaySheet([job({ address: "18100 SW 139TH CT, MIAMI, FL, 33177" })], DAY);
     expect(sheet.groups[0]?.entries[0]?.address).toBe("18100 SW 139th Ct, Miami, FL 33177");
   });
 
@@ -111,8 +108,7 @@ describe("buildDaySheet entry content", () => {
   });
 
   it("names the permit status in words", () => {
-    const entry = buildDaySheet([job({ permit_status: "submitted" })], DAY).groups[0]
-      ?.entries[0];
+    const entry = buildDaySheet([job({ permit_status: "submitted" })], DAY).groups[0]?.entries[0];
     expect(entry?.permitLabel).toBe("Submitted");
   });
 
@@ -157,10 +153,13 @@ describe("inspection on the chosen day", () => {
   });
 
   it("hides a missing or unparseable inspection time", () => {
-    expect(buildDaySheet([job({ inspection_at: null })], DAY).groups[0]?.entries[0]
-      ?.inspectionTime).toBeNull();
-    expect(buildDaySheet([job({ inspection_at: "not a date" })], DAY).groups[0]?.entries[0]
-      ?.inspectionTime).toBeNull();
+    expect(
+      buildDaySheet([job({ inspection_at: null })], DAY).groups[0]?.entries[0]?.inspectionTime,
+    ).toBeNull();
+    expect(
+      buildDaySheet([job({ inspection_at: "not a date" })], DAY).groups[0]?.entries[0]
+        ?.inspectionTime,
+    ).toBeNull();
   });
 });
 
@@ -242,13 +241,12 @@ describe("daySheetPrintHtml", () => {
   });
 
   it("escapes stored values before printing", () => {
-    const sheet = buildDaySheet(
-      [job({ title: `Roof <script>alert("x")</script> & 'tile'` })],
-      DAY,
-    );
+    const sheet = buildDaySheet([job({ title: `Roof <script>alert("x")</script> & 'tile'` })], DAY);
     const html = daySheetPrintHtml(sheet);
     expect(html).not.toContain(`<script>alert("x")</script>`);
-    expect(html).toContain("Roof &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;tile&#39;");
+    expect(html).toContain(
+      "Roof &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;tile&#39;",
+    );
   });
 
   it("prints an honest empty-day message", () => {

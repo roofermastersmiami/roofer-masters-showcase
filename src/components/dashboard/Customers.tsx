@@ -199,30 +199,30 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
                       <Trash2 className="size-4" />
                     </Button>
                     <Button
-                    size="icon"
-                    variant="ghost"
-                    title="Edit customer"
-                    aria-label={`Edit ${c.name}`}
-                    onClick={() => {
-                      setId(c.id);
-                      setForm({
-                        name: c.name,
-                        phone: c.phone,
-                        email: c.email,
-                        billing_address: c.billing_address,
-                        property_address: "",
-                        customer_type:
-                          c.customer_type === "commercial"
-                            ? "commercial"
-                            : c.customer_type === "property_manager"
-                              ? "property_manager"
-                              : "residential",
-                        notes: c.notes,
-                      });
-                      setEditing(true);
-                    }}
-                  >
-                    <Pencil className="size-4" />
+                      size="icon"
+                      variant="ghost"
+                      title="Edit customer"
+                      aria-label={`Edit ${c.name}`}
+                      onClick={() => {
+                        setId(c.id);
+                        setForm({
+                          name: c.name,
+                          phone: c.phone,
+                          email: c.email,
+                          billing_address: c.billing_address,
+                          property_address: "",
+                          customer_type:
+                            c.customer_type === "commercial"
+                              ? "commercial"
+                              : c.customer_type === "property_manager"
+                                ? "property_manager"
+                                : "residential",
+                          notes: c.notes,
+                        });
+                        setEditing(true);
+                      }}
+                    >
+                      <Pencil className="size-4" />
                     </Button>
                   </div>
                 </div>

@@ -59,7 +59,9 @@ export function DaySheet({ leads }: { leads: Lead[] }) {
   function print() {
     const w = window.open("", "_blank");
     if (!w) {
-      toast.error("Your browser blocked the print window — allow popups for this site and try again.");
+      toast.error(
+        "Your browser blocked the print window — allow popups for this site and try again.",
+      );
       return;
     }
     w.document.write(daySheetPrintHtml(sheet));

@@ -171,8 +171,7 @@ function inspectionTimeOnDay(inspectionAt: string | null, day: string): string |
 function toEntry(job: DaySheetJobInput, day: string): DaySheetEntry {
   const checklist = parseChecklist(job.checklist);
   const rawAddress = job.address?.trim() ? job.address : null;
-  const permitLabel =
-    JOB_PERMIT_STATUS_LABELS[job.permit_status as JobPermitStatus] ?? null;
+  const permitLabel = JOB_PERMIT_STATUS_LABELS[job.permit_status as JobPermitStatus] ?? null;
   return {
     id: job.id,
     title: job.title,
@@ -270,9 +269,7 @@ export function daySheetPrintHtml(sheet: DaySheet): string {
       return header + entries;
     })
     .join("");
-  const body = sheet.totalJobs
-    ? groupHtml
-    : `<p>No jobs scheduled for this day.</p>`;
+  const body = sheet.totalJobs ? groupHtml : `<p>No jobs scheduled for this day.</p>`;
   return [
     `<!doctype html><html><head><meta charset="utf-8">`,
     `<title>Crew day sheet — ${esc(formatDayLabel(sheet.day))}</title>`,
