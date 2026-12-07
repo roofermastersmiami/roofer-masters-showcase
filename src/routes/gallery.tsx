@@ -258,12 +258,7 @@ function GalleryPage() {
                       <p className="absolute inset-x-0 bottom-0 p-4 text-sm font-bold">{r.title}</p>
                     </div>
                   ) : (
-                    <a
-                      href={href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={cardClass}
-                    >
+                    <a href={href} target="_blank" rel="noopener noreferrer" className={cardClass}>
                       <img
                         src={r.poster}
                         alt={r.title}
