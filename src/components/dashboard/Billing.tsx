@@ -1,0 +1,176 @@
+import { useQuery } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import { resolveCompanyContext } from "@/lib/company-context";
+import {
+  BILLING_NOT_LIVE_NOTICE,
+  describeSubscription,
+  formatPlanPrice,
+  type CompanySubscription,
+  type SubscriptionPlan,
+} from "@/lib/subscription";
+import { SectionHeading } from "./CrmControls";
+
+// crm_subscription_plans / crm_company_subscriptions arrive with
+// migration 0100; the generated Supabase types pick them up when the
+// migration is applied and types are regenerated. Until then these
+// reads go through the same scoped untyped handle the storm follow-ups
+// use for their 0096 tables.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const db = supabase as any;
+
+type PlanRow = {
+  id: string;
+  name: string;
+  monthly_price_cents: number;
+  blurb: string;
+  sort_order: number;
+  is_listed: boolean;
+};
+
+type SubscriptionRow = {
+  company_id: string;
+  plan_id: string;
+  status: CompanySubscription["status"];
+  trial_ends_at: string | null;
+  current_period_start: string | null;
+  current_period_end: string | null;
+};
+
+/**
+ * Plan & billing. Billing is NOT live: this page only shows the plan and
+ * status recorded for the company. There is no checkout, no payment
+ * method form and nothing here can start a charge — plan changes open
+ * when billing turns on, and the page says so in plain words.
+ */
+export function Billing() {
+  const billing = useQuery({
+    queryKey: ["plan-and-billing"],
+    queryFn: async () => {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return null;
+      const { data: memberships, error: membershipError } = await supabase
+        .from("crm_company_memberships")
+        .select("company_id, user_id, role")
+        .eq("user_id", user.id);
+      if (membershipError) throw membershipError;
+      const resolved = resolveCompanyContext(
+        user.id,
+        (memberships ?? []).map((row) => ({
+          company_id: row.company_id as string,
+          user_id: row.user_id as string,
+          role: row.role as string,
+        })),
+      );
+      if (!resolved.ok) return null;
+      const [{ data: sub, error: subError }, { data: plans, error: plansError }] =
+        await Promise.all([
+          db
+            .from("crm_company_subscriptions")
+            .select(
+              "company_id, plan_id, status, trial_ends_at, current_period_start, current_period_end",
+            )
+            .eq("company_id", resolved.companyId)
+            .maybeSingle(),
+          db
+            .from("crm_subscription_plans")
+            .select("id, name, monthly_price_cents, blurb, sort_order, is_listed")
+            .eq("is_listed", true)
+            .order("sort_order"),
+        ]);
+      if (subError) throw subError;
+      if (plansError) throw plansError;
+      return {
+        subscription: (sub as SubscriptionRow | null) ?? null,
+        plans: ((plans ?? []) as PlanRow[]).map((row) => ({
+          id: row.id,
+          name: row.name,
+          monthlyPriceCents: row.monthly_price_cents,
+          blurb: row.blurb,
+        })) as SubscriptionPlan[],
+      };
+    },
+  });
+
+  const subscription: CompanySubscription | null = billing.data?.subscription
+    ? {
+        companyId: billing.data.subscription.company_id,
+        planId: billing.data.subscription.plan_id,
+        status: billing.data.subscription.status,
+        trialEndsAt: billing.data.subscription.trial_ends_at,
+        currentPeriodStart: billing.data.subscription.current_period_start,
+        currentPeriodEnd: billing.data.subscription.current_period_end,
+      }
+    : null;
+  const plans = billing.data?.plans ?? [];
+  const currentPlan = plans.find((plan) => plan.id === subscription?.planId) ?? null;
+  const summary = describeSubscription(subscription, currentPlan);
+
+  return (
+    <div>
+      <SectionHeading title="Plan & billing" />
+      <p
+        role="note"
+        className="mb-6 max-w-2xl rounded-xl bg-accent px-4 py-3 text-sm font-medium text-accent-foreground"
+      >
+        {BILLING_NOT_LIVE_NOTICE} There is no checkout and no card on file — this page just shows
+        the plan recorded for your company.
+      </p>
+
+      {billing.isPending ? (
+        <p>Loading your plan…</p>
+      ) : billing.error ? (
+        <p role="alert" className="text-destructive">
+          Your plan could not be loaded. Reload to try again.
+        </p>
+      ) : (
+        <>
+          <div className="max-w-2xl rounded-2xl border border-border bg-card p-5">
+            <p className="text-sm text-muted-foreground">Your plan</p>
+            <p className="mt-1 text-2xl font-bold">{summary.headline}</p>
+            <p className="mt-2 text-sm text-muted-foreground">{summary.detail}</p>
+            {subscription?.status === "active" && subscription.currentPeriodEnd && (
+              <p className="mt-2 text-sm text-muted-foreground">
+                Current period ends{" "}
+                {new Date(subscription.currentPeriodEnd).toLocaleDateString("en-US", {
+                  month: "long",
+                  day: "numeric",
+                  year: "numeric",
+                })}
+                .
+              </p>
+            )}
+          </div>
+
+          <h3 className="mb-3 mt-8 text-lg font-semibold">Plans</h3>
+          <div className="grid max-w-4xl gap-3 md:grid-cols-3">
+            {plans.map((plan) => (
+              <div
+                key={plan.id}
+                className={`rounded-2xl border p-4 ${
+                  plan.id === subscription?.planId
+                    ? "border-primary bg-card"
+                    : "border-border bg-card"
+                }`}
+              >
+                <p className="font-semibold">{plan.name}</p>
+                <p className="mt-1 text-xl font-bold">{formatPlanPrice(plan.monthlyPriceCents)}</p>
+                <p className="mt-2 text-sm text-muted-foreground">{plan.blurb}</p>
+                {plan.id === subscription?.planId && (
+                  <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-primary">
+                    Your plan
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+          <p className="mt-4 max-w-2xl text-sm text-muted-foreground">
+            Plan changes open when billing turns on. You'll always pick and confirm a plan before
+            anything is ever charged.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}

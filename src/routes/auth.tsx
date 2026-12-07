@@ -136,13 +136,13 @@ function AuthPage() {
               {mode === "signin"
                 ? "Sign in"
                 : mode === "signup"
-                  ? "Create owner account"
+                  ? "Create your account"
                   : "Reset password"}
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">
               {mode === "signup"
-                ? `Use ${BUSINESS.email} to get owner access.`
-                : "Roofer Masters team access only."}
+                ? "Start your roofing company's workspace — leads, measurements, proposals and permits in one place."
+                : "Sign in to your roofing company workspace."}
             </p>
 
             {mode !== "forgot" && (
@@ -246,7 +246,7 @@ function AuthPage() {
                     className="font-semibold text-primary"
                     onClick={() => setMode("signup")}
                   >
-                    Create owner account
+                    Create your account
                   </button>
                   <button
                     type="button"

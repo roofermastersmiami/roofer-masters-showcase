@@ -32,6 +32,7 @@ const SECTION_TITLES: Record<string, string> = {
   content: "Website settings",
   instant: "Pricing & materials",
   team: "Team & access",
+  billing: "Plan & billing",
   "my-jobs": "My assigned jobs",
 };
 

@@ -27,6 +27,7 @@ import {
   ClipboardList,
   HardHat,
   Receipt,
+  CreditCard,
   Clock,
   TrendingUp,
   MessageSquare,
@@ -139,6 +140,7 @@ const groups = [
     items: [
       { id: "my-jobs", label: "My assigned jobs", icon: HardHat },
       { id: "team", label: "Team & access", icon: Users },
+      { id: "billing", label: "Plan & billing", icon: CreditCard },
       { id: "chat", label: "Customer messages", icon: MessageSquare },
       { id: "submissions", label: "Website submissions", icon: Inbox },
       { id: "instant", label: "Pricing & materials", icon: Calculator },
