@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 111) throw new Error(`Expected 111 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 112) throw new Error(`Expected 112 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/111: ${item.tag}`);
+            console.log(`Applying ${item.index}/112: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/111: ${item.tag}`);
+            console.log(`Applying ${item.index}/112: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 111 migrations and Permitting schema/security
+      - name: Verify all 112 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 111 THEN
+            IF applied_count <> 112 THEN
               RAISE EXCEPTION 'Expected 111 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 111 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 112 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 111 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 112 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -633,6 +633,89 @@ jobs:
             RAISE NOTICE 'Verified storm mode (0110): email event log, company policy, no anon grants, skipped attempts keep follow-ups pending.';
           END
           $verify_storm_mode$;
+          SQL
+
+      - name: Verify neighbor marketing campaigns and email events (0111)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_neighbor$
+          DECLARE
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            cust uuid;
+            job uuid;
+            campaign uuid;
+          BEGIN
+            IF to_regclass('public.crm_neighbor_campaigns') IS NULL THEN
+              RAISE EXCEPTION 'crm_neighbor_campaigns table missing (0111)';
+            END IF;
+            IF to_regclass('public.crm_neighbor_email_events') IS NULL THEN
+              RAISE EXCEPTION 'crm_neighbor_email_events table missing (0111)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_neighbor_campaigns'
+                AND policyname = 'Company members read neighbor campaigns'
+            ) THEN
+              RAISE EXCEPTION 'crm_neighbor_campaigns company policy missing (0111)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_neighbor_email_events'
+                AND policyname = 'Company members read neighbor email events'
+            ) THEN
+              RAISE EXCEPTION 'crm_neighbor_email_events company policy missing (0111)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name IN ('crm_neighbor_campaigns', 'crm_neighbor_email_events')
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on neighbor marketing tables (0111)';
+            END IF;
+
+            -- One completed job for the fixture company, one approved
+            -- campaign for it, one attempt recorded as skipped (email
+            -- not configured).
+            INSERT INTO public.crm_customers (name, company_id)
+            VALUES ('Neighbor Replay Customer', fixture_company) RETURNING id INTO cust;
+            INSERT INTO public.roof_jobs (title, company_id, status)
+            VALUES ('Neighbor Replay Job', fixture_company, 'completed') RETURNING id INTO job;
+            INSERT INTO public.crm_neighbor_campaigns
+              (company_id, job_id, street, city, status, approved_at, recipient_count)
+            VALUES (fixture_company, job, 'SW 139th Ct', 'Miami', 'approved', now(), 1)
+            RETURNING id INTO campaign;
+            INSERT INTO public.crm_neighbor_email_events
+              (company_id, campaign_id, customer_id, recipient, status, detail)
+            VALUES (fixture_company, campaign, cust, 'replay@example.com', 'skipped',
+                    'Email is not configured on the server');
+
+            -- The skipped attempt is logged against exactly this
+            -- campaign and company, and the campaign stays approved —
+            -- a skipped attempt never claims a delivery or completes
+            -- the campaign.
+            IF (SELECT count(*) FROM public.crm_neighbor_email_events
+                WHERE campaign_id = campaign AND status = 'skipped') <> 1 THEN
+              RAISE EXCEPTION 'Neighbor email event not recorded for its campaign (0111)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM public.crm_neighbor_campaigns
+              WHERE id = campaign AND status = 'approved'
+            ) THEN
+              RAISE EXCEPTION 'Skipped neighbor attempt must leave the campaign approved (0111)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.crm_neighbor_email_events
+              WHERE campaign_id = campaign AND company_id <> fixture_company
+            ) THEN
+              RAISE EXCEPTION 'Neighbor email event leaked across companies (0111)';
+            END IF;
+
+            RAISE NOTICE 'Verified neighbor marketing (0111): campaign + email event tables, company policies, no anon grants, skipped attempts keep campaigns approved.';
+          END
+          $verify_neighbor$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline

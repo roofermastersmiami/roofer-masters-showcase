@@ -25,16 +25,16 @@ const journal = JSON.parse(
 );
 
 describe("manual lead creation migration", () => {
-  it("registers migration 0090 after 0089 and bumps the replay counts to 111", () => {
+  it("registers migration 0090 after 0089 and bumps the replay counts to 112", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 90);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 89);
     expect(entry).toMatchObject({ idx: 90, tag: "0090_manual_lead_creation" });
     expect(entry!.when).toBeGreaterThan(previous!.when);
-    expect(replayWorkflow).toContain("journal.entries.length !== 111");
-    expect(replayWorkflow).toContain("Expected 111 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 111");
+    expect(replayWorkflow).toContain("journal.entries.length !== 112");
+    expect(replayWorkflow).toContain("Expected 112 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 112");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 111",
+      "max(sequence_no) FROM public.migration_replay_history) <> 112",
     );
     expect(replayWorkflow).toContain("Apply remaining 54 migrations");
   });
