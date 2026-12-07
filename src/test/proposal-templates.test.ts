@@ -8,6 +8,7 @@ import {
 import {
   PROPOSAL_TEMPLATE_SEEDS,
   fillProposalFromTemplate,
+  findUnresolvedPlaceholders,
   proposalTemplateContentSchema,
   proposalTemplateSeedFor,
   resolveSeedTemplate,
@@ -413,5 +414,33 @@ describe("fillProposalFromTemplate — guards", () => {
     });
     expect(filled.rate_check.materials_exceed_installed_high).toBe(true);
     expect(filled.rate_check.warnings.some((w) => w.includes("higher than the top"))).toBe(true);
+  });
+});
+
+describe("findUnresolvedPlaceholders", () => {
+  it("finds the bracketed edit placeholders the seeds leave behind", () => {
+    const text =
+      "Deposit: [deposit amount or percentage — edit] due on signing. Warranty: [Workmanship warranty — edit: describe it].";
+    expect(findUnresolvedPlaceholders(text)).toEqual([
+      "[deposit amount or percentage — edit]",
+      "[Workmanship warranty — edit: describe it]",
+    ]);
+  });
+
+  it("returns nothing for finished text, including words like credit", () => {
+    expect(
+      findUnresolvedPlaceholders("Deposit of $5,000 due on signing. We accept credit cards."),
+    ).toEqual([]);
+  });
+
+  it("dedupes repeats", () => {
+    expect(findUnresolvedPlaceholders("[edit] and [edit] again")).toEqual(["[edit]"]);
+  });
+
+  it("every seed template still carries placeholders for the roofer to fill", () => {
+    for (const seed of PROPOSAL_TEMPLATE_SEEDS) {
+      const text = `${seed.sections.map((s) => s.body).join("\n")}\n${seed.terms}`;
+      expect(findUnresolvedPlaceholders(text).length).toBeGreaterThan(0);
+    }
   });
 });

@@ -9,6 +9,7 @@ import {
   PDFOptionList,
 } from "pdf-lib";
 import type { ProposalDetails } from "./proposal-schema";
+import { formatMeasurementAddress, isSamePropertyAddress } from "./roof-address-display";
 
 // PDF ink is document content, not an application theme color.
 const ink = rgb(0.1, 0.12, 0.15);
@@ -120,8 +121,15 @@ export async function generateProposalPdf(
   line(details.category, 11);
   if (customer) {
     y -= 12;
-    line(`Prepared for: ${customer.name}`);
-    if (customer.address) line(customer.address);
+    // Auto-created customers are named with the property address
+    // itself; printing the name and then the raw address repeats it in
+    // its longest geocoder form. Show the address once, formatted.
+    if (customer.address && isSamePropertyAddress(customer.name, customer.address)) {
+      line(`Prepared for: ${formatMeasurementAddress(customer.address)}`);
+    } else {
+      line(`Prepared for: ${customer.name}`);
+      if (customer.address) line(formatMeasurementAddress(customer.address));
+    }
     if (customer.email) line(customer.email);
   }
   y -= 20;

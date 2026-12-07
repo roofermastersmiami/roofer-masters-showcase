@@ -188,6 +188,18 @@ const roundMoney = (n: number) => Math.round(n);
  *  only to items flagged for it (covering materials), never to fixed
  *  counts like pipe boots. Countable units round up to whole units;
  *  materials sold by the square keep two decimals. */
+/**
+ * Bracketed placeholders the template seeds leave for the roofer to
+ * fill ("[deposit amount or percentage — edit]"). Every seed form
+ * carries the word "edit" inside the brackets, so that is the marker:
+ * if any survive into a filled proposal, the homeowner would read the
+ * instruction itself. Returns the distinct placeholders found.
+ */
+export function findUnresolvedPlaceholders(text: string): string[] {
+  const found = text.match(/\[[^\]]*\bedit\b[^\]]*\]/gi) ?? [];
+  return [...new Set(found)];
+}
+
 export function templateItemQuantity(
   item: ProposalTemplateItem,
   measurement: ProposalMeasurement,
@@ -499,7 +511,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
       {
         id: "covering",
         title: "Standing-seam metal roof",
-        body: "Install new standing-seam metal panels, [panel profile, gauge and colour — edit], mechanically seamed and fastened with the manufacturer's approved clip system so the panels can move with temperature. Panels are cut to the measured length of each roof plane.",
+        body: "Install new standing-seam metal panels, [panel profile, gauge and color — edit], mechanically seamed and fastened with the manufacturer's approved clip system so the panels can move with temperature. Panels are cut to the measured length of each roof plane.",
         items: [
           {
             item: "Standing seam metal panels",
@@ -606,7 +618,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
       {
         id: "covering",
         title: "Architectural shingle roof",
-        body: "Install architectural laminate shingles, [shingle line and colour — edit], HVHZ rated, with starter strip at every eave and rake. Shingles are fastened with galvanized ring-shank coil nails to the manufacturer's high-wind schedule.",
+        body: "Install architectural laminate shingles, [shingle line and color — edit], HVHZ rated, with starter strip at every eave and rake. Shingles are fastened with galvanized ring-shank coil nails to the manufacturer's high-wind schedule.",
         items: [
           {
             item: "Architectural Shingles (HVHZ Rated)",
@@ -729,7 +741,7 @@ export const PROPOSAL_TEMPLATE_SEEDS: ProposalTemplateSeed[] = [
       {
         id: "covering",
         title: "Concrete tile roof",
-        body: "Install concrete field tiles, [tile profile and colour — edit], over battens where the chosen system requires them [batten detail — edit]. Tiles are set with 2-component polyurethane tile adhesive, with mortar at hips and ridges, to the manufacturer's HVHZ attachment schedule.",
+        body: "Install concrete field tiles, [tile profile and color — edit], over battens where the chosen system requires them [batten detail — edit]. Tiles are set with 2-component polyurethane tile adhesive, with mortar at hips and ridges, to the manufacturer's HVHZ attachment schedule.",
         items: [
           {
             item: "Concrete Roof Field Tiles",

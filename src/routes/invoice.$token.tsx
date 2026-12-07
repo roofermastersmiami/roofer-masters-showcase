@@ -89,7 +89,11 @@ function SharedInvoice() {
         </p>
       </main>
     );
-  const items = z.array(itemSchema).parse(invoice.items);
+  // A malformed items payload must not take the homeowner's payment
+  // page down: degrade to no line items (the stored totals below still
+  // render) instead of throwing during render.
+  const parsedItems = z.array(itemSchema).safeParse(invoice.items);
+  const items = parsedItems.success ? parsedItems.data : [];
   const balance = invoice.total_cents - invoice.paid_cents;
   const deposit = paymentAmount(invoice, "deposit");
   const canPay = import.meta.env["VITE_PAYMENTS_CLIENT_TOKEN"]?.startsWith(

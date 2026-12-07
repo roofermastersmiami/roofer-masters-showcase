@@ -323,6 +323,13 @@ export function Proposals({
                       <Trash2 className="size-4" />
                     </Button>
                   </div>
+                  {!proposal.file_path && !proposal.is_template && (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      No PDF yet — Share, Edit PDF and Download stay off until one exists. Open{" "}
+                      <span className="font-medium text-foreground">Edit details</span> and save to
+                      generate it.
+                    </p>
+                  )}
                 </article>
               );
             })}

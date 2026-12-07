@@ -27,6 +27,7 @@ import {
   validPdfHeader,
 } from "@/lib/proposal-schema";
 import { generateProposalPdf } from "@/lib/proposal-pdf";
+import { friendlyError } from "@/lib/zod-error";
 import { readProposalPdf, uploadProposalPdf, type Proposal } from "./proposal-data";
 import type { Lead } from "./data";
 
@@ -58,7 +59,9 @@ export function ProposalComposer({
   );
   const [category, setCategory] = useState<string>(source?.category ?? "Metal Roof");
   const [leadId, setLeadId] = useState(config.existing?.lead_id ?? config.leadId ?? "none");
-  const [scope, setScope] = useState(source?.scope ?? starterScope("Metal Roof"));
+  const [scope, setScope] = useState(
+    source?.scope ?? starterScope(source?.category ?? "Metal Roof"),
+  );
   const [terms, setTerms] = useState(source?.terms ?? "");
   const [amount, setAmount] = useState(source?.amount != null ? String(source.amount) : "");
   const [file, setFile] = useState<File | null>(null);
@@ -133,7 +136,7 @@ export function ProposalComposer({
       onSaved(result.data);
     } catch (e) {
       if (newPath) await supabase.storage.from("roofing-proposals").remove([newPath]);
-      toast.error(e instanceof Error ? e.message : "Could not save");
+      toast.error(friendlyError(e, "Could not save"));
     } finally {
       setBusy(false);
     }
@@ -160,8 +163,13 @@ export function ProposalComposer({
         <form
           onSubmit={save}
           onChange={() => {
+            // Dirty tracking only. The PDF source changes solely through
+            // its own buttons below — flipping it here meant any
+            // keystroke (even fixing a typo in the title) silently
+            // switched an existing proposal off "Keep current PDF", and
+            // saving then regenerated the PDF from details and deleted
+            // the hand-edited file.
             setDirty(true);
-            if (!file) setPdfSource("details");
           }}
           className="grid gap-5"
         >
@@ -183,6 +191,12 @@ export function ProposalComposer({
               <Select
                 value={category}
                 onValueChange={(value) => {
+                  // While the scope is still the untouched starter text
+                  // for the previous category, follow the category — a
+                  // Tile proposal must not open its scope with
+                  // "Metal Roof". Once the roofer has edited the scope,
+                  // it is theirs and never rewritten.
+                  if (scope === starterScope(category)) setScope(starterScope(value));
                   setCategory(value);
                   setDirty(true);
                 }}
