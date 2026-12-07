@@ -106,10 +106,12 @@ async function readUsageCalls(db: UntypedClient, month: string): Promise<number>
 async function addUsageCalls(db: UntypedClient, month: string, calls: number): Promise<void> {
   if (calls <= 0) return;
   const existing = await readUsageCalls(db, month);
-  await db.from("roof_referee_usage").upsert(
-    { month, calls: existing + calls, updated_at: new Date().toISOString() },
-    { onConflict: "month" },
-  );
+  await db
+    .from("roof_referee_usage")
+    .upsert(
+      { month, calls: existing + calls, updated_at: new Date().toISOString() },
+      { onConflict: "month" },
+    );
 }
 
 async function readStoredVerdict(
@@ -176,7 +178,9 @@ function parseBuildingInsights(body: unknown): BuildingInsights | null {
     | { year?: unknown; month?: unknown; day?: unknown }
     | undefined;
   const imageryDate =
-    typeof date?.year === "number" && typeof date?.month === "number" && typeof date?.day === "number"
+    typeof date?.year === "number" &&
+    typeof date?.month === "number" &&
+    typeof date?.day === "number"
       ? `${date.year}-${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}`
       : null;
   const quality = record["imageryQuality"];
@@ -215,11 +219,7 @@ export async function runGoogleReferee(
   // re-fetched. (An "unavailable" row does not block a later
   // completion event for the same drawing from trying again.)
   const stored = await readStoredVerdict(client, input.drawingId);
-  if (
-    stored &&
-    stored.verdict !== "unavailable" &&
-    refereeCheckIsFresh(stored, now)
-  ) {
+  if (stored && stored.verdict !== "unavailable" && refereeCheckIsFresh(stored, now)) {
     return { kind: "cached", verdict: stored.verdict };
   }
 

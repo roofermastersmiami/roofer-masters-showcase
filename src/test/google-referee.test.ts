@@ -204,7 +204,12 @@ describe("assessGoogleReferee — the benchmark houses", () => {
   it("flags a pitch dispute even when the areas agree", () => {
     const result = assessGoogleReferee({
       drawingScope: scope({ dominantPitchX12: 4 }),
-      googleScope: scope({ totalSqft: 2010, pitchedSqft: 1905, lowSlopeSqft: 105, dominantPitchX12: 6.5 }),
+      googleScope: scope({
+        totalSqft: 2010,
+        pitchedSqft: 1905,
+        lowSlopeSqft: 105,
+        dominantPitchX12: 6.5,
+      }),
       imageryDate: FRESH_IMAGERY,
       now: NOW,
     });
@@ -215,8 +220,18 @@ describe("assessGoogleReferee — the benchmark houses", () => {
 
   it("compares a wholly flat roof on its whole total", () => {
     const result = assessGoogleReferee({
-      drawingScope: scope({ totalSqft: 1500, pitchedSqft: 0, lowSlopeSqft: 1500, dominantPitchX12: 0.5 }),
-      googleScope: scope({ totalSqft: 1470, pitchedSqft: 0, lowSlopeSqft: 1470, dominantPitchX12: 0.6 }),
+      drawingScope: scope({
+        totalSqft: 1500,
+        pitchedSqft: 0,
+        lowSlopeSqft: 1500,
+        dominantPitchX12: 0.5,
+      }),
+      googleScope: scope({
+        totalSqft: 1470,
+        pitchedSqft: 0,
+        lowSlopeSqft: 1470,
+        dominantPitchX12: 0.6,
+      }),
       imageryDate: FRESH_IMAGERY,
       now: NOW,
     });
@@ -228,7 +243,12 @@ describe("assessGoogleReferee — the benchmark houses", () => {
   it("does not flag segmentation noise: a 20 sq ft flat split difference is not a scope story", () => {
     const result = assessGoogleReferee({
       drawingScope: scope({ lowSlopeSqft: 180 }),
-      googleScope: scope({ totalSqft: 1980, pitchedSqft: 1780, lowSlopeSqft: 200, dominantPitchX12: 4.1 }),
+      googleScope: scope({
+        totalSqft: 1980,
+        pitchedSqft: 1780,
+        lowSlopeSqft: 200,
+        dominantPitchX12: 4.1,
+      }),
       imageryDate: FRESH_IMAGERY,
       now: NOW,
     });
@@ -313,6 +333,8 @@ describe("stored verdicts feeding the badge", () => {
       "Google backs this one.",
     );
     expect(refereeCardNote(verdictRow({ verdict: "backs" }), NOW)).toBeNull();
-    expect(refereeCardNote(verdictRow({ verdict: "unavailable", delta_pct: null }), NOW)).toBeNull();
+    expect(
+      refereeCardNote(verdictRow({ verdict: "unavailable", delta_pct: null }), NOW),
+    ).toBeNull();
   });
 });

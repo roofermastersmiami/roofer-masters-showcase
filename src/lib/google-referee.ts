@@ -116,7 +116,9 @@ export function drawingScopeSplit(drawing: RoofDrawing): RoofScopeSplit {
 }
 
 /** Google's scope split, from Building Insights segment stats. */
-export function googleScopeSplit(segments: { pitchX12: number; areaSqft: number }[]): RoofScopeSplit {
+export function googleScopeSplit(
+  segments: { pitchX12: number; areaSqft: number }[],
+): RoofScopeSplit {
   return scopeFromParts(segments);
 }
 
@@ -253,7 +255,11 @@ export function assessGoogleReferee(input: {
       "Google and the drawing disagree about whether this roof has a pitched section at all, so there is no like-for-like total to compare.",
     );
   }
-  if (!pitchAgrees && drawingScope.dominantPitchX12 !== null && googleScope.dominantPitchX12 !== null) {
+  if (
+    !pitchAgrees &&
+    drawingScope.dominantPitchX12 !== null &&
+    googleScope.dominantPitchX12 !== null
+  ) {
     sentences.push(
       `Google reads the main pitch at about ${round1(googleScope.dominantPitchX12)}/12; the drawing says ${round1(drawingScope.dominantPitchX12)}/12.`,
     );

@@ -134,7 +134,9 @@ function runWith(store: FakeStore, fetchImpl: never, drawing = flatDrawing(), en
 describe("referee configuration", () => {
   it("is off without a key, and off outright when the kill switch is set", () => {
     expect(googleRefereeApiKey({})).toBeNull();
-    expect(googleRefereeApiKey({ GOOGLE_SOLAR_API_KEY: "x", GOOGLE_SOLAR_REFEREE: "off" })).toBeNull();
+    expect(
+      googleRefereeApiKey({ GOOGLE_SOLAR_API_KEY: "x", GOOGLE_SOLAR_REFEREE: "off" }),
+    ).toBeNull();
     expect(googleRefereeApiKey({ GOOGLE_SOLAR_API_KEY: "x" })).toBe("x");
   });
 
@@ -174,7 +176,11 @@ describe("runGoogleReferee", () => {
     expect(urls[0]).not.toContain("geocode");
     const checks = store.tables["roof_referee_checks"] ?? [];
     expect(checks).toHaveLength(1);
-    expect(checks[0]).toMatchObject({ drawing_id: DRAWING_ID, verdict: "backs", company_id: COMPANY_ID });
+    expect(checks[0]).toMatchObject({
+      drawing_id: DRAWING_ID,
+      verdict: "backs",
+      company_id: COMPANY_ID,
+    });
     const usage = store.tables["roof_referee_usage"] ?? [];
     expect(usage).toHaveLength(1);
     expect(usage[0]).toMatchObject({ month: "2026-12", calls: 1 });
