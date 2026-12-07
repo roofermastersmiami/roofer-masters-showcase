@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { listTeam, setTeamRole, setJobCrew } from "@/lib/team.functions";
+import { DataExportCard } from "./DataExportCard";
 import { ROLE_LABELS, type TeamRole } from "@/lib/team-roles";
 import { jobsQuery } from "./operations-data";
 import { Field, SectionHeading, Choice } from "./CrmControls";
@@ -160,6 +161,7 @@ export function TeamAccess() {
           ))}
         </div>
       )}
+      <DataExportCard />
     </div>
   );
 }
