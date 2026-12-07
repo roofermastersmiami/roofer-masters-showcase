@@ -53,10 +53,12 @@ ALTER TABLE public.crm_subscription_plans ENABLE ROW LEVEL SECURITY;
 GRANT SELECT ON public.crm_subscription_plans TO authenticated;
 GRANT ALL ON public.crm_subscription_plans TO service_role;
 
+DROP POLICY IF EXISTS "Signed-in users can read the plan catalog" ON public.crm_subscription_plans;
 CREATE POLICY "Signed-in users can read the plan catalog"
   ON public.crm_subscription_plans FOR SELECT TO authenticated
   USING (true);
 
+DROP TRIGGER IF EXISTS crm_subscription_plans_updated_at ON public.crm_subscription_plans;
 CREATE TRIGGER crm_subscription_plans_updated_at
   BEFORE UPDATE ON public.crm_subscription_plans
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
@@ -86,10 +88,12 @@ REVOKE ALL ON public.crm_company_subscriptions FROM PUBLIC, anon;
 GRANT SELECT ON public.crm_company_subscriptions TO authenticated;
 GRANT ALL ON public.crm_company_subscriptions TO service_role;
 
+DROP POLICY IF EXISTS "Company members read their subscription" ON public.crm_company_subscriptions;
 CREATE POLICY "Company members read their subscription"
   ON public.crm_company_subscriptions FOR SELECT TO authenticated
   USING (public.is_crm_company_member(company_id));
 
+DROP TRIGGER IF EXISTS crm_company_subscriptions_updated_at ON public.crm_company_subscriptions;
 CREATE TRIGGER crm_company_subscriptions_updated_at
   BEFORE UPDATE ON public.crm_company_subscriptions
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
@@ -126,19 +130,23 @@ REVOKE ALL ON public.crm_company_profiles FROM PUBLIC, anon;
 GRANT SELECT, INSERT, UPDATE ON public.crm_company_profiles TO authenticated;
 GRANT ALL ON public.crm_company_profiles TO service_role;
 
+DROP POLICY IF EXISTS "Company members read company profile" ON public.crm_company_profiles;
 CREATE POLICY "Company members read company profile"
   ON public.crm_company_profiles FOR SELECT TO authenticated
   USING (public.is_crm_company_member(company_id));
 
+DROP POLICY IF EXISTS "Company admins create company profile" ON public.crm_company_profiles;
 CREATE POLICY "Company admins create company profile"
   ON public.crm_company_profiles FOR INSERT TO authenticated
   WITH CHECK (public.is_crm_company_admin(company_id));
 
+DROP POLICY IF EXISTS "Company admins update company profile" ON public.crm_company_profiles;
 CREATE POLICY "Company admins update company profile"
   ON public.crm_company_profiles FOR UPDATE TO authenticated
   USING (public.is_crm_company_admin(company_id))
   WITH CHECK (public.is_crm_company_admin(company_id));
 
+DROP TRIGGER IF EXISTS crm_company_profiles_updated_at ON public.crm_company_profiles;
 CREATE TRIGGER crm_company_profiles_updated_at
   BEFORE UPDATE ON public.crm_company_profiles
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
@@ -164,14 +172,17 @@ REVOKE ALL ON public.crm_company_onboarding_steps FROM PUBLIC, anon;
 GRANT SELECT, INSERT, DELETE ON public.crm_company_onboarding_steps TO authenticated;
 GRANT ALL ON public.crm_company_onboarding_steps TO service_role;
 
+DROP POLICY IF EXISTS "Company members read onboarding steps" ON public.crm_company_onboarding_steps;
 CREATE POLICY "Company members read onboarding steps"
   ON public.crm_company_onboarding_steps FOR SELECT TO authenticated
   USING (public.is_crm_company_member(company_id));
 
+DROP POLICY IF EXISTS "Company admins complete onboarding steps" ON public.crm_company_onboarding_steps;
 CREATE POLICY "Company admins complete onboarding steps"
   ON public.crm_company_onboarding_steps FOR INSERT TO authenticated
   WITH CHECK (public.is_crm_company_admin(company_id));
 
+DROP POLICY IF EXISTS "Company admins reopen onboarding steps" ON public.crm_company_onboarding_steps;
 CREATE POLICY "Company admins reopen onboarding steps"
   ON public.crm_company_onboarding_steps FOR DELETE TO authenticated
   USING (public.is_crm_company_admin(company_id));
