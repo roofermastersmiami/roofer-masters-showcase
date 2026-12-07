@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProposalTemplates } from "@/components/dashboard/ProposalTemplates";
 import { MATERIAL_SEEDS } from "@/lib/pricing-templates";
 import {
@@ -156,11 +156,22 @@ function renderView() {
   );
 }
 
+// jsdom does not implement window.confirm; the template flows use it
+// (delete, and the unfilled-placeholder warning before creating a
+// proposal). Default to "confirmed"; the decline path has its own test.
+const confirmSpy = vi.fn(() => true);
+beforeEach(() => {
+  confirmSpy.mockReset();
+  confirmSpy.mockReturnValue(true);
+  vi.stubGlobal("confirm", confirmSpy);
+});
+
 afterEach(() => {
   cleanup();
   templateInsert.mockClear();
   proposalInsertPayloads.length = 0;
   templateRows = [baseTemplateRow];
+  vi.unstubAllGlobals();
 });
 
 describe("ProposalTemplates", () => {
@@ -216,6 +227,22 @@ describe("ProposalTemplates", () => {
     expect(String(payload["scope"])).not.toContain("$");
     // Full priced-preview flow renders the whole template editor first;
     // under full-suite jsdom load this legitimately exceeds the 5s default.
+  }, 60000);
+
+  it("does not create the proposal when the placeholder warning is declined", async () => {
+    confirmSpy.mockReturnValue(false);
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: /New proposal from template/ }));
+    fireEvent.change(await screen.findByLabelText("Roof area (sq ft)"), {
+      target: { value: "2000" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Create proposal draft/ }));
+    // The seed template still carries "[… — edit]" placeholders, so the
+    // warning must fire and declining it must abort the insert.
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
+    expect(String(confirmSpy.mock.calls[0]?.[0])).toMatch(/unfilled template placeholders/);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(proposalInsertPayloads.length).toBe(0);
   }, 60000);
 
   it("shows the linked assembly's stack read-only in the template editor", async () => {
