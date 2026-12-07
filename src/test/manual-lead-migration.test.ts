@@ -25,18 +25,18 @@ const journal = JSON.parse(
 );
 
 describe("manual lead creation migration", () => {
-  it("registers migration 0090 after 0089 and bumps the replay counts to 95", () => {
+  it("registers migration 0090 after 0089 and bumps the replay counts to 96", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 90);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 89);
     expect(entry).toMatchObject({ idx: 90, tag: "0090_manual_lead_creation" });
     expect(entry!.when).toBeGreaterThan(previous!.when);
-    expect(replayWorkflow).toContain("journal.entries.length !== 95");
-    expect(replayWorkflow).toContain("Expected 95 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 95");
+    expect(replayWorkflow).toContain("journal.entries.length !== 96");
+    expect(replayWorkflow).toContain("Expected 96 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 96");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 95",
+      "max(sequence_no) FROM public.migration_replay_history) <> 96",
     );
-    expect(replayWorkflow).toContain("Apply remaining 52 migrations");
+    expect(replayWorkflow).toContain("Apply remaining 54 migrations");
   });
 
   it("extends the lead source enum and the shared labels together", () => {
