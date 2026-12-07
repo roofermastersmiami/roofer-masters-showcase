@@ -1,6 +1,6 @@
-import { createFileRoute, useNavigate, type SearchSchemaInput } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, type SearchSchemaInput } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { lovable } from "@/integrations/lovable";
@@ -119,6 +119,19 @@ function AuthPage() {
             Manage every call-back request, quote, contact form and chat in one place, and move each
             lead from New to Won.
           </p>
+          <ul className="mt-8 space-y-3">
+            {[
+              "Automatic roof measurements from any address",
+              "Proposals, permits and invoices in one workspace",
+              "Draw-schedule invoicing and $5 bank payments",
+              "No per-report fees — measurements are included",
+            ].map((item) => (
+              <li key={item} className="flex items-start gap-2.5 text-sm text-navy-foreground/85">
+                <Check className="mt-0.5 size-4 shrink-0 text-primary-glow" />
+                {item}
+              </li>
+            ))}
+          </ul>
         </div>
         <p className="relative text-sm text-navy-foreground/60">
           {BUSINESS.phoneDisplay} · {BUSINESS.email}
@@ -263,6 +276,12 @@ function AuthPage() {
           >
             ← Back to website
           </a>
+          <Link
+            to="/for-roofers"
+            className="mt-3 block text-center text-sm font-semibold text-primary hover:underline"
+          >
+            New here? See what the CRM does →
+          </Link>
         </div>
       </div>
     </div>

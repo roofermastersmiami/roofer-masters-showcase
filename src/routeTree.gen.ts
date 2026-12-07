@@ -14,6 +14,7 @@ import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/
 import { Route as AboutRouteImport } from './routes/about'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as ContactRouteImport } from './routes/contact'
+import { Route as ForRoofersRouteImport } from './routes/for-roofers'
 import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as InstantEstimatorRouteImport } from './routes/instant-estimator'
 import { Route as McpRouteImport } from './routes/mcp'
@@ -57,6 +58,11 @@ const AuthRoute = AuthRouteImport.update({
 const ContactRoute = ContactRouteImport.update({
   id: '/contact',
   path: '/contact',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ForRoofersRoute = ForRoofersRouteImport.update({
+  id: '/for-roofers',
+  path: '/for-roofers',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GalleryRoute = GalleryRouteImport.update({
@@ -169,6 +175,7 @@ export interface FileRoutesByFullPath {
   '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
   '/contact': typeof ContactRoute
+  '/for-roofers': typeof ForRoofersRoute
   '/gallery': typeof GalleryRoute
   '/instant-estimator': typeof InstantEstimatorRoute
   '/mcp': typeof McpRoute
@@ -195,6 +202,7 @@ export interface FileRoutesByTo {
   '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
   '/contact': typeof ContactRoute
+  '/for-roofers': typeof ForRoofersRoute
   '/gallery': typeof GalleryRoute
   '/instant-estimator': typeof InstantEstimatorRoute
   '/mcp': typeof McpRoute
@@ -222,6 +230,7 @@ export interface FileRoutesById {
   '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
   '/contact': typeof ContactRoute
+  '/for-roofers': typeof ForRoofersRoute
   '/gallery': typeof GalleryRoute
   '/instant-estimator': typeof InstantEstimatorRoute
   '/mcp': typeof McpRoute
@@ -250,6 +259,7 @@ export interface FileRouteTypes {
     | '/about'
     | '/auth'
     | '/contact'
+    | '/for-roofers'
     | '/gallery'
     | '/instant-estimator'
     | '/mcp'
@@ -276,6 +286,7 @@ export interface FileRouteTypes {
     | '/about'
     | '/auth'
     | '/contact'
+    | '/for-roofers'
     | '/gallery'
     | '/instant-estimator'
     | '/mcp'
@@ -302,6 +313,7 @@ export interface FileRouteTypes {
     | '/about'
     | '/auth'
     | '/contact'
+    | '/for-roofers'
     | '/gallery'
     | '/instant-estimator'
     | '/mcp'
@@ -330,6 +342,7 @@ export interface RootRouteChildren {
   AboutRoute: typeof AboutRoute
   AuthRoute: typeof AuthRoute
   ContactRoute: typeof ContactRoute
+  ForRoofersRoute: typeof ForRoofersRoute
   GalleryRoute: typeof GalleryRoute
   InstantEstimatorRoute: typeof InstantEstimatorRoute
   McpRoute: typeof McpRoute
@@ -384,6 +397,13 @@ declare module '@tanstack/react-router' {
       path: '/contact'
       fullPath: '/contact'
       preLoaderRoute: typeof ContactRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/for-roofers': {
+      id: '/for-roofers'
+      path: '/for-roofers'
+      fullPath: '/for-roofers'
+      preLoaderRoute: typeof ForRoofersRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/gallery': {
@@ -562,6 +582,7 @@ const rootRouteChildren: RootRouteChildren = {
   AboutRoute: AboutRoute,
   AuthRoute: AuthRoute,
   ContactRoute: ContactRoute,
+  ForRoofersRoute: ForRoofersRoute,
   GalleryRoute: GalleryRoute,
   InstantEstimatorRoute: InstantEstimatorRoute,
   McpRoute: McpRoute,
