@@ -1,0 +1,76 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import { useEffect, useState } from "react";
+import { z } from "zod";
+import { Logo } from "@/components/site/Logo";
+import { Button } from "@/components/ui/button";
+import type { PaymentEnvironment } from "@/lib/payments/provider";
+import { createMyStripeConnectLink } from "@/lib/payments/stripe-connect.functions";
+
+/**
+ * Where Stripe sends the owner when an onboarding account link has
+ * expired (the account link's refresh_url). Account links are
+ * single-use and short-lived by design, so this page simply mints
+ * a fresh one through the role-checked server function — the
+ * company is re-derived from the signed-in caller — and hands the
+ * browser straight back to Stripe.
+ */
+export const Route = createFileRoute("/stripe-connect/refresh")({
+  validateSearch: z.object({
+    env: z.enum(["sandbox", "live"]).optional().catch("live"),
+  }),
+  head: () => ({
+    meta: [
+      { title: "Stripe Setup | Roofer Masters" },
+      { name: "robots", content: "noindex" },
+    ],
+  }),
+  component: StripeConnectRefresh,
+});
+
+function StripeConnectRefresh() {
+  const { env } = Route.useSearch();
+  const environment: PaymentEnvironment = env ?? "live";
+  const createLink = useServerFn(createMyStripeConnectLink);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    createLink({
+      data: { environment, mode: "onboarding", origin: window.location.origin },
+    })
+      .then((result) => {
+        if (!cancelled) window.location.href = result.url;
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [createLink, environment]);
+
+  return (
+    <main className="mx-auto flex min-h-screen w-full max-w-md flex-col items-center justify-center gap-6 px-6 py-16">
+      <Logo />
+      <div className="w-full rounded-lg border p-6 text-center">
+        <h1 className="text-lg font-semibold">Stripe setup</h1>
+        {failed ? (
+          <>
+            <p className="mt-3 text-sm text-muted-foreground">
+              That setup link expired and a fresh one couldn't be created just now. Start again
+              from Plan &amp; billing — nothing you already entered is lost.
+            </p>
+            <Button asChild className="mt-6">
+              <Link to="/dashboard/billing">Back to Plan &amp; billing</Link>
+            </Button>
+          </>
+        ) : (
+          <p className="mt-3 text-sm text-muted-foreground">
+            That setup link expired. Taking you back to Stripe to continue…
+          </p>
+        )}
+      </div>
+    </main>
+  );
+}

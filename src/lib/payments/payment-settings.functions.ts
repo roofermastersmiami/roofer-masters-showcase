@@ -1,18 +1,29 @@
-// tenant-audit: reviewed — payment settings and the public bank-rail
-// checkout entry point. Settings reads/writes resolve the caller's
-// company from their own authenticated membership (never a
-// client-supplied company id) and writes additionally require an
-// owner/admin/accounting role in that company, verified before the
-// service_role write. The public ACH checkout is capability-token
-// scoped to an issued invoice and derives the company from the
-// locked invoice row. No function here reads or returns a credential
-// value; availability is computed from existence checks only.
+// tenant-audit: reviewed — payment settings, the GoCardless connect
+// write, and the public bank-rail checkout entry point. Settings
+// reads/writes resolve the caller's company from their own
+// authenticated membership (never a client-supplied company id) and
+// writes additionally require an owner/admin/accounting role in
+// that company, verified before the service_role write. The
+// GoCardless connect function is the ONLY write path into
+// crm_company_payment_credentials: it stores the company's own
+// access token (validated for shape and environment prefix, never
+// logged, never returned) under the same role check; disconnect
+// deletes the company's own rows the same way. The public ACH
+// checkout is capability-token scoped to an issued invoice and
+// derives the company from the locked invoice row. No function here
+// reads or returns a credential value; availability is computed
+// from existence checks only.
 import { createServerFn } from "@tanstack/react-start";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { resolveCompanyContext } from "@/lib/company-context";
-import { PAYMENT_PROVIDERS, type CompanyPaymentSettings } from "./provider";
+import {
+  parseGoCardlessAccessToken,
+  PAYMENT_PROVIDERS,
+  type CompanyPaymentSettings,
+  type PaymentEnvironment,
+} from "./provider";
 import {
   loadCompanyPaymentSettings,
   loadProviderConnections,
@@ -94,6 +105,95 @@ export const updateMyPaymentSettings = createServerFn({ method: "POST" })
       { onConflict: "company_id" },
     );
     if (error) throw new Error("Could not save payment settings");
+    return { ok: true as const };
+  });
+
+const connectGoCardlessSchema = z.object({
+  environment: z.enum(["sandbox", "live"]),
+  // The raw paste may carry surrounding whitespace; the parser
+  // trims and enforces the stored length limit (1..4096, migration
+  // 0102's check) plus the environment prefix.
+  access_token: z.string().min(1).max(8192),
+});
+
+/**
+ * Connect the caller's own GoCardless account: store the access
+ * token the owner created inside their GoCardless dashboard
+ * (Developers → API settings → Create → Access token) in the
+ * server-side-only credential store, and record GoCardless as the
+ * company's chosen bank provider. The token is validated for shape
+ * and environment prefix before it is stored, is never logged, and
+ * is never returned — after this call the app can only ever answer
+ * "a token exists" (has_payment_credential), which is exactly what
+ * the bank rail's availability keys off. Every other payment choice
+ * the owner made is preserved exactly.
+ */
+export const connectMyGoCardless = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => connectGoCardlessSchema.parse(input))
+  .handler(async ({ data, context }) => {
+    const { companyId } = await callerCompany(context, true);
+    const parsed = parseGoCardlessAccessToken(data.access_token, data.environment);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as unknown as SupabaseClient;
+    // Record the provider choice first, preserving the owner's
+    // other switches: if the token write then fails, the company is
+    // left in the coherent "provider chosen, not connected" state
+    // the settings page already explains.
+    const current = await loadCompanyPaymentSettings(companyId);
+    const { error: settingsError } = await admin.from("crm_company_payment_settings").upsert(
+      {
+        company_id: companyId,
+        card_provider: current.cardProvider,
+        card_enabled: current.cardEnabled,
+        ach_provider: "gocardless",
+        ach_enabled: current.achEnabled,
+        tap_to_pay_enabled: current.tapToPayEnabled,
+      },
+      { onConflict: "company_id" },
+    );
+    if (settingsError) throw new Error("Could not record GoCardless as your bank provider");
+    const { error: credentialError } = await admin
+      .from("crm_company_payment_credentials")
+      .upsert(
+        {
+          company_id: companyId,
+          provider: "gocardless",
+          credential_kind: "access_token",
+          environment: data.environment satisfies PaymentEnvironment,
+          secret_value: parsed.token,
+        },
+        { onConflict: "company_id,provider,credential_kind,environment" },
+      );
+    if (credentialError)
+      throw new Error("Could not save the GoCardless token — check it and try again");
+    return { ok: true as const };
+  });
+
+/**
+ * Disconnect the caller's GoCardless account for one environment:
+ * delete the company's stored credential rows for that environment.
+ * The provider choice stays recorded (the settings page then shows
+ * the plain "isn't connected yet" state), and the token can be
+ * re-connected at any time by pasting a fresh one.
+ */
+export const disconnectMyGoCardless = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({ environment: z.enum(["sandbox", "live"]) }).parse(input),
+  )
+  .handler(async ({ data, context }) => {
+    const { companyId } = await callerCompany(context, true);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as unknown as SupabaseClient;
+    const { error } = await admin
+      .from("crm_company_payment_credentials")
+      .delete()
+      .eq("company_id", companyId)
+      .eq("provider", "gocardless")
+      .eq("environment", data.environment);
+    if (error) throw new Error("Could not disconnect GoCardless");
     return { ok: true as const };
   });
 

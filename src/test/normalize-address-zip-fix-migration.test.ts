@@ -21,7 +21,7 @@ describe("normalize-address ZIP fix migration 0092", () => {
     expect(entry).toMatchObject({ idx: 92, tag: "0092_normalize_address_zip_fix" });
     expect(previous).toMatchObject({ idx: 91, tag: "0091_server_side_finisher" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(112);
+    expect(journal.entries).toHaveLength(113);
   });
 
   it("anchors the ZIP strip to the end of the string so the house number survives", () => {

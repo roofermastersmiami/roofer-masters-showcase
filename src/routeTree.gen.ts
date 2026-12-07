@@ -32,9 +32,12 @@ import { Route as InvoiceTokenRouteImport } from './routes/invoice.$token'
 import { Route as JobPortalTokenRouteImport } from './routes/job-portal.$token'
 import { Route as ProposalTokenRouteImport } from './routes/proposal.$token'
 import { Route as SignTokenRouteImport } from './routes/sign.$token'
+import { Route as StripeConnectRefreshRouteImport } from './routes/stripe-connect.refresh'
+import { Route as StripeConnectReturnRouteImport } from './routes/stripe-connect.return'
 import { Route as DotlovableOauthConsentRouteImport } from './routes/[.]lovable.oauth.consent'
 import { Route as AuthenticatedDashboardIndexRouteImport } from './routes/_authenticated/dashboard.index'
 import { Route as AuthenticatedDashboardSectionRouteImport } from './routes/_authenticated/dashboard.$section'
+import { Route as ApiPublicPaymentsConnectWebhookRouteImport } from './routes/api/public/payments/connect-webhook'
 import { Route as ApiPublicPaymentsWebhookRouteImport } from './routes/api/public/payments/webhook'
 
 const IndexRoute = IndexRouteImport.update({
@@ -152,6 +155,16 @@ const SignTokenRoute = SignTokenRouteImport.update({
   path: '/sign/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const StripeConnectRefreshRoute = StripeConnectRefreshRouteImport.update({
+  id: '/stripe-connect/refresh',
+  path: '/stripe-connect/refresh',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StripeConnectReturnRoute = StripeConnectReturnRouteImport.update({
+  id: '/stripe-connect/return',
+  path: '/stripe-connect/return',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DotlovableOauthConsentRoute = DotlovableOauthConsentRouteImport.update({
   id: '/.lovable/oauth/consent',
   path: '/.lovable/oauth/consent',
@@ -168,6 +181,12 @@ const AuthenticatedDashboardSectionRoute =
     id: '/$section',
     path: '/$section',
     getParentRoute: () => AuthenticatedDashboardRoute,
+  } as any)
+const ApiPublicPaymentsConnectWebhookRoute =
+  ApiPublicPaymentsConnectWebhookRouteImport.update({
+    id: '/api/public/payments/connect-webhook',
+    path: '/api/public/payments/connect-webhook',
+    getParentRoute: () => rootRouteImport,
   } as any)
 const ApiPublicPaymentsWebhookRoute =
   ApiPublicPaymentsWebhookRouteImport.update({
@@ -199,9 +218,12 @@ export interface FileRoutesByFullPath {
   '/job-portal/$token': typeof JobPortalTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
   '/sign/$token': typeof SignTokenRoute
+  '/stripe-connect/refresh': typeof StripeConnectRefreshRoute
+  '/stripe-connect/return': typeof StripeConnectReturnRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/dashboard/': typeof AuthenticatedDashboardIndexRoute
+  '/api/public/payments/connect-webhook': typeof ApiPublicPaymentsConnectWebhookRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
 }
 export interface FileRoutesByTo {
@@ -226,9 +248,12 @@ export interface FileRoutesByTo {
   '/job-portal/$token': typeof JobPortalTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
   '/sign/$token': typeof SignTokenRoute
+  '/stripe-connect/refresh': typeof StripeConnectRefreshRoute
+  '/stripe-connect/return': typeof StripeConnectReturnRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/dashboard': typeof AuthenticatedDashboardIndexRoute
+  '/api/public/payments/connect-webhook': typeof ApiPublicPaymentsConnectWebhookRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
 }
 export interface FileRoutesById {
@@ -256,9 +281,12 @@ export interface FileRoutesById {
   '/job-portal/$token': typeof JobPortalTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
   '/sign/$token': typeof SignTokenRoute
+  '/stripe-connect/refresh': typeof StripeConnectRefreshRoute
+  '/stripe-connect/return': typeof StripeConnectReturnRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/_authenticated/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/_authenticated/dashboard/': typeof AuthenticatedDashboardIndexRoute
+  '/api/public/payments/connect-webhook': typeof ApiPublicPaymentsConnectWebhookRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
 }
 export interface FileRouteTypes {
@@ -286,9 +314,12 @@ export interface FileRouteTypes {
     | '/job-portal/$token'
     | '/proposal/$token'
     | '/sign/$token'
+    | '/stripe-connect/refresh'
+    | '/stripe-connect/return'
     | '/.lovable/oauth/consent'
     | '/dashboard/$section'
     | '/dashboard/'
+    | '/api/public/payments/connect-webhook'
     | '/api/public/payments/webhook'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -313,9 +344,12 @@ export interface FileRouteTypes {
     | '/job-portal/$token'
     | '/proposal/$token'
     | '/sign/$token'
+    | '/stripe-connect/refresh'
+    | '/stripe-connect/return'
     | '/.lovable/oauth/consent'
     | '/dashboard/$section'
     | '/dashboard'
+    | '/api/public/payments/connect-webhook'
     | '/api/public/payments/webhook'
   id:
     | '__root__'
@@ -342,9 +376,12 @@ export interface FileRouteTypes {
     | '/job-portal/$token'
     | '/proposal/$token'
     | '/sign/$token'
+    | '/stripe-connect/refresh'
+    | '/stripe-connect/return'
     | '/.lovable/oauth/consent'
     | '/_authenticated/dashboard/$section'
     | '/_authenticated/dashboard/'
+    | '/api/public/payments/connect-webhook'
     | '/api/public/payments/webhook'
   fileRoutesById: FileRoutesById
 }
@@ -371,7 +408,10 @@ export interface RootRouteChildren {
   JobPortalTokenRoute: typeof JobPortalTokenRoute
   ProposalTokenRoute: typeof ProposalTokenRoute
   SignTokenRoute: typeof SignTokenRoute
+  StripeConnectRefreshRoute: typeof StripeConnectRefreshRoute
+  StripeConnectReturnRoute: typeof StripeConnectReturnRoute
   DotlovableOauthConsentRoute: typeof DotlovableOauthConsentRoute
+  ApiPublicPaymentsConnectWebhookRoute: typeof ApiPublicPaymentsConnectWebhookRoute
   ApiPublicPaymentsWebhookRoute: typeof ApiPublicPaymentsWebhookRoute
 }
 
@@ -538,6 +578,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/stripe-connect/refresh': {
+      id: '/stripe-connect/refresh'
+      path: '/stripe-connect/refresh'
+      fullPath: '/stripe-connect/refresh'
+      preLoaderRoute: typeof StripeConnectRefreshRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/stripe-connect/return': {
+      id: '/stripe-connect/return'
+      path: '/stripe-connect/return'
+      fullPath: '/stripe-connect/return'
+      preLoaderRoute: typeof StripeConnectReturnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/.lovable/oauth/consent': {
       id: '/.lovable/oauth/consent'
       path: '/.lovable/oauth/consent'
@@ -558,6 +612,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/dashboard/$section'
       preLoaderRoute: typeof AuthenticatedDashboardSectionRouteImport
       parentRoute: typeof AuthenticatedDashboardRoute
+    }
+    '/api/public/payments/connect-webhook': {
+      id: '/api/public/payments/connect-webhook'
+      path: '/api/public/payments/connect-webhook'
+      fullPath: '/api/public/payments/connect-webhook'
+      preLoaderRoute: typeof ApiPublicPaymentsConnectWebhookRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/public/payments/webhook': {
       id: '/api/public/payments/webhook'
@@ -620,7 +681,10 @@ const rootRouteChildren: RootRouteChildren = {
   JobPortalTokenRoute: JobPortalTokenRoute,
   ProposalTokenRoute: ProposalTokenRoute,
   SignTokenRoute: SignTokenRoute,
+  StripeConnectRefreshRoute: StripeConnectRefreshRoute,
+  StripeConnectReturnRoute: StripeConnectReturnRoute,
   DotlovableOauthConsentRoute: DotlovableOauthConsentRoute,
+  ApiPublicPaymentsConnectWebhookRoute: ApiPublicPaymentsConnectWebhookRoute,
   ApiPublicPaymentsWebhookRoute: ApiPublicPaymentsWebhookRoute,
 }
 export const routeTree = rootRouteImport
