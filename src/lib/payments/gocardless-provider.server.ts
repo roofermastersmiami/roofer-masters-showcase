@@ -13,6 +13,8 @@ import {
   type CreateInvoiceCheckoutInput,
   type CreateInvoiceCheckoutResult,
   type InvoicePaymentProvider,
+  type RefundInvoicePaymentInput,
+  type RefundInvoicePaymentResult,
 } from "./invoice-provider.server";
 import { loadProviderConnections, loadCompanyPaymentSettings } from "./provider.server";
 
@@ -53,11 +55,14 @@ import { loadProviderConnections, loadCompanyPaymentSettings } from "./provider.
  */
 /** The GoCardless adapter needs the company id (its availability is
  * per-company in a way the hosted card flow's is not), so its
- * checkout input widens the shared contract with it. */
+ * checkout and refund inputs widen the shared contract with it. */
 export interface GoCardlessInvoicePaymentProvider extends InvoicePaymentProvider {
   createInvoiceCheckout(
     input: CreateInvoiceCheckoutInput & { companyId: string },
   ): Promise<CreateInvoiceCheckoutResult>;
+  refundInvoicePayment(
+    input: RefundInvoicePaymentInput & { companyId: string },
+  ): Promise<RefundInvoicePaymentResult>;
 }
 
 export const gocardlessInvoicePaymentProvider: GoCardlessInvoicePaymentProvider = {
@@ -77,5 +82,30 @@ export const gocardlessInvoicePaymentProvider: GoCardlessInvoicePaymentProvider 
     // No GoCardless checkout can exist before activation, so there
     // is never anything to reconcile yet.
     return false;
+  },
+
+  /**
+   * Refunds (phase 4) — stubbed but typed, like the checkout slot.
+   * The activation wiring, from GoCardless's public API reference
+   * (docs.gocardless.com/docs/api-reference/refund, checked
+   * Dec 7, 2026): POST /refunds with `links.payment` set to the
+   * original payment and `total_amount_confirmation` set to the
+   * total refunded for that payment after this refund (a safeguard
+   * GoCardless requires when a payment link is present — the
+   * shared contract's totalRefundedAfterCents exists for exactly
+   * this); amounts are minor units. Refunds are restricted by
+   * default on GoCardless accounts and must be enabled by
+   * GoCardless before they can be created. None of that runs until
+   * the rail activates — this method refuses with the same typed
+   * errors as checkout and never invents a call.
+   */
+  async refundInvoicePayment(
+    input: RefundInvoicePaymentInput & { companyId: string },
+  ): Promise<RefundInvoicePaymentResult> {
+    const settings = await loadCompanyPaymentSettings(input.companyId);
+    const connections = await loadProviderConnections(input.companyId, input.environment, settings);
+    if (!connections.achConnected)
+      throw new PaymentProviderNotConfiguredError(PAYMENT_PROVIDER_CATALOG.gocardless.name);
+    throw new PaymentProviderNotActivatedError(PAYMENT_PROVIDER_CATALOG.gocardless.name);
   },
 };

@@ -27,6 +27,15 @@ export const Route = createFileRoute("/api/public/payments/webhook")({
             const { reconcileInvoiceSession } = await import("@/lib/invoice-payments.server");
             await reconcileInvoiceSession(event.data.object.id, environment);
           }
+          if (event.type === "charge.refunded") {
+            // A refund reached its outcome (card refunds usually
+            // start pending at creation): finalize or fail it
+            // through the guarded refund RPCs.
+            const { reconcileStripeRefund } = await import("@/lib/invoice-payments.server");
+            for (const refund of event.data.object.refunds?.data ?? []) {
+              await reconcileStripeRefund(refund.id, refund.status);
+            }
+          }
           if (
             event.type === "checkout.session.expired" ||
             event.type === "checkout.session.async_payment_failed"

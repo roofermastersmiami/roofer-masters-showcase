@@ -186,4 +186,41 @@ export const stripeInvoicePaymentProvider: InvoicePaymentProvider = {
     const { reconcileInvoiceSession } = await import("../invoice-payments.server");
     return reconcileInvoiceSession(sessionId, environment);
   },
+
+  async refundInvoicePayment(input) {
+    const { createStripeClient, getStripeErrorMessage } = await import("../stripe.server");
+    try {
+      const stripe = createStripeClient(input.environment);
+      // Our payment rows carry the checkout session id; the refund
+      // itself is created against the session's PaymentIntent.
+      const session = await stripe.checkout.sessions.retrieve(input.providerSessionId);
+      const paymentIntent =
+        typeof session.payment_intent === "string"
+          ? session.payment_intent
+          : session.payment_intent?.id;
+      if (!paymentIntent)
+        return { error: "This payment has no card payment to refund." };
+      const refund = await stripe.refunds.create(
+        {
+          payment_intent: paymentIntent,
+          amount: input.amountCents,
+          metadata: { invoicePaymentId: input.paymentId },
+        },
+        {
+          // Retrying the same logical refund (same payment, same
+          // resulting refunded total) replays instead of doubling.
+          idempotencyKey: `invoice-refund-${input.paymentId}-${input.totalRefundedAfterCents}`,
+        },
+      );
+      const status =
+        refund.status === "succeeded"
+          ? "succeeded"
+          : refund.status === "failed" || refund.status === "canceled"
+            ? "failed"
+            : "pending";
+      return { providerRefundId: refund.id, status } as const;
+    } catch (error) {
+      return { error: getStripeErrorMessage(error) };
+    }
+  },
 };

@@ -36,3 +36,33 @@ export async function reconcileInvoiceSession(sessionId: string, environment: St
   if (error) throw new Error("Payment received but could not be reconciled; owner review required");
   return true;
 }
+
+/**
+ * A refund outcome reported by the Stripe webhook (charge.refunded):
+ * the ledger moves only here and in the refund server function,
+ * both through the same guarded RPCs — finalize applies the money
+ * movement exactly once, fail only marks a pending refund the
+ * provider gave up on. Refunds created outside the CRM (e.g. in the
+ * Stripe dashboard) have no row; the RPCs no-op and return false.
+ */
+export async function reconcileStripeRefund(
+  providerRefundId: string,
+  status: string | null,
+): Promise<boolean> {
+  const admin = supabaseAdmin as unknown as import("@supabase/supabase-js").SupabaseClient;
+  if (status === "succeeded") {
+    const { data, error } = await admin.rpc("finalize_invoice_refund", {
+      p_provider_refund_id: providerRefundId,
+    });
+    if (error) throw new Error("Refund could not be reconciled; owner review required");
+    return data === true;
+  }
+  if (status === "failed" || status === "canceled") {
+    const { data, error } = await admin.rpc("fail_invoice_refund", {
+      p_provider_refund_id: providerRefundId,
+    });
+    if (error) throw new Error("Refund failure could not be recorded; owner review required");
+    return data === true;
+  }
+  return false;
+}

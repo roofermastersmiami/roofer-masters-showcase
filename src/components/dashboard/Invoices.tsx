@@ -39,8 +39,16 @@ import {
   itemSchema,
   type InvoiceItem,
 } from "@/lib/crm-schema";
-import { invoicesQuery, paymentsQuery, installmentsQuery, type Invoice } from "./operations-data";
+import {
+  invoicesQuery,
+  paymentsQuery,
+  installmentsQuery,
+  refundsQuery,
+  type Invoice,
+} from "./operations-data";
 import { sendInvoiceByEmail } from "@/lib/invoice-email.functions";
+import { refundInvoicePayment } from "@/lib/invoice-refund.functions";
+import { refundableRemainingCents } from "@/lib/invoice-refunds";
 import { setInvoiceInstallments } from "@/lib/invoice-installments.functions";
 import {
   DEFAULT_DRAW_SCHEDULE,
@@ -421,6 +429,12 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
   const sendByEmail = useServerFn(sendInvoiceByEmail);
   const payments = useQuery(paymentsQuery);
   const installments = useQuery(installmentsQuery);
+  const refunds = useQuery(refundsQuery);
+  const refundFn = useServerFn(refundInvoicePayment);
+  const invoiceRefunds = (refunds.data ?? []).filter((row) => row.invoice_id === invoice.id);
+  const [refundFor, setRefundFor] = useState<string | null>(null);
+  const [refundAmount, setRefundAmount] = useState(0);
+  const [refundReason, setRefundReason] = useState("");
   const schedule = (installments.data ?? [])
     .filter((row) => row.invoice_id === invoice.id)
     .map((row) => ({
@@ -469,6 +483,22 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
     });
     if (error) throw new Error(error.message);
     setRecord(false);
+  }
+  async function submitRefund(paymentId: string) {
+    const result = await refundFn({
+      data: {
+        payment_id: paymentId,
+        amount_cents: dollarsToCents(refundAmount),
+        reason: refundReason || undefined,
+      },
+    });
+    setRefundFor(null);
+    setRefundReason("");
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["invoice-refunds"] }),
+      qc.invalidateQueries({ queryKey: ["invoice-installments"] }),
+    ]);
+    if (result.status === "failed") throw new Error("Stripe reported the refund as failed.");
   }
   return (
     <Dialog
@@ -708,19 +738,80 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
         <h3 className="font-semibold text-foreground">Payment history</h3>
         {(payments.data ?? [])
           .filter((p) => p.invoice_id === invoice.id)
-          .map((p) => (
-            <div
-              key={p.id}
-              className="flex flex-wrap justify-between gap-2 border-b border-border pb-2 text-sm"
-            >
-              <span>
-                {p.method.replaceAll("_", " ")} · {new Date(p.received_at).toLocaleDateString()}
-                <br />
-                <span className="break-all text-xs text-muted-foreground">{p.reference}</span>
-              </span>
-              <span className="font-bold">{money(p.amount_cents)}</span>
-            </div>
-          ))}
+          .map((p) => {
+            const paymentRefunds = invoiceRefunds.filter((row) => row.payment_id === p.id);
+            const refundable = refundableRemainingCents(p.amount_cents, paymentRefunds);
+            return (
+              <div key={p.id} className="border-b border-border pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span>
+                    {p.method.replaceAll("_", " ")} ·{" "}
+                    {new Date(p.received_at).toLocaleDateString()}
+                    <br />
+                    <span className="break-all text-xs text-muted-foreground">{p.reference}</span>
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <span className="font-bold">{money(p.amount_cents)}</span>
+                    {p.method === "stripe" && refundable > 0 && invoice.status !== "void" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => {
+                          setRefundFor(refundFor === p.id ? null : p.id);
+                          setRefundAmount(refundable / 100);
+                          setRefundReason("");
+                        }}
+                      >
+                        Refund
+                      </Button>
+                    )}
+                  </span>
+                </div>
+                {paymentRefunds.map((row) => (
+                  <p key={row.id} className="mt-1 text-xs text-muted-foreground">
+                    Refund · {new Date(row.created_at).toLocaleDateString()} · {row.status}
+                    {row.reason ? ` · ${row.reason}` : ""} · −{money(row.amount_cents)}
+                  </p>
+                ))}
+                {refundFor === p.id && (
+                  <div className="mt-2 flex flex-wrap items-end gap-2">
+                    <Field label="Refund amount ($)">
+                      <Input
+                        type="number"
+                        min={0.01}
+                        step="0.01"
+                        max={refundable / 100}
+                        value={refundAmount || ""}
+                        onChange={(e) => setRefundAmount(Number(e.target.value))}
+                      />
+                    </Field>
+                    <Field label="Reason (optional)">
+                      <Input
+                        value={refundReason}
+                        onChange={(e) => setRefundReason(e.target.value)}
+                        placeholder="Customer request"
+                      />
+                    </Field>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() =>
+                        void action(
+                          () => submitRefund(p.id),
+                          "Refund submitted — the balance updates when the provider confirms it",
+                        )
+                      }
+                    >
+                      Send refund
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         {!payments.data?.some((p) => p.invoice_id === invoice.id) && (
           <p className="text-sm text-muted-foreground">No payments recorded.</p>
         )}
