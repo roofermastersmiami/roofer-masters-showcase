@@ -74,7 +74,8 @@ import { setMeasurementReadyAction } from "@/lib/measurement-activity";
 import { PullToRefresh } from "./PullToRefresh";
 import { refreshCrmData } from "@/lib/manual-refresh";
 import { checkForAppUpdateNow } from "@/lib/app-update";
-import { leadsQuery, formatWhen } from "./data";
+import { chatAttentionQuery, leadsQuery, formatWhen } from "./data";
+import { countChatsAwaitingReply } from "@/lib/chat-attention";
 import { formatMeasurementAddress } from "@/lib/roof-address-display";
 import { tasksQuery } from "./operations-data";
 import { customersQuery, propertiesQuery } from "./foundation-data";
@@ -162,6 +163,8 @@ export function CrmShell({
     .map((g) => ({ ...g, items: g.items.filter((i) => canOpen(roles, i.id)) }))
     .filter((g) => g.items.length);
   const { data: leads = [], isPending, error } = useQuery(leadsQuery);
+  const chatAttention = useQuery(chatAttentionQuery);
+  const chatsAwaitingReply = countChatsAwaitingReply(leads, chatAttention.data ?? []);
   const tasks = useQuery(tasksQuery);
   const customers = useQuery(customersQuery);
   const properties = useQuery(propertiesQuery);
@@ -709,6 +712,18 @@ export function CrmShell({
                     >
                       <item.icon className="size-[18px] shrink-0" />
                       {!compact && <span className="truncate text-[13px]">{item.label}</span>}
+                      {item.id === "chat" && chatsAwaitingReply > 0 && (
+                        <span
+                          role="status"
+                          aria-label={`${chatsAwaitingReply} chat conversation${chatsAwaitingReply === 1 ? "" : "s"} waiting for a reply`}
+                          className={cn(
+                            "shrink-0 rounded-full bg-destructive font-bold leading-none text-destructive-foreground",
+                            compact ? "size-2 p-0" : "ml-auto px-1.5 py-0.5 text-[10px]",
+                          )}
+                        >
+                          {!compact && chatsAwaitingReply}
+                        </span>
+                      )}
                     </Link>
                   </Button>
                 ))}
