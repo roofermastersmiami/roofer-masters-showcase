@@ -2,7 +2,6 @@ import { createFileRoute, useNavigate, type SearchSchemaInput } from "@tanstack/
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { LovableMark } from "@lovable.dev/cloud-auth-js/react";
 import { supabase } from "@/integrations/supabase/client";
 import { lovable } from "@/integrations/lovable";
 import { Button } from "@/components/ui/button";
@@ -96,7 +95,7 @@ function AuthPage() {
     }
   }
 
-  async function social(provider: "google" | "lovable") {
+  async function social(provider: "google") {
     try {
       const returnUrl = new URL("/auth", window.location.origin);
       returnUrl.searchParams.set("next", next);
@@ -173,15 +172,6 @@ function AuthPage() {
                   </svg>
                   Continue with Google
                 </button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-11 rounded-xl"
-                  onClick={() => social("lovable")}
-                >
-                  <LovableMark className="size-[18px]" />
-                  Continue with Lovable
-                </Button>
                 <div className="relative my-2 text-center text-xs text-muted-foreground">
                   <span className="relative z-10 bg-card px-2">or with email</span>
                   <span className="absolute inset-x-0 top-1/2 h-px bg-border" />
