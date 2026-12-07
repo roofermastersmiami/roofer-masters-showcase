@@ -130,16 +130,48 @@ describe("assessReportConfidence", () => {
     expect(result.level).toBe("high");
   });
 
-  it("lets a future referee vote slot in: the worst vote governs", () => {
-    // The Google referee is not wired yet; when it is, it arrives as
-    // an extra vote and must be able to pull a clean-looking report
-    // down without any change to the badge rules.
+  it("lets a referee vote slot in: the worst vote governs", () => {
+    // The Google referee arrives as an extra vote (wired in
+    // src/lib/google-referee.ts) and must be able to pull a
+    // clean-looking report down without any change to the badge
+    // rules.
     const result = assessReportConfidence(
       signals({ extraVotes: [{ source: "Google referee", deltaPct: -5.2 }] }),
     );
     expect(result.level).toBe("review");
     expect(result.worstDeltaPct).toBe(5.2);
     expect(result.detail).toContain("Google referee");
+  });
+
+  it("prints the referee's own explanation when its flag governs — the 18100 scope story", () => {
+    const note =
+      "Google counts about 126 sq ft more low-slope roof than the drawing (386 against 260 sq ft) — a patio cover or flat section the two measurements count differently. Worth a human look before ordering from this measurement.";
+    const result = assessReportConfidence(
+      signals({
+        votes: [{ source: "Detection service", deltaPct: 6.4 }],
+        extraVotes: [
+          {
+            source: "Google referee",
+            deltaPct: -8.5,
+            sourceAreaSqft: 3042.6,
+            drawingAreaSqft: 2784.3,
+            note,
+          },
+        ],
+      }),
+    );
+    expect(result.level).toBe("review");
+    expect(result.worstDeltaPct).toBe(8.5);
+    expect(result.detail).toContain("patio cover");
+    expect(result.detail).toContain("Google referee total 3042.6 sq ft vs drawing 2784.3 sq ft");
+  });
+
+  it("a backing referee vote inside the service tolerance keeps a clean report high", () => {
+    const result = assessReportConfidence(
+      signals({ extraVotes: [{ source: "Google referee", deltaPct: 0.7 }] }),
+    );
+    expect(result.level).toBe("high");
+    expect(result.worstDeltaPct).toBe(0.9);
   });
 });
 
@@ -178,6 +210,18 @@ describe("assessDrawingConfidence (from stored drawings)", () => {
     expect(extracted.drawingReady).toBeNull();
     expect(assessDrawingConfidence(drawing).level).toBe("check");
   });
+
+  it("passes caller-supplied referee votes through to the verdict", () => {
+    const drawing = makeDrawing({
+      pipeline: { version: 3, origin: "auto_measurement", drawing_ready: true },
+      service_area_check: serviceCheck(-0.9),
+    });
+    const result = assessDrawingConfidence(drawing, "current", [
+      { source: "Google referee", deltaPct: -8.5 },
+    ]);
+    expect(result.level).toBe("review");
+    expect(result.worstDeltaPct).toBe(8.5);
+  });
 });
 
 describe("ReportConfidenceBadge", () => {
@@ -207,5 +251,22 @@ describe("ReportConfidenceBadge", () => {
     });
     render(<ReportConfidenceBadge drawing={drawing} refreshState="current" showDetail />);
     expect(screen.getByText(/more than the 4% limit/)).toBeTruthy();
+  });
+
+  it("renders the referee flag through the badge when given its vote", () => {
+    const drawing = makeDrawing({
+      pipeline: { version: 3, origin: "auto_measurement", drawing_ready: true },
+      service_area_check: serviceCheck(-0.9),
+    });
+    render(
+      <ReportConfidenceBadge
+        drawing={drawing}
+        refreshState="current"
+        extraVotes={[{ source: "Google referee", deltaPct: -8.5 }]}
+        showDetail
+      />,
+    );
+    expect(screen.getByText("Needs review")).toBeTruthy();
+    expect(screen.getByText(/Google referee total is 8.5% from the drawing/)).toBeTruthy();
   });
 });

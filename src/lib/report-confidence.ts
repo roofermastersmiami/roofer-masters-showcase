@@ -12,12 +12,13 @@ import type { RefreshState } from "./report-refresh";
  * The verdict is built from AREA-AGREEMENT VOTES: each independent
  * total for the same roof contributes one vote (its signed percent
  * difference from the drawing's measured area), and the worst vote
- * governs. Today there is exactly one vote — the detection service's
- * headline total, recorded on every service drawing by the converter
- * as `service_area_check` (the comparison the report's SERVICE TOTAL
- * CHECK section prints). The Google referee, when it is wired in,
- * slots in as a second vote through `extraVotes` with no change to
- * the thresholds or the callers.
+ * governs. The first vote is the detection service's headline
+ * total, recorded on every service drawing by the converter as
+ * `service_area_check` (the comparison the report's SERVICE TOTAL
+ * CHECK section prints). The Google referee is the second vote: it
+ * arrives through `extraVotes` from the stored verdict in
+ * roof_referee_checks (see src/lib/google-referee.ts) with no
+ * change to the thresholds or the callers.
  *
  * Thresholds, anchored to the standards already in force:
  * - SERVICE_CHECK_TOLERANCE_PCT (1%) mirrors the converter's own
@@ -41,6 +42,15 @@ export type AreaAgreementVote = {
   sourceAreaSqft?: number;
   /** The drawing's measured area at the time of the check. */
   drawingAreaSqft?: number;
+  /**
+   * A plain-language explanation from the vote's own source, used
+   * in the badge detail when this vote governs the verdict. The
+   * Google referee's scope flags set it ("Google counts about 386
+   * sq ft more low-slope roof than the drawing — a patio cover or
+   * flat section…"): the numbers alone cannot say WHY the two
+   * measurements differ, and the why is the actionable part.
+   */
+  note?: string;
 };
 
 export type ReportConfidenceSignals = {
@@ -57,8 +67,9 @@ export type ReportConfidenceSignals = {
   hasPipelineStamp: boolean;
   /**
    * Additional independent votes beyond the stored service check —
-   * the slot the Google referee fills when it is wired in. Unused by
-   * today's callers.
+   * the slot the Google referee fills (src/lib/google-referee.ts
+   * builds them from the stored verdict). Callers without a
+   * verdict simply omit it.
    */
   extraVotes?: AreaAgreementVote[];
 };
@@ -152,7 +163,9 @@ export function assessReportConfidence(signals: ReportConfidenceSignals): Report
     return {
       level: "review",
       label: REPORT_CONFIDENCE_LABELS.review,
-      detail: `${voteDetail(worstVote)} — more than the ${VALIDATION_BAR_PCT}% limit. Look at this measurement before ordering from it.`,
+      detail: worstVote.note
+        ? `${voteDetail(worstVote)} — more than the ${VALIDATION_BAR_PCT}% limit. ${worstVote.note}`
+        : `${voteDetail(worstVote)} — more than the ${VALIDATION_BAR_PCT}% limit. Look at this measurement before ordering from it.`,
       worstDeltaPct,
     };
   }
@@ -161,7 +174,9 @@ export function assessReportConfidence(signals: ReportConfidenceSignals): Report
     return {
       level: "check",
       label: REPORT_CONFIDENCE_LABELS.check,
-      detail: `${voteDetail(worstVote)} — close, but past the ${SERVICE_CHECK_TOLERANCE_PCT}% match the service total check expects. Worth a look before ordering.`,
+      detail: worstVote.note
+        ? `${voteDetail(worstVote)} — close, but past the ${SERVICE_CHECK_TOLERANCE_PCT}% match the service total check expects. ${worstVote.note}`
+        : `${voteDetail(worstVote)} — close, but past the ${SERVICE_CHECK_TOLERANCE_PCT}% match the service total check expects. Worth a look before ordering.`,
       worstDeltaPct,
     };
   }
@@ -196,6 +211,7 @@ export function assessReportConfidence(signals: ReportConfidenceSignals): Report
 export function reportConfidenceSignals(
   drawing: RoofDrawing,
   refreshState: RefreshState | null = null,
+  extraVotes: AreaAgreementVote[] = [],
 ): ReportConfidenceSignals {
   const check = drawing.service_area_check;
   return {
@@ -212,6 +228,7 @@ export function reportConfidenceSignals(
     drawingReady: drawing.pipeline?.drawing_ready ?? null,
     refreshState,
     hasPipelineStamp: drawing.pipeline != null,
+    extraVotes,
   };
 }
 
@@ -219,6 +236,7 @@ export function reportConfidenceSignals(
 export function assessDrawingConfidence(
   drawing: RoofDrawing,
   refreshState: RefreshState | null = null,
+  extraVotes: AreaAgreementVote[] = [],
 ): ReportConfidence {
-  return assessReportConfidence(reportConfidenceSignals(drawing, refreshState));
+  return assessReportConfidence(reportConfidenceSignals(drawing, refreshState, extraVotes));
 }

@@ -33,6 +33,7 @@ import {
   verifyPinOnBuilding,
 } from "@/lib/roof-analysis";
 import { roofLogoPngBytes } from "@/lib/roof-logo-png";
+import { runGoogleReferee } from "@/lib/google-referee.server";
 import { parseIncludeOutbuilding, parseMeasurementPin } from "@/lib/roof-order-notes";
 import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
 import { restoreRoofDrawingMedia } from "@/lib/roof-drawing-media";
@@ -181,6 +182,10 @@ export type FinisherTickSummary = {
   failed: { id: string; message: string }[];
   pending: string[];
   skipped: { id: string; reason: string }[];
+  /** Google referee verdicts stored this tick (migration 0099) —
+   * the monthly call count itself lives in roof_referee_usage,
+   * and the cron's request log shows these per order. */
+  referee: { id: string; verdict: string }[];
   durationMs: number;
 };
 
@@ -819,6 +824,47 @@ async function customerNameForOrder(
     : "";
 }
 
+/** The Google referee (migration 0099, src/lib/google-referee.ts):
+ * after an order's measurement completes — a fresh finish or a
+ * refresh re-measurement — run the one best-effort cross-check
+ * fetch for the order's current drawing revision and store the
+ * verdict. The referee is a witness, never a dependency: it runs
+ * after the report is already finished, its own cache makes it a
+ * single read when a fresh verdict already exists, and every
+ * failure is swallowed here so it can never fail, retry or delay
+ * the report it judges. When no API key is configured (or the
+ * monthly cap is hit) it simply does not run, and the confidence
+ * badge falls back to the LiDAR-side votes. */
+async function maybeRunReferee(ctx: TickContext, order: FinisherOrderRow): Promise<void> {
+  try {
+    const fresh = (await readFinisherOrder(ctx.db, order.id)) ?? order;
+    if (!fresh.drawing_id || !fresh.file_path) return;
+    const drawingRow = await readDrawingRow(ctx.db, fresh.drawing_id);
+    if (!drawingRow) return;
+    const parsed = drawingSchema.safeParse(drawingRow.geometry);
+    if (!parsed.success) return;
+    const outcome = await runGoogleReferee(ctx.db, {
+      order: {
+        id: fresh.id,
+        company_id: fresh.company_id,
+        property_id: fresh.property_id,
+        address: fresh.address,
+      },
+      drawingId: fresh.drawing_id,
+      drawing: parsed.data,
+      now: new Date(ctx.nowMs),
+    });
+    if (outcome.kind === "stored") {
+      ctx.summary.referee.push({ id: order.id, verdict: outcome.verdict });
+    } else if (outcome.kind === "capped") {
+      ctx.summary.skipped.push({ id: order.id, reason: "referee-capped" });
+    }
+  } catch {
+    // A cross-check that could not run leaves no trace on the
+    // report; the next completion event tries again.
+  }
+}
+
 async function processFinishOrder(ctx: TickContext, order: FinisherOrderRow): Promise<void> {
   const claimed = await claimFinishOrderOrResume(ctx.db, order, ctx.nowMs);
   if (!claimed) {
@@ -852,7 +898,10 @@ async function processFinishOrder(ctx: TickContext, order: FinisherOrderRow): Pr
       );
       if ("superseded" in attached)
         ctx.summary.skipped.push({ id: order.id, reason: "superseded" });
-      else ctx.summary.finished.push(order.id);
+      else {
+        ctx.summary.finished.push(order.id);
+        await maybeRunReferee(ctx, fresh);
+      }
     } catch (cause) {
       await failOrder(
         ctx,
@@ -952,7 +1001,10 @@ async function processFinishOrder(ctx: TickContext, order: FinisherOrderRow): Pr
       ctx.signal,
     );
     if ("superseded" in finished) ctx.summary.skipped.push({ id: order.id, reason: "superseded" });
-    else ctx.summary.finished.push(order.id);
+    else {
+      ctx.summary.finished.push(order.id);
+      await maybeRunReferee(ctx, fresh);
+    }
   } catch (cause) {
     await failOrder(
       ctx,
@@ -1037,6 +1089,7 @@ async function processRefreshOrder(ctx: TickContext, order: FinisherOrderRow): P
         refresh_attempted_at: new Date(ctx.nowMs).toISOString(),
       });
       ctx.summary.redrawn.push(order.id);
+      await maybeRunReferee(ctx, order);
     } catch (cause) {
       await failOrder(
         ctx,
@@ -1149,6 +1202,7 @@ async function processRefreshOrder(ctx: TickContext, order: FinisherOrderRow): P
       ctx.summary.skipped.push({ id: order.id, reason: "superseded" });
     } else {
       ctx.summary.refreshed.push(order.id);
+      await maybeRunReferee(ctx, fresh);
     }
   } catch (cause) {
     await failOrder(
@@ -1187,6 +1241,7 @@ export async function runFinisherTick(
       failed: [],
       pending: [],
       skipped: [],
+      referee: [],
       durationMs: 0,
     },
   };

@@ -49,6 +49,10 @@ vi.mock("@/components/dashboard/roof-data", () => ({
     queryKey: ["roof-drawings"],
     queryFn: async () => [],
   }),
+  refereeChecksQuery: queryOptions({
+    queryKey: ["roof-referee-checks"],
+    queryFn: async () => [],
+  }),
 }));
 
 vi.mock("@/components/dashboard/use-auto-finish", () => ({

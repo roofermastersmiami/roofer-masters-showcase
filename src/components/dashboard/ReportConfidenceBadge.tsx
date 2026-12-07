@@ -1,5 +1,9 @@
 import { Badge } from "@/components/ui/badge";
-import { assessDrawingConfidence, type ReportConfidenceLevel } from "@/lib/report-confidence";
+import {
+  assessDrawingConfidence,
+  type AreaAgreementVote,
+  type ReportConfidenceLevel,
+} from "@/lib/report-confidence";
 import type { RoofDrawing } from "@/lib/roof-geometry";
 import type { RefreshState } from "@/lib/report-refresh";
 import { cn } from "@/lib/utils";
@@ -22,15 +26,20 @@ const LEVEL_CLASSES: Record<ReportConfidenceLevel, string> = {
 export function ReportConfidenceBadge({
   drawing,
   refreshState = null,
+  extraVotes,
   showDetail = false,
   className,
 }: {
   drawing: RoofDrawing;
   refreshState?: RefreshState | null;
+  /** Independent votes beyond the drawing's stored service check —
+   * the Google referee's vote, when a fresh verdict exists for
+   * this drawing (see src/lib/google-referee.ts). */
+  extraVotes?: AreaAgreementVote[];
   showDetail?: boolean;
   className?: string;
 }) {
-  const confidence = assessDrawingConfidence(drawing, refreshState);
+  const confidence = assessDrawingConfidence(drawing, refreshState, extraVotes);
   return (
     <span className={cn("inline-flex flex-col items-start gap-1", className)}>
       <Badge

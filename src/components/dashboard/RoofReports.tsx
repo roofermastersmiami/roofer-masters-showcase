@@ -10,13 +10,18 @@ import { DeleteRoofReportButton } from "./DeleteRoofReport";
 import { useAutoFinishReports } from "./use-auto-finish";
 import { AutoFinishStatus } from "./AutoFinishStatus";
 import { customersQuery } from "./foundation-data";
-import { drawingsQuery } from "./roof-data";
+import { drawingsQuery, refereeChecksQuery } from "./roof-data";
 import { roofOrdersQuery, type RoofOrder } from "./roof-orders-data";
 import { Empty, SectionHeading } from "./CrmControls";
 import { useCrm } from "./CrmContext";
 import { isReportPdfStale } from "@/lib/roof-report-pdf";
 import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
 import { ReportConfidenceBadge } from "./ReportConfidenceBadge";
+import {
+  refereeCardNote,
+  refereeExtraVotes,
+  type GoogleRefereeCheckRow,
+} from "@/lib/google-referee";
 import { AWAITING_PIPELINE_NOTE, refreshFieldsOf } from "@/lib/report-refresh";
 import { formatMeasurementAddress, isSamePropertyAddress } from "@/lib/roof-address-display";
 import { retryRoofOrder } from "@/lib/roof-orders.functions";
@@ -30,6 +35,7 @@ export function RoofReports({
   const orders = useQuery(roofOrdersQuery);
   const { openPdfStudio } = useCrm();
   const drawings = useQuery(drawingsQuery);
+  const refereeChecks = useQuery(refereeChecksQuery);
   const qc = useQueryClient();
   const retryFn = useServerFn(retryRoofOrder);
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -96,6 +102,18 @@ export function RoofReports({
     }
     return map;
   }, [drawings.data]);
+  // Google referee verdicts by drawing id (migration 0099): the
+  // badge takes the verdict as an extra vote, and a flag or stale
+  // verdict also prints its plain-language explanation on the card
+  // — see src/lib/google-referee.ts. A drawing with no verdict (or
+  // one past Google's 30-day window) simply gets neither.
+  const refereeByDrawingId = useMemo(() => {
+    const map = new Map<string, GoogleRefereeCheckRow>();
+    for (const row of refereeChecks.data ?? []) {
+      if (!map.has(row.drawing_id)) map.set(row.drawing_id, row);
+    }
+    return map;
+  }, [refereeChecks.data]);
   const rows = (orders.data ?? []).filter((row) => {
     const customerName =
       customers.data?.find((customer) => customer.id === row.customer_id)?.name ?? "";
@@ -160,6 +178,10 @@ export function RoofReports({
             // silently looking current.
             const refreshFields = refreshFieldsOf(row as unknown as Record<string, unknown>);
             const cardDrawing = row.drawing_id ? drawingById.get(row.drawing_id) : undefined;
+            const refereeCheck = row.drawing_id
+              ? refereeByDrawingId.get(row.drawing_id)
+              : undefined;
+            const refereeNote = !autoState ? refereeCardNote(refereeCheck) : null;
             const refreshNote =
               !autoState && refreshFields.refresh_state !== "current"
                 ? (refreshFields.refresh_note ??
@@ -247,8 +269,14 @@ export function RoofReports({
                       <ReportConfidenceBadge
                         drawing={cardDrawing}
                         refreshState={refreshFields.refresh_state}
+                        extraVotes={refereeExtraVotes(refereeCheck)}
                       />
                     </div>
+                  )}
+                  {refereeNote && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Google cross-check: {refereeNote}
+                    </p>
                   )}
                   {refreshNote && (
                     <p
