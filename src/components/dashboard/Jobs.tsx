@@ -22,6 +22,7 @@ import { JOB_STATUSES, JOB_STATUS_LABELS } from "@/lib/crm-foundation";
 import { ensureCustomerForLead } from "@/lib/customers.functions";
 import { ChangeOrders } from "./ChangeOrders";
 import { JobsBoard } from "./JobsBoard";
+import { ReviewRequest } from "./ReviewRequest";
 import { MaterialOrder } from "./MaterialOrder";
 import { jobsQuery, allSharesQuery, type Job } from "./operations-data";
 import { proposalsQuery } from "./proposal-data";
@@ -409,6 +410,7 @@ function JobDetail({ job, leads, onClose }: { job: Job; leads: Lead[]; onClose: 
             ))}
           </div>
         </section>
+        <ReviewRequest job={job} lead={leads.find((l) => l.id === job.lead_id)} />
         <section className="border-t border-border pt-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-bold">Progress photos</h3>
