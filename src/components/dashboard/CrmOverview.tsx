@@ -262,6 +262,11 @@ export function CrmOverview() {
   const signed = new Set((shares.data ?? []).filter((s) => s.signed_at).map((s) => s.proposal_id));
   const value = (n: number) =>
     loading ? "…" : unavailable || !validRange ? "Unavailable" : money(n);
+  // Counts follow the same honesty rule as the money values: while the
+  // source query is still loading show "…", and when any record set
+  // failed to load say so instead of printing a confident 0.
+  const count = (n: number, pending: boolean) =>
+    pending ? "…" : unavailable ? "Unavailable" : String(n);
   const metricCards = [
     {
       label: "Payments received",
@@ -410,13 +415,13 @@ export function CrmOverview() {
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-5">
             <div>
-              <p className="mb-2 text-xs font-semibold text-muted-foreground">THEME COLOR</p>
+              <p className="mb-2 text-xs font-semibold text-muted-foreground">CARD ACCENT COLOR</p>
               <div className="flex max-w-2xl flex-wrap gap-2">
                 {CRM_ALL_THEME_COLORS.map((color) => (
                   <button
                     key={color.id}
                     type="button"
-                    aria-label={`Apply ${color.label} theme color to dashboard layout`}
+                    aria-label={`Apply ${color.label} accent color to dashboard cards`}
                     title={color.label}
                     aria-pressed={accent.toLowerCase() === color.value.toLowerCase()}
                     onClick={() => setAccent(color.value)}
@@ -752,9 +757,9 @@ export function CrmOverview() {
                   {[
                     ["This month collected", value(monthLedger.collected)],
                     ["Issued sales in period", value(ledger.sales)],
-                    ["Signed proposals", String(signed.size)],
-                    ["Saved estimates", String(estimates.data?.length ?? 0)],
-                    ["Unfinished follow-ups", String(due.length)],
+                    ["Signed proposals", count(signed.size, shares.isPending)],
+                    ["Saved estimates", count(estimates.data?.length ?? 0, estimates.isPending)],
+                    ["Unfinished follow-ups", count(due.length, tasks.isPending)],
                   ].map(([k, v]) => (
                     <div
                       key={k}
@@ -857,24 +862,33 @@ export function CrmOverview() {
                 </div>
                 {activity.data?.slice(0, 5).map((a) => {
                   const lead = leads.find((l) => l.id === a.lead_id);
+                  const body = (
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold">
+                        {formatAddressesInText(a.body)}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {formatWhen(a.created_at)}
+                      </p>
+                    </div>
+                  );
+                  // Activity whose lead no longer resolves is history,
+                  // not a button: render it as plain text so a row that
+                  // does nothing doesn't look tappable.
+                  if (!lead)
+                    return (
+                      <div key={a.id} className="border-b border-border py-3">
+                        {body}
+                      </div>
+                    );
                   return (
                     <Button
                       key={a.id}
                       variant="ghost"
                       className="h-auto w-full justify-start border-b border-border py-3 text-left"
-                      disabled={!lead}
-                      onClick={() => {
-                        if (lead) onOpen(lead);
-                      }}
+                      onClick={() => onOpen(lead)}
                     >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold">
-                          {formatAddressesInText(a.body)}
-                        </p>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {formatWhen(a.created_at)}
-                        </p>
-                      </div>
+                      {body}
                     </Button>
                   );
                 })}
