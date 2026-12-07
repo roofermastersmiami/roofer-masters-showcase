@@ -95,7 +95,7 @@ export function latestPriceEntry<T extends { catalog_item_id: string; recorded_a
   itemId: string,
 ): T | null {
   const own = entriesForItem(entries, itemId);
-  return own.length ? own[own.length - 1] : null;
+  return own.length ? (own[own.length - 1] ?? null) : null;
 }
 
 /**
@@ -132,13 +132,16 @@ export function priceMovements(
   const own = entriesForItem(entries, itemId);
   const movements: PriceMovement[] = [];
   for (let i = 1; i < own.length; i += 1) {
+    const previous = own[i - 1];
+    const current = own[i];
+    if (!previous || !current) continue;
     movements.push({
-      entryId: own[i].id,
-      fromCents: own[i - 1].unit_cents,
-      toCents: own[i].unit_cents,
-      pct: priceChangePct(own[i - 1].unit_cents, own[i].unit_cents),
-      recorded_at: own[i].recorded_at,
-      source: own[i].source,
+      entryId: current.id,
+      fromCents: previous.unit_cents,
+      toCents: current.unit_cents,
+      pct: priceChangePct(previous.unit_cents, current.unit_cents),
+      recorded_at: current.recorded_at,
+      source: current.source,
     });
   }
   return movements;
@@ -150,7 +153,7 @@ export function latestMovement(
   itemId: string,
 ): PriceMovement | null {
   const movements = priceMovements(entries, itemId);
-  return movements.length ? movements[movements.length - 1] : null;
+  return movements.length ? (movements[movements.length - 1] ?? null) : null;
 }
 
 /** When the price was last checked: latest entry or verification, whichever is newer. */

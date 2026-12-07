@@ -129,7 +129,7 @@ describe("Supplier price watch", () => {
     await screen.findByText("Supplier price watch");
     fireEvent.click(screen.getByRole("button", { name: /mark verified/i }));
     await waitFor(() => expect(state.catalogUpdates).toHaveLength(1));
-    expect(typeof state.catalogUpdates[0].price_verified_at).toBe("string");
+    expect(typeof state.catalogUpdates[0]?.["price_verified_at"]).toBe("string");
   });
 
   it("records a checked price through the RPC with supplier and amount", async () => {
@@ -147,8 +147,8 @@ describe("Supplier price watch", () => {
     if (!form) throw new Error("Record price form not found");
     fireEvent.click(within(form).getByRole("button", { name: /record price/i }));
     await waitFor(() => expect(state.rpcCalls).toHaveLength(1));
-    expect(state.rpcCalls[0].fn).toBe("record_catalog_price");
-    expect(state.rpcCalls[0].args).toMatchObject({
+    expect(state.rpcCalls[0]?.fn).toBe("record_catalog_price");
+    expect(state.rpcCalls[0]?.args).toMatchObject({
       p_item_id: "b",
       p_unit_cents: 44000,
       p_source: "ABC Supply",

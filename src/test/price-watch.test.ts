@@ -99,7 +99,7 @@ describe("price movements", () => {
       toCents: 17820,
       source: "ABC Supply invoice",
     });
-    expect(movements[0].pct).toBeCloseTo(8);
+    expect(movements[0]?.pct).toBeCloseTo(8);
     expect(movements[1]).toMatchObject({ fromCents: 17820, toCents: 17400 });
     expect(latestMovement(allEntries, "a")?.entryId).toBe("a3");
     expect(latestMovement([], "a")).toBeNull();
