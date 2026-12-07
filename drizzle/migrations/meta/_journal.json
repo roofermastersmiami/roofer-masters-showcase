@@ -764,6 +764,13 @@
       "when": 1797710400018,
       "tag": "0108_proposal_signing",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797710400019,
+      "tag": "0109_homeowner_portal",
+      "breakpoints": true
     }
   ]
 }

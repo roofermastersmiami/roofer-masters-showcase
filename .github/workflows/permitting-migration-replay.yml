@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 109) throw new Error(`Expected 109 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 110) throw new Error(`Expected 110 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/109: ${item.tag}`);
+            console.log(`Applying ${item.index}/110: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/109: ${item.tag}`);
+            console.log(`Applying ${item.index}/110: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 109 migrations and Permitting schema/security
+      - name: Verify all 110 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 109 THEN
-              RAISE EXCEPTION 'Expected 109 applied migrations, found %', applied_count;
+            IF applied_count <> 110 THEN
+              RAISE EXCEPTION 'Expected 110 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 109 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 110 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 109 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 110 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -490,6 +490,79 @@ jobs:
             RAISE NOTICE 'Verified proposal signing (0108): schema, company policy, void-on-edit trigger, and cross-proposal isolation.';
           END
           $verify_signing$;
+          SQL
+
+      - name: Verify homeowner portal schema and per-job isolation (0109)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_portal$
+          DECLARE
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            job_a uuid;
+            job_b uuid;
+            link_a uuid;
+            token_a uuid;
+          BEGIN
+            IF to_regclass('public.homeowner_portal_links') IS NULL THEN
+              RAISE EXCEPTION 'homeowner_portal_links table missing (0109)';
+            END IF;
+            IF to_regclass('public.homeowner_portal_views') IS NULL THEN
+              RAISE EXCEPTION 'homeowner_portal_views table missing (0109)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'homeowner_portal_links'
+                AND policyname = 'Company members manage homeowner portal links'
+            ) THEN
+              RAISE EXCEPTION 'homeowner_portal_links company policy missing (0109)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'homeowner_portal_views'
+                AND policyname = 'Company members read homeowner portal views'
+            ) THEN
+              RAISE EXCEPTION 'homeowner_portal_views company policy missing (0109)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name IN ('homeowner_portal_links', 'homeowner_portal_views')
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on homeowner portal tables (0109)';
+            END IF;
+
+            -- Two jobs for the fixture company; one portal link for job A.
+            INSERT INTO public.roof_jobs (title, company_id)
+            VALUES ('Portal Replay Job A', fixture_company) RETURNING id INTO job_a;
+            INSERT INTO public.roof_jobs (title, company_id)
+            VALUES ('Portal Replay Job B', fixture_company) RETURNING id INTO job_b;
+            INSERT INTO public.homeowner_portal_links (job_id, company_id)
+            VALUES (job_a, fixture_company) RETURNING id, token INTO link_a, token_a;
+
+            -- The token resolves to exactly job A of the fixture company —
+            -- never job B, never another company's job.
+            IF (SELECT count(*) FROM public.homeowner_portal_links WHERE token = token_a) <> 1 THEN
+              RAISE EXCEPTION 'Portal token does not resolve to exactly one link (0109)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM public.homeowner_portal_links l
+              JOIN public.roof_jobs j ON j.id = l.job_id AND j.company_id = l.company_id
+              WHERE l.id = link_a AND j.id = job_a
+            ) THEN
+              RAISE EXCEPTION 'Portal link scope does not match its job and company (0109)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.homeowner_portal_links WHERE token = token_a AND job_id = job_b
+            ) THEN
+              RAISE EXCEPTION 'Portal token leaked to job B (0109 isolation failure)';
+            END IF;
+
+            RAISE NOTICE 'Verified homeowner portal (0109): schema, company policies, no anon grants, and per-job token isolation.';
+          END
+          $verify_portal$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline
