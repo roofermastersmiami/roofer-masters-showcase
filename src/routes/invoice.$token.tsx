@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { EmbeddedCheckout, EmbeddedCheckoutProvider } from "@stripe/react-stripe-js";
 import { z } from "zod";
-import { Download, CreditCard, BadgeCheck } from "lucide-react";
+import { Download, CreditCard, BadgeCheck, Landmark } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/site/Logo";
@@ -12,6 +12,7 @@ import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { getSharedInvoice } from "@/lib/invoices.functions";
 import { docText, formatDocumentDate, parseDocumentLanguage } from "@/lib/document-language";
 import { createInvoiceCheckout, confirmInvoiceCheckout } from "@/lib/invoice-payments.functions";
+import { createInvoiceAchCheckout } from "@/lib/payments/payment-settings.functions";
 import { getStripe, getStripeEnvironment } from "@/lib/stripe";
 import { money, itemSchema, paymentAmount } from "@/lib/crm-schema";
 import { pageMeta } from "@/lib/seo";
@@ -47,9 +48,12 @@ function SharedInvoice() {
   const { data: invoice } = useSuspenseQuery(invoiceQuery(token));
   const qc = useQueryClient();
   const confirm = useServerFn(confirmInvoiceCheckout);
+  const achCheckout = useServerFn(createInvoiceAchCheckout);
   const [kind, setKind] = useState<"deposit" | "balance" | null>(null);
   const [checking, setChecking] = useState(false);
   const [paymentMessage, setPaymentMessage] = useState("");
+  const [achBusy, setAchBusy] = useState(false);
+  const [achMessage, setAchMessage] = useState("");
   // The invoice's own language (migration 0098) drives every generated
   // string on this page; roofer-typed title/items/notes print as written.
   const lang = parseDocumentLanguage(invoice?.language);
@@ -83,6 +87,31 @@ function SharedInvoice() {
       mounted = false;
     };
   }, [token, session_id, confirm, qc, lang]);
+  // Bank payment (ACH) through the payment layer: the server only
+  // offers this when the company has connected its own bank-payment
+  // account, and the customer approves the payment on the provider's
+  // hosted page — this page never collects bank details.
+  async function startAchPayment(achKind: "deposit" | "balance") {
+    if (!invoice) return;
+    setAchBusy(true);
+    setAchMessage("");
+    try {
+      const result = await achCheckout({
+        data: { token, kind: achKind, environment: invoice.environment },
+      });
+      if ("error" in result) {
+        setAchMessage(result.error);
+      } else if ("redirectUrl" in result) {
+        window.location.assign(result.redirectUrl);
+      } else {
+        setAchMessage(docText(lang, "checkoutUnavailable"));
+      }
+    } catch (e) {
+      setAchMessage(e instanceof Error ? e.message : docText(lang, "paymentLoadFailed"));
+    } finally {
+      setAchBusy(false);
+    }
+  }
   if (!invoice)
     return (
       <main className="mx-auto max-w-lg px-6 py-20 text-center">
@@ -207,6 +236,35 @@ function SharedInvoice() {
             <ClientOnly>
               <InvoiceCheckout key={kind} token={token} kind={kind} lang={lang} />
             </ClientOnly>
+          </section>
+        )}
+        {invoice.ach_available && balance > 0 && (
+          <section className="mt-10 border-t border-border pt-6">
+            <h2 className="text-xl font-bold">{docText(lang, "payByBank")}</h2>
+            <p className="mt-2 text-sm text-muted-foreground">{docText(lang, "bankPaymentNote")}</p>
+            {achMessage && (
+              <p role="status" className="mt-4 border-l-2 border-primary bg-accent p-4 text-accent-foreground">
+                {achMessage}
+              </p>
+            )}
+            <div className="mt-5 flex flex-wrap gap-3">
+              {deposit >= 50 && (
+                <Button
+                  variant="outline"
+                  disabled={achBusy}
+                  onClick={() => void startAchPayment("deposit")}
+                >
+                  <Landmark /> {docText(lang, "payDeposit")} {money(deposit)}
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                disabled={achBusy}
+                onClick={() => void startAchPayment("balance")}
+              >
+                <Landmark /> {docText(lang, "payBalance")} {money(balance)}
+              </Button>
+            </div>
           </section>
         )}
         <footer className="mt-12 border-t border-border pt-6 text-sm text-muted-foreground">

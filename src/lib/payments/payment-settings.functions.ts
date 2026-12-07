@@ -1,0 +1,150 @@
+// tenant-audit: reviewed — payment settings and the public bank-rail
+// checkout entry point. Settings reads/writes resolve the caller's
+// company from their own authenticated membership (never a
+// client-supplied company id) and writes additionally require an
+// owner/admin/accounting role in that company, verified before the
+// service_role write. The public ACH checkout is capability-token
+// scoped to an issued invoice and derives the company from the
+// locked invoice row. No function here reads or returns a credential
+// value; availability is computed from existence checks only.
+import { createServerFn } from "@tanstack/react-start";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { resolveCompanyContext } from "@/lib/company-context";
+import { PAYMENT_PROVIDERS, type CompanyPaymentSettings } from "./provider";
+import {
+  loadCompanyPaymentSettings,
+  loadProviderConnections,
+  resolveCompanyPaymentOptions,
+} from "./provider.server";
+
+const ACCOUNTING_ROLES = ["owner", "admin", "accounting"] as const;
+
+async function callerCompany(
+  context: { supabase: SupabaseClient; userId: string },
+  requireAccounting: boolean,
+): Promise<{ companyId: string; role: string }> {
+  const { data: memberships, error } = await context.supabase
+    .from("crm_company_memberships")
+    .select("company_id, user_id, role")
+    .eq("user_id", context.userId);
+  if (error) throw new Error("Could not verify company membership");
+  const resolved = resolveCompanyContext(context.userId, memberships ?? []);
+  if (!resolved.ok) throw new Error("Your account is not assigned to a company");
+  if (requireAccounting && !(ACCOUNTING_ROLES as readonly string[]).includes(resolved.role))
+    throw new Error("You do not have access to this company's payment settings");
+  return { companyId: resolved.companyId, role: resolved.role };
+}
+
+export interface PaymentSettingsView {
+  settings: CompanyPaymentSettings;
+  /** Existence-only connection state per environment the UI shows. */
+  achConnectedSandbox: boolean;
+  achConnectedLive: boolean;
+  cardConnectedSandbox: boolean;
+  cardConnectedLive: boolean;
+}
+
+export const getMyPaymentSettings = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<PaymentSettingsView> => {
+    const { companyId } = await callerCompany(context, false);
+    const settings = await loadCompanyPaymentSettings(companyId);
+    const [sandbox, live] = await Promise.all([
+      loadProviderConnections(companyId, "sandbox", settings),
+      loadProviderConnections(companyId, "live", settings),
+    ]);
+    return {
+      settings,
+      achConnectedSandbox: sandbox.achConnected,
+      achConnectedLive: live.achConnected,
+      cardConnectedSandbox: sandbox.cardConnected,
+      cardConnectedLive: live.cardConnected,
+    };
+  });
+
+const updateSchema = z.object({
+  card_enabled: z.boolean(),
+  ach_provider: z.enum(PAYMENT_PROVIDERS).nullable(),
+  ach_enabled: z.boolean(),
+  tap_to_pay_enabled: z.boolean(),
+});
+
+export const updateMyPaymentSettings = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => updateSchema.parse(input))
+  .handler(async ({ data, context }) => {
+    const { companyId } = await callerCompany(context, true);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // crm_company_payment_settings arrives with migration 0102; the
+    // generated types predate it, so the write goes through an
+    // untyped handle (the pattern Billing.tsx uses for the 0100
+    // tables). The role check above is what authorizes this write.
+    const admin = supabaseAdmin as unknown as SupabaseClient;
+    const { error } = await admin.from("crm_company_payment_settings").upsert(
+      {
+        company_id: companyId,
+        card_provider: "stripe",
+        card_enabled: data.card_enabled,
+        ach_provider: data.ach_provider,
+        ach_enabled: data.ach_enabled,
+        tap_to_pay_enabled: data.tap_to_pay_enabled,
+      },
+      { onConflict: "company_id" },
+    );
+    if (error) throw new Error("Could not save payment settings");
+    return { ok: true as const };
+  });
+
+/**
+ * The public "pay by bank" entry point for an issued invoice. It
+ * answers through the payment layer only: when the invoice's company
+ * has not connected and switched on its bank rail, the answer is a
+ * plain unavailability error — this function can never produce a
+ * checkout for an unconfigured company, and the invoice page only
+ * shows the button when the same availability rule already passed.
+ */
+export const createInvoiceAchCheckout = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        token: z.string().uuid(),
+        kind: z.enum(["deposit", "balance"]),
+        environment: z.enum(["sandbox", "live"]),
+      })
+      .parse(input),
+  )
+  .handler(async ({ data }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: invoice, error: invoiceError } = await supabaseAdmin
+      .from("crm_invoices")
+      .select("id,company_id,environment")
+      .eq("token", data.token)
+      .eq("status", "issued")
+      .gt("expires_at", new Date().toISOString())
+      .maybeSingle();
+    if (invoiceError) throw new Error("Could not load invoice for checkout");
+    if (!invoice?.company_id || invoice.environment !== data.environment)
+      return { error: "This invoice is unavailable in this payment environment." };
+    const options = await resolveCompanyPaymentOptions(invoice.company_id, data.environment);
+    if (!options.achAvailable)
+      return { error: "Bank payment isn't available for this invoice." };
+    const { gocardlessInvoicePaymentProvider } = await import("./gocardless-provider.server");
+    const { getRequest } = await import("@tanstack/react-start/server");
+    try {
+      const result = await gocardlessInvoicePaymentProvider.createInvoiceCheckout({
+        token: data.token,
+        kind: data.kind,
+        environment: data.environment,
+        origin: new URL(getRequest().url).origin,
+        companyId: invoice.company_id,
+      });
+      return result;
+    } catch {
+      // Typed not-configured / not-activated refusals land here: the
+      // customer-facing answer stays plain and never claims a
+      // checkout exists.
+      return { error: "Bank payment isn't available for this invoice yet." };
+    }
+  });

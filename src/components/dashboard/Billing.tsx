@@ -9,6 +9,7 @@ import {
   type SubscriptionPlan,
 } from "@/lib/subscription";
 import { SectionHeading } from "./CrmControls";
+import { PaymentSettings } from "./PaymentSettings";
 
 // crm_subscription_plans / crm_company_subscriptions arrive with
 // migration 0100; the generated Supabase types pick them up when the
@@ -169,6 +170,7 @@ export function Billing() {
             Plan changes open when billing turns on. You'll always pick and confirm a plan before
             anything is ever charged.
           </p>
+          <PaymentSettings />
         </>
       )}
     </div>
