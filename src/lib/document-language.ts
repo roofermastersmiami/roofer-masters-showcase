@@ -63,6 +63,9 @@ const en = {
   paidInFull: "Paid in full",
   payDeposit: "Pay deposit",
   payBalance: "Pay balance",
+  payByBank: "Pay by bank",
+  bankPaymentNote:
+    "You'll approve this payment on your bank provider's secure page. Your bank details never pass through us.",
   onlinePaymentUnavailable:
     "Online payment is not yet available. Call 305-942-3093 to arrange payment.",
   securePayment: "Secure payment",
@@ -132,6 +135,9 @@ const es: Record<DocumentStringKey, string> = {
   paidInFull: "Pagado en su totalidad",
   payDeposit: "Pagar depósito",
   payBalance: "Pagar saldo",
+  payByBank: "Pagar con su banco",
+  bankPaymentNote:
+    "Aprobará este pago en la página segura de su proveedor bancario. Sus datos bancarios nunca pasan por nosotros.",
   onlinePaymentUnavailable:
     "El pago en línea aún no está disponible. Llame al 305-942-3093 para coordinar el pago.",
   securePayment: "Pago seguro",

@@ -145,5 +145,29 @@ export const getSharedInvoice = createServerFn({ method: "GET" })
     } catch {
       language = null;
     }
-    return { ...invoice, language };
+    // Bank-payment availability (payment layer, migration 0102): the
+    // page may offer "pay by bank" only when the invoice's company
+    // has chosen a bank provider, switched it on AND connected its
+    // own account — the payment layer's rule, computed server-side.
+    // Tolerant in the direction of today: any failure (including the
+    // settings tables not existing yet) means not offered, and the
+    // page renders exactly as it always has.
+    let achAvailable = false;
+    try {
+      const companyResult = await (supabaseAdmin as any)
+        .from("crm_invoices")
+        .select("company_id")
+        .eq("token", data.token)
+        .maybeSingle();
+      const companyId = companyResult.data?.company_id as string | null | undefined;
+      if (!companyResult.error && companyId) {
+        const { resolveCompanyPaymentOptions } = await import("./payments/provider.server");
+        const environment = invoice.environment === "live" ? "live" : "sandbox";
+        const options = await resolveCompanyPaymentOptions(companyId, environment);
+        achAvailable = options.achAvailable;
+      }
+    } catch {
+      achAvailable = false;
+    }
+    return { ...invoice, language, ach_available: achAvailable };
   });
