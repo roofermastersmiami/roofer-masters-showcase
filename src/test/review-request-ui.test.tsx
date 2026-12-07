@@ -147,6 +147,23 @@ describe("review request on a finished job", () => {
     expect(screen.queryByRole("button", { name: /Mark as sent/ })).toBeNull();
   });
 
+  it("lets the owner replace a saved review link", async () => {
+    state.reviewUrl = LINK;
+    renderRequest(baseJob);
+    await screen.findByText(/Hi Maria,/);
+    fireEvent.click(screen.getByRole("button", { name: /Edit the saved Google review link/ }));
+    const input = (await screen.findByLabelText("Google review link")) as HTMLInputElement;
+    expect(input.value).toBe(LINK);
+    const NEW_LINK = "https://g.page/r/CorrectedLink9/review";
+    fireEvent.change(input, { target: { value: NEW_LINK } });
+    fireEvent.click(screen.getByRole("button", { name: /Save link/ }));
+    await waitFor(() => expect(state.brandingUpserts).toHaveLength(1));
+    expect(state.brandingUpserts[0]).toMatchObject({
+      company_id: "company-1",
+      google_review_url: NEW_LINK,
+    });
+  });
+
   it("does not offer the link form to non-owner roles", async () => {
     state.reviewUrl = "";
     renderRequest(baseJob, ["office"]);

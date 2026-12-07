@@ -72,7 +72,12 @@ export function ContentEditor() {
                   onChange={(e) => setValues({ ...values, [key]: e.target.value })}
                 />
               )}
-              <p className="text-xs text-muted-foreground">{meta.help}</p>
+              <p className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground">
+                <span>{meta.help}</span>
+                <span aria-label="Character count">
+                  {values[key].length} / {meta.long ? 300 : 140}
+                </span>
+              </p>
             </div>
           );
         })}

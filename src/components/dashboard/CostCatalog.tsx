@@ -74,6 +74,23 @@ export function CostCatalog() {
   }
   const rows = catalog.data ?? [];
   const visibleRows = rows.filter((c) => c.system === activeSystem);
+  // Prices whose stored system matches no tab (a typo or different
+  // spelling typed while the field was free text) are invisible in the
+  // tabbed lists — surface them below so they can be found and fixed
+  // instead of silently vanishing after a successful save.
+  const orphanRows = rows.filter((c) => !(ROOF_TYPES as readonly string[]).includes(c.system));
+  function editRow(c: (typeof rows)[number]) {
+    setId(c.id);
+    setForm({
+      system: c.system,
+      item: c.item,
+      category: c.category,
+      unit: c.unit,
+      price: c.unit_cents / 100,
+      description: c.description ?? "",
+      photo_url: c.photo_url ?? "",
+    });
+  }
   return (
     <div>
       <SectionHeading title="Material & labor prices" />
@@ -84,13 +101,17 @@ export function CostCatalog() {
           void save();
         }}
       >
-        <Field label="Roof system">
-          <Input
-            required
-            value={form.system}
-            onChange={(e) => setForm({ ...form, system: e.target.value })}
-          />
-        </Field>
+        <Choice
+          label="Roof system"
+          value={form.system}
+          onChange={(v) => setForm({ ...form, system: v })}
+          options={[
+            ...(form.system && !(ROOF_TYPES as readonly string[]).includes(form.system)
+              ? [{ value: form.system, label: `${form.system} — not a standard system` }]
+              : []),
+            ...ROOF_TYPES.map((v) => ({ value: v, label: v })),
+          ]}
+        />
         <Field label="Item">
           <Input
             required
@@ -198,22 +219,7 @@ export function CostCatalog() {
                   {money(c.unit_cents)} / {c.unit}
                 </td>
                 <td className="text-right">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setId(c.id);
-                      setForm({
-                        system: c.system,
-                        item: c.item,
-                        category: c.category,
-                        unit: c.unit,
-                        price: c.unit_cents / 100,
-                        description: c.description ?? "",
-                        photo_url: c.photo_url ?? "",
-                      });
-                    }}
-                  >
+                  <Button size="sm" variant="outline" onClick={() => editRow(c)}>
                     Edit
                   </Button>
                   <Button
@@ -249,6 +255,31 @@ export function CostCatalog() {
         <p className="py-8 text-sm text-muted-foreground">
           No prices recorded for {activeSystem} yet.
         </p>
+      )}
+      {orphanRows.length > 0 && (
+        <div className="mt-8 rounded-xl border border-destructive/40 bg-destructive/5 p-4">
+          <h3 className="text-sm font-bold">Prices with an unrecognized roof system</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            These prices are recorded under a system name that matches no tab, so they don't appear
+            in the lists above. Edit one and choose its roof system from the list to file it where
+            it belongs.
+          </p>
+          <ul className="mt-3 grid gap-2">
+            {orphanRows.map((c) => (
+              <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 text-sm">
+                <span>
+                  <span className="font-semibold">{c.item}</span>{" "}
+                  <span className="text-muted-foreground">
+                    — recorded as “{c.system}” · {money(c.unit_cents)} / {c.unit}
+                  </span>
+                </span>
+                <Button size="sm" variant="outline" onClick={() => editRow(c)}>
+                  Edit
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       <Button
         className="mt-4"

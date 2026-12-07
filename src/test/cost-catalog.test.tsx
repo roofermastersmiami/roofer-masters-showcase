@@ -52,12 +52,13 @@ const catalogRows = [
 
 const insertMock = vi.fn(async () => ({ error: null }));
 const updateMock = vi.fn().mockReturnThis();
+let mockRows = catalogRows;
 
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     from: vi.fn(() => ({
       select: vi.fn().mockReturnThis(),
-      order: vi.fn(async () => ({ data: catalogRows, error: null })),
+      order: vi.fn(async () => ({ data: mockRows, error: null })),
       insert: insertMock,
       update: updateMock,
       eq: vi.fn(async () => ({ error: null })),
@@ -79,6 +80,7 @@ afterEach(() => {
   cleanup();
   insertMock.mockClear();
   updateMock.mockClear();
+  mockRows = catalogRows;
 });
 
 describe("CostCatalog system tabs", () => {
@@ -112,6 +114,29 @@ describe("CostCatalog system tabs", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: /shingle/i }));
     expect(await screen.findByText("Architectural shingles")).toBeTruthy();
     expect(screen.queryByText("Concrete roof tile")).toBeNull();
+  });
+
+  it("surfaces a price whose system matches no tab instead of hiding it", async () => {
+    mockRows = [
+      ...catalogRows,
+      {
+        id: "x1",
+        system: "metal",
+        item: "Mystery panels",
+        description: null,
+        category: "materials",
+        unit: "square",
+        unit_cents: 50000,
+        photo_url: null,
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    renderCatalog();
+    expect(await screen.findByText("Prices with an unrecognized roof system")).toBeTruthy();
+    expect(screen.getByText("Mystery panels")).toBeTruthy();
+    expect(screen.getByText(/recorded as “metal”/)).toBeTruthy();
+    // The orphan is not silently counted into any system tab.
+    expect(screen.getByRole("tab", { name: /metal/i }).textContent).toContain("2");
   });
 
   it("renders the material photo, or a placeholder when there is none", async () => {
