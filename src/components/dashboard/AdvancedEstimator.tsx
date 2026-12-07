@@ -168,7 +168,7 @@ export function AdvancedEstimator() {
     setBusy(true);
     let id: string | null = null;
     try {
-      const scope = `${o.system}\n${drawing ? `${Number((drawing.measurements as Record<string, Json>)["area"]).toFixed(1)} square feet\n` : ""}${o.lines.map((l) => `${l.description}: ${l.quantity} ${l.unit}`).join("\n")}\nDeposit: ${money(totals.deposit)}\nBalance: ${money(totals.balance)}\nTax included: ${money(totals.tax)}`;
+      const scope = `${o.system}\n${drawing ? `${Number((drawing.measurements as Record<string, Json>)["area"]).toFixed(1)} square feet\n` : ""}${o.lines.map((l) => `${l.description}: ${l.quantity} ${l.unit}`).join("\n")}\nDeposit: ${money(totals.deposit)}\nBalance: ${money(totals.balance)}\nTax: ${money(totals.tax)}`;
       const details = {
         title: `${title} — ${o.name}`,
         category: ROOF_CATEGORIES.find((c) => c === o.system) ?? "Other",
