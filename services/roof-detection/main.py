@@ -5270,6 +5270,147 @@ def _surgery_partition_boundaries(
             targets[vertex] = (tx, ty)
         return targets, moved
 
+
+    def _repair_inversions(targets, clamp_m):
+        """Joint re-solve of junction pairs whose independent targets
+        invert the direction of a trace-keeping chain joining them.
+
+        Two junctions a fraction of a metre apart can be dragged past
+        each other by their own seams' lines (each junction solves
+        against its incident lines alone). The connecting chain keeps
+        its interior vertices, so swapped endpoints fold its trace;
+        face recovery then manufactures a coincident border between
+        the facets on either side — an adjacency the boundary graph
+        does not have — and the partition guard vetoes the attempt,
+        sacrificing unrelated snapped seams to the veto ladder. The
+        pair is re-solved jointly against BOTH junctions' line sets
+        with one added constraint: the solved separation along the
+        chain's chord stays at least half the separation the tiling
+        drew, so the trace can shorten but never fold. Pairs whose
+        joint solution would travel further than the attempt clamp
+        are left exactly as the independent solve put them."""
+
+        def lines_at(vertex):
+            lines = []
+            for chain in incident.get(vertex, []):
+                if chain["snap"]:
+                    line = chain.get("line") or pair_lines.get(
+                        chain["pair"])
+                    if line is not None:
+                        lines.append(line)
+                elif len(chain["pair"]) == 2 and -1 in chain["pair"]:
+                    verts = chain["verts"]
+                    if verts[0] == vertex:
+                        (x1, y1), (x2, y2) = verts[0], verts[1]
+                    else:
+                        (x1, y1), (x2, y2) = verts[-1], verts[-2]
+                    la, lb = y2 - y1, x1 - x2
+                    lines.append((la, lb, -(la * x1 + lb * y1)))
+            return lines
+
+        def joint_solve(u, v, tu0, tv0, min_sep):
+            du = (v[0] - u[0], v[1] - u[1])
+            span = math.hypot(du[0], du[1])
+            d = (du[0] / span, du[1] / span)
+            H = np.zeros((4, 4))
+            g = np.zeros(4)
+            for off, vertex in ((0, u), (2, v)):
+                for la, lb, lc in lines_at(vertex):
+                    n2 = la * la + lb * lb
+                    if n2 < 1e-12:
+                        continue
+                    w = 1.0 / math.sqrt(n2)
+                    nx, ny, e = la * w, lb * w, -lc * w
+                    H[off][off] += nx * nx
+                    H[off][off + 1] += nx * ny
+                    H[off + 1][off] += nx * ny
+                    H[off + 1][off + 1] += ny * ny
+                    g[off] += nx * e
+                    g[off + 1] += ny * e
+            # A junction held by a single line leaves its block
+            # rank-deficient; a vanishing anchor on the independent
+            # targets completes it without moving a determined solve.
+            delta = 1e-6
+            for k in range(4):
+                H[k][k] += delta
+            g[0] += delta * tu0[0]
+            g[1] += delta * tu0[1]
+            g[2] += delta * tv0[0]
+            g[3] += delta * tv0[1]
+            C = np.array([-d[0], -d[1], d[0], d[1]])
+            try:
+                p = np.linalg.solve(H, g)
+            except np.linalg.LinAlgError:
+                return None
+            if float(C @ p) >= min_sep:
+                return (float(p[0]), float(p[1])), (float(p[2]),
+                                                   float(p[3]))
+            kkt = np.zeros((5, 5))
+            kkt[:4, :4] = H
+            kkt[:4, 4] = C
+            kkt[4, :4] = C
+            rhs = np.concatenate([g, [min_sep]])
+            try:
+                sol = np.linalg.solve(kkt, rhs)
+            except np.linalg.LinAlgError:
+                return None
+            p = sol[:4]
+            return (float(p[0]), float(p[1])), (float(p[2]), float(p[3]))
+
+        pairs = []
+        seen = set()
+        for chain in chains:
+            if chain["snap"]:
+                continue
+            u, v = chain["verts"][0], chain["verts"][-1]
+            if u == v or u not in junctions or v not in junctions:
+                continue
+            key = (u, v) if u <= v else (v, u)
+            if key in seen:
+                continue
+            seen.add(key)
+            pairs.append((u, v))
+        stuck = set()
+        repairs = 0
+        for _round in range(20):
+            worst = None
+            for u, v in pairs:
+                key = (u, v) if u <= v else (v, u)
+                if key in stuck:
+                    continue
+                tu = targets.get(u, u)
+                tv = targets.get(v, v)
+                du = (v[0] - u[0], v[1] - u[1])
+                span = math.hypot(du[0], du[1])
+                if span < 1e-9:
+                    continue
+                d = (du[0] / span, du[1] / span)
+                sep = ((tv[0] - tu[0]) * d[0]
+                       + (tv[1] - tu[1]) * d[1])
+                if sep < 0.0 and (worst is None or sep < worst[0]):
+                    worst = (sep, u, v, span)
+            if worst is None:
+                break
+            _sep, u, v, span = worst
+            key = (u, v) if u <= v else (v, u)
+            solved = joint_solve(u, v, targets.get(u, u),
+                                 targets.get(v, v), 0.5 * span)
+            if solved is None:
+                stuck.add(key)
+                continue
+            tu, tv = solved
+            if (math.hypot(tu[0] - u[0], tu[1] - u[1]) > clamp_m
+                    or math.hypot(tv[0] - v[0], tv[1] - v[1]) > clamp_m):
+                stuck.add(key)
+                continue
+            targets[u] = tu
+            targets[v] = tv
+            repairs += 1
+        if repairs:
+            stats["junction_repairs"] = (
+                stats.get("junction_repairs", 0) + repairs)
+        return targets
+
     def attempt(clamp_m: float):
         """One rebuild at the current snap set. Returns (regions,
         None) or (None, reason)."""
@@ -5295,6 +5436,7 @@ def _surgery_partition_boundaries(
                             cy + radius * dy / norm,
                         )
                     break
+        targets = _repair_inversions(targets, clamp_m)
         rebuilt: list[LineString] = []
         for chain in chains:
             verts = chain["verts"]

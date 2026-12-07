@@ -235,11 +235,17 @@ def test_step_facet_is_discovered_but_not_admitted_into_the_shipped_drawing():
     assert extension != {}
     assert len(extension["discovered"]) == 0
     assert extension["stats"].get("admits_step_facet") is False
+    # Totals re-pinned 2026-12-06 for the junction-repair change
+    # (_repair_inversions): the hold itself is unchanged (no
+    # discovered facet admitted, facet set untouched), but one
+    # inverted junction pair is now jointly re-solved instead of
+    # folding, shortening the eave trace 73.9 -> 73.7 and moving
+    # the valley total 45.6 -> 45.7.
     assert totals == {
         "ridge": 80.3,
         "hip": 0.0,
-        "valley": 45.6,
-        "eave": 73.9,
+        "valley": 45.7,
+        "eave": 73.7,
         "rake": 108.4,
         "pitch_change": 0.0,
     }
