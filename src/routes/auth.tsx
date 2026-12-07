@@ -270,15 +270,9 @@ function AuthPage() {
               )}
             </div>
           </div>
-          <a
-            href="/"
-            className="mt-6 block text-center text-sm text-muted-foreground hover:text-foreground"
-          >
-            ← Back to website
-          </a>
           <Link
             to="/for-roofers"
-            className="mt-3 block text-center text-sm font-semibold text-primary hover:underline"
+            className="mt-6 block text-center text-sm font-semibold text-primary hover:underline"
           >
             New here? See what the CRM does →
           </Link>
