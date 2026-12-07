@@ -192,6 +192,20 @@ FLAT_DEMOTE_NEIGHBOUR_M = float(os.getenv("FLAT_DEMOTE_NEIGHBOUR_M", "1.0"))
 # ring evidence may claim it. Providers not in this set are treated as
 # wall outlines.
 ROOF_OUTLINE_PROVIDERS = frozenset({"Miami-Dade County Building Footprints"})
+# P5 absorption experiment: a wall-line provider normally earns the
+# overhang-ring treatment, but that inference fails when the polygon
+# already tracks the roof edge and the surrounding returns are tree
+# canopy rather than eave surface. Canopy is locally rough in a way a
+# roof plane is not: in the validation set, West Park's outside-footprint
+# returns had median local PCA RMS 0.124 m (6.2x its inside median),
+# while the genuine wall-line Miramar houses read 0.045-0.063 m
+# (2.1-2.6x). Require BOTH an absolute roughness floor and a large
+# outside/inside ratio before overriding the provider's wall-line
+# treatment for a single fit; insufficient point evidence never fires.
+PROVENANCE_CANOPY_RMS_M = float(os.getenv("PROVENANCE_CANOPY_RMS_M", "0.10"))
+PROVENANCE_CANOPY_RATIO = float(os.getenv("PROVENANCE_CANOPY_RATIO", "4.0"))
+PROVENANCE_MIN_OUTSIDE_POINTS = int(os.getenv("PROVENANCE_MIN_OUTSIDE_POINTS", "40"))
+PROVENANCE_MIN_INSIDE_POINTS = int(os.getenv("PROVENANCE_MIN_INSIDE_POINTS", "40"))
 # Boundary snapping: the resolution/shrink/growth passes can leave two
 # facets that share one physical seam a few decimetres apart, so the edge
 # classifier sees two perimeters instead of one shared edge (Miramar's
@@ -3025,6 +3039,102 @@ def _demote_overflown_flat_facets(
     return kept, (unary_union(dropped) if dropped else None)
 
 
+def _canopy_dominated_surround(
+    points: np.ndarray,
+    ring_points: np.ndarray | None,
+    footprint: Polygon,
+) -> bool:
+    """Whether a wall-line footprint's surround reads as canopy, not eave.
+
+    The provider label says the polygon traces the wall line, so roof
+    surface should continue smoothly a short way past it. When the
+    polygon in fact already traces the roof outline, the strip past it
+    is whatever stands next to the house — at the validation failure,
+    tree canopy overhanging the eave. Roof and canopy differ most
+    plainly in local surface texture: a 0.8 m neighbourhood on a roof
+    plane is nearly planar (smallest-axis PCA RMS of a few cm), while a
+    canopy neighbourhood scatters by decimetres. Compare the median
+    texture outside the footprint (pool band plus overhang ring) with
+    the median inside it and call the surround canopy-dominated only
+    when both the absolute outside texture and the outside/inside
+    ratio clear their floors. Any shortage of evidence — too few
+    points on either side, too few usable neighbourhoods — returns
+    False: the provider's wall-line reading stands unless the laser
+    affirmatively contradicts it.
+    """
+    from sklearn.neighbors import NearestNeighbors
+
+    if points is None or len(points) == 0 or footprint is None:
+        return False
+    all_points = (
+        np.vstack([points, ring_points])
+        if ring_points is not None and len(ring_points)
+        else np.asarray(points, dtype=float)
+    )
+    if len(all_points) == 0:
+        return False
+    inside_mask = contains_xy(footprint, all_points[:, 0], all_points[:, 1])
+    distances = np.zeros(len(all_points), dtype=float)
+    for index in np.flatnonzero(~inside_mask):
+        distances[index] = footprint.distance(
+            Point(float(all_points[index, 0]), float(all_points[index, 1]))
+        )
+    inside = all_points[inside_mask]
+    outside = all_points[(~inside_mask) & (distances <= 1.5 + 1e-9)]
+    if (
+        len(inside) < PROVENANCE_MIN_INSIDE_POINTS
+        or len(outside) < PROVENANCE_MIN_OUTSIDE_POINTS
+    ):
+        return False
+
+    rng = np.random.default_rng(20261206)
+
+    def subsample(rows: np.ndarray, limit: int = 700) -> np.ndarray:
+        if len(rows) <= limit:
+            return rows
+        chosen = np.sort(rng.choice(len(rows), size=limit, replace=False))
+        return rows[chosen]
+
+    def median_rms(query: np.ndarray) -> float:
+        neighbours = NearestNeighbors(radius=0.8, algorithm="kd_tree").fit(
+            all_points[:, :2]
+        )
+        index_lists = neighbours.radius_neighbors(
+            query[:, :2], return_distance=False
+        )
+        values: list[float] = []
+        for indices in index_lists:
+            if len(indices) < 6:
+                continue
+            sample = all_points[np.asarray(indices, dtype=int)]
+            centred = sample - sample.mean(axis=0)
+            covariance = np.cov(centred.T)
+            if covariance.shape != (3, 3):
+                continue
+            smallest = float(np.linalg.eigvalsh(covariance)[0])
+            values.append(float(np.sqrt(max(smallest, 0.0))))
+        if len(values) < 40:
+            return float("nan")
+        return float(np.median(values))
+
+    inside_rms = median_rms(subsample(inside))
+    outside_rms = median_rms(subsample(outside))
+    if not (np.isfinite(inside_rms) and np.isfinite(outside_rms)):
+        return False
+    ratio = outside_rms / max(inside_rms, 0.01)
+    if os.getenv("PROVENANCE_GATE_DEBUG") == "1":
+        print(
+            "provenance gate: "
+            f"inside_rms={inside_rms:.3f} outside_rms={outside_rms:.3f} "
+            f"ratio={ratio:.2f} n_in={len(inside)} n_out={len(outside)}",
+            flush=True,
+        )
+    return bool(
+        outside_rms >= PROVENANCE_CANOPY_RMS_M
+        and ratio >= PROVENANCE_CANOPY_RATIO
+    )
+
+
 def _fit_facets(
     points: np.ndarray,
     footprint: Polygon | None = None,
@@ -3273,6 +3383,18 @@ def _fit_facets(
     # and it is clipped out of the corridors around existing valley
     # seams so the growth cannot fill a valley's concave corner.
     roof_outline = footprint_provider in ROOF_OUTLINE_PROVIDERS
+    if (
+        not roof_outline
+        and footprint is not None
+        and resolved
+        and ring_points is not None
+        and _canopy_dominated_surround(points, ring_points, footprint)
+    ):
+        # The provider calls this polygon a wall line, but the laser
+        # disagrees: the surround is canopy-textured, so the polygon is
+        # already at the roof edge. Give this fit the roof-outline
+        # treatment (no ring growth; trim to the polygon below).
+        roof_outline = True
     if footprint is not None and resolved and ring_points is not None and not roof_outline:
         _grow_into_overhang_ring(
             resolved,
