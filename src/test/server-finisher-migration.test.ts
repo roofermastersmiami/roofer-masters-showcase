@@ -15,18 +15,18 @@ const replayWorkflow = readFileSync(
 );
 
 describe("server-side finisher migration 0091", () => {
-  it("registers migration 0091 after 0090 and bumps the replay counts to 96", () => {
+  it("registers migration 0091 after 0090 and bumps the replay counts to 97", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 91);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 90);
     expect(entry).toMatchObject({ idx: 91, tag: "0091_server_side_finisher" });
     expect(previous).toMatchObject({ idx: 90, tag: "0090_manual_lead_creation" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(96);
-    expect(replayWorkflow).toContain("journal.entries.length !== 96");
-    expect(replayWorkflow).toContain("Expected 96 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 96");
+    expect(journal.entries).toHaveLength(97);
+    expect(replayWorkflow).toContain("journal.entries.length !== 97");
+    expect(replayWorkflow).toContain("Expected 97 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 97");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 96",
+      "max(sequence_no) FROM public.migration_replay_history) <> 97",
     );
   });
 
