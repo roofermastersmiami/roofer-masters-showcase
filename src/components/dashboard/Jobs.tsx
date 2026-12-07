@@ -24,6 +24,7 @@ import { ChangeOrders } from "./ChangeOrders";
 import { JobsBoard } from "./JobsBoard";
 import { ReviewRequest } from "./ReviewRequest";
 import { MaterialOrder } from "./MaterialOrder";
+import { HomeownerPortalShare } from "./HomeownerPortalShare";
 import { jobsQuery, allSharesQuery, type Job } from "./operations-data";
 import { propertiesQuery } from "./foundation-data";
 import { jobDisplayAddress } from "@/lib/job-address";
@@ -630,6 +631,7 @@ function JobDetail({
           )}
         </section>
         <MaterialOrder jobId={job.id} title={job.title} saved={job.material_order} />
+        <HomeownerPortalShare jobId={job.id} />
         {money && (
           <ChangeOrders
             jobId={job.id}

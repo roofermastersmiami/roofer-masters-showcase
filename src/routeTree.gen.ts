@@ -29,6 +29,7 @@ import { Route as ApiInvoiceEmailRouteImport } from './routes/api/invoice-email'
 import { Route as ApiRoofFinisherRouteImport } from './routes/api/roof-finisher'
 import { Route as ClientPortalTokenRouteImport } from './routes/client-portal.$token'
 import { Route as InvoiceTokenRouteImport } from './routes/invoice.$token'
+import { Route as JobPortalTokenRouteImport } from './routes/job-portal.$token'
 import { Route as ProposalTokenRouteImport } from './routes/proposal.$token'
 import { Route as SignTokenRouteImport } from './routes/sign.$token'
 import { Route as DotlovableOauthConsentRouteImport } from './routes/[.]lovable.oauth.consent'
@@ -136,6 +137,11 @@ const InvoiceTokenRoute = InvoiceTokenRouteImport.update({
   path: '/invoice/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const JobPortalTokenRoute = JobPortalTokenRouteImport.update({
+  id: '/job-portal/$token',
+  path: '/job-portal/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProposalTokenRoute = ProposalTokenRouteImport.update({
   id: '/proposal/$token',
   path: '/proposal/$token',
@@ -190,6 +196,7 @@ export interface FileRoutesByFullPath {
   '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
   '/invoice/$token': typeof InvoiceTokenRoute
+  '/job-portal/$token': typeof JobPortalTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
   '/sign/$token': typeof SignTokenRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
@@ -216,6 +223,7 @@ export interface FileRoutesByTo {
   '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
   '/invoice/$token': typeof InvoiceTokenRoute
+  '/job-portal/$token': typeof JobPortalTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
   '/sign/$token': typeof SignTokenRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
@@ -245,6 +253,7 @@ export interface FileRoutesById {
   '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
   '/invoice/$token': typeof InvoiceTokenRoute
+  '/job-portal/$token': typeof JobPortalTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
   '/sign/$token': typeof SignTokenRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
@@ -274,6 +283,7 @@ export interface FileRouteTypes {
     | '/api/roof-finisher'
     | '/client-portal/$token'
     | '/invoice/$token'
+    | '/job-portal/$token'
     | '/proposal/$token'
     | '/sign/$token'
     | '/.lovable/oauth/consent'
@@ -300,6 +310,7 @@ export interface FileRouteTypes {
     | '/api/roof-finisher'
     | '/client-portal/$token'
     | '/invoice/$token'
+    | '/job-portal/$token'
     | '/proposal/$token'
     | '/sign/$token'
     | '/.lovable/oauth/consent'
@@ -328,6 +339,7 @@ export interface FileRouteTypes {
     | '/api/roof-finisher'
     | '/client-portal/$token'
     | '/invoice/$token'
+    | '/job-portal/$token'
     | '/proposal/$token'
     | '/sign/$token'
     | '/.lovable/oauth/consent'
@@ -356,6 +368,7 @@ export interface RootRouteChildren {
   ApiRoofFinisherRoute: typeof ApiRoofFinisherRoute
   ClientPortalTokenRoute: typeof ClientPortalTokenRoute
   InvoiceTokenRoute: typeof InvoiceTokenRoute
+  JobPortalTokenRoute: typeof JobPortalTokenRoute
   ProposalTokenRoute: typeof ProposalTokenRoute
   SignTokenRoute: typeof SignTokenRoute
   DotlovableOauthConsentRoute: typeof DotlovableOauthConsentRoute
@@ -504,6 +517,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof InvoiceTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/job-portal/$token': {
+      id: '/job-portal/$token'
+      path: '/job-portal/$token'
+      fullPath: '/job-portal/$token'
+      preLoaderRoute: typeof JobPortalTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/proposal/$token': {
       id: '/proposal/$token'
       path: '/proposal/$token'
@@ -597,6 +617,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiRoofFinisherRoute: ApiRoofFinisherRoute,
   ClientPortalTokenRoute: ClientPortalTokenRoute,
   InvoiceTokenRoute: InvoiceTokenRoute,
+  JobPortalTokenRoute: JobPortalTokenRoute,
   ProposalTokenRoute: ProposalTokenRoute,
   SignTokenRoute: SignTokenRoute,
   DotlovableOauthConsentRoute: DotlovableOauthConsentRoute,
