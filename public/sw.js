@@ -15,7 +15,7 @@
  * Page navigations are network-first: online, Fredy always gets the
  * current app; the cache is only an offline fallback.
  */
-const VERSION = "rm-crm-v2";
+const VERSION = "rm-crm-v3";
 const STATIC_CACHE = `static-${VERSION}`;
 const PAGE_CACHE = `pages-${VERSION}`;
 const APP_SHELL = [
