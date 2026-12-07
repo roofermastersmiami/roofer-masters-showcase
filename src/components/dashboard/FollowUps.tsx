@@ -6,6 +6,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { tasksQuery, allSharesQuery } from "./operations-data";
+import { StormFollowUps } from "./StormFollowUps";
 import { proposalsQuery } from "./proposal-data";
 import { Field, CustomerSelect, Empty, SectionHeading, Choice } from "./CrmControls";
 import type { Lead } from "./data";
@@ -271,6 +272,7 @@ export function FollowUps({
           <p className="text-sm text-muted-foreground">No active proposals awaiting signature.</p>
         )}
       </section>
+      <StormFollowUps leads={leads} onOpenLead={onOpenLead} />
     </div>
   );
 }
