@@ -59,9 +59,9 @@ describe("homeowner portal token input", () => {
 describe("homeowner portal invoice isolation", () => {
   it("includes invoices explicitly allocated to the job or issued against the job's proposal", () => {
     expect(invoiceBelongsToPortalJob(invoice(), new Set(["inv-1"]), scope)).toBe(true);
-    expect(
-      invoiceBelongsToPortalJob(invoice({ proposal_id: PROPOSAL_A }), new Set(), scope),
-    ).toBe(true);
+    expect(invoiceBelongsToPortalJob(invoice({ proposal_id: PROPOSAL_A }), new Set(), scope)).toBe(
+      true,
+    );
   });
 
   it("excludes another job's invoice even for the same customer and company", () => {

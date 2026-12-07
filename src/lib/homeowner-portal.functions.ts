@@ -231,11 +231,13 @@ export const getHomeownerPortal = createServerFn({ method: "GET" })
         .eq("company_id", scope.companyId)
         .not("signed_at", "is", null)
         .order("signed_at", { ascending: false });
-      const share = ((shares ?? []) as Array<{
-        signed_name: string | null;
-        signed_at: string | null;
-        signed_file_path: string | null;
-      }>)[0];
+      const share = (
+        (shares ?? []) as Array<{
+          signed_name: string | null;
+          signed_at: string | null;
+          signed_file_path: string | null;
+        }>
+      )[0];
       let url: string | null = null;
       const signedPath = share?.signed_file_path ?? null;
       if (signedPath) {

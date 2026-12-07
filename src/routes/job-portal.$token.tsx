@@ -43,10 +43,7 @@ const portalQuery = (token: string) =>
   });
 const checklistSchema = z.array(z.object({ title: z.string(), done: z.boolean() }));
 const date = (value: string, language: DocumentLanguage) =>
-  formatDocumentDate(
-    value.length === 10 ? value : value.slice(0, 10),
-    language,
-  );
+  formatDocumentDate(value.length === 10 ? value : value.slice(0, 10), language);
 
 export const Route = createFileRoute("/job-portal/$token")({
   head: () => ({
@@ -103,7 +100,9 @@ function HomeownerPortal() {
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
-        <p className="text-xs font-bold uppercase tracking-wider text-primary">{t("portalTitle")}</p>
+        <p className="text-xs font-bold uppercase tracking-wider text-primary">
+          {t("portalTitle")}
+        </p>
         <h1 className="mt-2 break-words font-display text-3xl font-bold sm:text-4xl">
           {t("portalWelcome")}
           {portal.name ? `, ${portal.name}` : ""}
@@ -219,8 +218,8 @@ function HomeownerPortal() {
 
         <section className="border-t border-border py-8">
           <h3 className="mb-4 flex items-center gap-2 text-xl font-bold">
-            <CreditCard className="size-5 text-primary" /> {t("invoiceWord")} ·{" "}
-            {money(balance)} {t("balanceDue")}
+            <CreditCard className="size-5 text-primary" /> {t("invoiceWord")} · {money(balance)}{" "}
+            {t("balanceDue")}
           </h3>
           <PaymentTestModeBanner />
           {!portal.invoices.length && (
@@ -253,7 +252,8 @@ function HomeownerPortal() {
                       params={{ token: i.token }}
                       search={{ session_id: "" }}
                     >
-                      <CreditCard /> {remaining > 0 ? t("portalViewPayInvoice") : t("portalViewInvoice")}
+                      <CreditCard />{" "}
+                      {remaining > 0 ? t("portalViewPayInvoice") : t("portalViewInvoice")}
                     </Link>
                   </Button>
                 </article>
