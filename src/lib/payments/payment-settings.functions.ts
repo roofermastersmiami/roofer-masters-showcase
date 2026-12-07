@@ -128,8 +128,7 @@ export const createInvoiceAchCheckout = createServerFn({ method: "POST" })
     if (!invoice?.company_id || invoice.environment !== data.environment)
       return { error: "This invoice is unavailable in this payment environment." };
     const options = await resolveCompanyPaymentOptions(invoice.company_id, data.environment);
-    if (!options.achAvailable)
-      return { error: "Bank payment isn't available for this invoice." };
+    if (!options.achAvailable) return { error: "Bank payment isn't available for this invoice." };
     const { gocardlessInvoicePaymentProvider } = await import("./gocardless-provider.server");
     const { getRequest } = await import("@tanstack/react-start/server");
     try {

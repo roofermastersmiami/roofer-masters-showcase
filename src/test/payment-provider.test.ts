@@ -89,10 +89,12 @@ describe("payment provider layer rules", () => {
   });
 
   it("card rail disappears when switched off or disconnected", () => {
-    expect(availableRails(settings({ cardEnabled: false }), {
-      cardConnected: true,
-      achConnected: false,
-    })).toEqual([]);
+    expect(
+      availableRails(settings({ cardEnabled: false }), {
+        cardConnected: true,
+        achConnected: false,
+      }),
+    ).toEqual([]);
     expect(availableRails(settings(), { cardConnected: false, achConnected: false })).toEqual([]);
   });
 });

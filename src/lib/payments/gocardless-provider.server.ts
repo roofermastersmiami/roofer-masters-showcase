@@ -67,15 +67,9 @@ export const gocardlessInvoicePaymentProvider: GoCardlessInvoicePaymentProvider 
     input: CreateInvoiceCheckoutInput & { companyId: string },
   ): Promise<CreateInvoiceCheckoutResult> {
     const settings = await loadCompanyPaymentSettings(input.companyId);
-    const connections = await loadProviderConnections(
-      input.companyId,
-      input.environment,
-      settings,
-    );
+    const connections = await loadProviderConnections(input.companyId, input.environment, settings);
     if (!connections.achConnected)
-      throw new PaymentProviderNotConfiguredError(
-        PAYMENT_PROVIDER_CATALOG.gocardless.name,
-      );
+      throw new PaymentProviderNotConfiguredError(PAYMENT_PROVIDER_CATALOG.gocardless.name);
     throw new PaymentProviderNotActivatedError(PAYMENT_PROVIDER_CATALOG.gocardless.name);
   },
 

@@ -44,9 +44,7 @@ export async function loadCompanyPaymentSettings(
   try {
     const { data, error } = await admin
       .from("crm_company_payment_settings")
-      .select(
-        "company_id,card_provider,card_enabled,ach_provider,ach_enabled,tap_to_pay_enabled",
-      )
+      .select("company_id,card_provider,card_enabled,ach_provider,ach_enabled,tap_to_pay_enabled")
       .eq("company_id", companyId)
       .maybeSingle();
     if (error || !data) return defaultCompanyPaymentSettings(companyId);

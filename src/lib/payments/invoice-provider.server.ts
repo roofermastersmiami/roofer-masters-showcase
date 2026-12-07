@@ -1,7 +1,4 @@
-import type {
-  PaymentEnvironment,
-  PaymentProviderDescriptor,
-} from "./provider";
+import type { PaymentEnvironment, PaymentProviderDescriptor } from "./provider";
 
 /**
  * The contract every invoice-payment provider implements behind the
@@ -37,9 +34,7 @@ export interface InvoicePaymentProvider {
    * its capability token. Amounts are always derived server-side
    * (the reserve_invoice_checkout RPC), never taken from the caller.
    */
-  createInvoiceCheckout(
-    input: CreateInvoiceCheckoutInput,
-  ): Promise<CreateInvoiceCheckoutResult>;
+  createInvoiceCheckout(input: CreateInvoiceCheckoutInput): Promise<CreateInvoiceCheckoutResult>;
   /**
    * Settle a checkout the provider reports as paid, through the same
    * idempotent, row-locked settlement path webhooks use. Returns

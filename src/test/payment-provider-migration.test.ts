@@ -50,7 +50,9 @@ describe("payment provider layer migration 0102", () => {
       /GRANT (SELECT|INSERT|UPDATE|DELETE|ALL) ON public\.crm_company_payment_credentials TO authenticated/,
     );
     expect(migration).not.toMatch(/CREATE POLICY[^;]*ON public\.crm_company_payment_credentials/);
-    expect(migration).toMatch(/GRANT ALL ON public\.crm_company_payment_credentials TO service_role/);
+    expect(migration).toMatch(
+      /GRANT ALL ON public\.crm_company_payment_credentials TO service_role/,
+    );
     expect(migration).toMatch(/has_payment_credential/);
     expect(migration).toMatch(/tenant-audit: reviewed/);
   });

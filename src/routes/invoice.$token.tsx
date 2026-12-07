@@ -243,7 +243,10 @@ function SharedInvoice() {
             <h2 className="text-xl font-bold">{docText(lang, "payByBank")}</h2>
             <p className="mt-2 text-sm text-muted-foreground">{docText(lang, "bankPaymentNote")}</p>
             {achMessage && (
-              <p role="status" className="mt-4 border-l-2 border-primary bg-accent p-4 text-accent-foreground">
+              <p
+                role="status"
+                className="mt-4 border-l-2 border-primary bg-accent p-4 text-accent-foreground"
+              >
                 {achMessage}
               </p>
             )}

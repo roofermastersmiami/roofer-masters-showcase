@@ -8,11 +8,7 @@ import {
   getMyPaymentSettings,
   updateMyPaymentSettings,
 } from "@/lib/payments/payment-settings.functions";
-import {
-  availableRails,
-  railBlocker,
-  type CompanyPaymentSettings,
-} from "@/lib/payments/provider";
+import { availableRails, railBlocker, type CompanyPaymentSettings } from "@/lib/payments/provider";
 
 /**
  * "Getting paid" — the company's own payment providers (payment
@@ -118,8 +114,8 @@ export function PaymentSettings() {
                   "Live: customers can pay invoices from their bank account."}
               </p>
               <p className="mt-1 text-sm text-muted-foreground">
-                A bank payment costs about $5 flat on a roof-sized invoice, versus a percentage
-                on cards. Customers approve it on GoCardless's secure page.
+                A bank payment costs about $5 flat on a roof-sized invoice, versus a percentage on
+                cards. Customers approve it on GoCardless's secure page.
               </p>
             </div>
             <Switch
@@ -161,7 +157,9 @@ export function PaymentSettings() {
       <p className="mt-4 max-w-2xl text-sm text-muted-foreground">
         Live for your customers right now:{" "}
         {rails.length
-          ? rails.map((rail) => (rail === "ach" ? "bank (ACH)" : rail.replaceAll("_", " "))).join(", ")
+          ? rails
+              .map((rail) => (rail === "ach" ? "bank (ACH)" : rail.replaceAll("_", " ")))
+              .join(", ")
           : "none"}
         .
       </p>
