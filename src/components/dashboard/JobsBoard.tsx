@@ -12,6 +12,8 @@ import {
   type DragStartEvent,
 } from "@dnd-kit/core";
 import { JOB_STATUSES, JOB_STATUS_LABELS, type JobStatus } from "@/lib/crm-foundation";
+import { isSamePropertyAddress } from "@/lib/roof-address-display";
+import { MapPin } from "lucide-react";
 import { useMoveJobStatus } from "./foundation-data";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -33,10 +35,13 @@ export function JobsBoard({
   jobs,
   leads,
   onOpen,
+  addressForJob,
 }: {
   jobs: Job[];
   leads: Lead[];
   onOpen: (job: Job) => void;
+  /** Short-form property address for a job, when the caller can resolve one. */
+  addressForJob?: (job: Job) => string | null;
 }) {
   const update = useMoveJobStatus();
   const dragGuard = useDragClickGuard();
@@ -88,11 +93,14 @@ export function JobsBoard({
             items={jobs.filter((j) => j.status === status)}
             leads={leads}
             onOpen={openJob}
+            addressForJob={addressForJob}
           />
         ))}
       </div>
       <DragOverlay>
-        {activeJob ? <JobCardContent job={activeJob} leads={leads} overlay /> : null}
+        {activeJob ? (
+          <JobCardContent job={activeJob} leads={leads} addressForJob={addressForJob} overlay />
+        ) : null}
       </DragOverlay>
     </DndContext>
   );
@@ -103,11 +111,13 @@ function JobStageColumn({
   items,
   leads,
   onOpen,
+  addressForJob,
 }: {
   status: JobStatus;
   items: Job[];
   leads: Lead[];
   onOpen: (job: Job) => void;
+  addressForJob?: (job: Job) => string | null;
 }) {
   const { isOver, setNodeRef } = useDroppable({ id: status });
   return (
@@ -128,7 +138,7 @@ function JobStageColumn({
       </header>
       <div className="flex min-h-24 flex-col gap-2">
         {items.map((j) => (
-          <JobCard key={j.id} job={j} leads={leads} onOpen={onOpen} />
+          <JobCard key={j.id} job={j} leads={leads} onOpen={onOpen} addressForJob={addressForJob} />
         ))}
         {items.length === 0 && (
           <p className="px-1 py-6 text-center text-xs text-muted-foreground">Drop jobs here</p>
@@ -138,7 +148,17 @@ function JobStageColumn({
   );
 }
 
-function JobCard({ job, leads, onOpen }: { job: Job; leads: Lead[]; onOpen: (job: Job) => void }) {
+function JobCard({
+  job,
+  leads,
+  onOpen,
+  addressForJob,
+}: {
+  job: Job;
+  leads: Lead[];
+  onOpen: (job: Job) => void;
+  addressForJob?: (job: Job) => string | null;
+}) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: job.id,
   });
@@ -158,7 +178,7 @@ function JobCard({ job, leads, onOpen }: { job: Job; leads: Lead[]; onOpen: (job
         onClick={() => onOpen(job)}
         className="h-auto w-full flex-col items-stretch rounded-lg bg-card p-3 text-left transition hover:border-primary"
       >
-        <JobCardContent job={job} leads={leads} />
+        <JobCardContent job={job} leads={leads} addressForJob={addressForJob} />
       </Button>
     </div>
   );
@@ -168,12 +188,15 @@ function JobCardContent({
   job,
   leads,
   overlay = false,
+  addressForJob,
 }: {
   job: Job;
   leads: Lead[];
   overlay?: boolean;
+  addressForJob?: (job: Job) => string | null;
 }) {
   const customer = leads.find((l) => l.id === job.lead_id)?.name ?? "Unassigned";
+  const address = addressForJob?.(job) ?? null;
   const checklist = Array.isArray(job.checklist) ? job.checklist : [];
   const done = checklist.filter(
     (item): item is { title: string; done: boolean } =>
@@ -188,6 +211,12 @@ function JobCardContent({
     >
       <span className="font-bold text-foreground">{job.title}</span>
       <span className="mt-0.5 truncate text-xs text-muted-foreground">{customer}</span>
+      {address && !isSamePropertyAddress(customer, address) && (
+        <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
+          <MapPin className="size-3 shrink-0" />
+          <span className="truncate">{address}</span>
+        </span>
+      )}
       <span className="mt-2 flex items-center justify-between gap-2">
         <span className="truncate text-[0.7rem] text-muted-foreground">
           {job.crew || "Crew unassigned"}
