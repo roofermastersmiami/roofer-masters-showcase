@@ -84,6 +84,14 @@ const en = {
     "Online payment is not ready yet. The business needs to complete its payment account address setup. Call 305-942-3093 to arrange payment.",
   // Invoice share drafts composed in the CRM (mailto / WhatsApp openers)
   emailGreeting: "Hello",
+  // Automated invoice email (phase 3): CRM-generated lines only —
+  // amounts, dates and the invoice's own title fill in around them.
+  reminderSubjectStart: "Payment reminder",
+  reminderBodyLine:
+    "This is a friendly reminder that this invoice is still open. You can view it and pay online here:",
+  receiptSubjectStart: "Payment receipt",
+  receiptBodyLine: "Thank you — we received your payment. Your updated invoice is here:",
+  amountReceived: "Amount received",
   invoiceReadyLine: "Your roofing invoice is ready:",
   whatsappInvoiceLine: "Your Roofer Masters invoice:",
   // Shared proposal page + sign-off (src/routes/proposal.$token.tsx)
@@ -161,6 +169,12 @@ const es: Record<DocumentStringKey, string> = {
   paymentSetupIncomplete:
     "El pago en línea aún no está listo. La empresa debe completar la dirección de su cuenta de pagos. Llame al 305-942-3093 para coordinar el pago.",
   emailGreeting: "Hola",
+  reminderSubjectStart: "Recordatorio de pago",
+  reminderBodyLine:
+    "Este es un recordatorio amable de que esta factura aún está pendiente. Puede verla y pagarla en línea aquí:",
+  receiptSubjectStart: "Recibo de pago",
+  receiptBodyLine: "Gracias: recibimos su pago. Su factura actualizada está aquí:",
+  amountReceived: "Cantidad recibida",
   invoiceReadyLine: "Su factura de techado está lista:",
   whatsappInvoiceLine: "Su factura de Roofer Masters:",
   signedBy: "Firmado por",

@@ -40,6 +40,7 @@ import {
   type InvoiceItem,
 } from "@/lib/crm-schema";
 import { invoicesQuery, paymentsQuery, installmentsQuery, type Invoice } from "./operations-data";
+import { sendInvoiceByEmail } from "@/lib/invoice-email.functions";
 import { setInvoiceInstallments } from "@/lib/invoice-installments.functions";
 import {
   DEFAULT_DRAW_SCHEDULE,
@@ -417,6 +418,7 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
   const qc = useQueryClient();
   const change = useServerFn(changeInvoiceStatus);
   const cancel = useServerFn(cancelInvoiceCheckout);
+  const sendByEmail = useServerFn(sendInvoiceByEmail);
   const payments = useQuery(paymentsQuery);
   const installments = useQuery(installmentsQuery);
   const schedule = (installments.data ?? [])
@@ -571,6 +573,36 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
                   View invoice
                 </a>
               </Button>
+              {invoice.customer_email && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void (async () => {
+                      setBusy(true);
+                      try {
+                        const result = await sendByEmail({ data: { invoice_id: invoice.id } });
+                        if (!result.sent) {
+                          // Email isn't switched on yet: say so plainly
+                          // and leave Email draft as the way to send —
+                          // never claim a delivery that didn't happen.
+                          toast.info(
+                            "Email isn't switched on for the CRM yet — use Email draft to send this invoice.",
+                          );
+                        } else {
+                          toast.success(`Invoice sent to ${result.to}`);
+                        }
+                      } catch (e) {
+                        toast.error(e instanceof Error ? e.message : "Could not send invoice");
+                      } finally {
+                        setBusy(false);
+                      }
+                    })()
+                  }
+                >
+                  <Mail /> Send invoice
+                </Button>
+              )}
               <Button variant="outline" asChild>
                 <a
                   href={`mailto:${invoice.customer_email}?subject=${encodeURIComponent(`${docText(lang, "invoiceSubjectWord")} RM-${invoice.number} | Roofer Masters`)}&body=${encodeURIComponent(`${docText(lang, "emailGreeting")} ${invoice.customer_name},\n\n${docText(lang, "invoiceReadyLine")}\n${url}\n\nRoofer Masters · 305-942-3093`)}`}

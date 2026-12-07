@@ -24,6 +24,7 @@ import { Route as ServicesRouteImport } from './routes/services'
 import { Route as Char91DotwellKnownChar93OauthProtectedResourceRouteImport } from './routes/[.well-known]/oauth-protected-resource'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as ApiDataExportRouteImport } from './routes/api/data-export'
+import { Route as ApiInvoiceEmailRouteImport } from './routes/api/invoice-email'
 import { Route as ApiRoofFinisherRouteImport } from './routes/api/roof-finisher'
 import { Route as ClientPortalTokenRouteImport } from './routes/client-portal.$token'
 import { Route as InvoiceTokenRouteImport } from './routes/invoice.$token'
@@ -109,6 +110,11 @@ const ApiDataExportRoute = ApiDataExportRouteImport.update({
   path: '/api/data-export',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiInvoiceEmailRoute = ApiInvoiceEmailRouteImport.update({
+  id: '/api/invoice-email',
+  path: '/api/invoice-email',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiRoofFinisherRoute = ApiRoofFinisherRouteImport.update({
   id: '/api/roof-finisher',
   path: '/api/roof-finisher',
@@ -173,6 +179,7 @@ export interface FileRoutesByFullPath {
   '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/dashboard': typeof AuthenticatedDashboardRouteWithChildren
   '/api/data-export': typeof ApiDataExportRoute
+  '/api/invoice-email': typeof ApiInvoiceEmailRoute
   '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
   '/invoice/$token': typeof InvoiceTokenRoute
@@ -197,6 +204,7 @@ export interface FileRoutesByTo {
   '/services': typeof ServicesRoute
   '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/api/data-export': typeof ApiDataExportRoute
+  '/api/invoice-email': typeof ApiInvoiceEmailRoute
   '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
   '/invoice/$token': typeof InvoiceTokenRoute
@@ -224,6 +232,7 @@ export interface FileRoutesById {
   '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRouteWithChildren
   '/api/data-export': typeof ApiDataExportRoute
+  '/api/invoice-email': typeof ApiInvoiceEmailRoute
   '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
   '/invoice/$token': typeof InvoiceTokenRoute
@@ -251,6 +260,7 @@ export interface FileRouteTypes {
     | '/.well-known/oauth-protected-resource'
     | '/dashboard'
     | '/api/data-export'
+    | '/api/invoice-email'
     | '/api/roof-finisher'
     | '/client-portal/$token'
     | '/invoice/$token'
@@ -275,6 +285,7 @@ export interface FileRouteTypes {
     | '/services'
     | '/.well-known/oauth-protected-resource'
     | '/api/data-export'
+    | '/api/invoice-email'
     | '/api/roof-finisher'
     | '/client-portal/$token'
     | '/invoice/$token'
@@ -301,6 +312,7 @@ export interface FileRouteTypes {
     | '/.well-known/oauth-protected-resource'
     | '/_authenticated/dashboard'
     | '/api/data-export'
+    | '/api/invoice-email'
     | '/api/roof-finisher'
     | '/client-portal/$token'
     | '/invoice/$token'
@@ -327,6 +339,7 @@ export interface RootRouteChildren {
   ServicesRoute: typeof ServicesRoute
   Char91DotwellKnownChar93OauthProtectedResourceRoute: typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   ApiDataExportRoute: typeof ApiDataExportRoute
+  ApiInvoiceEmailRoute: typeof ApiInvoiceEmailRoute
   ApiRoofFinisherRoute: typeof ApiRoofFinisherRoute
   ClientPortalTokenRoute: typeof ClientPortalTokenRoute
   InvoiceTokenRoute: typeof InvoiceTokenRoute
@@ -443,6 +456,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiDataExportRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/invoice-email': {
+      id: '/api/invoice-email'
+      path: '/api/invoice-email'
+      fullPath: '/api/invoice-email'
+      preLoaderRoute: typeof ApiInvoiceEmailRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/roof-finisher': {
       id: '/api/roof-finisher'
       path: '/api/roof-finisher'
@@ -552,6 +572,7 @@ const rootRouteChildren: RootRouteChildren = {
   Char91DotwellKnownChar93OauthProtectedResourceRoute:
     Char91DotwellKnownChar93OauthProtectedResourceRoute,
   ApiDataExportRoute: ApiDataExportRoute,
+  ApiInvoiceEmailRoute: ApiInvoiceEmailRoute,
   ApiRoofFinisherRoute: ApiRoofFinisherRoute,
   ClientPortalTokenRoute: ClientPortalTokenRoute,
   InvoiceTokenRoute: InvoiceTokenRoute,
