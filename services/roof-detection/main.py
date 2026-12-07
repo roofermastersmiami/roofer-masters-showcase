@@ -4876,10 +4876,30 @@ def _pair_step_signature(
     return True
 
 
+def _curved_main_part(region: Any, surf: dict[str, Any] | None) -> Any:
+    """The part of a curved facet's tiling region that the facet
+    actually ships: for a cone, the part containing the fitted
+    centre (the disc the rim was drawn on); otherwise the largest
+    part. Satellite claim fragments are not the facet — see
+    _tiling_invented_count."""
+    parts = _polygon_parts(region)
+    if len(parts) <= 1:
+        return region
+    if surf and surf.get("kind") == "cone" and surf.get("centre"):
+        from shapely.geometry import Point
+
+        centre = Point(surf["centre"])
+        for part in parts:
+            if part.covers(centre):
+                return part
+    return max(parts, key=lambda part: part.area)
+
+
 def _tiling_invented_count(
     regions: list[Polygon],
     plane_models: list[tuple[float, float, float]],
     curved: dict[int, dict[str, Any]] | None = None,
+    tiling_regions: list[Polygon] | None = None,
 ) -> int:
     """Facet pairs whose shared border the planes disown (Phase
     5e: the Phase 3 prototype's invented-adjacency test, ported
@@ -4893,7 +4913,28 @@ def _tiling_invented_count(
     _INVENTED_CURVED_SURFACE_TOL_M — the Phase 5d gate's test on
     the cone's tangent pseudo-plane) is a real seam the plane-line
     test cannot see. A curved pair whose surfaces do not meet
-    counts on its pseudo-plane's line, like any plane pair."""
+    counts on its pseudo-plane's line, like any plane pair.
+
+    A curved pair is judged on the TILING regions, not the
+    multipart-resolved ones the other pairs are scored on.
+    Resolution is polygon bookkeeping: it parks other facets'
+    fragments inside the curved facet's label (Miramar 3062: the
+    cone's region grew 16.6 -> 34.6 m^2), manufacturing borders
+    metres outside the surface's support along which the cone is
+    pure extrapolation and the DSM sits far from both surfaces —
+    seams the curved facet never claimed, charged to it by the
+    resolved geometry. The tiling region is the surface's own
+    claim, the geometry the arbitration's other pair tests read;
+    a curved pair that shares no real border there is a
+    resolution artefact, not an adjacency. The curved side is
+    further taken as its centre-containing part only: the final
+    labelling can re-award the surface a few far cells by pure
+    residual competition (a saddle fragment at r ~4 m on Miramar,
+    past the fitted rim at 2.33 m), and those fragments are not
+    the facet that ships — resolution and the surgery's face
+    assignment hand their territory to neighbours, and the drawn
+    facet is the disc around the centre. A pair that borders
+    only a fragment shares no seam with the drawn facet."""
     count = 0
     for i in range(len(regions)):
         if regions[i].is_empty:
@@ -4901,14 +4942,27 @@ def _tiling_invented_count(
         for j in range(i + 1, len(regions)):
             if regions[j].is_empty:
                 continue
-            shared = regions[i].boundary.intersection(regions[j].boundary)
+            ri, rj = regions[i], regions[j]
+            if (
+                curved
+                and tiling_regions is not None
+                and (i in curved or j in curved)
+            ):
+                if tiling_regions[i].is_empty or tiling_regions[j].is_empty:
+                    continue
+                ri, rj = tiling_regions[i], tiling_regions[j]
+                if i in curved:
+                    ri = _curved_main_part(ri, curved[i])
+                if j in curved:
+                    rj = _curved_main_part(rj, curved[j])
+            shared = ri.boundary.intersection(rj.boundary)
             if shared.is_empty or shared.length < _INVENTED_MIN_SEAM_M:
                 continue
             if _pair_step_signature(
-                regions[i], plane_models[i], regions[j], plane_models[j]
+                ri, plane_models[i], rj, plane_models[j]
             ):
                 continue
-            samples = _shared_border_samples(regions[i], regions[j], 0.5)
+            samples = _shared_border_samples(ri, rj, 0.5)
             if not samples:
                 continue
             if curved and (i in curved or j in curved):
@@ -5095,6 +5149,27 @@ def _surgery_partition_boundaries(
                 for vert in chain["verts"]
                 if _on_rim(vert[0], vert[1])
             }
+        if curved_active:
+            # A vertex carried by more than one chain (or twice by
+            # one) is a graph node, not staircase detail: another
+            # chain ends there, or passes through the same point,
+            # and face recovery nodes the rebuilt graph at exactly
+            # those shared points. Thinning one chain past a node
+            # the others keep opens the loop of the facet the node
+            # closes — measured on Miramar 3062, where the turret
+            # cone's neighbour wedge (3.4 m^2) lost its face in
+            # every surgery attempt because a T-node on its spike
+            # was thinned out of the chain passing through it.
+            # Curved surgeries only: a plain tiling's thinning is
+            # production behaviour the other houses are scored
+            # against, and a curved facet on the graph is what
+            # puts a facet's loop at risk this way.
+            counts: dict[tuple[float, float], int] = {}
+            for chain in chains:
+                for vertex in chain["verts"]:
+                    counts[vertex] = counts.get(vertex, 0) + 1
+            shared = {v for v, n in counts.items() if n >= 2}
+            protected = shared if protected is None else protected | shared
         _simplify_boundary_chains(chains, simplify_tol_m, protected)
         stats["chains_simplified_tol_m"] = simplify_tol_m
     junctions = graph["junctions"]
@@ -8088,7 +8163,22 @@ _LAB_CURVED_MIN_INCUMBENT_MEDIAN_M = 0.15
 # must sit within _LAB_CURVED_MAX_CENTRE_GAP_M of the centre (the
 # axis, for a cylinder), and a cone's explained territory must
 # wrap at least _LAB_CURVED_MIN_SPAN_DEG around its centre — a
-# section presents an arc, not a wedge sliver.
+# section presents an arc, not a wedge sliver. A third mirage
+# shape survives both tests: a cone fitted over the saddle
+# between a real section and a neighbouring slope — its claim
+# hugs the centre and wraps it, but the centre is no summit: the
+# measured surface climbs away from the "apex" toward the taller
+# neighbour (measured on Miramar: a saddle cone south of the
+# turret whose disc the turret's flank crosses, rising ~0.9 m
+# above the fitted apex inside the support radius, while the
+# turret's own cone is nowhere exceeded by more than 0.11 m).
+# So the measured surface inside the cone's support disc may
+# nowhere rise above the fitted apex by more than the seed
+# tolerance: an apex the roof itself contradicts is not an apex.
+# The judge raises the summit veto for such a candidate and the
+# pass sets its claim aside (the cells leave the seed), which
+# splits any component the mirage was bridging — a real section
+# sharing the component is then fitted on its own pool.
 _LAB_CURVED_MAX_CENTRE_GAP_M = 1.0
 _LAB_CURVED_MIN_SPAN_DEG = 100.0
 _LAB_CURVED_MAX_ACCEPTED = 2         # curved facets per house
@@ -9349,7 +9439,13 @@ def _lab_judge_curved(
       not just the claim: a section's interior can already be
       claimed, badly, by a plane, leaving the curved pass only
       its rim to win — the arc the surface explains is the honest
-      span.)"""
+      span.) A cone must also be a summit: the measured surface
+      inside its support disc may nowhere rise above the fitted
+      apex by more than the seed tolerance — when it does, the
+      candidate is refused by raising _CurvedSummitVeto with the
+      claim, so the pass can set the claim's cells aside (a
+      saddle mirage can bridge a real section's component; the
+      veto is what lets the pass split them apart)."""
     from scipy import ndimage
 
     px, py, pz = pool[:, 0], pool[:, 1], pool[:, 2]
@@ -9432,12 +9528,39 @@ def _lab_judge_curved(
             span = 0.0
         if span < math.radians(_LAB_CURVED_MIN_SPAN_DEG):
             return None
+        # Summit: the fitted apex must be the section's summit —
+        # the measured surface inside the support disc may
+        # nowhere rise above it by more than the seed tolerance.
+        # A saddle mirage's centre is contradicted by the taller
+        # neighbour its disc crosses (see the constants block).
+        disc = (
+            np.isfinite(grid.z)
+            & (
+                np.hypot(xs_g - cx, ys_g - cy)
+                <= surf["radius_m"] + grid.cell
+            )
+        )
+        if disc.any() and float(grid.z[disc].max()) > (
+            float(surf["apex_z"]) + _LAB_CURVED_SEED_TOL_M
+        ):
+            raise _CurvedSummitVeto(claim)
     else:
         nx, ny = surf["normal"]
         d_claim = np.abs(cell_x * nx + cell_y * ny - surf["offset"])
         if float(d_claim.min()) > _LAB_CURVED_MAX_CENTRE_GAP_M:
             return None
     return claim
+
+
+class _CurvedSummitVeto(Exception):
+    """A cone candidate whose fitted apex the measured surface
+    contradicts (see the section-ness constants): carries the
+    candidate's claim so the curved pass can set those cells
+    aside and re-derive its seed components without it."""
+
+    def __init__(self, claim: np.ndarray):
+        super().__init__("curved summit veto")
+        self.claim = claim
 
 
 def _lab_curved_pass(
@@ -9477,7 +9600,16 @@ def _lab_curved_pass(
     component whose point pool no single surface explains
     (measured on Miramar: a 33 m^2 bridged component). The claim
     and judging still read the full DSM grid; only the seed is
-    restricted to evidenced cells."""
+    restricted to evidenced cells.
+
+    A summit-vetoed cone (see _lab_judge_curved) has its claim
+    set aside — the cells leave the seed — and the component
+    derivation runs again without them: a saddle mirage can
+    bridge a real section's unexplained cells into its own
+    component, and only removing the mirage's territory lets
+    the section be fitted on a pool of its own. Each veto
+    removes at least the discovery minimum area from the seed,
+    so the loop still terminates."""
     from scipy import ndimage
     from shapely.geometry import box
     from shapely.ops import unary_union
@@ -9492,12 +9624,14 @@ def _lab_curved_pass(
     ix, iy, ok = grid.point_cell
     point_flat = np.where(ok, iy * grid.nx + ix, -1)
     accepted = 0
+    vetoed = np.zeros(labels.shape, dtype=bool)
     while accepted < _LAB_CURVED_MAX_ACCEPTED:
         seed = (
             grid.inside
             & (labels >= 0)
             & (best > _LAB_CURVED_SEED_TOL_M)
             & (grid.counts > 0)
+            & ~vetoed
         )
         if not seed.any():
             break
@@ -9536,13 +9670,26 @@ def _lab_curved_pass(
             cylinder = _lab_fit_cylinder(pool)
             if cylinder is not None:
                 hypotheses.append(cylinder)
+            veto_hit = False
             for cand in hypotheses:
-                judged_claim = _lab_judge_curved(
-                    cand, pool, grid, pool_cells, best
-                )
+                try:
+                    judged_claim = _lab_judge_curved(
+                        cand, pool, grid, pool_cells, best
+                    )
+                except _CurvedSummitVeto as veto:
+                    # The mirage's claim leaves the seed and the
+                    # components are re-derived without it (see
+                    # the docstring): nothing else on this
+                    # component is judged this round.
+                    vetoed |= veto.claim
+                    veto_hit = True
+                    break
                 if judged_claim is not None:
                     surf, claim = cand, judged_claim
                     break
+            if veto_hit:
+                progressed = True
+                break
             if surf is None or claim is None:
                 continue
             # The pseudo-plane: tangent to the surface at the
@@ -11054,6 +11201,25 @@ def _labelled_attempt_once(
         for j, other in enumerate(tiling_regions):
             if j == k or other.is_empty:
                 continue
+            if k in curved_map or j in curved_map:
+                # The step signature is a plane-plane test, and a
+                # curved facet has no plane: its entry in
+                # ext_planes is the tangent pseudo-plane, a
+                # serialization construct the labelling never
+                # judges (Phase 5d). A cone's tangent at the
+                # claim's centroid is near-parallel to the host
+                # slope it rises from and offset from it by the
+                # section's own height, so the signature fires on
+                # every real turret — it cannot tell a step facet
+                # from a curved section. Curved pairs are judged
+                # on their surfaces instead: the invented-
+                # adjacency count excuses a pair whose surfaces
+                # meet and counts one whose borders the surfaces
+                # disown, and the divergent ruler reads curved
+                # pairs through the surfaces themselves. The hold
+                # therefore skips curved pairs and keeps its full
+                # force on the planar admissions it was built for.
+                continue
             if _pair_step_signature(
                 tiling_regions[k], ext_planes[k], other, ext_planes[j]
             ):
@@ -11114,7 +11280,8 @@ def _labelled_attempt_once(
             "multipart_parts_reassigned": parts_moved,
             "admits_step_facet": admits_step_facet,
             "tiling_invented": _tiling_invented_count(
-                resolved_regions, ext_planes, curved=curved_map or None
+                resolved_regions, ext_planes, curved=curved_map or None,
+                tiling_regions=tiling_regions,
             ),
         },
     }
