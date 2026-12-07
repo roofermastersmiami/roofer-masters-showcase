@@ -33,6 +33,7 @@ export function RoofReports({
   const qc = useQueryClient();
   const retryFn = useServerFn(retryRoofOrder);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [openingId, setOpeningId] = useState<string | null>(null);
   // Every report still awaiting its measurement finishes itself
   // while this list is open — no "Continue measurements" click.
   const autoFinish = useAutoFinishReports(orders.data, drawings.data, customers.data);
@@ -46,7 +47,8 @@ export function RoofReports({
   // inside the studio; the row itself no longer offers a separate
   // signing, download, or sketch action.
   async function openInPdfStudio(row: RoofOrder) {
-    if (!row.file_path) return;
+    if (!row.file_path || openingId) return;
+    setOpeningId(row.id);
     try {
       const { data, error } = await supabase.storage
         .from("roofing-proposals")
@@ -58,6 +60,8 @@ export function RoofReports({
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not open roof report PDF");
+    } finally {
+      setOpeningId(null);
     }
   }
 
@@ -259,8 +263,12 @@ export function RoofReports({
                   )}
                   <div className="mt-auto flex flex-wrap gap-2 pt-5">
                     {row.file_path && (
-                      <Button variant="outline" onClick={() => void openInPdfStudio(row)}>
-                        <Eye /> View PDF
+                      <Button
+                        variant="outline"
+                        disabled={openingId === row.id}
+                        onClick={() => void openInPdfStudio(row)}
+                      >
+                        <Eye /> {openingId === row.id ? "Opening…" : "View PDF"}
                       </Button>
                     )}
                     {!autoState && refreshFields.refresh_state === "failed" && (

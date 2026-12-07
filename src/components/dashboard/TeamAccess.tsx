@@ -82,6 +82,10 @@ export function TeamAccess() {
         <p role="alert" className="text-destructive">
           Team could not load.
         </p>
+      ) : !(team.data ?? []).some((u) => u.roles.length) ? (
+        <p className="border-y border-border py-4 text-sm text-muted-foreground">
+          No team members yet. Give someone a role above and they will appear here.
+        </p>
       ) : (
         <div className="divide-y divide-border border-y border-border">
           {(team.data ?? [])
@@ -119,6 +123,14 @@ export function TeamAccess() {
       <h3 className="mb-3 mt-10 text-lg font-bold">Crew job assignments</h3>
       {!crew.length ? (
         <p className="text-sm text-muted-foreground">No crew accounts yet.</p>
+      ) : jobs.isPending ? (
+        <p className="text-sm text-muted-foreground">Loading jobs…</p>
+      ) : jobs.error ? (
+        <p role="alert" className="text-sm text-destructive">
+          Jobs could not load.
+        </p>
+      ) : !(jobs.data ?? []).length ? (
+        <p className="text-sm text-muted-foreground">No jobs to assign yet.</p>
       ) : (
         <div className="grid gap-4">
           {(jobs.data ?? []).map((j) => (

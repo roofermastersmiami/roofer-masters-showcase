@@ -64,6 +64,7 @@ export function ReviewRequest({ job, lead }: { job: Job; lead: Lead | undefined 
     enabled: job.status === "completed",
   });
   const [linkDraft, setLinkDraft] = useState("");
+  const [editingLink, setEditingLink] = useState(false);
   const [busy, setBusy] = useState(false);
   const [channel, setChannel] = useState<string | null>(null);
 
@@ -92,6 +93,7 @@ export function ReviewRequest({ job, lead }: { job: Job; lead: Lead | undefined 
       if (error) throw error;
       await qc.invalidateQueries({ queryKey: ["company-review-link", job.company_id] });
       setLinkDraft("");
+      setEditingLink(false);
       toast.success("Google review link saved");
     } catch {
       toast.error("Could not save the review link");
@@ -139,14 +141,38 @@ export function ReviewRequest({ job, lead }: { job: Job; lead: Lead | undefined 
       <h3 className="mb-3 flex items-center gap-2 font-bold">
         <Star className="size-4" /> Google review request
       </h3>
-      {state === "sent" ? (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Check className="size-4 text-primary" />
-          Review requested on {new Date(
-            stamped.review_requested_at as string,
-          ).toLocaleDateString()}{" "}
-          — one ask is enough, so there is nothing more to send for this job.
-        </p>
+      {editingLink ? (
+        <div className="grid gap-3">
+          <p className="text-sm text-muted-foreground">
+            Replace the saved Google review link — every finished job&apos;s request will use the
+            new one.
+          </p>
+          <ReviewLinkForm
+            draft={linkDraft}
+            busy={busy}
+            onDraft={setLinkDraft}
+            onSave={() => void saveLink()}
+            onCancel={() => setEditingLink(false)}
+          />
+        </div>
+      ) : state === "sent" ? (
+        <div className="grid gap-2">
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Check className="size-4 text-primary" />
+            Review requested on {new Date(
+              stamped.review_requested_at as string,
+            ).toLocaleDateString()}{" "}
+            — one ask is enough, so there is nothing more to send for this job.
+          </p>
+          {roles.includes("admin") && (
+            <EditReviewLinkButton
+              onEdit={() => {
+                setLinkDraft(reviewUrl);
+                setEditingLink(true);
+              }}
+            />
+          )}
+        </div>
       ) : link.isLoading ? (
         <p className="text-sm text-muted-foreground">Preparing the request…</p>
       ) : state === "needs_link" ? (
@@ -156,23 +182,12 @@ export function ReviewRequest({ job, lead }: { job: Job; lead: Lead | undefined 
             review link once and every finished job will have its request ready to send.
           </p>
           {roles.includes("admin") ? (
-            <div className="flex flex-wrap gap-2">
-              <Input
-                aria-label="Google review link"
-                placeholder="https://g.page/r/…"
-                value={linkDraft}
-                onChange={(e) => setLinkDraft(e.target.value)}
-                className="min-w-56 flex-1"
-              />
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy || !linkDraft.trim()}
-                onClick={() => void saveLink()}
-              >
-                Save link
-              </Button>
-            </div>
+            <ReviewLinkForm
+              draft={linkDraft}
+              busy={busy}
+              onDraft={setLinkDraft}
+              onSave={() => void saveLink()}
+            />
           ) : (
             <p className="text-sm text-muted-foreground">
               The owner has not added the company&apos;s Google review link yet.
@@ -180,14 +195,24 @@ export function ReviewRequest({ job, lead }: { job: Job; lead: Lead | undefined 
           )}
         </div>
       ) : (
-        <ReadyRequest
-          job={job}
-          lead={lead}
-          reviewUrl={reviewUrl}
-          busy={busy}
-          onChannel={setChannel}
-          onMarkSent={() => void markSent()}
-        />
+        <div className="grid gap-3">
+          <ReadyRequest
+            job={job}
+            lead={lead}
+            reviewUrl={reviewUrl}
+            busy={busy}
+            onChannel={setChannel}
+            onMarkSent={() => void markSent()}
+          />
+          {roles.includes("admin") && (
+            <EditReviewLinkButton
+              onEdit={() => {
+                setLinkDraft(reviewUrl);
+                setEditingLink(true);
+              }}
+            />
+          )}
+        </div>
       )}
     </section>
   );
@@ -280,5 +305,56 @@ function ReadyRequest({
         </p>
       </div>
     </div>
+  );
+}
+
+/** The paste-and-save form for the company's Google review link, shared
+ * by the first-time setup and the replace-an-existing-link edit. */
+function ReviewLinkForm({
+  draft,
+  busy,
+  onDraft,
+  onSave,
+  onCancel,
+}: {
+  draft: string;
+  busy: boolean;
+  onDraft: (value: string) => void;
+  onSave: () => void;
+  onCancel?: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Input
+        aria-label="Google review link"
+        placeholder="https://g.page/r/…"
+        value={draft}
+        onChange={(e) => onDraft(e.target.value)}
+        className="min-w-56 flex-1"
+      />
+      <Button type="button" size="sm" disabled={busy || !draft.trim()} onClick={onSave}>
+        Save link
+      </Button>
+      {onCancel && (
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
+          Cancel
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** A saved review link must stay correctable: a wrong paste (or a
+ * changed Google link) otherwise sends every future review request to
+ * the wrong page with no in-app way to fix it. */
+function EditReviewLinkButton({ onEdit }: { onEdit: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onEdit}
+      className="justify-self-start text-xs text-muted-foreground underline underline-offset-2"
+    >
+      Edit the saved Google review link
+    </button>
   );
 }

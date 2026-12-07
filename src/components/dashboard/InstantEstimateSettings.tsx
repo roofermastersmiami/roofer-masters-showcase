@@ -83,21 +83,30 @@ function Rate({
   const [enabled, setEnabled] = useState(active);
   const [busy, setBusy] = useState(false);
   async function save() {
-    setBusy(true);
+    // Validation and the save itself fail differently: a bad number is
+    // the roofer's to fix, a failed save is not — don't blame the
+    // numbers for a network or permission error.
+    let data: ReturnType<typeof rateSchema.parse>;
     try {
-      const data = rateSchema.parse({
+      data = rateSchema.parse({
         category,
         low_cents: Math.round(Number(min) * 100),
         high_cents: Math.round(Number(max) * 100),
         enabled,
       });
+    } catch {
+      toast.error("Enter a positive minimum and a maximum at least as high.");
+      return;
+    }
+    setBusy(true);
+    try {
       const { error } = await supabase.from("instant_roof_rates").upsert(data);
       if (error) throw error;
       await qc.invalidateQueries({ queryKey: ["owner-instant-rates"] });
       await qc.invalidateQueries({ queryKey: ["instant-rates"] });
       toast.success("Roof pricing saved");
     } catch {
-      toast.error("Enter a positive minimum and a maximum at least as high.");
+      toast.error("Could not save pricing. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
