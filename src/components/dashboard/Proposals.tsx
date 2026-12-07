@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
 import { ROOF_CATEGORIES } from "@/lib/proposal-schema";
+import { parseDocumentLanguage } from "@/lib/document-language";
 import { proposalsQuery, readProposalPdf, downloadPdf, type Proposal } from "./proposal-data";
 import { ProposalComposer, type ComposerConfig } from "./ProposalComposer";
 import { ProposalTemplates } from "./ProposalTemplates";
@@ -213,6 +214,9 @@ export function Proposals({
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-semibold uppercase text-muted-foreground">
                         {proposal.category}
+                        {parseDocumentLanguage(proposal.language) === "es" && (
+                          <span className="text-primary"> · Español</span>
+                        )}
                       </p>
                       <h3 className="mt-1 break-words text-lg font-bold">{proposal.title}</h3>
                     </div>

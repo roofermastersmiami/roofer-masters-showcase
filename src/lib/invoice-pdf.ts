@@ -1,6 +1,12 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { itemSchema, money } from "./crm-schema";
 import { formatMeasurementAddress, isSamePropertyAddress } from "./roof-address-display";
+import {
+  docText,
+  formatDocumentDate,
+  parseDocumentLanguage,
+  type DocumentLanguage,
+} from "./document-language";
 import { z } from "zod";
 import type { Json } from "@/integrations/supabase/types";
 export async function generateInvoicePdf(
@@ -16,9 +22,13 @@ export async function generateInvoicePdf(
     deposit_cents: number;
     due_date: string;
     notes: string;
+    /** crm_invoices.language (migration 0098); absent on older rows. */
+    language?: string | null;
   },
   address = "",
+  language?: DocumentLanguage,
 ) {
+  const lang = language ?? parseDocumentLanguage(invoice.language);
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -53,33 +63,33 @@ export async function generateInvoicePdf(
     }
   };
   line("ROOFER MASTERS", true);
-  line("YOUR ROOF, OUR MASTERPIECE");
+  line(docText(lang, "proposalTagline"));
   line("305-942-3093 | roofermasters@gmail.com");
   y -= 15;
-  line(`INVOICE RM-${invoice.number}`, true);
+  line(`${docText(lang, "invoiceWord")} RM-${invoice.number}`, true);
   line(invoice.title);
   // Same rule as the proposal PDF: a customer named with the property
   // address itself gets the address once, in its short form — never the
   // name and the raw long-form address back to back.
   if (address && isSamePropertyAddress(invoice.customer_name, address)) {
-    line(`Bill to: ${formatMeasurementAddress(address)}`);
+    line(`${docText(lang, "billTo")}: ${formatMeasurementAddress(address)}`);
   } else {
-    line(`Bill to: ${invoice.customer_name}`);
+    line(`${docText(lang, "billTo")}: ${invoice.customer_name}`);
     if (address) line(formatMeasurementAddress(address));
   }
-  line(`Due: ${invoice.due_date}`);
+  line(`${docText(lang, "due")}: ${formatDocumentDate(invoice.due_date, lang)}`);
   y -= 15;
   for (const item of z.array(itemSchema).safeParse(invoice.items).data ?? [])
     line(
       `${item.description} | ${item.quantity} x ${money(item.unit_cents)} = ${money(Math.round(item.quantity * item.unit_cents))}`,
     );
   y -= 15;
-  line(`Subtotal: ${money(invoice.subtotal_cents)}`);
-  line(`Tax: ${money(invoice.tax_cents)}`);
-  line(`Invoice total: ${money(invoice.total_cents)}`, true);
-  line(`Deposit requested: ${money(invoice.deposit_cents)}`);
-  line(`Payments recorded: ${money(invoice.paid_cents)}`);
-  line(`Balance due: ${money(invoice.total_cents - invoice.paid_cents)}`, true);
+  line(`${docText(lang, "subtotal")}: ${money(invoice.subtotal_cents)}`);
+  line(`${docText(lang, "includedTax")}: ${money(invoice.tax_cents)}`);
+  line(`${docText(lang, "invoiceTotal")}: ${money(invoice.total_cents)}`, true);
+  line(`${docText(lang, "depositRequested")}: ${money(invoice.deposit_cents)}`);
+  line(`${docText(lang, "paymentsRecorded")}: ${money(invoice.paid_cents)}`);
+  line(`${docText(lang, "balanceDue")}: ${money(invoice.total_cents - invoice.paid_cents)}`, true);
   if (invoice.notes) {
     y -= 15;
     line(invoice.notes);

@@ -3,7 +3,10 @@ import { createServerFn } from "@tanstack/react-start";
 import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import type { Database } from "@/integrations/supabase/types";
 import { invoiceSchema, invoiceTotals } from "./crm-schema";
+
+type InvoiceInsert = Database["public"]["Tables"]["crm_invoices"]["Insert"];
 
 export const createInvoice = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -51,26 +54,31 @@ export const createInvoice = createServerFn({ method: "POST" })
       throw new Error("Invoice deposit exceeds the supported amount");
     }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // `language` (migration 0098) is not in the generated types yet;
+    // the cast keeps the typed write while the field rides along to
+    // the database at runtime.
+    const invoiceInsert = {
+      company_id: lead.company_id,
+      lead_id: data.lead_id,
+      proposal_id: data.proposal_id,
+      property_id: propertyId,
+      title: data.title,
+      customer_name: lead.name,
+      customer_email: lead.email ?? "",
+      customer_address: lead.address ?? "",
+      items: data.items,
+      subtotal_cents: totals.subtotal,
+      tax_cents: totals.tax,
+      total_cents: totals.total,
+      deposit_cents: depositCents,
+      due_date: data.due_date,
+      notes: data.notes,
+      environment: data.environment,
+      language: data.language,
+    } as InvoiceInsert;
     const { data: invoice, error } = await supabaseAdmin
       .from("crm_invoices")
-      .insert({
-        company_id: lead.company_id,
-        lead_id: data.lead_id,
-        proposal_id: data.proposal_id,
-        property_id: propertyId,
-        title: data.title,
-        customer_name: lead.name,
-        customer_email: lead.email ?? "",
-        customer_address: lead.address ?? "",
-        items: data.items,
-        subtotal_cents: totals.subtotal,
-        tax_cents: totals.tax,
-        total_cents: totals.total,
-        deposit_cents: depositCents,
-        due_date: data.due_date,
-        notes: data.notes,
-        environment: data.environment,
-      })
+      .insert(invoiceInsert)
       .select("id")
       .single();
     if (error || !invoice) throw new Error("Could not save invoice");
@@ -121,5 +129,21 @@ export const getSharedInvoice = createServerFn({ method: "GET" })
       .gt("expires_at", new Date().toISOString())
       .maybeSingle();
     if (error) throw new Error("Could not load shared invoice");
-    return invoice;
+    if (!invoice) return null;
+    // The invoice's customer-document language (migration 0098) rides
+    // in a separate tolerant read: the generated types predate the
+    // column, and the payment page must keep working (in English)
+    // until the migration is applied.
+    let language: string | null = null;
+    try {
+      const langResult = await (supabaseAdmin as any)
+        .from("crm_invoices")
+        .select("language")
+        .eq("token", data.token)
+        .maybeSingle();
+      if (!langResult.error) language = langResult.data?.language ?? null;
+    } catch {
+      language = null;
+    }
+    return { ...invoice, language };
   });

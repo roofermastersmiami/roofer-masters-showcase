@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/dialog";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { createInvoice, changeInvoiceStatus } from "@/lib/invoices.functions";
+import { docText, parseDocumentLanguage, type DocumentLanguage } from "@/lib/document-language";
 import { cancelInvoiceCheckout } from "@/lib/invoice-payments.functions";
 import { getStripeEnvironment } from "@/lib/stripe";
 import {
@@ -186,6 +187,7 @@ function InvoiceComposer({
   ]);
   const [tax, setTax] = useState(0);
   const [deposit, setDeposit] = useState(0);
+  const [language, setLanguage] = useState<DocumentLanguage>("en");
   const [due, setDue] = useState(new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10));
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
@@ -206,6 +208,9 @@ function InvoiceComposer({
     if (p) {
       setTitle(p.title);
       setItems([{ description: p.title, quantity: 1, unit_cents: dollarsToCents(p.amount ?? 0) }]);
+      // An invoice born from a Spanish proposal starts in Spanish; the
+      // roofer can still flip it below before saving.
+      setLanguage(parseDocumentLanguage(p.language));
     }
   }
   async function submit() {
@@ -222,6 +227,7 @@ function InvoiceComposer({
           due_date: due,
           notes,
           environment: getStripeEnvironment(),
+          language,
         },
       });
       await qc.invalidateQueries({ queryKey: ["crm-invoices"] });
@@ -276,6 +282,22 @@ function InvoiceComposer({
           <Field label="Invoice title">
             <Input required value={title} onChange={(e) => setTitle(e.target.value)} />
           </Field>
+          <div className="grid gap-2">
+            <Choice
+              label="Document language"
+              value={language}
+              onChange={(v) => setLanguage(parseDocumentLanguage(v))}
+              options={[
+                { value: "en", label: "English" },
+                { value: "es", label: "Español" },
+              ]}
+            />
+            <p className="text-xs text-muted-foreground">
+              Spanish prints the invoice&apos;s headings, labels and totals in Spanish. Item
+              descriptions and notes stay exactly as you type them — your own wording is never
+              translated.
+            </p>
+          </div>
           <div className="space-y-3">
             {items.map((item, index) => (
               <div
@@ -396,6 +418,7 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
   const [reference, setReference] = useState("");
   const [received, setReceived] = useState(new Date().toISOString().slice(0, 10));
   const rows = z.array(itemSchema).safeParse(invoice.items);
+  const lang = parseDocumentLanguage(invoice.language);
   const url = `${window.location.origin}/invoice/${invoice.token}`;
   async function action(fn: () => Promise<unknown>, message: string) {
     setBusy(true);
@@ -444,6 +467,7 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
         <div className="flex items-center justify-between">
           <span className="text-sm font-semibold capitalize text-primary">
             {invoiceState(invoice)} · {invoice.environment === "sandbox" ? "Test" : "Live"}
+            {lang === "es" && <span className="normal-case"> · Español</span>}
           </span>
           <span className="text-sm text-muted-foreground">Due {invoice.due_date}</span>
         </div>
@@ -516,7 +540,7 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
               </Button>
               <Button variant="outline" asChild>
                 <a
-                  href={`mailto:${invoice.customer_email}?subject=${encodeURIComponent(`Invoice RM-${invoice.number} | Roofer Masters`)}&body=${encodeURIComponent(`Hello ${invoice.customer_name},\n\nYour roofing invoice is ready:\n${url}\n\nRoofer Masters · 305-942-3093`)}`}
+                  href={`mailto:${invoice.customer_email}?subject=${encodeURIComponent(`${docText(lang, "invoiceSubjectWord")} RM-${invoice.number} | Roofer Masters`)}&body=${encodeURIComponent(`${docText(lang, "emailGreeting")} ${invoice.customer_name},\n\n${docText(lang, "invoiceReadyLine")}\n${url}\n\nRoofer Masters · 305-942-3093`)}`}
                 >
                   <Mail /> Email draft
                 </a>
@@ -525,7 +549,7 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
                 <a
                   target="_blank"
                   rel="noreferrer"
-                  href={`https://wa.me/?text=${encodeURIComponent(`Your Roofer Masters invoice: ${url}`)}`}
+                  href={`https://wa.me/?text=${encodeURIComponent(`${docText(lang, "whatsappInvoiceLine")} ${url}`)}`}
                 >
                   WhatsApp
                 </a>

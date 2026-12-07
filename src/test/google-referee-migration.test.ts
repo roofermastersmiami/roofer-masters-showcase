@@ -15,18 +15,18 @@ const replayWorkflow = readFileSync(
 );
 
 describe("google referee migration 0099", () => {
-  it("registers migration 0099 after 0097 and bumps the replay counts to 99", () => {
-    const entry = journal.entries.find((item: { idx: number }) => item.idx === 98);
-    const previous = journal.entries.find((item: { idx: number }) => item.idx === 97);
-    expect(entry).toMatchObject({ idx: 98, tag: "0099_google_referee" });
-    expect(previous).toMatchObject({ idx: 97, tag: "0097_supplier_price_watch" });
+  it("registers migration 0099 after 0098 and bumps the replay counts to 100", () => {
+    const entry = journal.entries.find((item: { idx: number }) => item.idx === 99);
+    const previous = journal.entries.find((item: { idx: number }) => item.idx === 98);
+    expect(entry).toMatchObject({ idx: 99, tag: "0099_google_referee" });
+    expect(previous).toMatchObject({ idx: 98, tag: "0098_spanish_documents" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(99);
-    expect(replayWorkflow).toContain("journal.entries.length !== 99");
-    expect(replayWorkflow).toContain("Expected 99 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 99");
+    expect(journal.entries).toHaveLength(100);
+    expect(replayWorkflow).toContain("journal.entries.length !== 100");
+    expect(replayWorkflow).toContain("Expected 100 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 100");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 99",
+      "max(sequence_no) FROM public.migration_replay_history) <> 100",
     );
   });
 
