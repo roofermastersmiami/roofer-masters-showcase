@@ -15,6 +15,22 @@
 -- provider subscription object. Subscription rows are platform-managed state
 -- only — clients can read their own company's row and can never write one, so
 -- no company can mark itself active/trialing from the browser.
+--
+-- tenant-audit: reviewed — every company-scoped table here
+-- (crm_company_subscriptions, crm_company_profiles,
+-- crm_company_onboarding_steps) enables FORCE RLS and scopes reads/writes
+-- through is_crm_company_member / is_crm_company_admin, the same helpers as
+-- 0041. crm_company_subscriptions deliberately grants authenticated SELECT
+-- only, with no INSERT/UPDATE/DELETE policy at all: subscription state is
+-- writable solely by service_role. The plan catalog is platform reference
+-- data (no tenant rows) and is read-only to clients. The one SECURITY
+-- DEFINER function, create_crm_company_with_setup, derives the actor only
+-- from auth.uid(), refuses accounts that already hold a membership, and
+-- writes only rows keyed to the company it creates in the same transaction
+-- for that same uid (company, owner membership, profile, trial
+-- subscription, onboarding step); its user_roles insert targets the
+-- caller's own uid with ON CONFLICT DO NOTHING, mirroring the 0000 owner
+-- trigger. EXECUTE is revoked from PUBLIC/anon.
 
 DO $$ BEGIN
   CREATE TYPE public.crm_subscription_status AS ENUM (
