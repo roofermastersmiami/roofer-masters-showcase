@@ -76,7 +76,9 @@ describe("nightly data export migration 0095", () => {
     // crm_company_branding stays out of the SQL gate: in the
     // migration history it is keyed by owner_user_id, not
     // company_id, so referencing it would fail the replay.
-    const gateBody = migration.slice(migration.indexOf("crm_data_export_work_pending()"));
+    const gateBody = migration.slice(
+      migration.indexOf("CREATE OR REPLACE FUNCTION public.crm_data_export_work_pending"),
+    );
     expect(gateBody).not.toContain("crm_company_branding");
   });
 

@@ -36,7 +36,7 @@ describe("manual lead creation migration", () => {
     expect(replayWorkflow).toContain(
       "max(sequence_no) FROM public.migration_replay_history) <> 96",
     );
-    expect(replayWorkflow).toContain("Apply remaining 52 migrations");
+    expect(replayWorkflow).toContain("Apply remaining 54 migrations");
   });
 
   it("extends the lead source enum and the shared labels together", () => {
