@@ -140,16 +140,40 @@ export const refundsQuery = queryOptions({
     }
   },
 });
+export type ProposalShareViewSummary = {
+  proposal_id: string;
+  signed_at: string | null;
+  signed_name: string | null;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
+  // View tracking (migration 0108); absent on rows read before it applies.
+  view_count?: number;
+  first_viewed_at?: string | null;
+  last_viewed_at?: string | null;
+};
 export const allSharesQuery = queryOptions({
   queryKey: ["all-proposal-shares"],
-  queryFn: async () => {
+  queryFn: async (): Promise<ProposalShareViewSummary[]> => {
+    // View counters (migration 0108) postdate the generated types, so
+    // the select runs through a tolerant handle; if the columns are
+    // not there yet, fall back to the base select with no view state.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const client = supabase as any;
+    const withViews = await client
+      .from("proposal_shares")
+      .select(
+        "proposal_id, signed_at, signed_name, expires_at, revoked_at, created_at, view_count, first_viewed_at, last_viewed_at",
+      );
+    if (!withViews.error) return (withViews.data ?? []) as ProposalShareViewSummary[];
     const { data, error } = await supabase
       .from("proposal_shares")
       .select("proposal_id, signed_at, signed_name, expires_at, revoked_at, created_at");
     if (error) throw error;
-    return data ?? [];
+    return (data ?? []) as ProposalShareViewSummary[];
   },
 });
+
 export const permitApplicationsQuery = queryOptions({
   queryKey: ["roof-permit-applications"],
   queryFn: async () => {

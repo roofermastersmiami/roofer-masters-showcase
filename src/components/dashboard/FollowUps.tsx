@@ -275,6 +275,24 @@ export function FollowUps({
                 <p className="text-sm text-muted-foreground">
                   {leads.find((l) => l.id === p.lead_id)?.name ?? "No customer"}
                 </p>
+                {(() => {
+                  // View tracking (migration 0108): the follow-up strip
+                  // shows whether the customer has opened the link.
+                  const mine = (shares.data ?? []).filter((s) => s.proposal_id === p.id);
+                  const views = mine.reduce((sum, s) => sum + (s.view_count ?? 0), 0);
+                  const last = mine
+                    .map((s) => s.last_viewed_at)
+                    .filter(Boolean)
+                    .sort()
+                    .at(-1);
+                  return (
+                    <p className="text-sm text-muted-foreground">
+                      {views > 0
+                        ? `Opened ${views} time${views === 1 ? "" : "s"}${last ? ` · last ${new Date(last).toLocaleString()}` : ""} — not signed yet`
+                        : "Not opened yet"}
+                    </p>
+                  );
+                })()}
               </div>
               <Button
                 variant="outline"

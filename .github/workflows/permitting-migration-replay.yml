@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 108) throw new Error(`Expected 108 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 109) throw new Error(`Expected 109 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/108: ${item.tag}`);
+            console.log(`Applying ${item.index}/109: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/108: ${item.tag}`);
+            console.log(`Applying ${item.index}/109: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 108 migrations and Permitting schema/security
+      - name: Verify all 109 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 108 THEN
-              RAISE EXCEPTION 'Expected 108 applied migrations, found %', applied_count;
+            IF applied_count <> 109 THEN
+              RAISE EXCEPTION 'Expected 109 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 108 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 109 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 108 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 109 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -409,6 +409,87 @@ jobs:
             RAISE NOTICE 'Verified create_crm_company_with_setup end-to-end: two same-name signups, distinct non-null slugs, all setup rows present.';
           END
           $verify_setup$;
+          SQL
+
+      - name: Verify proposal signing schema and void-on-edit trigger (0108)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_signing$
+          DECLARE
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            proposal_a uuid;
+            proposal_b uuid;
+            share_a uuid;
+          BEGIN
+            IF to_regclass('public.proposal_share_views') IS NULL THEN
+              RAISE EXCEPTION 'proposal_share_views table missing (0108)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public' AND table_name = 'proposals' AND column_name = 'status'
+            ) THEN
+              RAISE EXCEPTION 'proposals.status column missing (0108)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_trigger
+              WHERE tgname = 'proposal_shares_void_on_edit' AND NOT tgisinternal
+            ) THEN
+              RAISE EXCEPTION 'Void-on-edit trigger missing (0108)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'proposal_share_views'
+                AND policyname = 'Company members read proposal share views'
+            ) THEN
+              RAISE EXCEPTION 'proposal_share_views company policy missing (0108)';
+            END IF;
+
+            -- Two proposals for the fixture company; sign A only.
+            INSERT INTO public.proposals (title, category, company_id, scope, terms, amount, file_path, status)
+            VALUES ('Signing Replay A', 'Metal Roof', fixture_company, 'scope a', 'terms a', 1000, 'a/original.pdf', 'signed')
+            RETURNING id INTO proposal_a;
+            INSERT INTO public.proposals (title, category, company_id, scope, terms, amount, file_path, status)
+            VALUES ('Signing Replay B', 'Metal Roof', fixture_company, 'scope b', 'terms b', 2000, 'b/original.pdf', 'sent')
+            RETURNING id INTO proposal_b;
+            INSERT INTO public.proposal_shares (proposal_id, company_id, signed_name, signed_at, signature_data, document_hash)
+            VALUES (proposal_a, fixture_company, 'Replay Signer', now(), 'data:image/png;base64,AAAA', 'replay-hash')
+            RETURNING id INTO share_a;
+            INSERT INTO public.proposal_shares (proposal_id, company_id)
+            VALUES (proposal_b, fixture_company);
+
+            -- Editing B (unsigned) must not touch A's signature.
+            UPDATE public.proposals SET title = 'Signing Replay B v2' WHERE id = proposal_b;
+            IF NOT EXISTS (
+              SELECT 1 FROM public.proposal_shares
+              WHERE id = share_a AND signed_at IS NOT NULL AND document_hash = 'replay-hash'
+            ) THEN
+              RAISE EXCEPTION 'Editing proposal B voided proposal A signature (0108 isolation failure)';
+            END IF;
+
+            -- Editing the signed proposal A voids its signature and
+            -- drops the proposal status back from signed to sent.
+            UPDATE public.proposals SET scope = 'scope a revised' WHERE id = proposal_a;
+            IF EXISTS (
+              SELECT 1 FROM public.proposal_shares
+              WHERE id = share_a AND (signed_at IS NOT NULL OR signature_data IS NOT NULL OR document_hash IS NOT NULL)
+            ) THEN
+              RAISE EXCEPTION 'Editing signed proposal A did not void its signature (0108)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM public.proposal_shares
+              WHERE id = share_a AND signature_voided_at IS NOT NULL
+            ) THEN
+              RAISE EXCEPTION 'Voided signature has no signature_voided_at stamp (0108)';
+            END IF;
+            IF (SELECT status FROM public.proposals WHERE id = proposal_a) <> 'sent' THEN
+              RAISE EXCEPTION 'Voided proposal did not fall back to sent status (0108)';
+            END IF;
+
+            RAISE NOTICE 'Verified proposal signing (0108): schema, company policy, void-on-edit trigger, and cross-proposal isolation.';
+          END
+          $verify_signing$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline

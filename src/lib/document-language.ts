@@ -113,6 +113,25 @@ const en = {
   drawSignatureError: "Draw your signature and tap Use signature",
   signedToast: "Proposal signed — thank you!",
   signError: "Could not record your signature",
+  // Native signing flow (migration 0108): option tiers, ESIGN consent,
+  // typed signature and the signed-copy download.
+  chooseOption: "Choose your option",
+  chooseOptionHelp:
+    "Pick the option you want, then sign below. Only the option you choose becomes your agreement.",
+  selectedOption: "Selected option",
+  typeSignature: "Type signature",
+  drawSignatureTab: "Draw",
+  typeSignatureTab: "Type",
+  typedSignatureHelp:
+    "Type your full name exactly as it appears above — it becomes your signature.",
+  consentLabel:
+    "I agree to sign this proposal electronically. I understand my electronic signature is the legal equivalent of my handwritten signature, that I will receive a signed copy, and that I can call Roofer Masters at 305-942-3093 to request a paper copy instead.",
+  consentRequired: "Please check the consent box to sign electronically",
+  chooseOptionRequired: "Please choose an option first",
+  downloadSignedCopy: "Download signed copy",
+  signedOptionLine: "Option chosen",
+  viewedAwaiting: "Waiting for the customer to open the link",
+
   openPdf: "Open / download PDF",
   proposalUnavailableTitle: "Proposal link unavailable",
   proposalUnavailableBody:
@@ -195,6 +214,23 @@ const es: Record<DocumentStringKey, string> = {
   drawSignatureError: "Dibuje su firma y toque «Usar firma»",
   signedToast: "Propuesta firmada. ¡Gracias!",
   signError: "No se pudo registrar su firma",
+  chooseOption: "Elija su opción",
+  chooseOptionHelp:
+    "Elija la opción que desea y firme a continuación. Solo la opción elegida formará parte de su acuerdo.",
+  selectedOption: "Opción seleccionada",
+  typeSignature: "Escriba su firma",
+  drawSignatureTab: "Dibujar",
+  typeSignatureTab: "Escribir",
+  typedSignatureHelp:
+    "Escriba su nombre completo exactamente como aparece arriba: se convertirá en su firma.",
+  consentLabel:
+    "Acepto firmar esta propuesta electrónicamente. Entiendo que mi firma electrónica es el equivalente legal de mi firma manuscrita, que recibiré una copia firmada y que puedo llamar a Roofer Masters al 305-942-3093 para solicitar una copia en papel.",
+  consentRequired: "Marque la casilla de consentimiento para firmar electrónicamente",
+  chooseOptionRequired: "Primero elija una opción",
+  downloadSignedCopy: "Descargar copia firmada",
+  signedOptionLine: "Opción elegida",
+  viewedAwaiting: "En espera de que el cliente abra el enlace",
+
   openPdf: "Abrir / descargar el PDF",
   proposalUnavailableTitle: "Enlace de propuesta no disponible",
   proposalUnavailableBody:
