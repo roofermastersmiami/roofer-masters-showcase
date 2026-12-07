@@ -70,6 +70,7 @@ import type {
 } from "@/lib/permit-jurisdiction-checklists";
 import { buildPermitDocumentPath, validatePermitDocument } from "@/lib/permit-document-validation";
 import { supabase } from "@/integrations/supabase/client";
+import { formatMeasurementAddress } from "@/lib/roof-address-display";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -2949,7 +2950,7 @@ export function PermitRecords() {
                       {jobs.map((job) => (
                         <option key={job.id} value={job.id}>
                           {job.title}
-                          {job.address ? ` — ${job.address}` : ""}
+                          {job.address ? ` — ${formatMeasurementAddress(job.address)}` : ""}
                         </option>
                       ))}
                     </select>
@@ -3773,7 +3774,7 @@ export function PermitRecords() {
                               <td className="py-3 pr-3">
                                 <div className="font-medium">{job?.title ?? "Roofing job"}</div>
                                 <div className="text-xs text-muted-foreground">
-                                  {job?.address ?? ""}
+                                  {job?.address ? formatMeasurementAddress(job.address) : ""}
                                 </div>
                               </td>
                               <td className="py-3 pr-3">
