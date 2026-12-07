@@ -340,7 +340,7 @@ function InvoiceComposer({
             </Button>
           </div>
           <div className="grid gap-4 sm:grid-cols-3">
-            <NumberField label="Included tax (%)" value={tax} max={100} onChange={setTax} />
+            <NumberField label="Tax (%)" value={tax} max={100} onChange={setTax} />
             <NumberField label="Deposit (%)" value={deposit} max={100} onChange={setDeposit} />
             <Field label="Due date">
               <Input

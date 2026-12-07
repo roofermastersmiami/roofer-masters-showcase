@@ -139,7 +139,7 @@ function SharedInvoice() {
         <dl className="ml-auto mt-6 grid max-w-sm grid-cols-2 gap-3 text-sm">
           <dt>Subtotal</dt>
           <dd className="text-right">{money(invoice.subtotal_cents)}</dd>
-          <dt>Included tax</dt>
+          <dt>Tax</dt>
           <dd className="text-right">{money(invoice.tax_cents)}</dd>
           <dt>Invoice total</dt>
           <dd className="text-right font-bold">{money(invoice.total_cents)}</dd>

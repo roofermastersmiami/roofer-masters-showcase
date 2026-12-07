@@ -75,7 +75,7 @@ export async function generateInvoicePdf(
     );
   y -= 15;
   line(`Subtotal: ${money(invoice.subtotal_cents)}`);
-  line(`Included tax: ${money(invoice.tax_cents)}`);
+  line(`Tax: ${money(invoice.tax_cents)}`);
   line(`Invoice total: ${money(invoice.total_cents)}`, true);
   line(`Deposit requested: ${money(invoice.deposit_cents)}`);
   line(`Payments recorded: ${money(invoice.paid_cents)}`);
