@@ -15,16 +15,16 @@ const replayWorkflow = readFileSync(
 );
 
 describe("invoice refunds migration 0105", () => {
-  it("registers migration 0105 after 0104 and bumps the replay counts to 110", () => {
+  it("registers migration 0105 after 0104 and bumps the replay counts to 111", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 105);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 104);
     expect(entry).toMatchObject({ idx: 105, tag: "0105_invoice_refunds" });
     expect(previous).toMatchObject({ idx: 104, tag: "0104_invoice_email_automation" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(110);
-    expect(replayWorkflow).toContain("journal.entries.length !== 110");
-    expect(replayWorkflow).toContain("Expected 110 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 110");
+    expect(journal.entries).toHaveLength(111);
+    expect(replayWorkflow).toContain("journal.entries.length !== 111");
+    expect(replayWorkflow).toContain("Expected 111 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 111");
   });
 
   it("creates the refunds table with the provider-id idempotency index", () => {
