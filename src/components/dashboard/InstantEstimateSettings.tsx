@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Save, PhoneOff } from "lucide-react";
+import { Save } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { ROOF_TYPES, rateSchema } from "@/lib/instant-estimate-schema";
 import { SUGGESTED_RATES } from "@/lib/pricing-templates";
@@ -53,16 +53,6 @@ export function InstantEstimateSettings() {
       )}
       <MaterialsTemplates />
       <RoofAssemblies />
-      <section className="mt-10 border-t border-border pt-6">
-        <h3 className="flex items-center gap-2 text-xl font-bold">
-          <PhoneOff className="size-5" /> AI receptionist — not connected
-        </h3>
-        <p className="mt-3 text-sm text-muted-foreground">
-          English and Spanish phone answering requires a calling-service connection and missed-call
-          forwarding. No calls are being answered, jobs created from calls, or estimates sent by
-          phone yet.
-        </p>
-      </section>
     </div>
   );
 }

@@ -17,7 +17,6 @@ import { SiteHeader } from "@/components/site/SiteHeader";
 import { SiteFooter } from "@/components/site/SiteFooter";
 import { MobileActionBar } from "@/components/site/MobileActionBar";
 import { ChatWidget } from "@/components/site/ChatWidget";
-import { FreeAiReceptionist } from "@/components/FreeAiReceptionist";
 import { IntroLoader } from "@/components/site/IntroLoader";
 import { siteContentQuery } from "@/lib/content.functions";
 import { registerServiceWorker } from "@/lib/register-sw";
@@ -211,11 +210,6 @@ function RootComponent() {
           <SiteFooter />
           <MobileActionBar />
           <ChatWidget />
-          {/* Below md the sticky MobileActionBar owns the bottom edge
-              (~80px tall); the receptionist pill sits above it there
-              instead of covering the Call Now button, and drops back
-              to the corner once the bar hides at md. */}
-          <FreeAiReceptionist className="!bottom-24 !left-5 !right-auto md:!bottom-5" />
         </>
       )}
       <Toaster richColors position="top-center" />

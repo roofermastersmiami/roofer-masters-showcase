@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { Loader2, MessageCircle, Send, X } from "lucide-react";
+import { Loader2, MessageCircle, Phone, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { getChatMessages, sendChatMessage, startChat } from "@/lib/leads.functions";
 import { chatStartSchema } from "@/lib/lead-schema";
+import {
+  CHAT_QUICK_ANSWERS,
+  buildChatAutoReply,
+  shouldShowAutoReply,
+  type ChatQuickAnswer,
+} from "@/lib/chat-assistant";
 import { BUSINESS } from "@/lib/site";
 import { LogoMark } from "./Logo";
 import { cn } from "@/lib/utils";
 
 type Session = { leadId: string; token: string; name: string };
 type Msg = { id: string; sender: string; body: string; created_at: string };
+type FaqExchange = { id: string; question: string; answer: string };
 const KEY = "rm-chat-session";
 
 export function ChatWidget() {
@@ -20,6 +27,7 @@ export function ChatWidget() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [draft, setDraft] = useState("");
   const [form, setForm] = useState({ name: "", phone: "", email: "", message: "" });
+  const [faq, setFaq] = useState<FaqExchange[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -61,7 +69,7 @@ export function ChatWidget() {
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages, open]);
+  }, [messages, faq, open]);
 
   async function onStart(e: React.FormEvent) {
     e.preventDefault();
@@ -76,12 +84,30 @@ export function ChatWidget() {
       const res = await start({ data: parsed.data });
       const s = { leadId: res.leadId, token: res.token, name: parsed.data.name };
       localStorage.setItem(KEY, JSON.stringify(s));
+      // Seed the visitor's own first message so the conversation — and
+      // the automated greeting that answers it — appears the moment the
+      // chat starts; the next poll replaces this with the stored rows.
+      setMessages([
+        {
+          id: `tmp-start-${Date.now()}`,
+          sender: "customer",
+          body: parsed.data.message,
+          created_at: new Date().toISOString(),
+        },
+      ]);
       setSession(s);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start chat");
     } finally {
       setBusy(false);
     }
+  }
+
+  function onQuickAnswer(qa: ChatQuickAnswer) {
+    setFaq((prev) => [
+      ...prev,
+      { id: `${qa.id}-${Date.now()}`, question: qa.label, answer: qa.answer },
+    ]);
   }
 
   async function onSend(e: React.FormEvent) {
@@ -168,14 +194,19 @@ export function ChatWidget() {
               <Button type="submit" variant="hero" size="lg" disabled={busy}>
                 {busy ? <Loader2 className="animate-spin" /> : <Send />} Start chat
               </Button>
-              <a
-                href={BUSINESS.whatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-center text-xs font-semibold text-primary"
-              >
-                Or message us on WhatsApp
-              </a>
+              <div className="flex items-center justify-center gap-4 text-xs font-semibold">
+                <a href={BUSINESS.phoneHref} className="text-primary">
+                  Call {BUSINESS.phoneDisplay}
+                </a>
+                <a
+                  href={BUSINESS.whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-primary"
+                >
+                  Or message us on WhatsApp
+                </a>
+              </div>
             </form>
           ) : (
             <>
@@ -203,32 +234,81 @@ export function ChatWidget() {
                     </p>
                   </div>
                 ))}
-                {messages.length > 0 && messages.every((m) => m.sender === "customer") && (
-                  <p className="pt-2 text-center text-xs text-muted-foreground">
-                    Thanks {session.name.split(" ")[0]}! Our team has your message and will reply
-                    soon.
-                  </p>
+                {shouldShowAutoReply(messages) && (
+                  <div className="flex justify-start">
+                    <div className="max-w-[80%] rounded-2xl rounded-bl-sm bg-card px-3.5 py-2 text-foreground shadow-card">
+                      <p className="text-[0.65rem] font-bold uppercase tracking-wide text-muted-foreground">
+                        Automated greeting
+                      </p>
+                      <p className="mt-0.5 whitespace-pre-wrap text-sm">
+                        {buildChatAutoReply(session.name.split(" ")[0] ?? "")}
+                      </p>
+                    </div>
+                  </div>
                 )}
+                {faq.map((f) => (
+                  <div key={f.id} className="space-y-2">
+                    <div className="flex justify-end">
+                      <p className="max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-primary px-3.5 py-2 text-sm text-primary-foreground">
+                        {f.question}
+                      </p>
+                    </div>
+                    <div className="flex justify-start">
+                      <div className="max-w-[80%] rounded-2xl rounded-bl-sm bg-card px-3.5 py-2 text-foreground shadow-card">
+                        <p className="text-[0.65rem] font-bold uppercase tracking-wide text-muted-foreground">
+                          Quick answer
+                        </p>
+                        <p className="mt-0.5 whitespace-pre-wrap text-sm">{f.answer}</p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
               {error && <p className="px-4 pt-2 text-xs text-destructive">{error}</p>}
-              <form onSubmit={onSend} className="flex gap-2 border-t border-border p-3">
-                <Input
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Type a message…"
-                  className="h-11"
-                  aria-label="Message"
-                />
-                <Button
-                  type="submit"
-                  variant="call"
-                  size="icon"
-                  className="size-11"
-                  aria-label="Send"
-                >
-                  <Send />
-                </Button>
-              </form>
+              <div className="grid gap-2 border-t border-border p-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {CHAT_QUICK_ANSWERS.map((qa) => (
+                    <button
+                      key={qa.id}
+                      type="button"
+                      onClick={() => onQuickAnswer(qa)}
+                      className="rounded-full border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground transition hover:bg-muted"
+                    >
+                      {qa.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button asChild variant="call" className="h-10">
+                    <a href={BUSINESS.phoneHref}>
+                      <Phone /> Call now
+                    </a>
+                  </Button>
+                  <Button asChild variant="outline" className="h-10">
+                    <a href={BUSINESS.whatsappHref} target="_blank" rel="noopener noreferrer">
+                      <MessageCircle /> WhatsApp
+                    </a>
+                  </Button>
+                </div>
+                <form onSubmit={onSend} className="flex gap-2">
+                  <Input
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    placeholder="Type a message…"
+                    className="h-11"
+                    aria-label="Message"
+                  />
+                  <Button
+                    type="submit"
+                    variant="call"
+                    size="icon"
+                    className="size-11"
+                    aria-label="Send"
+                  >
+                    <Send />
+                  </Button>
+                </form>
+              </div>
             </>
           )}
         </div>
