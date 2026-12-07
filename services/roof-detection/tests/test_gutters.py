@@ -78,9 +78,16 @@ GOLDEN = {
         {"ridge": 52.6, "hip": 58.5, "valley": 70.1, "eave": 102.2, "rake": 101.8, "pitch_change": 0.0},
         73.9, 73.9, 28.3, 0.0, 4, 7, 3, 0,
     ),
+    # ave148 pins re-measured 2026-12-06 with the junction-repair
+    # change (_repair_inversions): one inverted junction pair on
+    # this house is now jointly re-solved instead of folding, which
+    # shortens the eave trace by 0.2 lf (73.9 -> 73.7) and moves the
+    # valley total by 0.1. Area, facet count, runs, downspouts and
+    # mouths are unchanged. The pins move with the geometry change,
+    # per the convention in the header above.
     "ave148": (
-        {"ridge": 80.3, "hip": 0.0, "valley": 45.6, "eave": 73.9, "rake": 108.4, "pitch_change": 0.0},
-        73.9, 73.9, 0.0, 0.0, 5, 9, 3, 0,
+        {"ridge": 80.3, "hip": 0.0, "valley": 45.7, "eave": 73.7, "rake": 108.4, "pitch_change": 0.0},
+        73.7, 73.7, 0.0, 0.0, 5, 9, 3, 0,
     ),
     # West Park has no drawing: the hull fallback path, measured
     # on the fitted hulls with the facet mirror (see
