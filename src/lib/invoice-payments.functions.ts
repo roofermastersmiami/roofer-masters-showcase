@@ -6,7 +6,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
 const checkoutSchema = z.object({
   token: z.string().uuid(),
-  kind: z.enum(["deposit", "balance"]),
+  kind: z.enum(["deposit", "balance", "installment"]),
   environment: z.enum(["sandbox", "live"]),
 });
 export const createInvoiceCheckout = createServerFn({ method: "POST" })

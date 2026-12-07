@@ -722,6 +722,13 @@
       "when": 1797710400012,
       "tag": "0102_payment_provider_layer",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1797710400013,
+      "tag": "0103_invoice_draw_schedules",
+      "breakpoints": true
     }
   ]
 }

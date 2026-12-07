@@ -13,6 +13,12 @@ import { getSharedInvoice } from "@/lib/invoices.functions";
 import { docText, formatDocumentDate, parseDocumentLanguage } from "@/lib/document-language";
 import { createInvoiceCheckout, confirmInvoiceCheckout } from "@/lib/invoice-payments.functions";
 import { createInvoiceAchCheckout } from "@/lib/payments/payment-settings.functions";
+import {
+  currentInstallment,
+  installmentRemaining,
+  installmentStatus,
+  parseInstallments,
+} from "@/lib/invoice-installments";
 import { getStripe, getStripeEnvironment } from "@/lib/stripe";
 import { money, itemSchema, paymentAmount } from "@/lib/crm-schema";
 import { pageMeta } from "@/lib/seo";
@@ -49,7 +55,7 @@ function SharedInvoice() {
   const qc = useQueryClient();
   const confirm = useServerFn(confirmInvoiceCheckout);
   const achCheckout = useServerFn(createInvoiceAchCheckout);
-  const [kind, setKind] = useState<"deposit" | "balance" | null>(null);
+  const [kind, setKind] = useState<"deposit" | "balance" | "installment" | null>(null);
   const [checking, setChecking] = useState(false);
   const [paymentMessage, setPaymentMessage] = useState("");
   const [achBusy, setAchBusy] = useState(false);
@@ -129,6 +135,20 @@ function SharedInvoice() {
   const items = parsedItems.success ? parsedItems.data : [];
   const balance = invoice.total_cents - invoice.paid_cents;
   const deposit = paymentAmount(invoice, "deposit");
+  // Draw schedule (phase 2): when the invoice carries one, the page
+  // collects the currently-due installment instead of deposit /
+  // balance — the schedule replaces that split entirely.
+  const installments = parseInstallments(invoice.installments);
+  const dueInstallment = currentInstallment(installments);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const installmentStatusText = (status: ReturnType<typeof installmentStatus>) =>
+    status === "paid"
+      ? docText(lang, "installmentPaid")
+      : status === "partial"
+        ? docText(lang, "installmentPartPaid")
+        : status === "overdue"
+          ? docText(lang, "installmentOverdue")
+          : docText(lang, "installmentDue");
   const canPay = import.meta.env["VITE_PAYMENTS_CLIENT_TOKEN"]?.startsWith(
     invoice.environment === "sandbox" ? "pk_test_" : "pk_live_",
   );
@@ -190,6 +210,31 @@ function SharedInvoice() {
         {invoice.notes && (
           <p className="mt-8 whitespace-pre-wrap text-sm text-muted-foreground">{invoice.notes}</p>
         )}
+        {installments.length > 0 && (
+          <section className="mt-8">
+            <h2 className="text-lg font-bold">{docText(lang, "drawSchedule")}</h2>
+            <div className="mt-3 divide-y divide-border border-y border-border">
+              {installments.map((installment) => (
+                <div key={installment.position} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-3">
+                  <span className="min-w-0 flex-1 break-words font-semibold text-foreground">
+                    {installment.name}
+                    {installment.due_date && (
+                      <span className="ml-2 text-sm font-normal text-muted-foreground">
+                        {docText(lang, "due")} {formatDocumentDate(installment.due_date, lang)}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-sm text-muted-foreground">
+                    {money(installment.paid_cents)} / {money(installment.amount_cents)}
+                  </span>
+                  <span className="text-sm font-semibold text-primary">
+                    {installmentStatusText(installmentStatus(installment, todayIso))}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
         <div className="mt-8 flex flex-wrap gap-3">
           <Button
             variant="outline"
@@ -208,6 +253,17 @@ function SharedInvoice() {
             <p className="flex items-center gap-2 font-semibold text-primary">
               <BadgeCheck /> {docText(lang, "paidInFull")}
             </p>
+          ) : installments.length > 0 ? (
+            canPay && dueInstallment ? (
+              <Button onClick={() => setKind("installment")} disabled={checking}>
+                <CreditCard /> {docText(lang, "payInstallment")} {dueInstallment.name}{" "}
+                {money(installmentRemaining(dueInstallment))}
+              </Button>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {docText(lang, "onlinePaymentUnavailable")}
+              </p>
+            )
           ) : canPay ? (
             <>
               {deposit >= 50 && (
@@ -238,7 +294,7 @@ function SharedInvoice() {
             </ClientOnly>
           </section>
         )}
-        {invoice.ach_available && balance > 0 && (
+        {invoice.ach_available && balance > 0 && installments.length === 0 && (
           <section className="mt-10 border-t border-border pt-6">
             <h2 className="text-xl font-bold">{docText(lang, "payByBank")}</h2>
             <p className="mt-2 text-sm text-muted-foreground">{docText(lang, "bankPaymentNote")}</p>
@@ -283,7 +339,7 @@ function InvoiceCheckout({
   lang,
 }: {
   token: string;
-  kind: "deposit" | "balance";
+  kind: "deposit" | "balance" | "installment";
   lang: ReturnType<typeof parseDocumentLanguage>;
 }) {
   const create = useServerFn(createInvoiceCheckout);

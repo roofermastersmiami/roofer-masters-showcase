@@ -66,6 +66,14 @@ const en = {
   payByBank: "Pay by bank",
   bankPaymentNote:
     "You'll approve this payment on your bank provider's secure page. Your bank details never pass through us.",
+  // Draw schedule (phase 2) — the schedule's names are the roofer's
+  // own words and print as written; only this chrome translates.
+  drawSchedule: "Payment schedule",
+  payInstallment: "Pay",
+  installmentPaid: "Paid",
+  installmentPartPaid: "Part paid",
+  installmentDue: "Due",
+  installmentOverdue: "Overdue",
   onlinePaymentUnavailable:
     "Online payment is not yet available. Call 305-942-3093 to arrange payment.",
   securePayment: "Secure payment",
@@ -138,6 +146,12 @@ const es: Record<DocumentStringKey, string> = {
   payByBank: "Pagar con su banco",
   bankPaymentNote:
     "Aprobará este pago en la página segura de su proveedor bancario. Sus datos bancarios nunca pasan por nosotros.",
+  drawSchedule: "Calendario de pagos",
+  payInstallment: "Pagar",
+  installmentPaid: "Pagado",
+  installmentPartPaid: "Pago parcial",
+  installmentDue: "Pendiente",
+  installmentOverdue: "Vencido",
   onlinePaymentUnavailable:
     "El pago en línea aún no está disponible. Llame al 305-942-3093 para coordinar el pago.",
   securePayment: "Pago seguro",
