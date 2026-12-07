@@ -5,7 +5,8 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatWhen, messagesQuery, type Lead } from "./data";
+import { chatLeadsAwaitingReply } from "@/lib/chat-attention";
+import { chatAttentionQuery, formatWhen, messagesQuery, type Lead } from "./data";
 import { StatusBadge } from "./StatusBadge";
 import { cn } from "@/lib/utils";
 
@@ -26,6 +27,11 @@ export function ChatInbox({
         .filter((l) => l.source === "chat")
         .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at)),
     [leads],
+  );
+  const attention = useQuery(chatAttentionQuery);
+  const awaitingReply = useMemo(
+    () => chatLeadsAwaitingReply(leads, attention.data ?? []),
+    [leads, attention.data],
   );
   const selected = chats.find((c) => c.id === selectedId) ?? null;
 
@@ -55,7 +61,14 @@ export function ChatInbox({
               )}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-foreground">{c.name}</span>
+                <span className="flex items-center gap-2 font-bold text-foreground">
+                  {c.name}
+                  {awaitingReply.has(c.id) && (
+                    <span className="rounded-full bg-destructive px-1.5 py-0.5 text-[10px] font-bold leading-none text-destructive-foreground">
+                      Needs reply
+                    </span>
+                  )}
+                </span>
                 <span className="text-[0.7rem] text-muted-foreground">
                   {formatWhen(c.last_message_at)}
                 </span>
@@ -125,6 +138,7 @@ function Conversation({
     setSending(false);
     setDraft("");
     qc.invalidateQueries({ queryKey: ["lead-messages", lead.id] });
+    qc.invalidateQueries({ queryKey: ["chat-attention"] });
     if (lead.status === "new") {
       const { error: statusError } = await supabase
         .from("leads")
