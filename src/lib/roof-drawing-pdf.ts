@@ -1,4 +1,4 @@
-import logoMark from "@/assets/logo-mark.webp";
+import logo3d from "@/assets/logo-3d.webp";
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFPage } from "pdf-lib";
 import polygonClipping from "polygon-clipping";
 import {
@@ -595,7 +595,7 @@ export async function roofDrawingPdf(
     }
     if (typeof document === "undefined" || typeof createImageBitmap !== "function") return false;
     try {
-      const response = await fetch(logoMark);
+      const response = await fetch(logo3d);
       const bitmap = await createImageBitmap(await response.blob());
       const canvas = document.createElement("canvas");
       canvas.width = bitmap.width;
