@@ -452,7 +452,7 @@ export function RoofMeasurementsTab({
             </Button>
             <DeleteRoofReportButton
               reportId={report.id}
-              address={report.address}
+              address={formatMeasurementAddress(report.address)}
               onDeleted={() => {
                 setActiveId(null);
                 onSelectReport(null);

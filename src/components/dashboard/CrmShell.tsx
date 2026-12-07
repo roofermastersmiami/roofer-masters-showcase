@@ -73,6 +73,7 @@ import { PullToRefresh } from "./PullToRefresh";
 import { refreshCrmData } from "@/lib/manual-refresh";
 import { checkForAppUpdateNow } from "@/lib/app-update";
 import { leadsQuery, formatWhen } from "./data";
+import { formatMeasurementAddress } from "@/lib/roof-address-display";
 import { tasksQuery } from "./operations-data";
 import { customersQuery, propertiesQuery } from "./foundation-data";
 import { cn } from "@/lib/utils";
@@ -572,8 +573,8 @@ export function CrmShell({
         .map((property) => ({
           key: `property-${property.id}`,
           kind: "property" as const,
-          title: property.address,
-          detail: `${customers.data?.find((item) => item.id === property.customer_id)?.name ?? "Customer"} · Open roof tracing`,
+          title: formatMeasurementAddress(property.address),
+          detail: `${customers.data?.find((item) => item.id === property.customer_id)?.name ?? "Customer"} · Open roof measurements`,
           property,
         }))
     : [];
@@ -864,13 +865,13 @@ export function CrmShell({
                     </Button>
                   ))}
                   {!results.length && (
-                    <p className="p-3 text-xs text-muted-foreground">No matching customers.</p>
+                    <p className="p-3 text-xs text-muted-foreground">No matching customers or properties.</p>
                   )}
                 </div>
               )}
             </div>
             <label
-              className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-1.5 sm:gap-1.5 sm:px-2"
+              className="hidden shrink-0 items-center gap-1 rounded-md border border-border bg-background px-1.5 sm:gap-1.5 sm:px-2 md:flex"
               title="Choose one of 35 CRM themes"
             >
               <Palette className="size-4 text-muted-foreground" />
