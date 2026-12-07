@@ -11402,6 +11402,277 @@ def _labelled_drawing_attempt(
         return None
 
 
+# ---------------------------------------------------------------------------
+# Drawing registration: placing the emitted drawing on the aerial imagery.
+#
+# Diagnosis (2026-12-07, results-registration/ in the validation folder):
+# the emitted drawing is offset from the roof in the aerial by a
+# HOUSE-VARYING translation - measured best-fit shifts of the drawing
+# outline against image edges ranged over both signs on both axes
+# across the validation set (e.g. 2602 W 71st Pl: -0.8 m E / +0.6 m N
+# against Esri z21, with outline and seams agreeing and the chamfer
+# residual falling to ~0.10 m after the shift; 18100 SW 139th Ct:
+# +0.95 m E / +0.4 m N; Maria: ~0.35 m; Hialeah 839: ~0.2 m). No single
+# systematic emission bias exists to fix at the transform (H1 rejected);
+# the offset lives in each house's drawing frame versus the imagery
+# (H2/H3). The correction is therefore estimated per house, at
+# emission time, by edge-matching the drawing outline against the
+# SAME imagery the CRM renders under the drawing (the Sketch Editor's
+# layers, mirrored from src/lib/satellite-map.ts: Broward County
+# Aerials2026_V2 inside its extent, Esri World Imagery elsewhere) and
+# applied as a rigid translation of placement only.
+#
+# Safety contract:
+# - AUTOMATIC: no per-house constants; the shift is estimated fresh
+#   from the imagery for every measurement.
+# - BOUNDED: a shift is applied only when its magnitude is at most
+#   REGISTRATION_MAX_SHIFT_M and the edge-match score improves by at
+#   least the required ratio. A confident match LARGER than the bound
+#   is not applied - it is flagged in the payload as a registration
+#   warning, because a large offset means something else is wrong.
+# - NON-DISTORTING: the translation is applied to the drawing
+#   polygons after every total (areas, edge lengths, gutter lengths)
+#   has been measured on the untranslated geometry, and a rigid
+#   translation cannot change lengths, areas or pitches anyway.
+# - FAIL-SAFE: any failure (no network, no tiles, undecodable image)
+#   leaves the drawing exactly as it was and records status
+#   "unavailable" in the registration info.
+# ---------------------------------------------------------------------------
+REGISTRATION_MAX_SHIFT_M = float(os.getenv("REGISTRATION_MAX_SHIFT_M", "1.5"))
+REGISTRATION_SEARCH_M = 2.5
+REGISTRATION_MIN_SCORE_RATIO = 0.80
+REGISTRATION_ESRI_TILE_URL = (
+    "https://server.arcgisonline.com/ArcGIS/rest/services/"
+    "World_Imagery/MapServer/tile/{z}/{y}/{x}"
+)
+REGISTRATION_ESRI_ZOOM = 21
+REGISTRATION_BROWARD_TILE_URL = (
+    "https://tiles.arcgis.com/tiles/JMAJrTsHNLrSsWf5/arcgis/rest/services/"
+    "Aerials2026_V2/MapServer/tile/{z}/{y}/{x}"
+)
+REGISTRATION_BROWARD_ZOOM = 20
+# Broward County aerial extent, mirrored from src/lib/satellite-map.ts
+# (BROWARD_AERIAL_EXTENT): inside it the CRM tries the county layer
+# first, so registration must be measured against the same layer.
+REGISTRATION_BROWARD_EXTENT = (25.9567, 26.3638, -80.4590, -80.0700)
+
+
+def _mercator_global_px(lon: float, lat: float, zoom: int) -> tuple[float, float]:
+    scale = 256.0 * (2 ** zoom)
+    x = (lon + 180.0) / 360.0 * scale
+    lat_rad = math.radians(lat)
+    y = (1.0 - math.log(math.tan(lat_rad) + 1.0 / math.cos(lat_rad)) / math.pi) / 2.0 * scale
+    return x, y
+
+
+def _registration_source(lat: float, lon: float) -> tuple[str, int, str]:
+    """The tile layer the CRM renders under the drawing at this point."""
+    min_lat, max_lat, min_lon, max_lon = REGISTRATION_BROWARD_EXTENT
+    if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon:
+        return REGISTRATION_BROWARD_TILE_URL, REGISTRATION_BROWARD_ZOOM, "broward_county"
+    return REGISTRATION_ESRI_TILE_URL, REGISTRATION_ESRI_ZOOM, "esri_world_imagery"
+
+
+def _registration_edge_dt(
+    template: str, zoom: int, lat: float, lon: float, half_m: float
+) -> tuple[Any, float, float, float] | None:
+    """Stitch the imagery window around (lat, lon) and return
+    (distance transform of strong image edges, origin global px x,
+    origin global px y, metres per pixel). None on any failure."""
+    from io import BytesIO
+
+    from PIL import Image
+    from scipy import ndimage
+
+    mpp = 156543.03392 * math.cos(math.radians(lat)) / (2 ** zoom)
+    half_px = int(half_m / mpp) + 40
+    cx, cy = _mercator_global_px(lon, lat, zoom)
+    x0, y0, x1, y1 = cx - half_px, cy - half_px, cx + half_px, cy + half_px
+    tx0, ty0 = int(x0 // 256), int(y0 // 256)
+    tx1, ty1 = int(x1 // 256), int(y1 // 256)
+    canvas = Image.new("L", ((tx1 - tx0 + 1) * 256, (ty1 - ty0 + 1) * 256))
+    for tx in range(tx0, tx1 + 1):
+        for ty in range(ty0, ty1 + 1):
+            url = template.format(z=zoom, y=ty, x=tx)
+            response = httpx.get(
+                url, timeout=15.0, follow_redirects=True,
+                headers={"User-Agent": USER_AGENT},
+            )
+            response.raise_for_status()
+            tile = Image.open(BytesIO(response.content)).convert("L")
+            if tile.size != (256, 256):
+                return None
+            canvas.paste(tile, ((tx - tx0) * 256, (ty - ty0) * 256))
+    img = canvas.crop((int(x0 - tx0 * 256), int(y0 - ty0 * 256),
+                       int(x1 - tx0 * 256), int(y1 - ty0 * 256)))
+    gray = np.asarray(img, dtype=float)
+    grad = np.hypot(ndimage.sobel(gray, axis=1), ndimage.sobel(gray, axis=0))
+    edges = grad > np.percentile(grad, 92)
+    if edges.sum() < 200:
+        return None
+    return ndimage.distance_transform_edt(~edges), x0, y0, mpp
+
+
+def _registration_best_shift(dt: Any, pts_px: Any, mpp: float) -> tuple[float, float, float, float]:
+    """Grid-search the translation (metres east, metres north) that
+    minimises the mean distance from the sampled drawing-outline
+    points to the nearest strong image edge. Returns
+    (dx_m, dy_m, score_at_zero_px, score_at_best_px)."""
+    from scipy import ndimage
+
+    def score(dx_m: float, dy_m: float) -> float:
+        xs = pts_px[:, 0] + dx_m / mpp
+        ys = pts_px[:, 1] - dy_m / mpp
+        vals = ndimage.map_coordinates(dt, [ys, xs], order=1, mode="constant", cval=20.0)
+        return float(vals.mean())
+
+    score0 = score(0.0, 0.0)
+    best = (0.0, 0.0, score0)
+    step = 0.15
+    grid = np.arange(-REGISTRATION_SEARCH_M, REGISTRATION_SEARCH_M + 1e-9, step)
+    for dx_m in grid:
+        for dy_m in grid:
+            s = score(float(dx_m), float(dy_m))
+            if s < best[2]:
+                best = (float(dx_m), float(dy_m), s)
+    bx, by, bs = best
+    for dx_m in np.arange(bx - step, bx + step + 1e-9, 0.03):
+        for dy_m in np.arange(by - step, by + step + 1e-9, 0.03):
+            s = score(float(dx_m), float(dy_m))
+            if s < bs:
+                bx, by, bs = float(dx_m), float(dy_m), s
+    return bx, by, score0, bs
+
+
+def _estimate_registration_shift(
+    drawing_polygons: list[Polygon], from_local: Transformer
+) -> dict[str, Any]:
+    """Estimate the rigid placement correction for a finished drawing.
+
+    Returns an info dict; "applied" is True only when a bounded,
+    confident correction was found, with dx_m/dy_m (local-frame
+    metres: +x east, +y north) to translate the drawing by. Never
+    raises: every failure mode degrades to no shift."""
+    info: dict[str, Any] = {
+        "status": "not_run", "applied": False, "dx_m": 0.0, "dy_m": 0.0,
+        "magnitude_m": 0.0, "warning": None,
+    }
+    try:
+        if os.getenv("ROOF_REGISTRATION_CORRECTION", "1") == "0":
+            info["status"] = "disabled"
+            return info
+        from shapely.ops import unary_union
+
+        valid = [p for p in drawing_polygons if p is not None and not p.is_empty]
+        if not valid:
+            info["status"] = "no_drawing"
+            return info
+        outline = unary_union(valid)
+        # Densely sample the union outline (the eave edges are the
+        # strongest, most reliable features in the imagery; interior
+        # seams ride along with the same rigid translation).
+        samples_local: list[tuple[float, float]] = []
+        parts = list(outline.geoms) if outline.geom_type == "MultiPolygon" else [outline]
+        for part in parts:
+            ring = list(part.exterior.coords)
+            for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+                length = math.hypot(bx - ax, by - ay)
+                n = max(2, int(length / 0.4))
+                for i in range(n):
+                    samples_local.append((ax + (bx - ax) * i / n, ay + (by - ay) * i / n))
+        if len(samples_local) < 40:
+            info["status"] = "insufficient_outline"
+            return info
+        centroid = outline.centroid
+        clon, clat = from_local.transform(centroid.x, centroid.y)
+        template, zoom, source = _registration_source(float(clat), float(clon))
+        info["source"] = source
+        info["zoom"] = zoom
+        minx, miny, maxx, maxy = outline.bounds
+        half_m = max(maxx - minx, maxy - miny) / 2.0 + 12.0
+        fetched = _registration_edge_dt(template, zoom, float(clat), float(clon), half_m)
+        if fetched is None:
+            info["status"] = "unavailable"
+            return info
+        dt, origin_x, origin_y, mpp = fetched
+        pts = []
+        for x, y in samples_local:
+            lon, lat = from_local.transform(x, y)
+            gx, gy = _mercator_global_px(lon, lat, zoom)
+            pts.append((gx - origin_x, gy - origin_y))
+        pts_px = np.array(pts)
+        dx_m, dy_m, score0, score_best = _registration_best_shift(dt, pts_px, mpp)
+        magnitude = math.hypot(dx_m, dy_m)
+        info.update({
+            "score_before_px": round(score0, 2),
+            "score_after_px": round(score_best, 2),
+            "estimated_dx_m": round(dx_m, 2),
+            "estimated_dy_m": round(dy_m, 2),
+            "estimated_magnitude_m": round(magnitude, 2),
+        })
+        if score_best > REGISTRATION_MIN_SCORE_RATIO * score0:
+            info["status"] = "no_confident_match"
+            return info
+        if magnitude > REGISTRATION_MAX_SHIFT_M:
+            info["status"] = "flagged_large_offset"
+            info["warning"] = (
+                f"Registration offset estimated at {magnitude:.2f} m exceeds the "
+                f"{REGISTRATION_MAX_SHIFT_M:.1f} m safe bound; drawing left "
+                "unshifted for review."
+            )
+            return info
+        info["status"] = "applied"
+        info["applied"] = True
+        info["dx_m"] = round(dx_m, 3)
+        info["dy_m"] = round(dy_m, 3)
+        info["magnitude_m"] = round(magnitude, 2)
+        return info
+    except Exception:  # noqa: BLE001 - registration must never break a measurement
+        info["status"] = "unavailable"
+        info["applied"] = False
+        info["dx_m"] = 0.0
+        info["dy_m"] = 0.0
+        return info
+
+
+def _translate_drawing_geometry(
+    drawing_polygons: list[Polygon],
+    raw_facets: list[dict[str, Any]],
+    drawing_extension: dict[str, Any],
+    drawing_gutters: dict[str, Any],
+    dx: float,
+    dy: float,
+) -> list[Polygon]:
+    """Rigidly translate every local-frame geometry that feeds the
+    lat/lon emission by (dx, dy) metres. Totals were measured before
+    this runs and a translation cannot change them; only placement
+    moves. Returns the translated drawing polygons."""
+    from shapely.affinity import translate
+
+    moved = [
+        translate(p, xoff=dx, yoff=dy) if p is not None and not p.is_empty else p
+        for p in drawing_polygons
+    ]
+    for facet in raw_facets:
+        facet["boundary_xy"] = [
+            [round(float(x) + dx, 3), round(float(y) + dy, 3)]
+            for x, y in facet.get("boundary_xy", [])
+        ]
+    for desc in drawing_extension.get("discovered", []):
+        region = desc.get("region")
+        if region is not None and not region.is_empty:
+            desc["region"] = translate(region, xoff=dx, yoff=dy)
+        curved = desc.get("curved")
+        if curved and curved.get("centre") is not None:
+            cx, cy = curved["centre"]
+            curved["centre"] = (cx + dx, cy + dy)
+    for downspout in drawing_gutters.get("downspouts", []):
+        if "x" in downspout and "y" in downspout:
+            downspout["x"] = float(downspout["x"]) + dx
+            downspout["y"] = float(downspout["y"]) + dy
+    return moved
+
+
 def _facets_from_local_points(
     unique_points: np.ndarray,
     polygon: Polygon,
@@ -11409,6 +11680,8 @@ def _facets_from_local_points(
     from_local: Transformer,
     ring_points: np.ndarray | None = None,
     footprint_provider: str | None = None,
+    registration: bool = False,
+    registration_out: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, float] | None, bool, dict[str, Any] | None]:
     """Fit roof planes to deduplicated local-metric points and express each
     facet boundary back in lat/lon with modeled elevations. Ring points
@@ -11472,6 +11745,20 @@ def _facets_from_local_points(
     )
     if drawing_ready and drawing_totals:
         edge_lengths = drawing_totals
+    # Registration: estimate the drawing's placement offset against
+    # the aerial imagery and, when a bounded confident correction
+    # exists, translate the drawing geometry before emission. Every
+    # total above was measured on the untranslated geometry, and the
+    # translation is rigid, so no area, length or pitch can move.
+    if registration:
+        reg_info = _estimate_registration_shift(drawing_polygons, from_local)
+        if registration_out is not None:
+            registration_out.update(reg_info)
+        if reg_info.get("applied"):
+            drawing_polygons = _translate_drawing_geometry(
+                drawing_polygons, raw_facets, drawing_extension,
+                drawing_gutters, float(reg_info["dx_m"]), float(reg_info["dy_m"]),
+            )
     if drawing_extension:
         # Phase 4 upgrade accepted: apply the discovery area
         # transfers to the carved facets and serialize the
@@ -12170,15 +12457,18 @@ def _read_lidar_facets(
         if tile_ring_points
         else np.empty((0, 3))
     )
+    registration_info: dict[str, Any] = {}
     all_facets, edge_lengths, drawing_ready, gutters = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
+        registration=True, registration_out=registration_info,
     )
 
     return all_facets, {
         "edge_lengths_lf": edge_lengths,
         "gutters": gutters,
         "drawing_ready": drawing_ready,
+        "registration": registration_info,
         "footprint_provider": footprint_provider,
         "roof_outline_footprint": footprint_provider in ROOF_OUTLINE_PROVIDERS,
         "overhang_ring_m": OVERHANG_RING_M,
@@ -12647,14 +12937,17 @@ def _tnm_points_local(
         if tile_ring_points
         else np.empty((0, 3))
     )
+    registration_info: dict[str, Any] = {}
     all_facets, edge_lengths, drawing_ready, gutters = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
+        registration=True, registration_out=registration_info,
     )
     return all_facets, {
         "edge_lengths_lf": edge_lengths,
         "gutters": gutters,
         "drawing_ready": drawing_ready,
+        "registration": registration_info,
         "footprint_provider": footprint_provider,
         "roof_outline_footprint": footprint_provider in ROOF_OUTLINE_PROVIDERS,
         "overhang_ring_m": OVERHANG_RING_M,
