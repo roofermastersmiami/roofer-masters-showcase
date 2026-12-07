@@ -20,12 +20,12 @@ describe("manual calendar entries migration 0089", () => {
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 88);
     expect(entry).toMatchObject({ idx: 89, tag: "0089_calendar_manual_entries" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(111);
+    expect(journal.entries).toHaveLength(112);
   });
 
   it("keeps the replay workflow counts in step", () => {
-    expect(workflow).toContain("journal.entries.length !== 111");
-    expect(workflow).toContain("applied_count <> 111");
+    expect(workflow).toContain("journal.entries.length !== 112");
+    expect(workflow).toContain("applied_count <> 112");
   });
 
   it("adds the entry columns to crm_tasks", () => {
