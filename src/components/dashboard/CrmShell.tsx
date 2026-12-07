@@ -871,7 +871,7 @@ export function CrmShell({
               )}
             </div>
             <label
-              className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-1.5 sm:gap-1.5 sm:px-2"
+              className="hidden shrink-0 items-center gap-1 rounded-md border border-border bg-background px-1.5 sm:gap-1.5 sm:px-2 md:flex"
               title="Choose one of 35 CRM themes"
             >
               <Palette className="size-4 text-muted-foreground" />
