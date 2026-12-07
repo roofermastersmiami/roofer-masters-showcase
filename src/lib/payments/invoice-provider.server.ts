@@ -27,6 +27,31 @@ export type CreateInvoiceCheckoutResult =
   | { redirectUrl: string }
   | { error: string };
 
+export interface RefundInvoicePaymentInput {
+  /** The checkout session id our payment row carries as its
+   * provider event id — the adapter resolves the underlying
+   * payment (PaymentIntent) from it. */
+  providerSessionId: string;
+  environment: PaymentEnvironment;
+  /** Our invoice_payments row id (provider metadata + idempotency). */
+  paymentId: string;
+  amountCents: number;
+  reason: string;
+  /** Total refunded for the payment once this refund lands
+   * (GoCardless's total_amount_confirmation safeguard; Stripe
+   * ignores it). */
+  totalRefundedAfterCents: number;
+}
+
+export type RefundInvoicePaymentResult =
+  | {
+      providerRefundId: string;
+      /** The provider's status at return time — card refunds
+       * normally start "pending" and finalize via webhook. */
+      status: "pending" | "succeeded" | "failed";
+    }
+  | { error: string };
+
 export interface InvoicePaymentProvider {
   readonly descriptor: PaymentProviderDescriptor;
   /**
@@ -41,6 +66,14 @@ export interface InvoicePaymentProvider {
    * true when the payment is recorded.
    */
   reconcileInvoiceCheckout(sessionId: string, environment: PaymentEnvironment): Promise<boolean>;
+  /**
+   * Refund (part of) a settled payment (phase 4). The caller records
+   * the result in invoice_refunds via apply_invoice_refund and the
+   * ledger moves only when the refund succeeds
+   * (finalize_invoice_refund — called immediately when the provider
+   * already reports success, otherwise from the provider webhook).
+   */
+  refundInvoicePayment(input: RefundInvoicePaymentInput): Promise<RefundInvoicePaymentResult>;
 }
 
 /** The provider exists in the catalog but the company has not

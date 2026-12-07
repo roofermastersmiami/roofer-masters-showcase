@@ -108,6 +108,38 @@ export const installmentsQuery = queryOptions({
     }
   },
 });
+/**
+ * Refunds (migration 0105) for every invoice the caller can see.
+ * Same tolerant pattern as the installments read: before the
+ * migration applies, the query resolves to no refunds.
+ */
+export interface InvoiceRefundRow {
+  id: string;
+  company_id: string;
+  invoice_id: string;
+  payment_id: string;
+  provider: string;
+  amount_cents: number;
+  status: "pending" | "succeeded" | "failed";
+  reason: string;
+  created_at: string;
+}
+export const refundsQuery = queryOptions({
+  queryKey: ["invoice-refunds"],
+  queryFn: async (): Promise<InvoiceRefundRow[]> => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data, error } = await (supabase as any)
+        .from("invoice_refunds")
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (error) return [];
+      return (data ?? []) as InvoiceRefundRow[];
+    } catch {
+      return [];
+    }
+  },
+});
 export const allSharesQuery = queryOptions({
   queryKey: ["all-proposal-shares"],
   queryFn: async () => {
