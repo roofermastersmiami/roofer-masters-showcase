@@ -30,6 +30,19 @@ import { SectionHeading, Choice, Field, CustomerSelect, Empty } from "./CrmContr
 import type { Lead } from "./data";
 import { useRoles } from "./RolesContext";
 import { seesMoney } from "@/lib/team-roles";
+import {
+  JOB_PHOTO_STAGES,
+  JOB_PHOTO_STAGE_LABELS,
+  defaultJobPhotoStage,
+  groupJobPhotosByStage,
+  jobPhotoStoragePath,
+  jobPhotosForStage,
+  parseJobPhotos,
+  readPhotoCapturedAt,
+  sortJobPhotos,
+  type JobPhoto as JobPhotoEntry,
+  type JobPhotoStage,
+} from "@/lib/job-photos";
 const statuses = JOB_STATUSES.map((value) => ({ value, label: JOB_STATUS_LABELS[value] }));
 const permits = [
   { value: "not_started", label: "Not started" },
@@ -38,7 +51,6 @@ const permits = [
   { value: "not_required", label: "Not required" },
 ];
 const checklistSchema = z.array(z.object({ title: z.string(), done: z.boolean() }));
-const photoSchema = z.array(z.object({ path: z.string(), name: z.string() }));
 export function Jobs({ leads }: { leads: Lead[] }) {
   const jobs = useQuery(jobsQuery);
   const [adding, setAdding] = useState(false);
@@ -284,10 +296,13 @@ function JobDetail({ job, leads, onClose }: { job: Job; leads: Lead[]; onClose: 
   );
   const [notes, setNotes] = useState(job.notes);
   const [busy, setBusy] = useState(false);
+  const [stageFilter, setStageFilter] = useState<"all" | JobPhotoStage>("all");
   const list = checklistSchema.safeParse(job.checklist);
-  const photos = photoSchema.safeParse(job.photos);
   const check = list.success ? list.data : [];
-  const images = photos.success ? photos.data : [];
+  const images = parseJobPhotos(job.photos, job.id);
+  const photoGroups = groupJobPhotosByStage(images);
+  const visibleImages =
+    stageFilter === "all" ? sortJobPhotos(images) : jobPhotosForStage(images, stageFilter);
   async function patch(value: Database["public"]["Tables"]["roof_jobs"]["Update"]) {
     const { error } = await supabase.from("roof_jobs").update(value).eq("id", job.id);
     if (error) throw error;
@@ -312,24 +327,69 @@ function JobDetail({ job, leads, onClose }: { job: Job; leads: Lead[]; onClose: 
       setBusy(false);
     }
   }
-  async function upload(file: File) {
-    if (
-      !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
-      file.size > 10 * 1024 * 1024
-    ) {
-      toast.error("Choose a JPG, PNG or WebP image under 10 MB");
-      return;
-    }
+  async function uploadFiles(fileList: FileList | File[]) {
+    const files = Array.from(fileList);
+    if (!files.length) return;
+    // Every photo in the batch starts with the stage the job's own
+    // progress suggests; each one is dated by when it was taken
+    // (the camera's EXIF date when the file carries one).
+    const stage = defaultJobPhotoStage(job);
+    const added: JobPhotoEntry[] = [];
+    const uploadedPaths: string[] = [];
+    let skipped = 0;
     setBusy(true);
-    const path = `${job.id}/${crypto.randomUUID()}.${file.type.split("/")[1]}`;
     try {
-      const { error } = await supabase.storage.from("roof-job-photos").upload(path, file);
-      if (error) throw error;
-      await patch({ photos: [...images, { path, name: file.name }] });
-      toast.success("Job photo uploaded");
+      for (const file of files) {
+        if (
+          !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
+          file.size > 10 * 1024 * 1024
+        ) {
+          skipped++;
+          continue;
+        }
+        const path = jobPhotoStoragePath(job.id, file.type.split("/")[1]);
+        const { error } = await supabase.storage.from("roof-job-photos").upload(path, file);
+        if (error) {
+          skipped++;
+          continue;
+        }
+        uploadedPaths.push(path);
+        const capturedAt = (await readPhotoCapturedAt(file)) ?? new Date().toISOString();
+        added.push({ path, name: file.name, stage, captured_at: capturedAt });
+      }
+      if (added.length) {
+        try {
+          await patch({ photos: [...images, ...added] });
+        } catch {
+          await supabase.storage.from("roof-job-photos").remove(uploadedPaths);
+          toast.error("Could not add photos");
+          return;
+        }
+        toast.success(
+          added.length === 1
+            ? "Photo added and filed under this job"
+            : `${added.length} photos added and filed under this job`,
+        );
+      }
+      if (skipped) {
+        toast.error(
+          skipped === 1
+            ? "One photo was skipped — JPG, PNG or WebP under 10 MB only"
+            : `${skipped} photos were skipped — JPG, PNG or WebP under 10 MB only`,
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function retagPhoto(image: JobPhotoEntry, stage: JobPhotoStage) {
+    setBusy(true);
+    try {
+      await patch({
+        photos: images.map((photo) => (photo.path === image.path ? { ...photo, stage } : photo)),
+      });
     } catch {
-      await supabase.storage.from("roof-job-photos").remove([path]);
-      toast.error("Could not upload photo");
+      toast.error("Could not change the photo's stage");
     } finally {
       setBusy(false);
     }
@@ -412,59 +472,112 @@ function JobDetail({ job, leads, onClose }: { job: Job; leads: Lead[]; onClose: 
         </section>
         <ReviewRequest job={job} lead={leads.find((l) => l.id === job.lead_id)} />
         <section className="border-t border-border pt-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-bold">Progress photos</h3>
             <Button asChild variant="outline" size="sm" disabled={busy}>
               <label className="cursor-pointer">
-                <Camera /> Add photo
+                <Camera /> Add photos
                 <input
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
+                  multiple
                   className="sr-only"
                   disabled={busy}
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) void upload(file);
+                    if (e.target.files?.length) void uploadFiles(e.target.files);
                     e.target.value = "";
                   }}
                 />
               </label>
             </Button>
           </div>
+          <p className="mb-4 text-sm text-muted-foreground">
+            Photos file themselves under this job and its house, dated by when they were taken. Each
+            new photo&rsquo;s stage starts as a guess from the job&rsquo;s progress — change it
+            under the photo any time.
+          </p>
+          {images.length > 0 && (
+            <div className="mb-4 flex flex-wrap gap-1" role="group" aria-label="Photo stages">
+              <Button
+                type="button"
+                size="sm"
+                variant={stageFilter === "all" ? "secondary" : "ghost"}
+                aria-pressed={stageFilter === "all"}
+                onClick={() => setStageFilter("all")}
+              >
+                All ({images.length})
+              </Button>
+              {photoGroups
+                .filter((group) => group.photos.length > 0)
+                .map((group) => (
+                  <Button
+                    key={group.stage}
+                    type="button"
+                    size="sm"
+                    variant={stageFilter === group.stage ? "secondary" : "ghost"}
+                    aria-pressed={stageFilter === group.stage}
+                    onClick={() => setStageFilter(group.stage)}
+                  >
+                    {group.label} ({group.photos.length})
+                  </Button>
+                ))}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {images.map((image) => (
+            {visibleImages.map((image) => (
               <div key={image.path} className="min-w-0">
                 <JobPhoto path={image.path} name={image.name} />
-                <div className="mt-1 flex items-center gap-1">
-                  <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                    {image.name}
+                <div className="mt-1 space-y-1">
+                  <p className="min-w-0 truncate text-xs text-muted-foreground">{image.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {image.captured_at ? formatPhotoDate(image.captured_at) : "Date not recorded"}
                   </p>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    title="Remove photo"
-                    aria-label="Remove photo"
-                    disabled={busy}
-                    onClick={async () => {
-                      if (!confirm("Remove this photo?")) return;
-                      setBusy(true);
-                      try {
-                        await patch({ photos: images.filter((p) => p.path !== image.path) });
-                        await supabase.storage.from("roof-job-photos").remove([image.path]);
-                      } catch {
-                        toast.error("Could not remove photo");
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    <Trash2 />
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    <select
+                      aria-label={`Stage for ${image.name}`}
+                      className="min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                      value={image.stage}
+                      disabled={busy}
+                      onChange={(e) => void retagPhoto(image, e.target.value as JobPhotoStage)}
+                    >
+                      {JOB_PHOTO_STAGES.map((stage) => (
+                        <option key={stage} value={stage}>
+                          {JOB_PHOTO_STAGE_LABELS[stage]}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="Remove photo"
+                      aria-label="Remove photo"
+                      disabled={busy}
+                      onClick={async () => {
+                        if (!confirm("Remove this photo?")) return;
+                        setBusy(true);
+                        try {
+                          await patch({ photos: images.filter((p) => p.path !== image.path) });
+                          await supabase.storage.from("roof-job-photos").remove([image.path]);
+                        } catch {
+                          toast.error("Could not remove photo");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      <Trash2 />
+                    </Button>
+                  </div>
                 </div>
               </div>
             ))}
           </div>
           {!images.length && <p className="text-sm text-muted-foreground">No job photos yet.</p>}
+          {images.length > 0 && !visibleImages.length && (
+            <p className="text-sm text-muted-foreground">
+              No photos tagged {JOB_PHOTO_STAGE_LABELS[stageFilter as JobPhotoStage]} yet.
+            </p>
+          )}
         </section>
         <MaterialOrder jobId={job.id} title={job.title} saved={job.material_order} />
         {money && (
@@ -498,6 +611,11 @@ function JobPhoto({ path, name }: { path: string; name: string }) {
       {photo.error ? "Photo unavailable" : "Loading…"}
     </div>
   );
+}
+function formatPhotoDate(iso: string) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "Date not recorded";
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 function localDateTime(iso: string) {
   const date = new Date(iso);
