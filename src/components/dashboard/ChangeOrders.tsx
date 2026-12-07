@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Plus, Save, Mail } from "lucide-react";
+import { Plus, Save, Mail, Check } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -9,12 +9,14 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, Choice } from "./CrmControls";
 import { friendlyError } from "@/lib/zod-error";
-import { createChangeOrder } from "@/lib/change-orders.functions";
+import { createChangeOrder, recordChangeOrderApproval } from "@/lib/change-orders.functions";
+import { canRecordChangeOrderApproval } from "@/lib/change-orders";
 import { changeOrderSchema } from "@/lib/instant-estimate-schema";
 import { money } from "@/lib/crm-schema";
 export function ChangeOrders({ jobId, email }: { jobId: string; email: string }) {
   const qc = useQueryClient();
   const saveFn = useServerFn(createChangeOrder);
+  const approveFn = useServerFn(recordChangeOrderApproval);
   const query = useQuery({
     queryKey: ["change-orders", jobId],
     queryFn: async () => {
@@ -34,6 +36,22 @@ export function ChangeOrders({ jobId, email }: { jobId: string; email: string })
   const [days, setDays] = useState("0");
   const [status, setStatus] = useState("draft");
   const [busy, setBusy] = useState(false);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  async function recordApproval(id: string) {
+    setApprovingId(id);
+    try {
+      await approveFn({ data: { id } });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["change-orders", jobId] }),
+        qc.invalidateQueries({ queryKey: ["crm-activity"] }),
+      ]);
+      toast.success("Approval recorded");
+    } catch (err) {
+      toast.error(friendlyError(err, "Could not record the approval"));
+    } finally {
+      setApprovingId(null);
+    }
+  }
   async function save() {
     setBusy(true);
     try {
@@ -134,14 +152,27 @@ export function ChangeOrders({ jobId, email }: { jobId: string; email: string })
                 Approval recorded: {o.approved_by} · {new Date(o.approved_at).toLocaleDateString()}
               </p>
             )}
-            <Button asChild variant="link" size="sm" className="mt-2 px-0">
-              <a
-                href={`mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Roofer Masters change order: " + o.title)}&body=${encodeURIComponent(`${o.title}\n\n${o.scope}\n\nPrice change: ${money(o.amount_cents)}\nSchedule change: ${o.days_added} days\n\nPlease reply to confirm approval. Your existing invoice remains unchanged until we issue the adjustment.`)}`}
-              >
-                <Mail />
-                Email draft
-              </a>
-            </Button>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {canRecordChangeOrderApproval(o.status) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={approvingId === o.id}
+                  onClick={() => void recordApproval(o.id)}
+                >
+                  <Check />
+                  {approvingId === o.id ? "Recording…" : "Record approval"}
+                </Button>
+              )}
+              <Button asChild variant="link" size="sm" className="px-0">
+                <a
+                  href={`mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Roofer Masters change order: " + o.title)}&body=${encodeURIComponent(`${o.title}\n\n${o.scope}\n\nPrice change: ${money(o.amount_cents)}\nSchedule change: ${o.days_added} days\n\nPlease reply to confirm approval. Your existing invoice remains unchanged until we issue the adjustment.`)}`}
+                >
+                  <Mail />
+                  Email draft
+                </a>
+              </Button>
+            </div>
           </article>
         ))}
       </div>
