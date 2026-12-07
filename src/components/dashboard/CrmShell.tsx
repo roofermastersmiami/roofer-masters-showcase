@@ -865,7 +865,9 @@ export function CrmShell({
                     </Button>
                   ))}
                   {!results.length && (
-                    <p className="p-3 text-xs text-muted-foreground">No matching customers or properties.</p>
+                    <p className="p-3 text-xs text-muted-foreground">
+                      No matching customers or properties.
+                    </p>
                   )}
                 </div>
               )}

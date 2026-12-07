@@ -159,10 +159,9 @@ export function ReviewRequest({ job, lead }: { job: Job; lead: Lead | undefined 
         <div className="grid gap-2">
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Check className="size-4 text-primary" />
-            Review requested on {new Date(
-              stamped.review_requested_at as string,
-            ).toLocaleDateString()}{" "}
-            — one ask is enough, so there is nothing more to send for this job.
+            Review requested on{" "}
+            {new Date(stamped.review_requested_at as string).toLocaleDateString()} — one ask is
+            enough, so there is nothing more to send for this job.
           </p>
           {roles.includes("admin") && (
             <EditReviewLinkButton
