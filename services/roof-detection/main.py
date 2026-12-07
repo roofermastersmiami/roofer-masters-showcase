@@ -11072,6 +11072,7 @@ def _drawing_partition(
 
 def _resolve_multipart_regions(
     regions: list[Any],
+    curved: dict[int, dict[str, Any]] | None = None,
 ) -> tuple[list[Any], int]:
     """Make every facet's region a single polygon before the
     surgery, using the surgery's own reassignment rule: a facet
@@ -11088,8 +11089,42 @@ def _resolve_multipart_regions(
     and unaffected; only drawing territory moves. A part with no
     edge-sharing neighbour stays with its facet (the surgery's own
     reassignment, working on rebuilt faces, gets the final say).
-    Returns (regions, parts_reassigned)."""
+    Returns (regions, parts_reassigned).
+
+    Curved exception: the longest-border rule is surface-blind,
+    and around a cone it misfires in both directions the cone's
+    neighbours wrap the disc — a planar facet's ring-shaped
+    fragment outside the rim shares its longest border with the
+    cone (it wraps it), so resolution handed the cone ~18 m^2 of
+    its neighbours' territory on Miramar 3062 (the region grew
+    16.6 -> 34.6 m^2, out to 5.3 m from the centre against a
+    2.33 m fitted rim), erasing the hip ring the planar facets
+    should form around the turret and leaving the cone's ring
+    spiked and chord-cut instead of the fitted circle. A part may
+    therefore move INTO a cone facet only when most of it lies
+    inside the fitted rim disc (the territory the cone's surface
+    actually claims); a part lying mostly outside the disc goes
+    to its next-best neighbour, or stays with its owner when it
+    has none. The cone's own satellite parts move out under the
+    ordinary rule. Houses without a curved facet pass no `curved`
+    map and resolve exactly as before."""
     from shapely.ops import unary_union
+
+    cone_discs: dict[int, Any] = {}
+    if curved:
+        from shapely.geometry import Point as _Point
+
+        for idx, surf in curved.items():
+            if (
+                surf
+                and surf.get("kind") == "cone"
+                and surf.get("centre")
+                and surf.get("rim_radius_m")
+            ):
+                cx, cy = surf["centre"]
+                cone_discs[idx] = _Point(cx, cy).buffer(
+                    float(surf["rim_radius_m"]), resolution=16
+                )
 
     regions = list(regions)
     reassigned = 0
@@ -11107,8 +11142,14 @@ def _resolve_multipart_regions(
                     if k == i or other.is_empty:
                         continue
                     shared = part.boundary.intersection(other.boundary).length
-                    if shared > best_len:
-                        best_len, best_k = shared, k
+                    if shared <= best_len:
+                        continue
+                    if k in cone_discs and i != k:
+                        disc = cone_discs[k]
+                        outside = part.area - part.intersection(disc).area
+                        if outside > 0.5 * part.area:
+                            continue
+                    best_len, best_k = shared, k
                 if best_k < 0 or best_len <= 1e-9:
                     regions[i] = unary_union([regions[i], part])
                 else:
@@ -11167,7 +11208,7 @@ def _labelled_attempt_once(
         if desc.get("curved"):
             curved_map[len(fitted_polygons) + di] = desc["curved"]
     resolved_regions, parts_moved = _resolve_multipart_regions(
-        labelled["regions"]
+        labelled["regions"], curved_map
     )
     # Phase 5e HOLD (owner decision, 2026-11-28): a STEP FACET
     # admitted by the arbitrated passes does not ship yet. A step

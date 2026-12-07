@@ -240,6 +240,55 @@ def test_multipart_resolution_moves_small_parts_to_longest_border():
     assert total == pytest.approx(sum(r.area for r in regions))
 
 
+def test_multipart_resolution_does_not_park_outside_rim_parts_in_a_cone():
+    # Miramar 3062's turret: a planar facet's fragment wrapping
+    # the OUTSIDE of a cone's rim shares its longest border with
+    # the cone (it wraps it), but the territory is the hip ring's,
+    # not the cone's. Resolution must not hand it to the cone; it
+    # goes to its next-best neighbour instead. A fragment lying
+    # inside the rim disc still moves to the cone normally.
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+
+    disc = Point(0.0, 0.0).buffer(2.0, resolution=16)
+    # The cone facet: the disc with a notch cut out (facet 2's
+    # island fills it), plus a satellite square west of facet 1's
+    # main part (its only neighbour is facet 1).
+    satellite = Polygon([(-2.9, 1.0), (-2.3, 1.0), (-2.3, 1.6), (-2.9, 1.6)])
+    inside_island = Point(-1.2, 0.0).buffer(0.3, resolution=8)
+    cone = unary_union([disc.difference(inside_island), satellite])
+    # Facet 1 owns a 270-degree annulus wrapping the disc (inner
+    # arc = its longest border, shared with the cone; the missing
+    # 90-degree sector is facet 2's main part) plus nothing else.
+    annulus = Point(0.0, 0.0).buffer(2.3, resolution=16).difference(disc)
+    sector = Polygon([(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)])
+    ring_frag = annulus.difference(sector)
+    facet2_main = sector.difference(disc)
+    # Facet 1's main part sits far west; facet 2 also owns the
+    # small island filling the cone disc's notch.
+    facet1_main = Polygon([(-6.0, -1.0), (-2.3, -1.0), (-2.3, 1.0), (-6.0, 1.0)])
+    facet1 = unary_union([facet1_main, ring_frag])
+    facet2 = unary_union([facet2_main, inside_island])
+    regions = [cone, facet1, facet2]
+    curved = {0: {"kind": "cone", "centre": (0.0, 0.0), "rim_radius_m": 2.0}}
+    resolved, moved = main._resolve_multipart_regions(regions, curved)
+    assert all(r.geom_type == "Polygon" for r in resolved)
+    # The ring fragment must NOT land in the cone: it is the hip
+    # ring's territory. It goes to facet 2 (next-best border).
+    assert resolved[0].intersection(ring_frag).area < 0.05 * ring_frag.area
+    assert resolved[2].intersection(ring_frag).area > 0.9 * ring_frag.area
+    # The inside-disc island still moves to the cone, and the
+    # cone's own satellite moves out to its neighbour.
+    assert resolved[0].intersection(inside_island).area == pytest.approx(inside_island.area)
+    assert resolved[0].intersection(satellite).area < 0.05 * satellite.area
+    total = sum(r.area for r in resolved)
+    assert total == pytest.approx(sum(r.area for r in regions))
+    # Without the curved map the same input resolves the old way:
+    # the ring fragment's longest border is the cone's, so it moves.
+    resolved_plain, _ = main._resolve_multipart_regions(regions)
+    assert resolved_plain[0].intersection(ring_frag).area > 0.9 * ring_frag.area
+
+
 def test_chain_simplification_thins_staircases_keeps_endpoints():
     # A raster staircase: 21 vertices hugging a straight run with
     # 0.05 m steps, plus one genuine 0.6 m jog in the middle.
