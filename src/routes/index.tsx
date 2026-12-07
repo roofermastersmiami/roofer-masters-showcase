@@ -141,10 +141,7 @@ function Home() {
       {/* SERVICES */}
       <section className="mx-auto max-w-7xl px-4 py-20 sm:px-6 md:py-28">
         <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-          <SectionHeading
-            eyebrow="What we do"
-            title="Roof services for every South Florida home"
-          >
+          <SectionHeading eyebrow="What we do" title="Roof services for every South Florida home">
             From metal roof installation in Homestead to roof replacement across Miami-Dade and
             Broward, one local crew handles it all.
           </SectionHeading>
