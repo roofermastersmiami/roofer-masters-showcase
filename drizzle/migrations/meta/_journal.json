@@ -750,6 +750,13 @@
       "when": 1797710400016,
       "tag": "0106_terminal_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797710400017,
+      "tag": "0107_company_setup_slug",
+      "breakpoints": true
     }
   ]
 }

@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 107) throw new Error(`Expected 107 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 108) throw new Error(`Expected 108 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/107: ${item.tag}`);
+            console.log(`Applying ${item.index}/108: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/107: ${item.tag}`);
+            console.log(`Applying ${item.index}/108: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 107 migrations and Permitting schema/security
+      - name: Verify all 108 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 107 THEN
-              RAISE EXCEPTION 'Expected 107 applied migrations, found %', applied_count;
+            IF applied_count <> 108 THEN
+              RAISE EXCEPTION 'Expected 108 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 107 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 108 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,10 +301,116 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 107 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 108 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
+
+      - name: Verify self-serve company setup RPC end-to-end (0107 slug fix)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          -- Two fresh accounts, one shared company name: the exact signup
+          -- path that failed live before 0107 (crm_companies.slug NOT NULL
+          -- was never supplied by create_crm_company_with_setup).
+          INSERT INTO auth.users (
+            id, aud, role, email, encrypted_password, email_confirmed_at,
+            raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+          ) VALUES
+            ('00000000-0000-4000-8000-000000000201', 'authenticated', 'authenticated',
+             'slug-replay-one@example.invalid', '', now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now()),
+            ('00000000-0000-4000-8000-000000000202', 'authenticated', 'authenticated',
+             'slug-replay-two@example.invalid', '', now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now());
+
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000201', false);
+          SELECT public.create_crm_company_with_setup(
+            'Slug Replay Roofing Co', '305-555-0100', 'Miami-Dade and Broward'
+          ) AS first_company_id;
+
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000202', false);
+          SELECT public.create_crm_company_with_setup(
+            'Slug Replay Roofing Co', '305-555-0100', 'Miami-Dade and Broward'
+          ) AS second_company_id;
+
+          DO $verify_setup$
+          DECLARE
+            company_count integer;
+            distinct_slugs integer;
+            company record;
+          BEGIN
+            SELECT count(*), count(DISTINCT slug)
+              INTO company_count, distinct_slugs
+              FROM public.crm_companies
+              WHERE name = 'Slug Replay Roofing Co';
+            IF company_count <> 2 THEN
+              RAISE EXCEPTION 'Expected 2 companies from the setup RPC, found %', company_count;
+            END IF;
+            IF distinct_slugs <> 2 THEN
+              RAISE EXCEPTION 'Same-name signups must get distinct slugs, found % distinct', distinct_slugs;
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.crm_companies
+              WHERE slug IS NULL OR btrim(slug) = ''
+            ) THEN
+              RAISE EXCEPTION 'A company row has a null or blank slug after replay';
+            END IF;
+            -- The pre-0107 fixture company must have been backfilled too.
+            IF NOT EXISTS (
+              SELECT 1 FROM public.crm_companies
+              WHERE id = '00000000-0000-4000-8000-000000000043'
+                AND slug LIKE 'migration-replay-fixture-%'
+            ) THEN
+              RAISE EXCEPTION 'Legacy fixture company was not backfilled with a slug';
+            END IF;
+
+            FOR company IN
+              SELECT id, created_by FROM public.crm_companies
+              WHERE name = 'Slug Replay Roofing Co'
+            LOOP
+              IF NOT EXISTS (
+                SELECT 1 FROM public.crm_company_memberships
+                WHERE company_id = company.id
+                  AND user_id = company.created_by AND role = 'owner'
+              ) THEN
+                RAISE EXCEPTION 'Owner membership missing for company %', company.id;
+              END IF;
+              IF NOT EXISTS (
+                SELECT 1 FROM public.crm_company_profiles
+                WHERE company_id = company.id
+                  AND phone = '305-555-0100'
+                  AND service_area = 'Miami-Dade and Broward'
+              ) THEN
+                RAISE EXCEPTION 'Profile missing for company %', company.id;
+              END IF;
+              IF NOT EXISTS (
+                SELECT 1 FROM public.crm_company_subscriptions
+                WHERE company_id = company.id
+                  AND plan_id = 'pro' AND status = 'trialing'
+              ) THEN
+                RAISE EXCEPTION 'Trial subscription missing for company %', company.id;
+              END IF;
+              IF NOT EXISTS (
+                SELECT 1 FROM public.crm_company_onboarding_steps
+                WHERE company_id = company.id AND step_key = 'company_details'
+              ) THEN
+                RAISE EXCEPTION 'Onboarding step missing for company %', company.id;
+              END IF;
+              IF NOT EXISTS (
+                SELECT 1 FROM public.user_roles
+                WHERE user_id = company.created_by AND role = 'admin'
+              ) THEN
+                RAISE EXCEPTION 'Legacy owner role missing for user %', company.created_by;
+              END IF;
+            END LOOP;
+
+            RAISE NOTICE 'Verified create_crm_company_with_setup end-to-end: two same-name signups, distinct non-null slugs, all setup rows present.';
+          END
+          $verify_setup$;
+          SQL
+
       - name: Verify guarded production migration runner skips the reviewed baseline
         shell: bash
         run: |
