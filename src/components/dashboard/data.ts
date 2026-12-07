@@ -106,7 +106,9 @@ export function useUpdateLead() {
     // one and the roofer trusts notes that were never stored.
     onError: (_e, _v, ctx) => {
       if (ctx?.prev) qc.setQueryData(["leads"], ctx.prev);
-      toast.error("Could not save — your change was not stored. Check your connection and try again.");
+      toast.error(
+        "Could not save — your change was not stored. Check your connection and try again.",
+      );
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ["leads"] }),
   });
