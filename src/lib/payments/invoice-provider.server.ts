@@ -52,6 +52,14 @@ export type RefundInvoicePaymentResult =
     }
   | { error: string };
 
+export interface InPersonPaymentStatus {
+  /** The provider's own PaymentIntent status ("succeeded" is the
+   * only state the CRM records as collected). */
+  status: string;
+  amountReceivedCents: number | null;
+  currency: string | null;
+}
+
 export interface InvoicePaymentProvider {
   readonly descriptor: PaymentProviderDescriptor;
   /**
@@ -74,6 +82,17 @@ export interface InvoicePaymentProvider {
    * already reports success, otherwise from the provider webhook).
    */
   refundInvoicePayment(input: RefundInvoicePaymentInput): Promise<RefundInvoicePaymentResult>;
+  /**
+   * Read back an in-person (Terminal / tap-to-pay) payment so the
+   * CRM can allocate it to an invoice (phase 5). The tap itself
+   * happens in a native app through the provider's Terminal SDK —
+   * never in this web app; this read is how a completed tap gets
+   * verified with the provider before it is recorded.
+   */
+  retrieveInPersonPayment(
+    paymentIntentId: string,
+    environment: PaymentEnvironment,
+  ): Promise<InPersonPaymentStatus | { error: string }>;
 }
 
 /** The provider exists in the catalog but the company has not

@@ -36,6 +36,12 @@ export const Route = createFileRoute("/api/public/payments/webhook")({
               await reconcileStripeRefund(refund.id, refund.status);
             }
           }
+          if (event.type === "payment_intent.succeeded") {
+            // Tap-to-pay collection: only intents the companion app
+            // stamps for invoice collection are auto-allocated.
+            const { reconcileTerminalPayment } = await import("@/lib/invoice-payments.server");
+            await reconcileTerminalPayment(event.data.object, environment);
+          }
           if (
             event.type === "checkout.session.expired" ||
             event.type === "checkout.session.async_payment_failed"

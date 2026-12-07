@@ -108,4 +108,15 @@ export const gocardlessInvoicePaymentProvider: GoCardlessInvoicePaymentProvider 
       throw new PaymentProviderNotConfiguredError(PAYMENT_PROVIDER_CATALOG.gocardless.name);
     throw new PaymentProviderNotActivatedError(PAYMENT_PROVIDER_CATALOG.gocardless.name);
   },
+
+  /**
+   * Tap-to-pay never runs on the bank rail — the catalog marks
+   * GoCardless supportsTapToPay: false and the tap rail resolves
+   * to the card provider (provider.server.ts providerForRail), so
+   * this is unreachable in normal routing; it refuses typed rather
+   * than pretending.
+   */
+  async retrieveInPersonPayment(): Promise<never> {
+    throw new PaymentProviderNotConfiguredError(PAYMENT_PROVIDER_CATALOG.gocardless.name);
+  },
 };

@@ -223,4 +223,18 @@ export const stripeInvoicePaymentProvider: InvoicePaymentProvider = {
       return { error: getStripeErrorMessage(error) };
     }
   },
+
+  async retrieveInPersonPayment(paymentIntentId, environment) {
+    const { createStripeClient, getStripeErrorMessage } = await import("../stripe.server");
+    try {
+      const intent = await createStripeClient(environment).paymentIntents.retrieve(paymentIntentId);
+      return {
+        status: intent.status,
+        amountReceivedCents: intent.amount_received ?? null,
+        currency: intent.currency ?? null,
+      };
+    } catch (error) {
+      return { error: getStripeErrorMessage(error) };
+    }
+  },
 };
