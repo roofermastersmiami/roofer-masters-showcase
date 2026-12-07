@@ -106,6 +106,7 @@ ALTER TABLE public.crm_data_exports ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.crm_data_exports FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.crm_data_exports TO authenticated;
 
+DROP POLICY IF EXISTS "Company admins read own export history" ON public.crm_data_exports;
 CREATE POLICY "Company admins read own export history" ON public.crm_data_exports
   FOR SELECT TO authenticated
   USING (public.is_crm_company_admin(company_id));
@@ -130,6 +131,7 @@ VALUES ('crm-data-exports', 'crm-data-exports', false, 104857600, ARRAY['applica
 ON CONFLICT (id) DO UPDATE SET public = false, file_size_limit = 104857600,
   allowed_mime_types = ARRAY['application/zip'];
 
+DROP POLICY IF EXISTS "Company admins read own data export bundles" ON storage.objects;
 CREATE POLICY "Company admins read own data export bundles" ON storage.objects
   FOR SELECT TO authenticated USING (
     bucket_id = 'crm-data-exports'
