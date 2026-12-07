@@ -49,3 +49,13 @@ export const changeOrderSchema = z.object({
   days_added: z.number().int().min(-365).max(365),
   status: z.enum(["draft", "pending", "rejected"]),
 });
+
+/**
+ * Recording an approval is a separate action from creating the order:
+ * creation can never claim "approved" (see the schema above), so the
+ * approval endpoint takes only the order's id — who and when are
+ * stamped server-side from the caller's session.
+ */
+export const changeOrderApprovalSchema = z.object({
+  id: z.string().uuid(),
+});
