@@ -26,7 +26,7 @@ import { DeleteLeadDialog } from "./DeleteRecord";
 import { SourceBadge, StatusBadge } from "./StatusBadge";
 import { instantInputSchema, qualifyRoofLead } from "@/lib/instant-estimate-schema";
 import { ClientPortalShare } from "./ClientPortalShare";
-import { formatMeasurementAddress } from "@/lib/roof-address-display";
+import { formatMeasurementAddress, isSamePropertyAddress } from "@/lib/roof-address-display";
 
 function waLink(phone: string) {
   let digits = phone.replace(/\D/g, "");
@@ -50,6 +50,10 @@ export function LeadSheet({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [notes, setNotes] = useState("");
   const qualification = instantInputSchema.safeParse(lead?.qualification);
+  // Call / WhatsApp / Email share one row; its columns follow how many
+  // actions this lead actually has, so a lone Email button is full
+  // width instead of squeezed into a third of the row.
+  const actionCount = lead ? (lead.phone ? 2 : 0) + (lead.email ? 1 : 0) : 0;
 
   useEffect(() => setNotes(lead?.notes ?? ""), [lead?.id, lead?.notes]);
 
@@ -59,44 +63,59 @@ export function LeadSheet({
         {lead && (
           <>
             <SheetHeader>
-              <SheetTitle className="font-display text-2xl font-black">{lead.name}</SheetTitle>
+              <SheetTitle className="font-display text-2xl font-black">
+                {/* Auto-created leads are named with the property
+                    address itself; show it once, in its short form,
+                    instead of the raw long spelling. */}
+                {lead.address && isSamePropertyAddress(lead.name, lead.address)
+                  ? formatMeasurementAddress(lead.address)
+                  : lead.name}
+              </SheetTitle>
               <SheetDescription className="flex flex-wrap items-center gap-2">
                 <StatusBadge status={lead.status} /> <SourceBadge source={lead.source} />
                 <span className="text-xs">{formatWhen(lead.created_at)}</span>
               </SheetDescription>
             </SheetHeader>
 
-            <div className="mt-6 grid grid-cols-3 gap-2">
-              {lead.phone && (
-                <Button asChild variant="call" className="h-12 rounded-xl">
-                  <a href={`tel:${lead.phone}`}>
-                    <Phone /> Call
-                  </a>
-                </Button>
-              )}
-              {lead.phone && (
-                <Button asChild variant="whatsapp" className="h-12 rounded-xl">
-                  <a href={waLink(lead.phone)} target="_blank" rel="noopener noreferrer">
-                    <WhatsAppIcon /> WhatsApp
-                  </a>
-                </Button>
-              )}
-              {lead.email && (
-                <Button asChild variant="outline" className="h-12 rounded-xl">
-                  <a href={`mailto:${lead.email}`}>
-                    <Mail /> Email
-                  </a>
-                </Button>
-              )}
-            </div>
+            {actionCount > 0 && (
+              <div
+                className={`mt-6 grid gap-2 ${actionCount === 1 ? "grid-cols-1" : actionCount === 2 ? "grid-cols-2" : "grid-cols-3"}`}
+              >
+                {lead.phone && (
+                  <Button asChild variant="call" className="h-12 rounded-xl">
+                    <a href={`tel:${lead.phone}`}>
+                      <Phone /> Call
+                    </a>
+                  </Button>
+                )}
+                {lead.phone && (
+                  <Button asChild variant="whatsapp" className="h-12 rounded-xl">
+                    <a href={waLink(lead.phone)} target="_blank" rel="noopener noreferrer">
+                      <WhatsAppIcon /> WhatsApp
+                    </a>
+                  </Button>
+                )}
+                {lead.email && (
+                  <Button asChild variant="outline" className="h-12 rounded-xl">
+                    <a href={`mailto:${lead.email}`}>
+                      <Mail /> Email
+                    </a>
+                  </Button>
+                )}
+              </div>
+            )}
 
             <dl className="mt-6 grid gap-3 rounded-2xl border border-border bg-muted/40 p-4 text-sm">
               <Row label="Phone" value={lead.phone} />
               <Row label="Email" value={lead.email} />
-              <Row
-                label="Address"
-                value={lead.address ? formatMeasurementAddress(lead.address) : null}
-              />
+              {/* When the lead's name IS the address, the title above
+                  already shows it — don't print it a second time. */}
+              {!(lead.address && isSamePropertyAddress(lead.name, lead.address)) && (
+                <Row
+                  label="Address"
+                  value={lead.address ? formatMeasurementAddress(lead.address) : null}
+                />
+              )}
               <Row label="Service" value={lead.service} />
               <Row label="From page" value={lead.page} />
               {qualification.success && (

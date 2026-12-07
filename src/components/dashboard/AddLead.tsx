@@ -74,7 +74,9 @@ export function AddLeadButton({ onOpen }: { onOpen: (lead: Lead) => void }) {
       toast.success(result.order_id ? "Lead added — measurement started" : "Lead added", {
         description: result.created
           ? undefined
-          : "That property address was already on file, so the existing lead was opened.",
+          : lead
+            ? "That property address was already on file, so the existing lead was opened."
+            : "That property address was already on file — find the existing lead in the pipeline.",
       });
       if (lead) onOpen(lead);
     } catch (error) {

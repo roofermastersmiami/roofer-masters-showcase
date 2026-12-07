@@ -16,7 +16,7 @@ export function FollowUps({
 }: {
   leads: Lead[];
   onOpenLead: (lead: Lead) => void;
-  onOpenProposals: () => void;
+  onOpenProposals: (leadId?: string) => void;
 }) {
   const tasks = useQuery(tasksQuery);
   const shares = useQuery(allSharesQuery);
@@ -121,6 +121,11 @@ export function FollowUps({
               if (!result.error) {
                 setAdding(false);
                 setTitle("");
+                // Reset the whole form: leaving the customer and the
+                // date in place pre-filled the next follow-up with a
+                // date that is now in the past.
+                setCustomer("");
+                setDue("");
               }
               return result;
             }, "Follow-up scheduled");
@@ -166,7 +171,15 @@ export function FollowUps({
       {tasks.isLoading ? (
         <p>Loading follow-ups…</p>
       ) : !visible.length ? (
-        <Empty>No {filter} follow-ups.</Empty>
+        <Empty>
+          {filter === "all"
+            ? "No follow-ups yet."
+            : filter === "completed"
+              ? "No completed follow-ups."
+              : filter === "overdue"
+                ? "No overdue follow-ups."
+                : "No open follow-ups."}
+        </Empty>
       ) : (
         <div className="divide-y divide-border border-y border-border">
           {visible.map((t) => {
@@ -262,7 +275,11 @@ export function FollowUps({
                   {leads.find((l) => l.id === p.lead_id)?.name ?? "No customer"}
                 </p>
               </div>
-              <Button variant="outline" size="sm" onClick={onOpenProposals}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onOpenProposals(p.lead_id ?? undefined)}
+              >
                 View proposals
               </Button>
             </div>

@@ -23,6 +23,7 @@ import { SourceBadge } from "./StatusBadge";
 import { useMoveStage } from "./foundation-data";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useDragClickGuard } from "@/lib/drag-click-guard";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 /**
@@ -45,6 +46,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
  */
 export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) => void }) {
   const update = useMoveStage();
+  const dragGuard = useDragClickGuard();
   const [activeLead, setActiveLead] = useState<Lead | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const chipBarRef = useRef<HTMLDivElement>(null);
@@ -130,6 +132,7 @@ export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) =
   }
 
   function handleDragEnd(event: DragEndEvent) {
+    dragGuard.markDragEnd();
     setActiveLead(null);
     const { active, over } = event;
     if (!over) return;
@@ -137,6 +140,17 @@ export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) =
     const lead = leads.find((l) => l.id === active.id);
     if (!lead || stageOf(lead) === stage) return;
     update.mutate({ id: lead.id, stage });
+  }
+
+  function handleDragCancel() {
+    dragGuard.markDragEnd();
+    setActiveLead(null);
+  }
+
+  // A card click that belongs to a just-finished drop is swallowed by
+  // the guard; a genuine tap opens the lead.
+  function openLead(lead: Lead) {
+    if (dragGuard.shouldOpen()) onOpen(lead);
   }
 
   return (
@@ -149,7 +163,7 @@ export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) =
         sensors={sensors}
         onDragStart={handleDragStart}
         onDragEnd={handleDragEnd}
-        onDragCancel={() => setActiveLead(null)}
+        onDragCancel={handleDragCancel}
       >
         <div
           ref={chipBarRef}
@@ -197,7 +211,7 @@ export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) =
               key={status}
               status={status}
               items={leads.filter((l) => stageOf(l) === status)}
-              onOpen={onOpen}
+              onOpen={openLead}
             />
           ))}
         </div>

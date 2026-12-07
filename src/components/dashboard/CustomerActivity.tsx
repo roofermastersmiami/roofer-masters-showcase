@@ -5,11 +5,11 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { activityQuery } from "./foundation-data";
+import { leadActivityQuery } from "./foundation-data";
 import { formatWhen } from "./data";
 import { formatAddressesInText } from "@/lib/roof-address-display";
 export function CustomerActivity({ leadId }: { leadId: string }) {
-  const activity = useQuery(activityQuery),
+  const activity = useQuery(leadActivityQuery(leadId)),
     qc = useQueryClient();
   const [note, setNote] = useState(""),
     [busy, setBusy] = useState(false);
@@ -76,19 +76,25 @@ export function CustomerActivity({ leadId }: { leadId: string }) {
         <Plus /> Record call note
       </Button>
       <div className="mt-5 grid gap-4">
+        {activity.isPending && (
+          <p className="text-sm text-muted-foreground">Loading activity…</p>
+        )}
         {activity.error && <p className="text-destructive">Activity unavailable.</p>}
-        {activity.data
-          ?.filter((a) => a.lead_id === leadId)
-          .map((a) => (
-            <div key={a.id} className="border-l-2 border-border pl-3">
-              <p className="text-xs text-muted-foreground">
-                {formatWhen(a.created_at)} · {a.kind.replaceAll("_", " ")}
-              </p>
-              <p className="mt-1 whitespace-pre-wrap break-words text-sm">
-                {formatAddressesInText(a.body)}
-              </p>
-            </div>
-          ))}
+        {!activity.isPending && !activity.error && !(activity.data ?? []).length && (
+          <p className="text-sm text-muted-foreground">
+            No activity recorded for this customer yet.
+          </p>
+        )}
+        {(activity.data ?? []).map((a) => (
+          <div key={a.id} className="border-l-2 border-border pl-3">
+            <p className="text-xs text-muted-foreground">
+              {formatWhen(a.created_at)} · {a.kind.replaceAll("_", " ")}
+            </p>
+            <p className="mt-1 whitespace-pre-wrap break-words text-sm">
+              {formatAddressesInText(a.body)}
+            </p>
+          </div>
+        ))}
       </div>
     </section>
   );

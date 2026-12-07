@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { deleteLead, deleteProperty } from "@/lib/record-delete.functions";
+import { formatMeasurementAddress } from "@/lib/roof-address-display";
 
 /** Confirmation dialog shared by the lead and property delete actions. */
 function ConfirmDelete({
@@ -102,7 +103,7 @@ export function DeleteLeadDialog({
       onClose={onClose}
       {...(onDeleted ? { onDeleted } : {})}
     >
-      This permanently removes the lead from {lead?.name ?? "this person"}, together with its chat
+      This permanently removes the lead for {lead?.name ?? "this person"}, together with its chat
       messages, booked appointments and client portal links. The customer record is kept. A lead
       that has projects, proposals, estimates or invoices cannot be deleted. This cannot be undone.
     </ConfirmDelete>
@@ -130,9 +131,9 @@ export function DeletePropertyDialog({
       {...(onDeleted ? { onDeleted } : {})}
     >
       This permanently removes the property {property?.label ?? ""} at{" "}
-      {property?.address ?? "this address"}. The customer is kept. A property that has roof reports,
-      drawings, projects, estimates, proposals or invoices cannot be deleted until those are removed
-      or reassigned. This cannot be undone.
+      {property?.address ? formatMeasurementAddress(property.address) : "this address"}. The
+      customer is kept. A property that has roof reports, drawings, projects, estimates, proposals
+      or invoices cannot be deleted until those are removed or reassigned. This cannot be undone.
     </ConfirmDelete>
   );
 }

@@ -92,6 +92,15 @@ export const PERMIT_STATUS_LABELS: Record<PermitApplicationStatus, string> = {
 /** The coarse permit flag stored on a roof job (the Jobs / Permitting views). */
 export type JobPermitStatus = "not_started" | "submitted" | "approved" | "not_required";
 
+/** Display labels for the job-level permit flag — one vocabulary for
+ * every surface that prints it (Jobs, crew's My assigned jobs). */
+export const JOB_PERMIT_STATUS_LABELS: Record<JobPermitStatus, string> = {
+  not_started: "Not started",
+  submitted: "Submitted",
+  approved: "Approved",
+  not_required: "Not required",
+};
+
 /**
  * Map one application status onto the job-level permit flag vocabulary.
  * The application record is the system of record; the job flag is only a

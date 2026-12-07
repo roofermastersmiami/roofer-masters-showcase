@@ -1,4 +1,5 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import type { LeadStatus } from "@/lib/lead-schema";
@@ -100,7 +101,13 @@ export function useUpdateLead() {
       );
       return { prev };
     },
-    onError: (_e, _v, ctx) => ctx?.prev && qc.setQueryData(["leads"], ctx.prev),
+    // The rollback alone is invisible: without a word here, a failed
+    // save (e.g. the notes on a lead) looks exactly like a successful
+    // one and the roofer trusts notes that were never stored.
+    onError: (_e, _v, ctx) => {
+      if (ctx?.prev) qc.setQueryData(["leads"], ctx.prev);
+      toast.error("Could not save — your change was not stored. Check your connection and try again.");
+    },
     onSettled: () => qc.invalidateQueries({ queryKey: ["leads"] }),
   });
 }

@@ -109,6 +109,7 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
         onChange={(e) => setSearch(e.target.value)}
       />
       {customers.error && <p className="text-destructive">Customers could not load.</p>}
+      {customers.isLoading && <p className="mb-4 text-muted-foreground">Loading customers…</p>}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {visible.map((c) => {
           const lead = leads.find((l) => l.id === c.source_lead_id);
@@ -120,11 +121,32 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
             ? (invoices.data?.filter((i) => i.lead_id === c.source_lead_id).length ?? 0)
             : 0;
           const reportCount = reportOrders.data?.filter((o) => o.customer_id === c.id).length ?? 0;
+          // Counts come from four separate queries; while any of them
+          // is still loading — or after one failed — the card must not
+          // state a confident "0 properties / no jobs".
+          const countsFailed = !!(
+            properties.error ||
+            jobs.error ||
+            invoices.error ||
+            reportOrders.error
+          );
+          const countsLoading =
+            properties.isLoading || jobs.isLoading || invoices.isLoading || reportOrders.isLoading;
           const history = [
             lead ? `Lead stage: ${PIPELINE_LABELS[stageOf(lead)]}` : "No linked lead",
-            ...(jobCount ? [`${jobCount} job${jobCount === 1 ? "" : "s"}`] : []),
-            ...(invoiceCount ? [`${invoiceCount} invoice${invoiceCount === 1 ? "" : "s"}`] : []),
-            ...(reportCount ? [`${reportCount} roof report${reportCount === 1 ? "" : "s"}`] : []),
+            ...(countsFailed
+              ? ["History counts unavailable"]
+              : countsLoading
+                ? []
+                : [
+                    ...(jobCount ? [`${jobCount} job${jobCount === 1 ? "" : "s"}`] : []),
+                    ...(invoiceCount
+                      ? [`${invoiceCount} invoice${invoiceCount === 1 ? "" : "s"}`]
+                      : []),
+                    ...(reportCount
+                      ? [`${reportCount} roof report${reportCount === 1 ? "" : "s"}`]
+                      : []),
+                  ]),
           ];
           return (
             <div
@@ -166,7 +188,17 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
               >
                 <div className="flex items-start justify-between gap-2">
                   <Users className="size-5 text-primary" />
-                  <Button
+                  <div className="flex gap-1">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="Delete customer"
+                      aria-label={`Delete ${c.name}`}
+                      onClick={() => setPendingDelete({ id: c.id, name: c.name })}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                    <Button
                     size="icon"
                     variant="ghost"
                     title="Edit customer"
@@ -191,7 +223,8 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
                     }}
                   >
                     <Pencil className="size-4" />
-                  </Button>
+                    </Button>
+                  </div>
                 </div>
                 <h3 className="mt-2 break-words text-lg font-bold">{c.name}</h3>
                 <p className="mb-4 text-xs capitalize text-muted-foreground">
@@ -215,7 +248,11 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
                   )}
                   <p className="flex items-center gap-2 text-muted-foreground">
                     <MapPin className="size-4" />
-                    {propertyCount} properties
+                    {properties.error
+                      ? "Properties could not load"
+                      : properties.isLoading
+                        ? "Loading properties…"
+                        : `${propertyCount} properties`}
                   </p>
                   <p className="text-xs text-muted-foreground">{history.join(" · ")}</p>
                 </div>
@@ -260,7 +297,9 @@ export function Customers({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lea
         <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{id ? "Edit customer" : "New customer"}</DialogTitle>
-            <DialogDescription>Roofer Masters customer record</DialogDescription>
+            <DialogDescription>
+              Contact details and type for this customer record.
+            </DialogDescription>
           </DialogHeader>
           <form
             className="grid gap-4"

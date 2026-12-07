@@ -86,7 +86,8 @@ function Conversation({
   onOpenLead: (l: Lead) => void;
 }) {
   const qc = useQueryClient();
-  const { data: messages = [] } = useQuery(messagesQuery(lead.id));
+  const messagesQueryResult = useQuery(messagesQuery(lead.id));
+  const messages = messagesQueryResult.data ?? [];
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -125,11 +126,15 @@ function Conversation({
     setDraft("");
     qc.invalidateQueries({ queryKey: ["lead-messages", lead.id] });
     if (lead.status === "new") {
-      await supabase
+      const { error: statusError } = await supabase
         .from("leads")
         .update({ status: "contacted" })
         .eq("id", lead.id)
         .eq("company_id", lead.company_id);
+      // The reply itself was sent; if the status move failed, say so
+      // instead of leaving the lead silently flagged "new".
+      if (statusError)
+        toast.error("Reply sent — but the lead status could not be updated to contacted.");
       qc.invalidateQueries({ queryKey: ["leads"] });
     }
   }
@@ -152,6 +157,20 @@ function Conversation({
         </Button>
       </header>
       <div ref={listRef} className="flex-1 space-y-2 overflow-y-auto bg-muted/40 p-4">
+        {messagesQueryResult.isPending && (
+          <p className="py-8 text-center text-sm text-muted-foreground">Loading messages…</p>
+        )}
+        {messagesQueryResult.error && (
+          <p role="alert" className="py-8 text-center text-sm text-destructive">
+            Messages could not load. Reopen the conversation to try again.
+          </p>
+        )}
+        {!messagesQueryResult.isPending && !messagesQueryResult.error && !messages.length && (
+          <p className="py-8 text-center text-sm text-muted-foreground">
+            No messages yet. When this customer writes in the website chat, it will appear here —
+            your reply below starts the conversation.
+          </p>
+        )}
         {messages.map((m) => (
           <div
             key={m.id}
@@ -185,7 +204,7 @@ function Conversation({
           placeholder="Reply to customer… (they see it in the site chat)"
           className="h-11"
         />
-        <Button type="submit" variant="call" className="h-11" disabled={sending}>
+        <Button type="submit" variant="call" className="h-11" disabled={sending || !draft.trim()}>
           <Send /> Send
         </Button>
       </form>

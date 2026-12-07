@@ -237,7 +237,9 @@ function NewJob({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Create job</DialogTitle>
-          <DialogDescription>Roofer Masters</DialogDescription>
+          <DialogDescription>
+            Pick the customer, then set the status, crew, permit and dates.
+          </DialogDescription>
         </DialogHeader>
         <form
           className="grid gap-4"
@@ -405,7 +407,7 @@ function JobDetail({ job, leads, onClose }: { job: Job; leads: Lead[]; onClose: 
         <DialogHeader>
           <DialogTitle>{job.title}</DialogTitle>
           <DialogDescription>
-            {leads.find((l) => l.id === job.lead_id)?.name ?? "Roofer Masters"}
+            {leads.find((l) => l.id === job.lead_id)?.name ?? "Job details"}
           </DialogDescription>
         </DialogHeader>
         <form
