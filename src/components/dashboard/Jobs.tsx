@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Plus, HardHat, Save, Camera, Trash2 } from "lucide-react";
+import { Plus, HardHat, Save, Camera, Trash2, MapPin } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
@@ -25,6 +25,9 @@ import { JobsBoard } from "./JobsBoard";
 import { ReviewRequest } from "./ReviewRequest";
 import { MaterialOrder } from "./MaterialOrder";
 import { jobsQuery, allSharesQuery, type Job } from "./operations-data";
+import { propertiesQuery } from "./foundation-data";
+import { jobDisplayAddress } from "@/lib/job-address";
+import { isSamePropertyAddress } from "@/lib/roof-address-display";
 import { proposalsQuery } from "./proposal-data";
 import { SectionHeading, Choice, Field, CustomerSelect, Empty } from "./CrmControls";
 import type { Lead } from "./data";
@@ -53,12 +56,21 @@ const permits = [
 const checklistSchema = z.array(z.object({ title: z.string(), done: z.boolean() }));
 export function Jobs({ leads }: { leads: Lead[] }) {
   const jobs = useQuery(jobsQuery);
+  const properties = useQuery(propertiesQuery);
   const [adding, setAdding] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState("all");
   const [view, setView] = useState<"board" | "cards">("board");
   const job = jobs.data?.find((j) => j.id === selected);
   const visible = (jobs.data ?? []).filter((j) => filter === "all" || j.status === filter);
+  // Which house each job is at: the linked property is the house of
+  // record, the lead's address the fallback — one short-form line,
+  // resolved the same way on the board, the cards and the detail.
+  const addressFor = (j: Job): string | null =>
+    jobDisplayAddress(
+      j.property_id ? properties.data?.find((p) => p.id === j.property_id)?.address : undefined,
+      leads.find((l) => l.id === j.lead_id)?.address,
+    );
   return (
     <div>
       <SectionHeading
@@ -105,11 +117,18 @@ export function Jobs({ leads }: { leads: Lead[] }) {
       ) : !visible.length ? (
         <Empty>No jobs found.</Empty>
       ) : view === "board" ? (
-        <JobsBoard jobs={visible} leads={leads} onOpen={(j) => setSelected(j.id)} />
+        <JobsBoard
+          jobs={visible}
+          leads={leads}
+          onOpen={(j) => setSelected(j.id)}
+          addressForJob={addressFor}
+        />
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {visible.map((j) => {
             const list = checklistSchema.safeParse(j.checklist);
+            const customer = leads.find((l) => l.id === j.lead_id)?.name ?? "Unassigned";
+            const address = addressFor(j);
             return (
               <article key={j.id} className="rounded-lg border border-border bg-card p-5">
                 <div className="flex items-center justify-between gap-3">
@@ -119,9 +138,13 @@ export function Jobs({ leads }: { leads: Lead[] }) {
                   </span>
                 </div>
                 <h3 className="mt-3 break-words text-lg font-bold">{j.title}</h3>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {leads.find((l) => l.id === j.lead_id)?.name ?? "Unassigned"}
-                </p>
+                <p className="mt-1 text-sm text-muted-foreground">{customer}</p>
+                {address && !isSamePropertyAddress(customer, address) && (
+                  <p className="mt-1 flex items-start gap-1 text-sm text-muted-foreground">
+                    <MapPin className="mt-0.5 size-3.5 shrink-0" />
+                    <span className="break-words">{address}</span>
+                  </p>
+                )}
                 <dl className="mt-4 grid grid-cols-2 gap-2 text-xs">
                   <dt className="text-muted-foreground">Crew</dt>
                   <dd className="break-words text-right">{j.crew || "Unassigned"}</dd>
@@ -156,7 +179,15 @@ export function Jobs({ leads }: { leads: Lead[] }) {
           }}
         />
       )}
-      {job && <JobDetail key={job.id} job={job} leads={leads} onClose={() => setSelected(null)} />}
+      {job && (
+        <JobDetail
+          key={job.id}
+          job={job}
+          leads={leads}
+          address={addressFor(job)}
+          onClose={() => setSelected(null)}
+        />
+      )}
     </div>
   );
 }
@@ -285,7 +316,17 @@ function NewJob({
     </Dialog>
   );
 }
-function JobDetail({ job, leads, onClose }: { job: Job; leads: Lead[]; onClose: () => void }) {
+function JobDetail({
+  job,
+  leads,
+  address,
+  onClose,
+}: {
+  job: Job;
+  leads: Lead[];
+  address: string | null;
+  onClose: () => void;
+}) {
   const money = seesMoney(useRoles());
   const qc = useQueryClient();
   const [title, setTitle] = useState(job.title);
@@ -410,6 +451,13 @@ function JobDetail({ job, leads, onClose }: { job: Job; leads: Lead[]; onClose: 
             {leads.find((l) => l.id === job.lead_id)?.name ?? "Job details"}
           </DialogDescription>
         </DialogHeader>
+        {address &&
+          !isSamePropertyAddress(leads.find((l) => l.id === job.lead_id)?.name ?? "", address) && (
+            <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <MapPin className="size-4 shrink-0" />
+              <span className="break-words">{address}</span>
+            </p>
+          )}
         <form
           className="grid gap-4 sm:grid-cols-2"
           onSubmit={(e) => {

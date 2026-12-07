@@ -119,4 +119,33 @@ describe("jobs kanban board", () => {
     render(<JobsBoard jobs={jobs} leads={[makeLead({})]} onOpen={vi.fn()} />, { wrapper });
     expect(screen.getByText("Annel G.")).toBeInTheDocument();
   });
+
+  it("shows the property address on the job card", () => {
+    const jobs = [makeJob({})];
+    render(
+      <JobsBoard
+        jobs={jobs}
+        leads={[makeLead({})]}
+        onOpen={vi.fn()}
+        addressForJob={() => "18100 SW 139th Ct, Miami, FL 33177"}
+      />,
+      { wrapper },
+    );
+    expect(screen.getByText("18100 SW 139th Ct, Miami, FL 33177")).toBeInTheDocument();
+  });
+
+  it("does not print the address twice when the customer name is the address", () => {
+    const jobs = [makeJob({})];
+    const address = "18100 SW 139th Ct, Miami, FL 33177";
+    render(
+      <JobsBoard
+        jobs={jobs}
+        leads={[makeLead({ name: address })]}
+        onOpen={vi.fn()}
+        addressForJob={() => address}
+      />,
+      { wrapper },
+    );
+    expect(screen.getAllByText(address)).toHaveLength(1);
+  });
 });
