@@ -66,3 +66,40 @@ export async function reconcileStripeRefund(
   }
   return false;
 }
+
+/**
+ * A tap-to-pay (Terminal) payment the webhook reports as succeeded.
+ * Only PaymentIntents the future companion app creates for invoice
+ * collection — metadata source "tap_to_pay" with the invoice id and
+ * environment stamped at creation — are auto-allocated; anything
+ * else is ignored (the owner can still match it by hand through
+ * recordTapToPayPayment). The amount recorded is Stripe's own
+ * amount_received, and record_terminal_payment is idempotent on
+ * the intent id, so redeliveries are no-ops.
+ */
+export async function reconcileTerminalPayment(
+  intent: {
+    id: string;
+    status: string;
+    amount_received: number | null;
+    currency: string | null;
+    metadata?: Record<string, string> | null;
+  },
+  environment: StripeEnv,
+): Promise<boolean> {
+  if (intent.status !== "succeeded") return false;
+  if (intent.metadata?.["source"] !== "tap_to_pay") return false;
+  if (intent.metadata?.["environment"] !== environment) return false;
+  const invoiceId = intent.metadata?.["invoiceId"];
+  if (!invoiceId || !intent.amount_received || intent.amount_received <= 0) return false;
+  if (intent.currency !== "usd") return false;
+  const admin = supabaseAdmin as unknown as import("@supabase/supabase-js").SupabaseClient;
+  const { error } = await admin.rpc("record_terminal_payment", {
+    p_invoice_id: invoiceId,
+    p_payment_intent_id: intent.id,
+    p_amount_cents: intent.amount_received,
+    p_environment: environment,
+  });
+  if (error) throw new Error("Tap payment could not be recorded; owner review required");
+  return true;
+}

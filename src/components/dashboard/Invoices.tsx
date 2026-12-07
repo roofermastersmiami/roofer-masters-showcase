@@ -49,6 +49,7 @@ import {
 import { sendInvoiceByEmail } from "@/lib/invoice-email.functions";
 import { refundInvoicePayment } from "@/lib/invoice-refund.functions";
 import { refundableRemainingCents } from "@/lib/invoice-refunds";
+import { recordTapToPayPayment } from "@/lib/invoice-tap.functions";
 import { setInvoiceInstallments } from "@/lib/invoice-installments.functions";
 import {
   DEFAULT_DRAW_SCHEDULE,
@@ -435,6 +436,8 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
   const [refundFor, setRefundFor] = useState<string | null>(null);
   const [refundAmount, setRefundAmount] = useState(0);
   const [refundReason, setRefundReason] = useState("");
+  const recordTap = useServerFn(recordTapToPayPayment);
+  const [tapIntentId, setTapIntentId] = useState("");
   const schedule = (installments.data ?? [])
     .filter((row) => row.invoice_id === invoice.id)
     .map((row) => ({
@@ -734,6 +737,42 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
               Save payment
             </Button>
           </form>
+        )}
+        {invoice.status === "issued" && invoice.paid_cents < invoice.total_cents && (
+          <div className="space-y-2 rounded-md border border-border p-3">
+            <h3 className="font-semibold text-foreground">Collect in person (tap to pay)</h3>
+            <p className="text-sm text-muted-foreground">
+              The tap itself runs in the companion phone app through Stripe Terminal — Apple and
+              Google require a native app for it, so it can't happen on this web page. Once a tap
+              payment has been collected, paste its Stripe payment ID here and the CRM verifies
+              it with Stripe and matches it to this invoice.
+            </p>
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Stripe payment ID (pi_…)">
+                <Input
+                  value={tapIntentId}
+                  onChange={(e) => setTapIntentId(e.target.value)}
+                  placeholder="pi_…"
+                />
+              </Field>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !tapIntentId.trim()}
+                onClick={() =>
+                  void action(async () => {
+                    await recordTap({
+                      data: { invoice_id: invoice.id, payment_intent_id: tapIntentId.trim() },
+                    });
+                    setTapIntentId("");
+                    await qc.invalidateQueries({ queryKey: ["invoice-installments"] });
+                  }, "Tap payment matched to this invoice")
+                }
+              >
+                Match tap payment
+              </Button>
+            </div>
+          </div>
         )}
         <h3 className="font-semibold text-foreground">Payment history</h3>
         {(payments.data ?? [])

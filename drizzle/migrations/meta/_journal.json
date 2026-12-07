@@ -743,6 +743,13 @@
       "when": 1797710400015,
       "tag": "0105_invoice_refunds",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1797710400016,
+      "tag": "0106_terminal_payments",
+      "breakpoints": true
     }
   ]
 }
