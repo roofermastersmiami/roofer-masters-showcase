@@ -83,6 +83,28 @@ describe("onboarding checklist derivation", () => {
     expect(checklist.steps.find((s) => s.key === "logo_branding")?.done).toBe(false);
   });
 
+  it("remaining steps list only the unfinished steps, in order", () => {
+    const checklist = deriveOnboardingChecklist(["company_details", "pricing"]);
+    expect(checklist.remainingCount).toBe(2);
+    expect(checklist.remainingSteps.map((s) => s.key)).toEqual([
+      "logo_branding",
+      "first_measurement",
+    ]);
+    expect(checklist.remainingSteps.every((s) => !s.done)).toBe(true);
+  });
+
+  it("every step is remaining when nothing is stored", () => {
+    const checklist = deriveOnboardingChecklist([]);
+    expect(checklist.remainingCount).toBe(4);
+    expect(checklist.remainingSteps.map((s) => s.key)).toEqual(checklist.steps.map((s) => s.key));
+  });
+
+  it("no steps remain when every step is stored", () => {
+    const checklist = deriveOnboardingChecklist(ONBOARDING_STEPS.map((s) => s.key));
+    expect(checklist.remainingCount).toBe(0);
+    expect(checklist.remainingSteps).toEqual([]);
+  });
+
   it("is all done only when every step key is stored", () => {
     const checklist = deriveOnboardingChecklist(ONBOARDING_STEPS.map((s) => s.key));
     expect(checklist.allDone).toBe(true);

@@ -160,7 +160,10 @@ export const ONBOARDING_STEPS: readonly OnboardingStepDef[] = [
 
 export interface OnboardingChecklist {
   steps: (OnboardingStepDef & { done: boolean })[];
+  /** Steps still to do, in order — the checklist card renders only these. */
+  remainingSteps: (OnboardingStepDef & { done: boolean })[];
   completedCount: number;
+  remainingCount: number;
   totalCount: number;
   allDone: boolean;
 }
@@ -174,11 +177,14 @@ export function deriveOnboardingChecklist(
     ),
   );
   const steps = ONBOARDING_STEPS.map((def) => ({ ...def, done: done.has(def.key) }));
+  const remainingSteps = steps.filter((step) => !step.done);
   return {
     steps,
-    completedCount: steps.filter((step) => step.done).length,
+    remainingSteps,
+    completedCount: steps.length - remainingSteps.length,
+    remainingCount: remainingSteps.length,
     totalCount: steps.length,
-    allDone: steps.every((step) => step.done),
+    allDone: remainingSteps.length === 0,
   };
 }
 
