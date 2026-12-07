@@ -95,9 +95,7 @@ export const refundInvoicePayment = createServerFn({ method: "POST" })
         p_provider_refund_id: result.providerRefundId,
       });
       if (finalizeError)
-        throw new Error(
-          "The refund succeeded but its balance update needs owner review",
-        );
+        throw new Error("The refund succeeded but its balance update needs owner review");
     }
     return { refund_id: refundId as string, status: result.status };
   });

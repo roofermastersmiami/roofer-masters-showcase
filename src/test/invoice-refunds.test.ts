@@ -49,9 +49,7 @@ describe("refund arithmetic", () => {
 
 describe("Stripe provider refund (phase 4)", () => {
   it("refunds against the session's PaymentIntent with a stable idempotency key", async () => {
-    const { stripeInvoicePaymentProvider } = await import(
-      "@/lib/payments/stripe-provider.server"
-    );
+    const { stripeInvoicePaymentProvider } = await import("@/lib/payments/stripe-provider.server");
     const result = await stripeInvoicePaymentProvider.refundInvoicePayment({
       providerSessionId: "cs_test_123",
       environment: "sandbox",

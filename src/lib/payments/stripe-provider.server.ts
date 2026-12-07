@@ -198,8 +198,7 @@ export const stripeInvoicePaymentProvider: InvoicePaymentProvider = {
         typeof session.payment_intent === "string"
           ? session.payment_intent
           : session.payment_intent?.id;
-      if (!paymentIntent)
-        return { error: "This payment has no card payment to refund." };
+      if (!paymentIntent) return { error: "This payment has no card payment to refund." };
       const refund = await stripe.refunds.create(
         {
           payment_intent: paymentIntent,

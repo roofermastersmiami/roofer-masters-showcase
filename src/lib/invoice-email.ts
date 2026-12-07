@@ -64,7 +64,9 @@ export function reminderStagesDue(
 ): ReminderKind[] {
   if (invoice.status !== "issued") return [];
   if (invoice.paid_cents >= invoice.total_cents) return [];
-  return REMINDER_KINDS.filter((kind) => addDays(invoice.due_date, REMINDER_STAGE_DAYS[kind]) <= today);
+  return REMINDER_KINDS.filter(
+    (kind) => addDays(invoice.due_date, REMINDER_STAGE_DAYS[kind]) <= today,
+  );
 }
 
 export function composeInvoiceEmail(input: {
