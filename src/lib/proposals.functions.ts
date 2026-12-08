@@ -201,11 +201,13 @@ export const getProposalSigningActivity = createServerFn({ method: "GET" })
     return {
       status: proposalStatus,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      shares: (shares ?? []).map((s: any): SigningActivityShare => ({
-        ...(s as SigningActivityShare),
-        options: parseProposalOptions(s.options),
-        views: views.filter((v: { share_id: string }) => v.share_id === s.id),
-      })),
+      shares: (shares ?? []).map(
+        (s: any): SigningActivityShare => ({
+          ...(s as SigningActivityShare),
+          options: parseProposalOptions(s.options),
+          views: views.filter((v: { share_id: string }) => v.share_id === s.id),
+        }),
+      ),
     };
   });
 
