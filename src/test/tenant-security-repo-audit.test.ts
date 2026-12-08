@@ -15,7 +15,6 @@ const REVIEW_NEEDED = [
   "src/lib/roof-address.functions.ts",
   "src/lib/roof-report.functions.ts",
   "src/lib/team.functions.ts",
-  "src/routes/api/public/payments/webhook.ts",
 ];
 
 function walk(dir: string): string[] {

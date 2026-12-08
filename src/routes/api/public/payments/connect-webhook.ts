@@ -1,23 +1,43 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 /**
- * Stripe Connect webhook endpoint (events ABOUT connected
- * accounts, delivered by Stripe to the platform's Connect webhook
- * endpoint — a separate endpoint from the payments webhook, with
- * its own signing secrets: PAYMENTS_SANDBOX_CONNECT_WEBHOOK_SECRET
- * / PAYMENTS_LIVE_CONNECT_WEBHOOK_SECRET, and ?env= selecting the
+ * Stripe Connect webhook endpoint (events ON connected accounts,
+ * delivered by Stripe to the platform's Connect webhook endpoint —
+ * a separate endpoint from the payments webhook, with its own
+ * signing secrets: PAYMENTS_SANDBOX_CONNECT_WEBHOOK_SECRET /
+ * PAYMENTS_LIVE_CONNECT_WEBHOOK_SECRET, and ?env= selecting the
  * environment exactly like the payments webhook).
  *
  * Trust model: the signature is verified before anything is read.
- * The company is then resolved FROM the stored connected-account
- * record by Stripe account id — never from event metadata — and
- * the stored status is replaced with Stripe's own account object,
- * so this endpoint can only ever move a company's status to what
- * Stripe itself reports. Handled events:
+ * For account events the company is resolved FROM the stored
+ * connected-account record by Stripe account id — never from event
+ * metadata — and the stored status is replaced with Stripe's own
+ * account object, so this endpoint can only ever move a company's
+ * status to what Stripe itself reports. For payment events the
+ * account context is the event's own account (Stripe attributes
+ * the event to the account it happened on), and recording runs
+ * through the same settlement functions the platform webhook uses,
+ * which validate the session/invoice association against the
+ * database before any money state moves.
+ *
+ * Handled events:
  *   - account.updated: sync charges/payouts/details/requirements.
  *   - account.application.deauthorized: the company disconnected
  *     its account from the platform — drop the record so charges
  *     immediately stop routing to it.
+ *   - checkout.session.completed / async_payment_succeeded: settle
+ *     the invoice checkout (direct-charge sessions live on the
+ *     connected account, so their completion only ever arrives
+ *     here, never on the platform webhook).
+ *   - checkout.session.expired / async_payment_failed: close the
+ *     pending checkout row.
+ *   - payment_intent.succeeded / payment_intent.payment_failed:
+ *     record the intent outcome keyed on the metadata the charge
+ *     creation stamped on it (tap-to-pay allocation; invoice
+ *     checkout settlement; a failed attempt records nothing — see
+ *     reconcileConnectedPaymentIntent).
+ *   - charge.refunded: finalize or fail the refund through the
+ *     guarded refund RPCs, exactly like the platform webhook.
  * Everything else is acknowledged and ignored. The push half of
  * Connect status sync; settings' on-demand refresh is the pull
  * half (src/lib/payments/stripe-connect.functions.ts).
@@ -63,6 +83,46 @@ export const Route = createFileRoute("/api/public/payments/connect-webhook")({
           if (event.type === "account.application.deauthorized") {
             const accountId = typeof event.account === "string" ? event.account : null;
             if (accountId) await deleteStripeConnectRecordByAccount(accountId);
+          }
+          const eventAccount = typeof event.account === "string" ? event.account : undefined;
+          if (
+            event.type === "checkout.session.completed" ||
+            event.type === "checkout.session.async_payment_succeeded"
+          ) {
+            const { reconcileInvoiceSession } = await import("@/lib/invoice-payments.server");
+            await reconcileInvoiceSession(event.data.object.id, environment, {
+              stripeAccount: eventAccount,
+            });
+          }
+          if (
+            event.type === "checkout.session.expired" ||
+            event.type === "checkout.session.async_payment_failed"
+          ) {
+            const { markInvoiceCheckoutEnded } = await import("@/lib/invoice-payments.server");
+            await markInvoiceCheckoutEnded(
+              event.data.object.id,
+              environment,
+              event.type === "checkout.session.expired" ? "expired" : "failed",
+            );
+          }
+          if (
+            event.type === "payment_intent.succeeded" ||
+            event.type === "payment_intent.payment_failed"
+          ) {
+            const { reconcileConnectedPaymentIntent } =
+              await import("@/lib/invoice-payments.server");
+            await reconcileConnectedPaymentIntent(event.data.object, environment, eventAccount);
+          }
+          if (event.type === "charge.refunded") {
+            // A refund on a direct charge reaches its outcome on
+            // the connected account: finalize or fail it through
+            // the same guarded refund RPCs the platform webhook
+            // uses (refund rows are keyed by provider refund id,
+            // so the account it happened on doesn't matter).
+            const { reconcileStripeRefund } = await import("@/lib/invoice-payments.server");
+            for (const refund of event.data.object.refunds?.data ?? []) {
+              await reconcileStripeRefund(refund.id, refund.status);
+            }
           }
           return Response.json({ received: true });
         } catch {

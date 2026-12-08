@@ -71,6 +71,7 @@ export const refundInvoicePayment = createServerFn({ method: "POST" })
     const result = await stripeInvoicePaymentProvider.refundInvoicePayment({
       providerSessionId: payment.provider_event_id,
       environment,
+      companyId: invoice.company_id,
       paymentId: payment.id,
       amountCents: amount,
       reason: data.reason ?? "",
