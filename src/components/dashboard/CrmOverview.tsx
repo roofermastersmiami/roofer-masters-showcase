@@ -34,6 +34,7 @@ import { formatAddressesInText } from "@/lib/roof-address-display";
 import { ProcessOverview } from "./ProcessOverview";
 import { Choice } from "./CrmControls";
 import { useCrm } from "./CrmContext";
+import { fillUiText, type UiStringKey } from "@/lib/ui-language";
 import { formatWhen } from "./data";
 import { CRM_ALL_THEME_COLORS } from "@/lib/crm-accent";
 import { supabase } from "@/integrations/supabase/client";
@@ -51,13 +52,6 @@ const DASHBOARD_CARD_LABELS = [
   "Active projects",
   "New leads",
 ];
-const DASHBOARD_PANEL_LABELS: Record<string, string> = {
-  revenue: "Revenue chart",
-  sales: "Sales snapshot",
-  tasks: "Tasks",
-  inspections: "Inspections",
-  activity: "Customer activity",
-};
 const dateValue = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 type DashboardPanelId = "revenue" | "sales" | "tasks" | "inspections" | "activity";
@@ -69,7 +63,32 @@ const DASHBOARD_PANEL_IDS: DashboardPanelId[] = [
   "activity",
 ];
 export function CrmOverview() {
-  const { leads, go, onOpen } = useCrm();
+  const { leads, go, onOpen, t, language } = useCrm();
+  // The English card/panel labels are layout-storage keys (saved in
+  // the browser layout) — they never change; only their rendering
+  // goes through the UI string table (WS5).
+  const cardLabel = (label: string) =>
+    label === "Payments received"
+      ? t("ovCardPayments")
+      : label === "Outstanding balance"
+        ? t("ovCardOutstanding")
+        : label === "Active projects"
+          ? t("ovCardActiveProjects")
+          : label === "New leads"
+            ? t("ovCardNewLeads")
+            : label;
+  const panelLabel = (id: DashboardPanelId) =>
+    t(
+      (
+        {
+          revenue: "ovPanelRevenue",
+          sales: "ovPanelSales",
+          tasks: "ovPanelTasks",
+          inspections: "ovPanelInspections",
+          activity: "ovPanelActivity",
+        } as Record<DashboardPanelId, UiStringKey>
+      )[id],
+    );
   const invoices = useQuery(invoicesQuery),
     payments = useQuery(paymentsQuery),
     jobs = useQuery(jobsQuery),
@@ -234,7 +253,9 @@ export function CrmOverview() {
     const start = new Date(year, m, 1).getTime(),
       end = new Date(year, m + 1, 1).getTime() - 1;
     return {
-      month: new Date(year, m, 1).toLocaleDateString("en-US", { month: "short" }),
+      month: new Date(year, m, 1).toLocaleDateString(language === "es" ? "es" : "en-US", {
+        month: "short",
+      }),
       revenue:
         dashboardLedger(invoices.data ?? [], payments.data ?? [], env, start, end).collected / 100,
     };
@@ -261,40 +282,46 @@ export function CrmOverview() {
     .sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
   const signed = new Set((shares.data ?? []).filter((s) => s.signed_at).map((s) => s.proposal_id));
   const value = (n: number) =>
-    loading ? "…" : unavailable || !validRange ? "Unavailable" : money(n);
+    loading ? "…" : unavailable || !validRange ? t("ovUnavailable") : money(n);
   // Counts follow the same honesty rule as the money values: while the
   // source query is still loading show "…", and when any record set
   // failed to load say so instead of printing a confident 0.
   const count = (n: number, pending: boolean) =>
-    pending ? "…" : unavailable ? "Unavailable" : String(n);
+    pending ? "…" : unavailable ? t("ovUnavailable") : String(n);
   const metricCards = [
     {
       label: "Payments received",
       value: value(ledger.collected),
       icon: Wallet,
       section: "invoices",
-      note: "Selected period",
+      note: t("ovNoteSelectedPeriod"),
     },
     {
       label: "Outstanding balance",
       value: value(ledger.outstanding),
       icon: Receipt,
       section: "invoices",
-      note: "All issued invoices",
+      note: t("ovNoteAllInvoices"),
     },
     {
       label: "Active projects",
-      value: jobs.isPending ? "…" : jobs.error ? "Unavailable" : String(activeJobs.length),
+      value: jobs.isPending ? "…" : jobs.error ? t("ovUnavailable") : String(activeJobs.length),
       icon: HardHat,
       section: "jobs",
-      note: `${jobs.data?.filter((j) => j.status === "completed").length ?? 0} completed`,
+      note: fillUiText(t("ovNoteCompleted"), {
+        count: jobs.data?.filter((j) => j.status === "completed").length ?? 0,
+      }),
     },
     {
       label: "New leads",
       value: String(selectedLeads.length),
       icon: Users,
       section: "pipeline",
-      note: `${selectedLeads.length ? Math.round((converted.length / selectedLeads.length) * 100) : 0}% lead conversion`,
+      note: fillUiText(t("ovNoteConversion"), {
+        percent: selectedLeads.length
+          ? Math.round((converted.length / selectedLeads.length) * 100)
+          : 0,
+      }),
     },
   ].sort((a, b) => {
     const ai = cardOrder.indexOf(a.label),
@@ -311,14 +338,14 @@ export function CrmOverview() {
     return (
       <span
         className="inline-flex shrink-0 items-center gap-0.5"
-        aria-label={"Reorder " + id + " panel"}
+        aria-label={fillUiText(t("ovReorderPanel"), { id })}
       >
         <Button
           size="icon"
           variant="ghost"
           className="size-7"
-          aria-label={"Move " + id + " panel earlier"}
-          title={"Move " + id + " panel earlier"}
+          aria-label={fillUiText(t("ovMovePanelEarlier"), { id })}
+          title={fillUiText(t("ovMovePanelEarlier"), { id })}
           disabled={index <= 0}
           onClick={() => movePanelBy(id, -1)}
         >
@@ -328,8 +355,8 @@ export function CrmOverview() {
           size="icon"
           variant="ghost"
           className="size-7"
-          aria-label={"Move " + id + " panel later"}
-          title={"Move " + id + " panel later"}
+          aria-label={fillUiText(t("ovMovePanelLater"), { id })}
+          title={fillUiText(t("ovMovePanelLater"), { id })}
           disabled={index < 0 || index >= visible.length - 1}
           onClick={() => movePanelBy(id, 1)}
         >
@@ -346,11 +373,11 @@ export function CrmOverview() {
       <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="mb-2 text-xs font-semibold uppercase text-muted-foreground">
-            Business overview
+            {t("ovEyebrow")}
           </p>
-          <h1 className="text-3xl font-bold text-foreground">Your business at a glance</h1>
+          <h1 className="text-3xl font-bold text-foreground">{t("ovTitle")}</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            {now.toLocaleDateString("en-US", {
+            {now.toLocaleDateString(language === "es" ? "es" : "en-US", {
               weekday: "long",
               month: "long",
               day: "numeric",
@@ -364,19 +391,19 @@ export function CrmOverview() {
             onClick={() => setCustomize((open) => !open)}
             aria-expanded={customize}
           >
-            <SlidersHorizontal className="mr-2 size-4" /> Customize workspace
+            <SlidersHorizontal className="mr-2 size-4" /> {t("ovCustomize")}
           </Button>
           <div className="w-44">
             <Choice
-              label="Reporting period"
+              label={t("ovPeriodLabel")}
               value={period}
               onChange={setPeriod}
               options={[
-                { value: "today", label: "Today" },
-                { value: "week", label: "This week" },
-                { value: "month", label: "This month" },
-                { value: "year", label: "This year" },
-                { value: "custom", label: "Custom range" },
+                { value: "today", label: t("ovPeriodToday") },
+                { value: "week", label: t("ovPeriodWeek") },
+                { value: "month", label: t("ovPeriodMonth") },
+                { value: "year", label: t("ovPeriodYear") },
+                { value: "custom", label: t("ovPeriodCustom") },
               ]}
             />
           </div>
@@ -386,16 +413,12 @@ export function CrmOverview() {
       {customize && (
         <section
           className="mb-6 rounded-xl border border-border bg-card p-5"
-          aria-label="Dashboard customization"
+          aria-label={t("ovCustomizeAria")}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-semibold">Your workspace, your way</h2>
-              <p className="text-sm text-muted-foreground">
-                Drag a card or section by its grip handle — with a mouse, or press and hold it with
-                your finger on iPhone and iPad — or use the up/down arrows. Your layout is saved for
-                your account in this browser.
-              </p>
+              <h2 className="font-semibold">{t("ovCustomizeTitle")}</h2>
+              <p className="text-sm text-muted-foreground">{t("ovCustomizeHelp")}</p>
             </div>
             <Button
               size="sm"
@@ -410,18 +433,20 @@ export function CrmOverview() {
                 setPanelOrder(DASHBOARD_PANEL_IDS);
               }}
             >
-              Reset layout
+              {t("ovResetLayout")}
             </Button>
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-5">
             <div>
-              <p className="mb-2 text-xs font-semibold text-muted-foreground">CARD ACCENT COLOR</p>
+              <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                {t("ovCardAccent")}
+              </p>
               <div className="flex max-w-2xl flex-wrap gap-2">
                 {CRM_ALL_THEME_COLORS.map((color) => (
                   <button
                     key={color.id}
                     type="button"
-                    aria-label={`Apply ${color.label} accent color to dashboard cards`}
+                    aria-label={fillUiText(t("ovApplyAccent"), { name: color.label })}
                     title={color.label}
                     aria-pressed={accent.toLowerCase() === color.value.toLowerCase()}
                     onClick={() => setAccent(color.value)}
@@ -439,7 +464,7 @@ export function CrmOverview() {
             </div>
             <div>
               <p className="mb-2 text-xs font-semibold text-muted-foreground">
-                SHOW / HIDE SUMMARY CARDS
+                {t("ovShowHideCards")}
               </p>
               <div className="flex flex-wrap gap-2">
                 {["Payments received", "Outstanding balance", "Active projects", "New leads"].map(
@@ -461,24 +486,20 @@ export function CrmOverview() {
                       ) : (
                         <Eye className="mr-1 size-3" />
                       )}
-                      {label}
+                      {cardLabel(label)}
                     </Button>
                   ),
                 )}
               </div>
             </div>
             <div className="min-w-full">
-              <p className="mb-2 text-xs font-semibold text-muted-foreground">DASHBOARD PANELS</p>
+              <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                {t("ovPanelsHeading")}
+              </p>
               <div className="flex flex-wrap gap-2">
                 {(
-                  [
-                    ["revenue", "Revenue chart"],
-                    ["sales", "Sales snapshot"],
-                    ["tasks", "Tasks"],
-                    ["inspections", "Inspections"],
-                    ["activity", "Customer activity"],
-                  ] as const
-                ).map(([id, label]) => (
+                  ["revenue", "sales", "tasks", "inspections", "activity"] as DashboardPanelId[]
+                ).map((id) => (
                   <Button
                     key={id}
                     size="sm"
@@ -496,32 +517,34 @@ export function CrmOverview() {
                     ) : (
                       <Eye className="mr-1 size-3" />
                     )}
-                    {label}
+                    {panelLabel(id)}
                   </Button>
                 ))}
               </div>
             </div>
             <div>
-              <p className="mb-2 text-xs font-semibold text-muted-foreground">CARD SPACING</p>
+              <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                {t("ovCardSpacing")}
+              </p>
               <div className="flex gap-2">
                 <Button
                   size="sm"
                   variant={density === "comfortable" ? "default" : "outline"}
                   onClick={() => setDensity("comfortable")}
                 >
-                  Comfortable
+                  {t("ovComfortable")}
                 </Button>
                 <Button
                   size="sm"
                   variant={density === "compact" ? "default" : "outline"}
                   onClick={() => setDensity("compact")}
                 >
-                  Compact
+                  {t("ovCompact")}
                 </Button>
               </div>
             </div>
             <div>
-              <p className="mb-2 text-xs font-semibold text-muted-foreground">CARD STYLE</p>
+              <p className="mb-2 text-xs font-semibold text-muted-foreground">{t("ovCardStyle")}</p>
               <div className="flex flex-wrap gap-2">
                 {(["outlined", "soft", "elevated"] as const).map((style) => (
                   <Button
@@ -530,7 +553,13 @@ export function CrmOverview() {
                     variant={cardStyle === style ? "default" : "outline"}
                     onClick={() => setCardStyle(style)}
                   >
-                    {style.charAt(0).toUpperCase() + style.slice(1)}
+                    {t(
+                      style === "outlined"
+                        ? "ovStyleOutlined"
+                        : style === "soft"
+                          ? "ovStyleSoft"
+                          : "ovStyleElevated",
+                    )}
                   </Button>
                 ))}
               </div>
@@ -541,18 +570,18 @@ export function CrmOverview() {
       {period === "custom" && (
         <div className="mb-5 flex flex-wrap gap-3">
           <label className="text-sm">
-            From
+            {t("ovFrom")}
             <Input
-              aria-label="Report from"
+              aria-label={t("ovReportFrom")}
               type="date"
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
             />
           </label>
           <label className="text-sm">
-            To
+            {t("ovTo")}
             <Input
-              aria-label="Report to"
+              aria-label={t("ovReportTo")}
               type="date"
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
@@ -565,9 +594,7 @@ export function CrmOverview() {
           role="alert"
           className="mb-5 border-l-2 border-destructive pl-3 text-sm text-destructive"
         >
-          {!validRange
-            ? "Choose a valid date range."
-            : "Some records could not load. Totals are unavailable until records load."}
+          {!validRange ? t("ovInvalidRange") : t("ovRecordsFailed")}
         </p>
       )}
       <ReorderGroup
@@ -579,12 +606,10 @@ export function CrmOverview() {
         >
           {metricCards.filter((card) => !hiddenCards.includes(card.label)).length === 0 ? (
             <div className="col-span-full rounded-lg border border-dashed border-border p-8 text-center">
-              <p className="font-semibold text-foreground">Your summary cards are hidden</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Restore the cards to bring your business metrics back to the dashboard.
-              </p>
+              <p className="font-semibold text-foreground">{t("ovCardsHiddenTitle")}</p>
+              <p className="mt-1 text-sm text-muted-foreground">{t("ovCardsHiddenBody")}</p>
               <Button className="mt-4" variant="outline" onClick={() => setHiddenCards([])}>
-                <Eye className="mr-2 size-4" /> Show all summary cards
+                <Eye className="mr-2 size-4" /> {t("ovShowAllCards")}
               </Button>
             </div>
           ) : (
@@ -594,25 +619,29 @@ export function CrmOverview() {
                 <ReorderItem
                   as="article"
                   id={card.label}
-                  label={`${card.label} card`}
+                  label={fillUiText(t("ovCardItemLabel"), { label: cardLabel(card.label) })}
                   key={card.label}
                   role="group"
-                  aria-label={`Dashboard card: ${card.label}. Drag the grip handle or use the move earlier and move later buttons to reorder.`}
+                  aria-label={fillUiText(t("ovCardAria"), { label: cardLabel(card.label) })}
                   aria-roledescription="reorderable dashboard card"
                   className={`rounded-lg ${cardStyle === "outlined" ? "border border-border bg-card" : cardStyle === "soft" ? "border border-transparent bg-muted/70" : "border border-border bg-card shadow-lg"} ${density === "compact" ? "p-3" : "p-5"}`}
                   style={{ borderTop: `3px solid ${accent}` }}
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-semibold text-muted-foreground">
-                      {card.label}
+                      {cardLabel(card.label)}
                     </span>
                     <span className="flex items-center gap-1">
                       <Button
                         size="icon"
                         variant="ghost"
                         className="size-7"
-                        aria-label={`Move ${card.label} earlier`}
-                        title={`Move ${card.label} earlier`}
+                        aria-label={fillUiText(t("ovMoveCardEarlier"), {
+                          label: cardLabel(card.label),
+                        })}
+                        title={fillUiText(t("ovMoveCardEarlier"), {
+                          label: cardLabel(card.label),
+                        })}
                         disabled={
                           metricCards
                             .filter((item) => !hiddenCards.includes(item.label))
@@ -626,8 +655,12 @@ export function CrmOverview() {
                         size="icon"
                         variant="ghost"
                         className="size-7"
-                        aria-label={`Move ${card.label} later`}
-                        title={`Move ${card.label} later`}
+                        aria-label={fillUiText(t("ovMoveCardLater"), {
+                          label: cardLabel(card.label),
+                        })}
+                        title={fillUiText(t("ovMoveCardLater"), {
+                          label: cardLabel(card.label),
+                        })}
                         disabled={
                           metricCards
                             .filter((item) => !hiddenCards.includes(item.label))
@@ -648,8 +681,12 @@ export function CrmOverview() {
                     <Button
                       size="icon"
                       variant="ghost"
-                      title={`View ${card.label.toLowerCase()}`}
-                      aria-label={`View ${card.label.toLowerCase()}`}
+                      title={fillUiText(t("ovViewCard"), {
+                        label: cardLabel(card.label).toLowerCase(),
+                      })}
+                      aria-label={fillUiText(t("ovViewCard"), {
+                        label: cardLabel(card.label).toLowerCase(),
+                      })}
                       onClick={() => go(card.section)}
                     >
                       <ArrowUpRight className="size-4" />
@@ -674,15 +711,15 @@ export function CrmOverview() {
               <ReorderItem
                 as="div"
                 id="revenue"
-                label={`${DASHBOARD_PANEL_LABELS["revenue"]} section`}
+                label={fillUiText(t("ovSectionItemLabel"), { label: panelLabel("revenue") })}
                 style={{ order: panelOrder.indexOf("revenue") }}
                 className={"min-w-0 xl:col-span-4"}
               >
                 <div className="mb-6 flex items-center justify-between">
                   <div>
-                    <h2 className="text-xl font-bold">Revenue collected</h2>
+                    <h2 className="text-xl font-bold">{t("ovRevenueTitle")}</h2>
                     <p className="mt-1 text-sm text-muted-foreground">
-                      {year} · {env === "sandbox" ? "Test payments" : "Recorded payments"}
+                      {year} · {env === "sandbox" ? t("ovTestPayments") : t("ovRecordedPayments")}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -719,7 +756,7 @@ export function CrmOverview() {
                         />
                         <Bar
                           dataKey="revenue"
-                          name="Collected"
+                          name={t("ovCollected")}
                           fill="var(--primary)"
                           radius={[4, 4, 0, 0]}
                           maxBarSize={28}
@@ -728,14 +765,12 @@ export function CrmOverview() {
                     </ResponsiveContainer>
                   ) : (
                     <p className="py-20 text-center text-muted-foreground">
-                      Revenue records unavailable.
+                      {t("ovRevenueUnavailable")}
                     </p>
                   )}
                 </div>
                 <p className="mt-3 text-xs text-muted-foreground">
-                  {ledger.received.length
-                    ? "Confirmed and manually recorded receipts only."
-                    : "No payments recorded in the selected period."}
+                  {ledger.received.length ? t("ovReceiptsOnly") : t("ovNoPayments")}
                 </p>
               </ReorderItem>
             )}
@@ -743,23 +778,26 @@ export function CrmOverview() {
               <ReorderItem
                 as="div"
                 id="sales"
-                label={`${DASHBOARD_PANEL_LABELS["sales"]} section`}
+                label={fillUiText(t("ovSectionItemLabel"), { label: panelLabel("sales") })}
                 style={{ order: panelOrder.indexOf("sales") }}
                 className={
                   "border-t border-border pt-6 xl:col-span-2 xl:border-l xl:border-t-0 xl:pl-8 xl:pt-0 "
                 }
               >
                 <div className="mb-5 flex items-center justify-between">
-                  <h2 className="text-xl font-bold">Sales snapshot</h2>
+                  <h2 className="text-xl font-bold">{t("ovSalesTitle")}</h2>
                   {panelControls("sales")}
                 </div>
                 <dl className="grid gap-5">
                   {[
-                    ["This month collected", value(monthLedger.collected)],
-                    ["Issued sales in period", value(ledger.sales)],
-                    ["Signed proposals", count(signed.size, shares.isPending)],
-                    ["Saved estimates", count(estimates.data?.length ?? 0, estimates.isPending)],
-                    ["Unfinished follow-ups", count(due.length, tasks.isPending)],
+                    [t("ovThisMonthCollected"), value(monthLedger.collected)],
+                    [t("ovIssuedSales"), value(ledger.sales)],
+                    [t("ovSignedProposals"), count(signed.size, shares.isPending)],
+                    [
+                      t("ovSavedEstimates"),
+                      count(estimates.data?.length ?? 0, estimates.isPending),
+                    ],
+                    [t("ovUnfinishedFollowups"), count(due.length, tasks.isPending)],
                   ].map(([k, v]) => (
                     <div
                       key={k}
@@ -771,7 +809,7 @@ export function CrmOverview() {
                   ))}
                 </dl>
                 <Button variant="outline" className="mt-5 w-full" onClick={() => go("sales")}>
-                  Sales report <ArrowRight />
+                  {t("ovSalesReport")} <ArrowRight />
                 </Button>
               </ReorderItem>
             )}
@@ -780,22 +818,22 @@ export function CrmOverview() {
               <ReorderItem
                 as="section"
                 id="tasks"
-                label={`${DASHBOARD_PANEL_LABELS["tasks"]} section`}
+                label={fillUiText(t("ovSectionItemLabel"), { label: panelLabel("tasks") })}
                 style={{ order: panelOrder.indexOf("tasks") }}
                 className={"xl:col-span-2"}
               >
                 <div className="mb-5 flex items-center justify-between">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="flex items-center gap-2 text-lg font-bold">
-                      <Clock className="size-4 text-primary" /> Tasks requiring attention
+                      <Clock className="size-4 text-primary" /> {t("ovTasksTitle")}
                     </h2>
                     {panelControls("tasks")}
                   </div>
                   <Button
                     variant="ghost"
                     size="icon"
-                    title="View follow-ups"
-                    aria-label="View follow-ups"
+                    title={t("ovViewFollowups")}
+                    aria-label={t("ovViewFollowups")}
                     onClick={() => go("followups")}
                   >
                     <ArrowRight className="size-4" />
@@ -811,20 +849,22 @@ export function CrmOverview() {
                     </p>
                   </div>
                 ))}
-                {!due.length && <p className="text-sm text-muted-foreground">No pending tasks.</p>}
+                {!due.length && (
+                  <p className="text-sm text-muted-foreground">{t("ovNoPendingTasks")}</p>
+                )}
               </ReorderItem>
             )}
             {!hiddenPanels.includes("inspections") && (
               <ReorderItem
                 as="section"
                 id="inspections"
-                label={`${DASHBOARD_PANEL_LABELS["inspections"]} section`}
+                label={fillUiText(t("ovSectionItemLabel"), { label: panelLabel("inspections") })}
                 style={{ order: panelOrder.indexOf("inspections") }}
                 className={"xl:col-span-2"}
               >
                 <div className="mb-5 flex items-center justify-between gap-2">
                   <h2 className="flex items-center gap-2 text-lg font-bold">
-                    <CalendarDays className="size-4 text-primary" /> Upcoming inspections
+                    <CalendarDays className="size-4 text-primary" /> {t("ovInspectionsTitle")}
                   </h2>
                   {panelControls("inspections")}
                 </div>
@@ -844,7 +884,7 @@ export function CrmOverview() {
                   </Button>
                 ))}
                 {!upcoming.length && (
-                  <p className="text-sm text-muted-foreground">No inspections scheduled.</p>
+                  <p className="text-sm text-muted-foreground">{t("ovNoInspections")}</p>
                 )}
               </ReorderItem>
             )}
@@ -852,12 +892,12 @@ export function CrmOverview() {
               <ReorderItem
                 as="section"
                 id="activity"
-                label={`${DASHBOARD_PANEL_LABELS["activity"]} section`}
+                label={fillUiText(t("ovSectionItemLabel"), { label: panelLabel("activity") })}
                 style={{ order: panelOrder.indexOf("activity") }}
                 className={"xl:col-span-2"}
               >
                 <div className="mb-5 flex items-center justify-between gap-2">
-                  <h2 className="text-lg font-bold">Recent customer activity</h2>
+                  <h2 className="text-lg font-bold">{t("ovActivityTitle")}</h2>
                   {panelControls("activity")}
                 </div>
                 {activity.data?.slice(0, 5).map((a) => {
@@ -893,7 +933,7 @@ export function CrmOverview() {
                   );
                 })}
                 {!activity.data?.length && (
-                  <p className="text-sm text-muted-foreground">No recent activity recorded.</p>
+                  <p className="text-sm text-muted-foreground">{t("ovNoActivity")}</p>
                 )}
               </ReorderItem>
             )}

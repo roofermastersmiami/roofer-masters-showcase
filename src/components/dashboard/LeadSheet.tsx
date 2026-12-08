@@ -18,6 +18,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { PIPELINE_STAGES, PIPELINE_LABELS, stageOf } from "@/lib/crm-foundation";
+import { pipelineLabel } from "@/lib/ui-language";
+import { useUiLanguage } from "./CrmContext";
 import { useMoveStage } from "./foundation-data";
 import { CustomerActivity } from "./CustomerActivity";
 import { WhatsAppIcon } from "@/components/site/SocialIcons";
@@ -45,6 +47,7 @@ export function LeadSheet({
   onOpenChat?: (id: string) => void;
   onOpenProposals?: (id: string) => void;
 }) {
+  const { language } = useUiLanguage();
   const update = useUpdateLead();
   const move = useMoveStage();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -176,7 +179,7 @@ export function LeadSheet({
                 <SelectContent>
                   {PIPELINE_STAGES.map((s) => (
                     <SelectItem key={s} value={s}>
-                      {PIPELINE_LABELS[s]}
+                      {pipelineLabel(s, language)}
                     </SelectItem>
                   ))}
                 </SelectContent>

@@ -19,15 +19,15 @@ const functionsSource = readFileSync(
 );
 
 describe("proposal signing migration 0108", () => {
-  it("registers migration 0108 after 0107 and bumps the replay counts to 113", () => {
+  it("registers migration 0108 after 0107 and bumps the replay counts to 114", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 108);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 107);
     expect(entry).toMatchObject({ idx: 108, tag: "0108_proposal_signing" });
     expect(previous).toMatchObject({ idx: 107, tag: "0107_company_setup_slug" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(113);
-    expect(replayWorkflow).toContain("journal.entries.length !== 113");
-    expect(replayWorkflow).toContain("applied_count <> 113");
+    expect(journal.entries).toHaveLength(114);
+    expect(replayWorkflow).toContain("journal.entries.length !== 114");
+    expect(replayWorkflow).toContain("applied_count <> 114");
   });
 
   it("adds the proposal status column and the share audit/option/view columns additively", () => {

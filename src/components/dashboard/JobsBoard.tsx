@@ -11,7 +11,9 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { JOB_STATUSES, JOB_STATUS_LABELS, type JobStatus } from "@/lib/crm-foundation";
+import { JOB_STATUSES, type JobStatus } from "@/lib/crm-foundation";
+import { jobStatusLabel } from "@/lib/ui-language";
+import { useUiLanguage } from "./CrmContext";
 import { isSamePropertyAddress } from "@/lib/roof-address-display";
 import { MapPin } from "lucide-react";
 import { useMoveJobStatus } from "./foundation-data";
@@ -119,6 +121,7 @@ function JobStageColumn({
   onOpen: (job: Job) => void;
   addressForJob?: (job: Job) => string | null;
 }) {
+  const { language } = useUiLanguage();
   const { isOver, setNodeRef } = useDroppable({ id: status });
   return (
     <section
@@ -130,7 +133,7 @@ function JobStageColumn({
     >
       <header className="mb-3 flex items-center justify-between px-1">
         <h3 className="flex items-center gap-2 text-sm font-extrabold text-foreground">
-          {JOB_STATUS_LABELS[status]}
+          {jobStatusLabel(status, language)}
         </h3>
         <span className="rounded-full bg-card px-2 py-0.5 text-xs font-bold text-muted-foreground">
           {items.length}
