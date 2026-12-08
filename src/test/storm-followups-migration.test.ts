@@ -15,18 +15,18 @@ const replayWorkflow = readFileSync(
 );
 
 describe("storm follow-ups migration 0096", () => {
-  it("registers migration 0096 after 0095 and bumps the replay counts to 115", () => {
+  it("registers migration 0096 after 0095 and bumps the replay counts to 116", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 96);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 95);
     expect(entry).toMatchObject({ idx: 96, tag: "0096_storm_followups" });
     expect(previous).toMatchObject({ idx: 95, tag: "0095_nightly_data_export" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(115);
-    expect(replayWorkflow).toContain("journal.entries.length !== 115");
-    expect(replayWorkflow).toContain("Expected 115 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 115");
+    expect(journal.entries).toHaveLength(116);
+    expect(replayWorkflow).toContain("journal.entries.length !== 116");
+    expect(replayWorkflow).toContain("Expected 116 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 116");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 115",
+      "max(sequence_no) FROM public.migration_replay_history) <> 116",
     );
   });
 
