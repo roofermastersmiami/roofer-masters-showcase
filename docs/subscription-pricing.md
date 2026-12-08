@@ -42,11 +42,11 @@ meter runs from the first roof, while ours runs only past a monthly bundle
 
 ## The ladder (seeded prices; contents in `PLAN_CATALOG`)
 
-| Plan    | Price   | For whom        | Measurements                 | Shape |
-| ------- | ------- | --------------- | ---------------------------- | ----- |
-| Starter | $79/mo  | Solo roofer     | 5/mo included, then $15 each | Core CRM, 1 workspace, up to 3 seats, **no permitting** |
+| Plan    | Price   | For whom        | Measurements                  | Shape                                                                                            |
+| ------- | ------- | --------------- | ----------------------------- | ------------------------------------------------------------------------------------------------ |
+| Starter | $79/mo  | Solo roofer     | 5/mo included, then $15 each  | Core CRM, 1 workspace, up to 3 seats, **no permitting**                                          |
 | Pro     | $149/mo | Growing company | 15/mo included, then $15 each | Everything in Starter + permitting and the full one-company machine, 1 workspace, up to 10 seats |
-| Scale   | $249/mo | Multi-crew      | **Unlimited**                | Everything in Pro + multiple workspaces, unlimited seats, nightly data export |
+| Scale   | $249/mo | Multi-crew      | **Unlimited**                 | Everything in Pro + multiple workspaces, unlimited seats, nightly data export                    |
 
 - **Starter at $79** sits visibly under Roofr's $109 entry — the first
   number a prospect compares — while still being a real business price, not
