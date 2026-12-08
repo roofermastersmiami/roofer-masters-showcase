@@ -65,7 +65,9 @@ def _run(monkeypatch, shift_info):
         points, polygon, to_local, from_local
     )
     assert base_facets, "synthetic gable must produce facets"
-    monkeypatch.setattr(svc, "_estimate_registration_shift", lambda polys, fl: shift_info)
+    monkeypatch.setattr(
+        svc, "_estimate_registration_shift", lambda polys, fl, **_kw: shift_info
+    )
     out: dict = {}
     facets, edges, ready, _, _ = svc._facets_from_local_points(
         points, polygon, to_local, from_local,
@@ -138,19 +140,23 @@ def test_flagged_large_offset_never_applied(monkeypatch):
 
 def test_estimator_bound_logic(monkeypatch):
     # Drive the real estimator with a stubbed imagery fetch whose
-    # edge map demands a 2.3 m shift: it must flag, not apply.
+    # edge map demands a shift of (-2.3, -1.2) m - magnitude 2.59 m,
+    # beyond the 2.5 m safe bound: it must flag, not apply.
     to_local, from_local = _transformers()
     square = Polygon([(-5, -4), (5, -4), (5, 4), (-5, 4)])
     mpp = 156543.03392 * np.cos(np.radians(LAT)) / (2 ** 21)
-    # Build a DT centred so the outline's best fit sits 2.3 m west:
-    # edges are a rectangle offset accordingly in the Mercator frame.
+    # Build a DT centred so the outline's best fit sits 2.3 m west
+    # and 1.2 m south: edges are a rectangle offset accordingly in
+    # the Mercator frame (south = larger row index).
     size = 1400
     img = np.zeros((size, size))
     cx, cy = size // 2, size // 2
     hx, hy = int(5 / mpp), int(4 / mpp)
-    off = int(2.3 / mpp)
-    img[cy - hy:cy + hy, cx - hx - off] = 1; img[cy - hy:cy + hy, cx + hx - off] = 1
-    img[cy - hy, cx - hx - off:cx + hx - off] = 1; img[cy + hy, cx - hx - off:cx + hx - off] = 1
+    off_x, off_y = int(2.3 / mpp), int(1.2 / mpp)
+    img[cy - hy + off_y:cy + hy + off_y, cx - hx - off_x] = 1
+    img[cy - hy + off_y:cy + hy + off_y, cx + hx - off_x] = 1
+    img[cy - hy + off_y, cx - hx - off_x:cx + hx - off_x] = 1
+    img[cy + hy + off_y, cx - hx - off_x:cx + hx - off_x] = 1
     dt = ndimage.distance_transform_edt(img == 0)
     gx, gy = svc._mercator_global_px(LON, LAT, 21)
     monkeypatch.setattr(
@@ -169,3 +175,262 @@ def test_estimator_failure_is_silent_no_shift(monkeypatch):
     monkeypatch.setattr(svc, "_registration_edge_dt", lambda *a: None)
     info = svc._estimate_registration_shift([square], from_local)
     assert info["applied"] is False and info["status"] == "unavailable"
+
+
+def _stub_rect_dt(monkeypatch, edge_shift_east_m, edge_shift_north_m, add_px=0.0):
+    """Stub the imagery fetch with a synthetic DT (z21 Mercator frame
+    around LAT/LON): the edges of a 10x8 m rectangle whose centre is
+    shifted by (edge_shift_east_m, edge_shift_north_m) from the
+    drawing square's centre, so the estimator's correct answer is
+    that same shift. add_px adds a constant clutter floor to every
+    distance, which compresses the score ratio toward 1 without
+    moving the argmin - the Maria/Miramar failure mode of the old
+    ratio gate."""
+    mpp = 156543.03392 * np.cos(np.radians(LAT)) / (2 ** 21)
+    size = 1400
+    img = np.zeros((size, size))
+    cx, cy = size // 2, size // 2
+    hx, hy = int(5 / mpp), int(4 / mpp)
+    ex = int(round(edge_shift_east_m / mpp))
+    ey = int(round(edge_shift_north_m / mpp))
+    img[cy - hy - ey:cy + hy - ey, cx - hx + ex] = 1
+    img[cy - hy - ey:cy + hy - ey, cx + hx + ex] = 1
+    img[cy - hy - ey, cx - hx + ex:cx + hx + ex] = 1
+    img[cy + hy - ey, cx - hx + ex:cx + hx + ex] = 1
+    dt = ndimage.distance_transform_edt(img == 0) + add_px
+    gx, gy = svc._mercator_global_px(LON, LAT, 21)
+    monkeypatch.setattr(
+        svc, "_registration_edge_dt",
+        lambda template, zoom, lat, lon, half_m: (dt, gx - cx, gy - cy, mpp),
+    )
+
+
+def test_estimator_applies_when_ratio_weak_but_halves_agree(monkeypatch):
+    # The Dec-8 regression: a real 0.94 m placement whose chamfer
+    # score ratio stays above the old 0.80 gate because a constant
+    # clutter floor dominates both scores. Split-half agreement is
+    # the confidence signal now, so the shift must be applied.
+    to_local, from_local = _transformers()
+    square = Polygon([(-5, -4), (5, -4), (5, 4), (-5, 4)])
+    _stub_rect_dt(monkeypatch, 0.8, -0.5, add_px=80.0)
+    info = svc._estimate_registration_shift([square], from_local)
+    assert info["score_ratio"] > 0.80  # the old gate would abstain
+    assert info["status"] == "applied"
+    assert info["applied"] is True
+    assert info["dx_m"] == pytest.approx(0.8, abs=0.1)
+    assert info["dy_m"] == pytest.approx(-0.5, abs=0.1)
+    assert info["half_disagreement_m"] <= 0.25
+
+
+def test_estimator_abstains_when_halves_disagree(monkeypatch):
+    # Gate wiring: when the two interleaved halves of the outline
+    # cannot agree on the placement, the estimate is ambiguous and
+    # nothing is applied, however good the full-set score looks.
+    to_local, from_local = _transformers()
+    square = Polygon([(-5, -4), (5, -4), (5, 4), (-5, 4)])
+    monkeypatch.setattr(
+        svc, "_registration_edge_dt",
+        lambda *a: (np.zeros((10, 10)), 0.0, 0.0, 0.1),
+    )
+    calls = {"n": 0}
+
+    def fake_best_shift(dt, pts_px, mpp):
+        calls["n"] += 1
+        if len(pts_px) > 60:  # the full sample set
+            return 0.8, 0.0, 10.0, 5.0
+        return -0.8, 0.0, 10.0, 5.0  # both halves land elsewhere
+
+    monkeypatch.setattr(svc, "_registration_best_shift", fake_best_shift)
+    info = svc._estimate_registration_shift([square], from_local)
+    assert info["status"] == "no_confident_match"
+    assert info["applied"] is False
+    assert info["half_disagreement_m"] == pytest.approx(1.6, abs=0.01)
+
+
+def test_estimator_excludes_near_flat_appendage(monkeypatch):
+    # Francisco's failure mode: a near-flat patio cover whose drawn
+    # outline sits far from its imagery edges must not drag the main
+    # house's placement fit. With pitches supplied, the fit runs on
+    # the pitched house alone and lands its true correction.
+    to_local, from_local = _transformers()
+    house = Polygon([(-5, -4), (5, -4), (5, 4), (-5, 4)])
+    patio = Polygon([(22, -2.5), (28, -2.5), (28, 2.5), (22, 2.5)])
+    _stub_rect_dt(monkeypatch, 0.8, -0.5)
+    info = svc._estimate_registration_shift(
+        [house, patio], from_local, polygon_pitches=[20.0, 1.5]
+    )
+    assert info["excluded_near_flat_polygons"] == 1
+    assert info["fit_polygon_count"] == 1
+    assert info["status"] == "applied"
+    assert info["dx_m"] == pytest.approx(0.8, abs=0.1)
+    assert info["dy_m"] == pytest.approx(-0.5, abs=0.1)
+    # Without pitch information nothing is excluded.
+    info2 = svc._estimate_registration_shift([house, patio], from_local)
+    assert info2["excluded_near_flat_polygons"] == 0
+
+
+def test_estimator_reports_aligned_when_already_placed(monkeypatch):
+    to_local, from_local = _transformers()
+    square = Polygon([(-5, -4), (5, -4), (5, 4), (-5, 4)])
+    _stub_rect_dt(monkeypatch, 0.0, 0.0)
+    info = svc._estimate_registration_shift([square], from_local)
+    assert info["status"] == "aligned"
+    assert info["applied"] is False
+    assert info["dx_m"] == 0.0 and info["dy_m"] == 0.0
+
+
+def test_fit_polygons_flat_house_guard():
+    steep_a = Polygon([(0, 0), (10, 0), (10, 8), (0, 8)])       # 80 m2
+    steep_b = Polygon([(20, 0), (30, 0), (30, 8), (20, 8)])     # 80 m2
+    flat_big = Polygon([(0, 20), (20, 20), (20, 32), (0, 32)])  # 240 m2
+    flat_small = Polygon([(40, 0), (46, 0), (46, 5), (40, 5)])  # 30 m2
+    # Steep majority: the flat appendage is excluded.
+    fit, n = svc._registration_fit_polygons(
+        [steep_a, steep_b, flat_small], [20.0, 18.0, 1.5]
+    )
+    assert n == 1 and len(fit) == 2
+    # Flat majority (a mostly-flat house): everything is fitted.
+    fit, n = svc._registration_fit_polygons([steep_a, flat_big], [20.0, 1.0])
+    assert n == 0 and len(fit) == 2
+    # All flat: everything is fitted.
+    fit, n = svc._registration_fit_polygons([flat_big, flat_small], [1.0, 2.0])
+    assert n == 0 and len(fit) == 2
+    # No pitches / length mismatch: everything is fitted.
+    fit, n = svc._registration_fit_polygons([steep_a, flat_small], None)
+    assert n == 0 and len(fit) == 2
+    fit, n = svc._registration_fit_polygons([steep_a, flat_small], [20.0])
+    assert n == 0 and len(fit) == 2
+
+
+def _run_scripted(monkeypatch, estimates):
+    """Emission path with a scripted estimator: estimates[0] answers
+    the placement fit, estimates[1] answers the verification fit on
+    the shipped rings."""
+    to_local, from_local = _transformers()
+    polygon = _footprint_polygon(to_local)
+    points = _gable_points()
+    base_facets, base_edges, _ready, _, _ = svc._facets_from_local_points(
+        points, polygon, to_local, from_local
+    )
+    assert base_facets, "synthetic gable must produce facets"
+    calls = {"n": 0}
+
+    def fake(_polys, _fl, **_kw):
+        idx = min(calls["n"], len(estimates) - 1)
+        calls["n"] += 1
+        return dict(estimates[idx])
+
+    monkeypatch.setattr(svc, "_estimate_registration_shift", fake)
+    out: dict = {}
+    facets, edges, _ready2, _, _ = svc._facets_from_local_points(
+        points, polygon, to_local, from_local,
+        registration=True, registration_out=out,
+    )
+    return base_facets, facets, out, calls
+
+
+def _applied_info(dx, dy, magnitude=None):
+    return {"status": "applied", "applied": True, "dx_m": dx, "dy_m": dy,
+            "magnitude_m": abs(dx) if magnitude is None else magnitude,
+            "warning": None,
+            "estimated_dx_m": dx, "estimated_dy_m": dy,
+            "estimated_magnitude_m": abs(dx) if magnitude is None else magnitude}
+
+
+def test_verification_reverts_shift_that_fails_on_shipped_rings(monkeypatch):
+    # Maria's pattern (2026-12-08): the tiling fit applies a shift,
+    # but re-estimating on the SHIPPED rings says the drawing still
+    # sits ~0.9 m off - the correction is reverted and the shipped
+    # facets match the unregistered baseline.
+    base_facets, facets, out, calls = _run_scripted(monkeypatch, [
+        _applied_info(0.8, -0.6, magnitude=1.0),
+        _applied_info(0.7, -0.55, magnitude=0.89),
+    ])
+    assert calls["n"] == 2
+    assert out["status"] == "reverted_unverified"
+    assert out["applied"] is False
+    assert out["dx_m"] == 0.0 and out["dy_m"] == 0.0
+    assert out["verification"]["estimated_magnitude_m"] == 0.89
+    assert len(facets) == len(base_facets)
+    for base, got in zip(base_facets, facets):
+        assert got["area_sqft"] == pytest.approx(base["area_sqft"])
+        for (blat, blon, _bz), (glat, glon, _gz) in zip(
+            base["boundary_latlon"], got["boundary_latlon"]
+        ):
+            assert glat == pytest.approx(blat, abs=3e-6)
+            assert glon == pytest.approx(blon, abs=3e-6)
+
+
+def test_verification_keeps_shift_that_verifies(monkeypatch):
+    # A correction whose shipped-ring residual is within tolerance
+    # is kept, and the verification estimate is recorded.
+    base_facets, facets, out, calls = _run_scripted(monkeypatch, [
+        _applied_info(0.8, -0.6, magnitude=1.0),
+        _applied_info(-0.06, 0.08, magnitude=0.10),
+    ])
+    assert calls["n"] == 2
+    assert out["status"] == "applied"
+    assert out["applied"] is True
+    assert out["dx_m"] == 0.8 and out["dy_m"] == -0.6
+    assert out["verification"]["estimated_magnitude_m"] == 0.10
+    moved = facets[0]["boundary_latlon"][0]
+    base = base_facets[0]["boundary_latlon"][0]
+    assert moved[1] - base[1] == pytest.approx(
+        0.8 / (111320 * np.cos(np.radians(LAT))), abs=3e-6
+    )
+
+
+def test_revert_translation_round_trips_serialized_facets():
+    # _revert_registration_translation undoes exactly the placement
+    # shift on the emitted lat/lon rings and downspout positions,
+    # elevations untouched.
+    to_local, from_local = _transformers()
+    ring = []
+    for x, y in [(0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0), (0.0, 0.0)]:
+        lon, lat = from_local.transform(x, y)
+        ring.append([round(lat, 7), round(lon, 7), 12.5])
+    facets = [{"boundary_latlon": [list(p) for p in ring]}]
+    glon, glat = from_local.transform(5.0, -2.0)
+    gutters = {"downspouts": [{"lat": round(glat, 7), "lon": round(glon, 7)}]}
+    orig_gutter = dict(gutters["downspouts"][0])
+    dx, dy = 0.8, -0.6
+
+    def shift_fwd(lat, lon):
+        x, y = to_local.transform(lon, lat)
+        nlon, nlat = from_local.transform(x + dx, y + dy)
+        return round(nlat, 7), round(nlon, 7)
+
+    for facet in facets:
+        facet["boundary_latlon"] = [
+            [*shift_fwd(p[0], p[1]), *p[2:]] for p in facet["boundary_latlon"]
+        ]
+    nlat, nlon = shift_fwd(
+        gutters["downspouts"][0]["lat"], gutters["downspouts"][0]["lon"]
+    )
+    gutters["downspouts"][0].update({"lat": nlat, "lon": nlon})
+    svc._revert_registration_translation(facets, gutters, to_local, from_local, dx, dy)
+    for p, q in zip(facets[0]["boundary_latlon"], ring):
+        assert p[0] == pytest.approx(q[0], abs=2e-6)
+        assert p[1] == pytest.approx(q[1], abs=2e-6)
+        assert p[2] == q[2]
+    assert gutters["downspouts"][0]["lat"] == pytest.approx(orig_gutter["lat"], abs=2e-6)
+    assert gutters["downspouts"][0]["lon"] == pytest.approx(orig_gutter["lon"], abs=2e-6)
+
+
+def test_registration_dt_cache_reuses_same_house_fetch(monkeypatch):
+    # The placement fit and its verification share one tile fetch
+    # when their centres are within a few metres; a different house
+    # fetches again.
+    calls = {"n": 0}
+
+    def fake_fetch(template, zoom, lat, lon, half_m):
+        calls["n"] += 1
+        return ("dt", 0.0, 0.0, 0.1)
+
+    monkeypatch.setattr(svc, "_registration_edge_dt", fake_fetch)
+    cache: dict = {}
+    first = svc._registration_fetch_dt("t", 20, 25.9, -80.3, 30.0, cache)
+    second = svc._registration_fetch_dt("t", 20, 25.90001, -80.30001, 30.0, cache)
+    assert first == second and calls["n"] == 1
+    svc._registration_fetch_dt("t", 20, 26.1, -80.5, 30.0, cache)
+    assert calls["n"] == 2

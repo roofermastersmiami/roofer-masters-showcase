@@ -13063,10 +13063,47 @@ def _drawing_quality_measured(
 # - AUTOMATIC: no per-house constants; the shift is estimated fresh
 #   from the imagery for every measurement.
 # - BOUNDED: a shift is applied only when its magnitude is at most
-#   REGISTRATION_MAX_SHIFT_M and the edge-match score improves by at
-#   least the required ratio. A confident match LARGER than the bound
+#   REGISTRATION_MAX_SHIFT_M. A confident match LARGER than the bound
 #   is not applied - it is flagged in the payload as a registration
 #   warning, because a large offset means something else is wrong.
+# - CONFIDENCE = SELF-CONSISTENCY (revised 2026-12-08): the first
+#   version gated on the chamfer score improving by >= 20%. Fresh
+#   measurements on the merged pipeline (results-alignment-fix/ in
+#   the validation folder) showed that ratio measures the wrong
+#   thing: it stays high whenever the house was already close (the
+#   score cannot fall 20% for a 0.35 m correction) or when part of
+#   the outline SHAPE is wrong (the wrong section's points sit far
+#   from every edge at every shift), so the gate abstained on
+#   exactly the houses that needed the correction (Maria est.
+#   0.41 m, ratio 0.90; West Park est. 0.44 m, ratio 0.87; Miramar
+#   est. 0.95 m, ratio 0.93) while the estimates themselves were
+#   accurate. The confidence signal that separated every true
+#   placement from every ambiguous one was split-half agreement:
+#   fit two interleaved halves of the outline samples separately;
+#   on every validation house the halves agreed with the full fit
+#   to within 0.08 m when the placement signal was real. A shift
+#   is therefore applied when the halves agree with the full
+#   estimate within REGISTRATION_MAX_HALF_DISAGREEMENT_M; when
+#   they disagree the placement is genuinely ambiguous and the
+#   drawing is left alone with status "no_confident_match".
+# - MAIN HOUSE ONLY: the fit runs on the main house's outline.
+#   Near-flat appendage polygons (pitch below the cover-junction
+#   threshold - patio covers and other detachable sections, the
+#   same population _tag_detachable_sections splits out of the
+#   headline) are excluded from the fit when the pitched house
+#   still supplies at least half the drawn area: at Francisco the
+#   drawn patio cover sits ~2 m from its own imagery edges and
+#   dragged the whole-drawing estimate to (-0.82, -1.72), while
+#   the main house alone fits (-0.54, -0.24) with split-half
+#   agreement of 0.02 m. Excluded polygons are still translated
+#   rigidly with the house; only the estimate ignores them.
+# - VERIFIED ON THE SHIPPED RINGS: an applied correction is
+#   re-estimated against the final serialized rings before the
+#   payload is built; if the shipped drawing's own residual
+#   placement need exceeds REGISTRATION_VERIFY_TOLERANCE_M, the
+#   translation is reverted and the payload records
+#   "reverted_unverified" (see the verification block in
+#   _facets_from_local_points for the Maria evidence).
 # - NON-DISTORTING: the translation is applied to the drawing
 #   polygons after every total (areas, edge lengths, gutter lengths)
 #   has been measured on the untranslated geometry, and a rigid
@@ -13075,9 +13112,17 @@ def _drawing_quality_measured(
 #   leaves the drawing exactly as it was and records status
 #   "unavailable" in the registration info.
 # ---------------------------------------------------------------------------
-REGISTRATION_MAX_SHIFT_M = float(os.getenv("REGISTRATION_MAX_SHIFT_M", "1.5"))
+REGISTRATION_MAX_SHIFT_M = float(os.getenv("REGISTRATION_MAX_SHIFT_M", "2.5"))
 REGISTRATION_SEARCH_M = 2.5
-REGISTRATION_MIN_SCORE_RATIO = 0.80
+REGISTRATION_MAX_HALF_DISAGREEMENT_M = 0.25
+REGISTRATION_ALIGNED_TOLERANCE_M = 0.10
+# An applied correction is verified against the shipped rings (see
+# the verification block in _facets_from_local_points): it is kept
+# only when the shipped drawing's own residual placement need is at
+# most this. 0.25 m is the split-half agreement scale - a residual
+# larger than the estimator's own self-consistency means the
+# correction cannot be trusted on the geometry that ships.
+REGISTRATION_VERIFY_TOLERANCE_M = 0.25
 REGISTRATION_ESRI_TILE_URL = (
     "https://server.arcgisonline.com/ArcGIS/rest/services/"
     "World_Imagery/MapServer/tile/{z}/{y}/{x}"
@@ -13181,8 +13226,72 @@ def _registration_best_shift(dt: Any, pts_px: Any, mpp: float) -> tuple[float, f
     return bx, by, score0, bs
 
 
+def _registration_fit_polygons(
+    drawing_polygons: list[Polygon],
+    polygon_pitches: list[float] | None,
+) -> tuple[list[Polygon], int]:
+    """The polygons whose outline drives the placement fit: the main
+    house only. Near-flat appendage polygons (pitch below the
+    cover-junction threshold) are excluded when the remaining
+    polygons still supply at least half the total drawn area - a
+    flat-roofed house keeps its full fit. Returns (fit polygons,
+    number excluded). Any doubt (no pitches, length mismatch, no
+    pitched majority) fits everything."""
+    valid = [p for p in drawing_polygons if p is not None and not p.is_empty]
+    if (
+        polygon_pitches is None
+        or len(polygon_pitches) != len(drawing_polygons)
+    ):
+        return valid, 0
+    pairs = [
+        (p, polygon_pitches[i])
+        for i, p in enumerate(drawing_polygons)
+        if p is not None and not p.is_empty
+    ]
+    steep = [
+        p for p, pitch in pairs
+        if pitch is None or float(pitch) >= _COVER_JUNCTION_FLAT_PITCH_DEG
+    ]
+    n_flat = len(pairs) - len(steep)
+    if not n_flat or not steep:
+        return valid, 0
+    total_area = sum(p.area for p, _ in pairs)
+    steep_area = sum(p.area for p in steep)
+    if total_area > 0 and steep_area >= 0.5 * total_area:
+        return steep, n_flat
+    return valid, 0
+
+
+def _registration_fetch_dt(
+    template: str, zoom: int, lat: float, lon: float, half_m: float,
+    dt_cache: dict[str, Any] | None,
+) -> tuple[Any, float, float, float] | None:
+    """The edge-DT fetch behind _estimate_registration_shift, with a
+    caller-owned one-entry cache: the placement fit and its
+    verification run seconds apart on the same house, and the second
+    fetch of the same tiles is pure waste (and a second chance for
+    the tile CDN to answer differently). Reuse requires the same
+    layer and a centre within a few metres - the two fits' outlines
+    differ by the applied shift and centimetres of conditioning."""
+    if dt_cache is not None and dt_cache.get("fetched") is not None:
+        (ct, cz, clat, clon, chalf), fetched = dt_cache["fetched"]
+        if (
+            (ct, cz) == (template, zoom)
+            and abs(clat - lat) < 5e-5
+            and abs(clon - lon) < 7e-5
+            and chalf >= half_m - 1.0
+        ):
+            return fetched
+    fetched = _registration_edge_dt(template, zoom, lat, lon, half_m)
+    if dt_cache is not None and fetched is not None:
+        dt_cache["fetched"] = ((template, zoom, lat, lon, half_m), fetched)
+    return fetched
+
+
 def _estimate_registration_shift(
-    drawing_polygons: list[Polygon], from_local: Transformer
+    drawing_polygons: list[Polygon], from_local: Transformer,
+    polygon_pitches: list[float] | None = None,
+    dt_cache: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Estimate the rigid placement correction for a finished drawing.
 
@@ -13204,7 +13313,12 @@ def _estimate_registration_shift(
         if not valid:
             info["status"] = "no_drawing"
             return info
-        outline = unary_union(valid)
+        fit_polygons, n_excluded = _registration_fit_polygons(
+            drawing_polygons, polygon_pitches
+        )
+        info["fit_polygon_count"] = len(fit_polygons)
+        info["excluded_near_flat_polygons"] = n_excluded
+        outline = unary_union(fit_polygons)
         # Densely sample the union outline (the eave edges are the
         # strongest, most reliable features in the imagery; interior
         # seams ride along with the same rigid translation).
@@ -13227,7 +13341,9 @@ def _estimate_registration_shift(
         info["zoom"] = zoom
         minx, miny, maxx, maxy = outline.bounds
         half_m = max(maxx - minx, maxy - miny) / 2.0 + 12.0
-        fetched = _registration_edge_dt(template, zoom, float(clat), float(clon), half_m)
+        fetched = _registration_fetch_dt(
+            template, zoom, float(clat), float(clon), half_m, dt_cache
+        )
         if fetched is None:
             info["status"] = "unavailable"
             return info
@@ -13243,11 +13359,32 @@ def _estimate_registration_shift(
         info.update({
             "score_before_px": round(score0, 2),
             "score_after_px": round(score_best, 2),
+            "score_ratio": round(score_best / score0, 3) if score0 > 0 else None,
             "estimated_dx_m": round(dx_m, 2),
             "estimated_dy_m": round(dy_m, 2),
             "estimated_magnitude_m": round(magnitude, 2),
         })
-        if score_best > REGISTRATION_MIN_SCORE_RATIO * score0:
+        if magnitude <= REGISTRATION_ALIGNED_TOLERANCE_M:
+            info["status"] = "aligned"
+            return info
+        # Confidence: split-half self-consistency. The samples run
+        # sequentially around the outline, so the even/odd halves are
+        # two spatially interleaved measurements of the same
+        # placement; a real offset reproduces in both, an ambiguous
+        # edge field does not.
+        half_disagreement = None
+        if len(pts_px) >= 80:
+            ex, ey, _, _ = _registration_best_shift(dt, pts_px[0::2], mpp)
+            ox, oy, _, _ = _registration_best_shift(dt, pts_px[1::2], mpp)
+            half_disagreement = max(
+                math.hypot(dx_m - ex, dy_m - ey),
+                math.hypot(dx_m - ox, dy_m - oy),
+            )
+            info["half_disagreement_m"] = round(half_disagreement, 3)
+        if (
+            half_disagreement is not None
+            and half_disagreement > REGISTRATION_MAX_HALF_DISAGREEMENT_M
+        ):
             info["status"] = "no_confident_match"
             return info
         if magnitude > REGISTRATION_MAX_SHIFT_M:
@@ -13308,6 +13445,42 @@ def _translate_drawing_geometry(
             downspout["x"] = float(downspout["x"]) + dx
             downspout["y"] = float(downspout["y"]) + dy
     return moved
+
+
+def _revert_registration_translation(
+    all_facets: list[dict[str, Any]],
+    gutters: dict[str, Any] | None,
+    to_local: Transformer,
+    from_local: Transformer,
+    dx: float,
+    dy: float,
+) -> None:
+    """Undo an applied registration translation on the SERIALIZED
+    facets: shift every emitted lat/lon back by (dx, dy) local
+    metres, gutter downspout positions included. Elevations, areas
+    and totals are untouched - a rigid translation never changed
+    them, and neither does its reversal."""
+
+    def shift_back(lat: float, lon: float) -> tuple[float, float]:
+        x, y = to_local.transform(lon, lat)
+        nlon, nlat = from_local.transform(x - dx, y - dy)
+        return round(float(nlat), 7), round(float(nlon), 7)
+
+    for facet in all_facets:
+        ring = facet.get("boundary_latlon") or []
+        reverted = []
+        for point in ring:
+            nlat, nlon = shift_back(float(point[0]), float(point[1]))
+            reverted.append([nlat, nlon, *point[2:]])
+        facet["boundary_latlon"] = reverted
+    if gutters:
+        for downspout in gutters.get("downspouts", []):
+            if "lat" in downspout and "lon" in downspout:
+                nlat, nlon = shift_back(
+                    float(downspout["lat"]), float(downspout["lon"])
+                )
+                downspout["lat"] = nlat
+                downspout["lon"] = nlon
 
 
 def _facets_from_local_points(
@@ -13390,8 +13563,25 @@ def _facets_from_local_points(
     # exists, translate the drawing geometry before emission. Every
     # total above was measured on the untranslated geometry, and the
     # translation is rigid, so no area, length or pitch can move.
+    reg_dt_cache: dict[str, Any] = {}
     if registration:
-        reg_info = _estimate_registration_shift(drawing_polygons, from_local)
+        # Polygon pitches in drawing-polygons order (fitted facets
+        # first, discovered facets appended by the partition in the
+        # same order they are serialized below): the registration
+        # fit excludes near-flat appendage polygons so a detachable
+        # cover cannot drag the main house's placement (see
+        # _registration_fit_polygons). A length mismatch makes the
+        # estimator ignore the pitches and fit everything.
+        polygon_pitches = [
+            float(facet.get("pitch_degrees") or 0.0) for facet in raw_facets
+        ] + [
+            float(desc.get("pitch_degrees") or 0.0)
+            for desc in drawing_extension.get("discovered", [])
+        ]
+        reg_info = _estimate_registration_shift(
+            drawing_polygons, from_local, polygon_pitches=polygon_pitches,
+            dt_cache=reg_dt_cache,
+        )
         if registration_out is not None:
             registration_out.update(reg_info)
         if reg_info.get("applied"):
@@ -13512,6 +13702,78 @@ def _facets_from_local_points(
         float(polygon.centroid.x),
         to_local,
     )
+    # Registration verification (2026-12-08): the estimate above was
+    # fitted on the pre-emission tiling, but the drawing that ships
+    # is these serialized rings. On houses whose imagery edge field
+    # is weak or repetitive - Maria in Coral Gables is the measured
+    # case: a small tile roof among near-identical tile roofs, tree
+    # shadow on two sides - the chamfer surface has several
+    # near-equal minima, and a correction that fits the tiling can
+    # sit in the wrong basin for the shipped rings: Maria's applied
+    # (0.08, -0.40) measured WORSE on the shipped drawing (chamfer
+    # 5.10 px) than no shift at all (4.41 px), visibly pulling the
+    # south eave off the tile edge. So an applied correction is
+    # verified against the final rings with the same estimator and
+    # kept only when the shipped drawing's own residual placement
+    # need is within REGISTRATION_VERIFY_TOLERANCE_M; otherwise the
+    # translation is reverted - the measurement ships unshifted,
+    # exactly as it would have without registration - and the
+    # payload records status "reverted_unverified" with the
+    # verification estimate for diagnosis. Strong houses verify
+    # trivially (2602's residual on its shipped rings: 0.00 m).
+    if registration and reg_info.get("applied"):
+        verify_info: dict[str, Any] | None = None
+        try:
+            verify_polygons: list[Polygon] = []
+            verify_pitches: list[float] = []
+            for facet in all_facets:
+                ring_xy = [
+                    to_local.transform(float(p[1]), float(p[0]))
+                    for p in facet.get("boundary_latlon", [])
+                    if len(p) >= 2
+                ]
+                if len(ring_xy) >= 3:
+                    verify_polygons.append(Polygon(ring_xy))
+                    verify_pitches.append(
+                        float(facet.get("pitch_degrees") or 0.0)
+                    )
+            verify_info = _estimate_registration_shift(
+                verify_polygons, from_local,
+                polygon_pitches=verify_pitches, dt_cache=reg_dt_cache,
+            )
+        except Exception:  # noqa: BLE001 - verification must never break a measurement
+            verify_info = None
+        reg_info["verification"] = (
+            None
+            if verify_info is None
+            else {
+                "status": verify_info.get("status"),
+                "estimated_dx_m": verify_info.get("estimated_dx_m"),
+                "estimated_dy_m": verify_info.get("estimated_dy_m"),
+                "estimated_magnitude_m": verify_info.get(
+                    "estimated_magnitude_m"
+                ),
+                "half_disagreement_m": verify_info.get("half_disagreement_m"),
+            }
+        )
+        verified = (
+            verify_info is not None
+            and verify_info.get("status") in ("applied", "aligned")
+            and float(verify_info.get("estimated_magnitude_m") or 0.0)
+            <= REGISTRATION_VERIFY_TOLERANCE_M
+        )
+        if not verified:
+            _revert_registration_translation(
+                all_facets, gutters, to_local, from_local,
+                float(reg_info["dx_m"]), float(reg_info["dy_m"]),
+            )
+            reg_info["status"] = "reverted_unverified"
+            reg_info["applied"] = False
+            reg_info["dx_m"] = 0.0
+            reg_info["dy_m"] = 0.0
+            reg_info["magnitude_m"] = 0.0
+        if registration_out is not None:
+            registration_out.update(reg_info)
     # Fix (b) — headline from the emitted rings (baseline audit
     # 2026-12-07): when the drawing partition is ready and covers
     # every facet, each facet's reported area is recomputed from
