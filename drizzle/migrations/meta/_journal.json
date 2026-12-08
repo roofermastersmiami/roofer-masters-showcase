@@ -764,6 +764,62 @@
       "when": 1797710400018,
       "tag": "0108_proposal_signing",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797710400019,
+      "tag": "0109_homeowner_portal",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797710400020,
+      "tag": "0110_storm_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1797710400021,
+      "tag": "0111_neighbor_marketing",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1797710400022,
+      "tag": "0113_stripe_connect",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1797796800021,
+      "tag": "0114_user_preferences",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1797796800022,
+      "tag": "0115_trial_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1797796800023,
+      "tag": "0116_product_suggestions",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1797883200021,
+      "tag": "0117_financing_settings",
+      "breakpoints": true
     }
   ]
 }

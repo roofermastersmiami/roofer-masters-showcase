@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Circle, Loader2 } from "lucide-react";
+import { Circle, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -136,7 +136,11 @@ export function CompanySetupForm({ onCreated }: { onCreated: () => void }) {
  * Guided first run: shown on the overview until every step is done.
  * Steps complete three ways — the signup form pre-completes company
  * details, the company profile card completes them later, and the owner
- * can mark any step done (or reopen it) here.
+ * can mark any step done here. A completed step drops off the list
+ * (Fredy, Dec 7 2026: finished steps disappear one by one instead of
+ * staying visible marked done), and once none are left the whole card
+ * disappears. The list is a pure view of the stored completion rows, so
+ * if a step's completion is ever removed the step simply reappears.
  */
 export function OnboardingChecklist() {
   const qc = useQueryClient();
@@ -166,18 +170,12 @@ export function OnboardingChecklist() {
   if (role !== "owner" && role !== "admin") return null;
   if (derived.allDone) return null;
 
-  async function setStep(key: OnboardingStepKey, done: boolean) {
+  async function markStepDone(key: OnboardingStepKey) {
     setBusyKey(key);
     try {
-      const { error } = done
-        ? await db
-            .from("crm_company_onboarding_steps")
-            .insert({ company_id: companyId, step_key: key })
-        : await db
-            .from("crm_company_onboarding_steps")
-            .delete()
-            .eq("company_id", companyId)
-            .eq("step_key", key);
+      const { error } = await db
+        .from("crm_company_onboarding_steps")
+        .insert({ company_id: companyId, step_key: key });
       if (error) throw error;
       await qc.invalidateQueries({ queryKey: ["onboarding-checklist"] });
     } catch (err) {
@@ -192,31 +190,26 @@ export function OnboardingChecklist() {
       <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-xl font-bold">Get your workspace ready</h2>
         <span className="text-sm text-muted-foreground">
-          {derived.completedCount} of {derived.totalCount} done
+          {derived.remainingCount} {derived.remainingCount === 1 ? "step" : "steps"} left
         </span>
       </div>
       <p className="mb-4 text-sm text-muted-foreground">
-        Four quick steps and the CRM is working the way your company works.
+        Each step drops off this list as you finish it — when they're all done, the list is gone
+        too.
       </p>
       <ol className="grid gap-3">
-        {derived.steps.map((step) => (
+        {derived.remainingSteps.map((step) => (
           <li
             key={step.key}
             className="flex flex-wrap items-start gap-3 rounded-xl border border-border p-3"
           >
-            {step.done ? (
-              <Check className="mt-0.5 size-5 shrink-0 text-primary" aria-label="Done" />
-            ) : (
-              <Circle className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-label="To do" />
-            )}
+            <Circle className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-label="To do" />
             <div className="min-w-0 flex-1">
-              <p className={`font-medium ${step.done ? "text-muted-foreground line-through" : ""}`}>
-                {step.title}
-              </p>
+              <p className="font-medium">{step.title}</p>
               <p className="text-sm text-muted-foreground">{step.description}</p>
             </div>
             <span className="flex gap-2">
-              {step.section && !step.done && (
+              {step.section && (
                 <Button
                   type="button"
                   size="sm"
@@ -229,12 +222,12 @@ export function OnboardingChecklist() {
               <Button
                 type="button"
                 size="sm"
-                variant={step.done ? "ghost" : "secondary"}
+                variant="secondary"
                 disabled={busyKey === step.key}
-                onClick={() => void setStep(step.key, !step.done)}
+                onClick={() => void markStepDone(step.key)}
               >
                 {busyKey === step.key && <Loader2 className="animate-spin" />}
-                {step.done ? "Reopen" : "Mark done"}
+                Mark done
               </Button>
             </span>
           </li>

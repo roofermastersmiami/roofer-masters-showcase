@@ -31,7 +31,6 @@ export function validateRefundAmount(amountCents: number, remainingCents: number
   if (!Number.isInteger(amountCents) || amountCents <= 0)
     return "Enter a refund amount greater than zero.";
   if (remainingCents <= 0) return "This payment has already been fully refunded.";
-  if (amountCents > remainingCents)
-    return "The refund cannot exceed what is left of this payment.";
+  if (amountCents > remainingCents) return "The refund cannot exceed what is left of this payment.";
   return null;
 }

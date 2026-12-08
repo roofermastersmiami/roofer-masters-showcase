@@ -7,7 +7,7 @@ import { lovable } from "@/integrations/lovable";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Logo } from "@/components/site/Logo";
+import { CrmLogo } from "@/components/site/CrmLogo";
 import { BUSINESS } from "@/lib/site";
 import { oauthReturnPath } from "@/lib/oauth-return-path";
 
@@ -111,7 +111,7 @@ function AuthPage() {
       <div className="relative hidden overflow-hidden bg-gradient-navy p-12 text-navy-foreground lg:flex lg:flex-col lg:justify-between">
         <div className="grid-lines pointer-events-none absolute inset-0" />
         <div className="relative inline-block self-start rounded-2xl bg-card p-5 shadow-elegant">
-          <Logo className="h-28" />
+          <CrmLogo className="h-28 w-auto" />
         </div>
         <div className="relative">
           <h1 className="text-5xl font-black leading-tight">Owner dashboard</h1>
@@ -124,7 +124,7 @@ function AuthPage() {
               "Automatic roof measurements from any address",
               "Proposals, permits and invoices in one workspace",
               "Draw-schedule invoicing and $5 bank payments",
-              "No per-report fees — measurements are included",
+              "Measurement allowances on every plan — unlimited on Scale",
             ].map((item) => (
               <li key={item} className="flex items-start gap-2.5 text-sm text-navy-foreground/85">
                 <Check className="mt-0.5 size-4 shrink-0 text-primary-glow" />
@@ -141,7 +141,7 @@ function AuthPage() {
       <div className="flex items-center justify-center p-6">
         <div className="w-full max-w-md">
           <div className="mb-8 flex justify-center lg:hidden">
-            <Logo className="h-24" />
+            <CrmLogo className="h-24 w-auto" />
           </div>
           <div className="rounded-3xl border border-border bg-card p-7 shadow-elegant">
             <h2 className="text-2xl font-black text-foreground">
@@ -270,15 +270,9 @@ function AuthPage() {
               )}
             </div>
           </div>
-          <a
-            href="/"
-            className="mt-6 block text-center text-sm text-muted-foreground hover:text-foreground"
-          >
-            ← Back to website
-          </a>
           <Link
             to="/for-roofers"
-            className="mt-3 block text-center text-sm font-semibold text-primary hover:underline"
+            className="mt-6 block text-center text-sm font-semibold text-primary hover:underline"
           >
             New here? See what the CRM does →
           </Link>

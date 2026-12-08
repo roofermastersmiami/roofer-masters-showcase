@@ -147,6 +147,42 @@ describe("storm follow-ups panel", () => {
     expect(await screen.findByText(/Old Lead/)).toBeTruthy();
   });
 
+  it("storm mode shows the canvassing list and the honest bulk count", async () => {
+    state.events = [
+      {
+        id: "storm-1",
+        company_id: COMPANY,
+        name: "Hurricane Milton",
+        storm_date: "2026-10-09",
+        zips: ["33177"],
+        created_at: "2026-10-10T00:00:00Z",
+      },
+    ];
+    state.followups = [
+      {
+        id: "fu-1",
+        company_id: COMPANY,
+        storm_event_id: "storm-1",
+        customer_id: "cust-1",
+        lead_id: "lead-source",
+        status: "pending",
+        channel: "",
+        sent_at: null,
+        created_at: "2026-10-10T00:00:00Z",
+      },
+    ];
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: /storm mode/i }));
+    // No roof drawings in the mock data → no coordinates → the panel
+    // says so plainly and still lists Maria in canvassing (ZIP) order.
+    expect(await screen.findByText(/No map pins for this storm yet/)).toBeTruthy();
+    expect(screen.getByText(/Canvassing list/)).toBeTruthy();
+    expect(screen.getByText(/ZIP 33177 order/)).toBeTruthy();
+    const bulk = screen.getByRole("button", { name: /email all pending \(1\)/i });
+    expect(bulk).toBeTruthy();
+    expect((bulk as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("opens the check-in with the composed message and marks it sent once", async () => {
     state.events = [
       {

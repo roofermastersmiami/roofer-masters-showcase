@@ -744,8 +744,8 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
             <p className="text-sm text-muted-foreground">
               The tap itself runs in the companion phone app through Stripe Terminal — Apple and
               Google require a native app for it, so it can't happen on this web page. Once a tap
-              payment has been collected, paste its Stripe payment ID here and the CRM verifies
-              it with Stripe and matches it to this invoice.
+              payment has been collected, paste its Stripe payment ID here and the CRM verifies it
+              with Stripe and matches it to this invoice.
             </p>
             <div className="flex flex-wrap items-end gap-2">
               <Field label="Stripe payment ID (pi_…)">
@@ -784,8 +784,7 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
               <div key={p.id} className="border-b border-border pb-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                   <span>
-                    {p.method.replaceAll("_", " ")} ·{" "}
-                    {new Date(p.received_at).toLocaleDateString()}
+                    {p.method.replaceAll("_", " ")} · {new Date(p.received_at).toLocaleDateString()}
                     <br />
                     <span className="break-all text-xs text-muted-foreground">{p.reference}</span>
                   </span>

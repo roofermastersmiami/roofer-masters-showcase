@@ -52,7 +52,7 @@ export type Service = {
 export const SERVICES: Service[] = [
   {
     slug: "metal-roofing",
-    name: "Metal Roofing",
+    name: "Metal Roof",
     short: "Standing seam & 5V crimp systems built for 175+ mph winds.",
     image: metalImg,
     description:
@@ -66,7 +66,7 @@ export const SERVICES: Service[] = [
   },
   {
     slug: "tile-roofing",
-    name: "Tile Roofing",
+    name: "Tile Roof",
     short: "Concrete & clay tile installed to Miami-Dade HVHZ code.",
     image: tileImg,
     description:
@@ -80,7 +80,7 @@ export const SERVICES: Service[] = [
   },
   {
     slug: "shingle-roofing",
-    name: "Shingle Roofing",
+    name: "Shingle Roof",
     short: "High-wind architectural shingles with enhanced nailing.",
     image: shingleImg,
     description:
@@ -94,7 +94,7 @@ export const SERVICES: Service[] = [
   },
   {
     slug: "flat-roofing",
-    name: "Flat Roofing (TPO & Hot Mop)",
+    name: "Flat Roof, TPO and Hot Mop",
     short: "TPO membranes and hot mop built-up systems for low slopes.",
     image: flatImg,
     description:

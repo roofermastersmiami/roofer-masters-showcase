@@ -3,13 +3,20 @@ import { supabase } from "@/integrations/supabase/client";
 import { resolveCompanyContext } from "@/lib/company-context";
 import {
   BILLING_NOT_LIVE_NOTICE,
+  deriveTrialState,
   describeSubscription,
+  formatMeasurementAllowance,
   formatPlanPrice,
+  planDefinition,
+  trialMeasurementMeter,
+  TRIAL_MEASUREMENT_LIMIT,
   type CompanySubscription,
   type SubscriptionPlan,
 } from "@/lib/subscription";
+import { PlanChecklist } from "@/components/PlanChecklist";
 import { SectionHeading } from "./CrmControls";
 import { PaymentSettings } from "./PaymentSettings";
+import { FinancingSettings } from "./FinancingSettings";
 
 // crm_subscription_plans / crm_company_subscriptions arrive with
 // migration 0100; the generated Supabase types pick them up when the
@@ -35,6 +42,7 @@ type SubscriptionRow = {
   trial_ends_at: string | null;
   current_period_start: string | null;
   current_period_end: string | null;
+  created_at: string | null;
 };
 
 /**
@@ -70,7 +78,7 @@ export function Billing() {
           db
             .from("crm_company_subscriptions")
             .select(
-              "company_id, plan_id, status, trial_ends_at, current_period_start, current_period_end",
+              "company_id, plan_id, status, trial_ends_at, current_period_start, current_period_end, created_at",
             )
             .eq("company_id", resolved.companyId)
             .maybeSingle(),
@@ -82,8 +90,26 @@ export function Billing() {
         ]);
       if (subError) throw subError;
       if (plansError) throw plansError;
+      const subscriptionRow = (sub as SubscriptionRow | null) ?? null;
+      // The trial measurement meter: orders created since the trial
+      // started — the same rows migration 0115's enforcement counts.
+      let measurementsUsed = 0;
+      if (
+        subscriptionRow?.status === "trialing" &&
+        subscriptionRow.trial_ends_at &&
+        subscriptionRow.created_at
+      ) {
+        const { count, error: countError } = await supabase
+          .from("roof_report_orders")
+          .select("id", { count: "exact", head: true })
+          .eq("company_id", resolved.companyId)
+          .gte("created_at", subscriptionRow.created_at);
+        if (countError) throw countError;
+        measurementsUsed = count ?? 0;
+      }
       return {
-        subscription: (sub as SubscriptionRow | null) ?? null,
+        subscription: subscriptionRow,
+        measurementsUsed,
         plans: ((plans ?? []) as PlanRow[]).map((row) => ({
           id: row.id,
           name: row.name,
@@ -102,11 +128,15 @@ export function Billing() {
         trialEndsAt: billing.data.subscription.trial_ends_at,
         currentPeriodStart: billing.data.subscription.current_period_start,
         currentPeriodEnd: billing.data.subscription.current_period_end,
+        createdAt: billing.data.subscription.created_at,
       }
     : null;
   const plans = billing.data?.plans ?? [];
   const currentPlan = plans.find((plan) => plan.id === subscription?.planId) ?? null;
+  const currentDefinition = planDefinition(subscription?.planId);
   const summary = describeSubscription(subscription, currentPlan);
+  const trialState = deriveTrialState(subscription);
+  const trialMeter = trialMeasurementMeter(billing.data?.measurementsUsed ?? 0);
 
   return (
     <div>
@@ -131,6 +161,14 @@ export function Billing() {
             <p className="text-sm text-muted-foreground">Your plan</p>
             <p className="mt-1 text-2xl font-bold">{summary.headline}</p>
             <p className="mt-2 text-sm text-muted-foreground">{summary.detail}</p>
+            {currentDefinition && (
+              <p className="mt-3 text-sm text-foreground">
+                {formatMeasurementAllowance(currentDefinition)} · {currentDefinition.seatsLabel} ·{" "}
+                {currentDefinition.workspacesLabel}. Allowances and overage pricing are your plan's
+                terms — they take effect when billing turns on, so nothing is capped or charged
+                today.
+              </p>
+            )}
             {subscription?.status === "active" && subscription.currentPeriodEnd && (
               <p className="mt-2 text-sm text-muted-foreground">
                 Current period ends{" "}
@@ -144,33 +182,71 @@ export function Billing() {
             )}
           </div>
 
+          {(trialState.phase === "active" || trialState.phase === "expired") && (
+            <div className="mt-4 max-w-2xl rounded-2xl border border-border bg-card p-5">
+              <p className="text-sm text-muted-foreground">Trial measurements</p>
+              <p className="mt-1 text-2xl font-bold">
+                {trialMeter.used} of {TRIAL_MEASUREMENT_LIMIT} used
+              </p>
+              {trialState.phase === "active" ? (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  {trialMeter.remaining} trial{" "}
+                  {trialMeter.remaining === 1 ? "measurement" : "measurements"} left ·{" "}
+                  {trialState.daysLeft} {trialState.daysLeft === 1 ? "day" : "days"} left in your
+                  trial. Refreshing a report you already have never uses one up. When the trial
+                  measurements run out — or the trial ends — subscribing keeps you measuring: Pro
+                  includes 15 measurements every month, and extra measurements are $15 each.
+                </p>
+              ) : (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  Your trial has ended, so new measurements and other new work are paused. Your
+                  workspace and all your records stay exactly as they are — pick a plan below to
+                  pick up where you left off when billing turns on.
+                </p>
+              )}
+            </div>
+          )}
+
           <h3 className="mb-3 mt-8 text-lg font-semibold">Plans</h3>
-          <div className="grid max-w-4xl gap-3 md:grid-cols-3">
-            {plans.map((plan) => (
-              <div
-                key={plan.id}
-                className={`rounded-2xl border p-4 ${
-                  plan.id === subscription?.planId
-                    ? "border-primary bg-card"
-                    : "border-border bg-card"
-                }`}
-              >
-                <p className="font-semibold">{plan.name}</p>
-                <p className="mt-1 text-xl font-bold">{formatPlanPrice(plan.monthlyPriceCents)}</p>
-                <p className="mt-2 text-sm text-muted-foreground">{plan.blurb}</p>
-                {plan.id === subscription?.planId && (
-                  <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-primary">
-                    Your plan
+          <div className="grid max-w-6xl items-start gap-3 md:grid-cols-3">
+            {plans.map((plan) => {
+              const definition = planDefinition(plan.id);
+              return (
+                <div
+                  key={plan.id}
+                  className={`rounded-2xl border p-4 ${
+                    plan.id === subscription?.planId
+                      ? "border-primary bg-card"
+                      : "border-border bg-card"
+                  }`}
+                >
+                  <p className="font-semibold">{plan.name}</p>
+                  <p className="mt-1 text-xl font-bold">
+                    {formatPlanPrice(plan.monthlyPriceCents)}
                   </p>
-                )}
-              </div>
-            ))}
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {definition ? definition.audience : plan.blurb}
+                  </p>
+                  {definition && (
+                    <div className="mt-4">
+                      <PlanChecklist plan={definition} />
+                    </div>
+                  )}
+                  {plan.id === subscription?.planId && (
+                    <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-primary">
+                      Your plan
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
           <p className="mt-4 max-w-2xl text-sm text-muted-foreground">
             Plan changes open when billing turns on. You'll always pick and confirm a plan before
             anything is ever charged.
           </p>
           <PaymentSettings />
+          <FinancingSettings />
         </>
       )}
     </div>

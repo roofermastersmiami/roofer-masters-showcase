@@ -11,12 +11,9 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import {
-  PIPELINE_STAGES,
-  PIPELINE_LABELS,
-  stageOf,
-  type PipelineStage,
-} from "@/lib/crm-foundation";
+import { PIPELINE_STAGES, stageOf, type PipelineStage } from "@/lib/crm-foundation";
+import { pipelineLabel } from "@/lib/ui-language";
+import { useUiLanguage } from "./CrmContext";
 import { AddLeadButton } from "./AddLead";
 import { formatWhen, type Lead } from "./data";
 import { SourceBadge } from "./StatusBadge";
@@ -45,6 +42,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
  * dragged card is held near its edge.
  */
 export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) => void }) {
+  const { t, language } = useUiLanguage();
   const update = useMoveStage();
   const dragGuard = useDragClickGuard();
   const [activeLead, setActiveLead] = useState<Lead | null>(null);
@@ -156,7 +154,7 @@ export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) =
   return (
     <>
       <div className="mb-4 flex items-center justify-between gap-3">
-        <h3 className="text-lg font-bold text-foreground">Pipeline</h3>
+        <h3 className="text-lg font-bold text-foreground">{t("pipelineTitle")}</h3>
         <AddLeadButton onOpen={onOpen} />
       </div>
       <DndContext
@@ -185,7 +183,7 @@ export function Pipeline({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) =
                     : "border-border bg-card text-foreground",
                 )}
               >
-                {PIPELINE_LABELS[stage]}
+                {pipelineLabel(stage, language)}
                 <span
                   className={cn(
                     "rounded-full px-2 py-0.5 text-xs font-bold",
@@ -232,6 +230,7 @@ function StageColumn({
   items: Lead[];
   onOpen: (l: Lead) => void;
 }) {
+  const { t, language } = useUiLanguage();
   const { isOver, setNodeRef } = useDroppable({ id: status });
   return (
     <section
@@ -244,7 +243,7 @@ function StageColumn({
     >
       <header className="mb-3 flex items-center justify-between px-1">
         <h3 className="flex items-center gap-2 text-sm font-extrabold text-foreground">
-          {PIPELINE_LABELS[status]}
+          {pipelineLabel(status, language)}
         </h3>
         <span className="rounded-full bg-card px-2 py-0.5 text-xs font-bold text-muted-foreground">
           {items.length}
@@ -255,7 +254,9 @@ function StageColumn({
           <LeadCard key={l.id} lead={l} onOpen={onOpen} />
         ))}
         {items.length === 0 && (
-          <p className="px-1 py-6 text-center text-xs text-muted-foreground">Drop leads here</p>
+          <p className="px-1 py-6 text-center text-xs text-muted-foreground">
+            {t("dropLeadsHere")}
+          </p>
         )}
       </div>
     </section>

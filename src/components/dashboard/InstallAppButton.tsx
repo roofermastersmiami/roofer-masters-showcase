@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useUiLanguage } from "./CrmContext";
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -47,6 +48,7 @@ export function InstallAppButton({
   buttonClassName?: string;
   compact?: boolean;
 }) {
+  const { t } = useUiLanguage();
   const [deferred, setDeferred] = useState<BeforeInstallPromptEvent | null>(null);
   const [installed, setInstalled] = useState(isStandalone);
   const [iosGuidance, setIosGuidance] = useState(false);
@@ -77,7 +79,7 @@ export function InstallAppButton({
       <Button
         variant="ghost"
         className={buttonClassName}
-        title="Install the CRM as an app"
+        title={t("installAppTitle")}
         onClick={() => {
           if (deferred) {
             void deferred.prompt().then(() => setDeferred(null));
@@ -87,24 +89,21 @@ export function InstallAppButton({
         }}
       >
         <Download className="size-4" />
-        {!compact && "Install app"}
+        {!compact && t("installApp")}
       </Button>
       <Dialog open={iosGuidance} onOpenChange={setIosGuidance}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Install Roofer Masters CRM</DialogTitle>
-            <DialogDescription>
-              Add the CRM to your Home Screen so it opens like an app — full screen, one tap from
-              your measurements and reports.
-            </DialogDescription>
+            <DialogTitle>{t("installDialogTitle")}</DialogTitle>
+            <DialogDescription>{t("installDialogBody")}</DialogDescription>
           </DialogHeader>
           <ol className="list-decimal space-y-2 pl-5 text-sm">
             <li>
-              Tap the <Share className="inline size-4 align-text-bottom" /> Share button in
-              Safari&apos;s toolbar.
+              {t("installStep1a")} <Share className="inline size-4 align-text-bottom" />{" "}
+              {t("installStep1b")}
             </li>
-            <li>Scroll down and tap “Add to Home Screen”.</li>
-            <li>Tap “Add” — the Roofer Masters CRM icon lands on your Home Screen.</li>
+            <li>{t("installStep2")}</li>
+            <li>{t("installStep3")}</li>
           </ol>
         </DialogContent>
       </Dialog>

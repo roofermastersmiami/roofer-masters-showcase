@@ -54,6 +54,7 @@
         "earcut": "^3.2.4",
         "embla-carousel-react": "^8.6.0",
         "exceljs": "^4.4.0",
+        "fflate": "^0.8.2",
         "input-otp": "^1.4.2",
         "jpeg-js": "^0.4.4",
         "lucide-react": "^0.575.0",

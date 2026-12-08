@@ -199,6 +199,24 @@ export const startChat = createServerFn({ method: "POST" })
       if (cleanupError) console.error("startChat cleanup failed", cleanupError);
       throw new Error("Chat is unavailable right now. Please call 305-942-3093.");
     }
+    // Alert the business that a chat lead landed. The email rides the
+    // shared SMTP gate: with the email secrets unset (the current live
+    // configuration) it is a silent no-op and the CRM inbox's
+    // needs-reply indicator is the working alert. A failed or skipped
+    // alert must never fail the visitor's chat, so the outcome is only
+    // logged.
+    try {
+      const { notifyNewChatLead } = await import("./chat-alert.server");
+      const outcome = await notifyNewChatLead({
+        name: data.name,
+        phone: data.phone || null,
+        email: data.email || null,
+        message: data.message,
+      });
+      if (outcome !== "sent") console.info(`startChat lead alert: ${outcome}`);
+    } catch (alertError) {
+      console.error("startChat lead alert failed", alertError);
+    }
     return { leadId: lead.id, token: lead.chat_token };
   });
 
