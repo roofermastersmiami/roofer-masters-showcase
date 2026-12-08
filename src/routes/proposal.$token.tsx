@@ -2,7 +2,16 @@ import { createFileRoute } from "@tanstack/react-router";
 import { queryOptions, useSuspenseQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { FileText, Download, Phone, PenLine, Loader2, BadgeCheck, Check } from "lucide-react";
+import {
+  FileText,
+  Download,
+  Phone,
+  PenLine,
+  Loader2,
+  BadgeCheck,
+  Check,
+  Landmark,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -339,6 +348,13 @@ function SharedProposal() {
               title={data.title}
               className="h-[75dvh] w-full border border-border bg-card"
             />
+            {data.financing && (
+              <p className="mt-5 rounded-lg border border-border bg-card p-4 text-sm">
+                <Landmark className="mr-2 inline size-4 text-primary" />
+                {docText(lang, "financingAvailable")} {data.financing.lenderName}:{" "}
+                {data.financing.termsText}
+              </p>
+            )}
             <SignOff
               token={token}
               signedName={data.signedName}

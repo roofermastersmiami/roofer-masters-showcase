@@ -13,6 +13,7 @@ import {
 import { PlanChecklist } from "@/components/PlanChecklist";
 import { SectionHeading } from "./CrmControls";
 import { PaymentSettings } from "./PaymentSettings";
+import { FinancingSettings } from "./FinancingSettings";
 
 // crm_subscription_plans / crm_company_subscriptions arrive with
 // migration 0100; the generated Supabase types pick them up when the
@@ -195,6 +196,7 @@ export function Billing() {
             anything is ever charged.
           </p>
           <PaymentSettings />
+          <FinancingSettings />
         </>
       )}
     </div>

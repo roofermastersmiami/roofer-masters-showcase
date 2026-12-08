@@ -15,18 +15,18 @@ const replayWorkflow = readFileSync(
 );
 
 describe("terminal (tap-to-pay) payments migration 0106", () => {
-  it("registers migration 0106 after 0105 and bumps the replay counts to 114", () => {
+  it("registers migration 0106 after 0105 and bumps the replay counts to 115", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 106);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 105);
     expect(entry).toMatchObject({ idx: 106, tag: "0106_terminal_payments" });
     expect(previous).toMatchObject({ idx: 105, tag: "0105_invoice_refunds" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(114);
-    expect(replayWorkflow).toContain("journal.entries.length !== 114");
-    expect(replayWorkflow).toContain("Expected 114 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 114");
+    expect(journal.entries).toHaveLength(115);
+    expect(replayWorkflow).toContain("journal.entries.length !== 115");
+    expect(replayWorkflow).toContain("Expected 115 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 115");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 114",
+      "max(sequence_no) FROM public.migration_replay_history) <> 115",
     );
   });
 
