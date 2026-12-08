@@ -238,15 +238,17 @@ export function PaymentSettings() {
 
             <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
               <li>
-                Create your GoCardless account — it's your own account, and payments settle to your
-                own bank. (GoCardless may ask US businesses to finish sign-up with their team.){" "}
+                Get your GoCardless account — it's your own account, and payments settle to your own
+                bank. GoCardless currently opens US accounts through its sales team rather than an
+                instant online sign-up: contact them, and they'll set the account up with you. Once
+                your account is open, come back here for step 2.{" "}
                 <a
                   className="font-medium text-primary underline"
                   href={GOCARDLESS_CONNECT.signUpUrl}
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Create a GoCardless account
+                  Contact GoCardless sales
                 </a>{" "}
                 ·{" "}
                 <a

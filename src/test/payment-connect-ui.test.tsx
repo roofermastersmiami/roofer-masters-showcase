@@ -116,8 +116,9 @@ describe("payment settings connect surface", () => {
   it("gives the bank rail a real connect path when nothing is connected", async () => {
     renderSettings();
     expect(await screen.findByText(/Bank payments \(ACH\)/)).toBeTruthy();
-    const signUp = screen.getByRole("link", { name: /Create a GoCardless account/ });
-    expect(signUp.getAttribute("href")).toBe("https://manage.gocardless.com/sign-up");
+    const signUp = screen.getByRole("link", { name: /Contact GoCardless sales/ });
+    expect(signUp.getAttribute("href")).toBe("https://gocardless.com/en-us/contact-sales");
+    expect(screen.getByText(/opens US accounts through its sales team/)).toBeTruthy();
     const signIn = screen.getByRole("link", { name: /Already have one\? Sign in/ });
     expect(signIn.getAttribute("href")).toBe("https://manage.gocardless.com");
     expect(screen.getByText(/Developers → API settings → Create → Access token/)).toBeTruthy();

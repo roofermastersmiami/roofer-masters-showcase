@@ -120,8 +120,11 @@ describe("payment provider layer rules", () => {
 });
 
 describe("GoCardless connect (own-account access token)", () => {
-  it("points owners at GoCardless's own account pages", () => {
-    expect(GOCARDLESS_CONNECT.signUpUrl).toBe("https://manage.gocardless.com/sign-up");
+  it("points owners at GoCardless's working doors", () => {
+    // The self-serve sign-up page dead-ends for US businesses
+    // (verified Dec 8, 2026), so getting an account starts at
+    // Contact Sales; the dashboards are for account holders.
+    expect(GOCARDLESS_CONNECT.signUpUrl).toBe("https://gocardless.com/en-us/contact-sales");
     expect(GOCARDLESS_CONNECT.dashboardUrl).toBe("https://manage.gocardless.com");
     expect(GOCARDLESS_CONNECT.sandboxDashboardUrl).toBe("https://manage-sandbox.gocardless.com");
   });

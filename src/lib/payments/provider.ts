@@ -212,8 +212,14 @@ export function railBlocker(
  * Connecting a company's OWN GoCardless account (the bank rail).
  *
  * GoCardless's own-account model (their support docs and go-live
- * checklist, checked Dec 7, 2026): the company creates its own
- * GoCardless account, then creates an ACCESS TOKEN inside it —
+ * checklist, checked Dec 7, 2026): the company gets its own
+ * GoCardless account — for US businesses that currently happens
+ * through GoCardless's sales team, NOT the self-serve sign-up
+ * page: that page dead-ends for US businesses (verified in a
+ * live browser check, Dec 8, 2026 — business name + type filled,
+ * no Continue button exists; the only doors offered are partner
+ * integrations or Contact Sales). Once the account exists, the
+ * company creates an ACCESS TOKEN inside it —
  * dashboard → Developers → API settings → Create → Access token,
  * read-write scope — and pastes that token into the software that
  * should act on the account. Tokens are per-environment (a live
@@ -227,8 +233,14 @@ export function railBlocker(
  * platform has not registered for.
  */
 export const GOCARDLESS_CONNECT = {
-  /** Where a company creates its GoCardless account. */
-  signUpUrl: "https://manage.gocardless.com/sign-up",
+  /**
+   * Where a company starts getting its GoCardless account.
+   * Deliberately the Contact Sales page, not the self-serve
+   * sign-up page: the sign-up page dead-ends for US businesses
+   * (see above), and Contact Sales is the working door — the
+   * sales team opens US accounts with the business.
+   */
+  signUpUrl: "https://gocardless.com/en-us/contact-sales",
   /** Where a company that already has one signs in. */
   dashboardUrl: "https://manage.gocardless.com",
   /** The sandbox (test) dashboard, for test tokens. */
