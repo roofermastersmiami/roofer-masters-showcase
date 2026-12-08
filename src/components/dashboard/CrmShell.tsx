@@ -70,6 +70,7 @@ import { LeadSheet } from "./LeadSheet";
 import { InstallAppButton } from "./InstallAppButton";
 import { MeasurementActivityButton } from "./MeasurementActivity";
 import { useMeasurementRunner } from "./use-measurement-runner";
+import { TrialBanner } from "./TrialBanner";
 import { setMeasurementReadyAction } from "@/lib/measurement-activity";
 import { PullToRefresh } from "./PullToRefresh";
 import { refreshCrmData } from "@/lib/manual-refresh";
@@ -1139,6 +1140,7 @@ export function CrmShell({
               {brandingError}
             </p>
           )}
+          <TrialBanner />
           <main className="mx-auto max-w-[1600px] p-4 sm:p-7 lg:p-9">
             <PullToRefresh onRefresh={runManualRefresh}>
               {error ? (

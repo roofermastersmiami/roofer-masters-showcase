@@ -1,4 +1,4 @@
-// tenant-audit: reviewed — report mutations are authorized through the authenticated Supabase client and company membership; the service-role operations are (a) inside deleteRoofOrder, the delete of the exact report row proven visible by the preceding RLS-scoped read (the live database carries no DELETE RLS policy on roof_report_orders — verified 2026-11-27, only the legacy SELECT policies exist — so an authenticated delete can never match a row) plus the post-authorization cleanups, which touch solely the drawing revisions, drawing_id references, and storage files collected through the tenant-scoped reads of the report being deleted; (b) inside attachRoofOrderPdf, the version-guarded update of the exact report row proven visible by the preceding RLS-scoped proof read in roof-order-write.server.ts (the live database likewise carries no UPDATE policy on roof_report_orders, so an authenticated attach update silently matched zero rows and every automatic finish failed as a false stale-version error); (c) inside updateRoofOrder, the version-guarded update of the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason; and (d) inside recordReportRefresh, the version-guarded update of ONLY the refresh bookkeeping columns (migration 0072) on the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason — it cannot touch status, files, drawings or any customer data; and (e) inside claimReportRefresh, the conditional update of ONLY the refresh_claimed_at column (migration 0087) on the exact report row its preceding RLS-scoped read just loaded, which lands only when no fresh claim exists — it cannot touch status, files, drawings or any customer data either; and (f) inside claimReportFinish, the conditional update of ONLY the finish_claimed_at column (migration 0091) on the exact report row its preceding RLS-scoped read just loaded, which lands only when no fresh claim exists — it cannot touch status, files, drawings or any customer data either; and (g) inside retryRoofOrder, the version-guarded reset of ONLY the finish/refresh failure bookkeeping (finish_state, finish_claimed_at, refresh_state, refresh_note, refresh_attempted_at) on the exact report row its preceding RLS-scoped read just loaded — it cannot touch status, files, drawings or any customer data either.
+// tenant-audit: reviewed — report mutations are authorized through the authenticated Supabase client and company membership; the service-role operations are (a) inside deleteRoofOrder, the delete of the exact report row proven visible by the preceding RLS-scoped read (the live database carries no DELETE RLS policy on roof_report_orders — verified 2026-11-27, only the legacy SELECT policies exist — so an authenticated delete can never match a row) plus the post-authorization cleanups, which touch solely the drawing revisions, drawing_id references, and storage files collected through the tenant-scoped reads of the report being deleted; (b) inside attachRoofOrderPdf, the version-guarded update of the exact report row proven visible by the preceding RLS-scoped proof read in roof-order-write.server.ts (the live database likewise carries no UPDATE policy on roof_report_orders, so an authenticated attach update silently matched zero rows and every automatic finish failed as a false stale-version error); (c) inside updateRoofOrder, the version-guarded update of the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason; and (d) inside recordReportRefresh, the version-guarded update of ONLY the refresh bookkeeping columns (migration 0072) on the exact report row its preceding RLS-scoped read just loaded, for the same missing-UPDATE-policy reason — it cannot touch status, files, drawings or any customer data; and (e) inside claimReportRefresh, the conditional update of ONLY the refresh_claimed_at column (migration 0087) on the exact report row its preceding RLS-scoped read just loaded, which lands only when no fresh claim exists — it cannot touch status, files, drawings or any customer data either; and (f) inside claimReportFinish, the conditional update of ONLY the finish_claimed_at column (migration 0091) on the exact report row its preceding RLS-scoped read just loaded, which lands only when no fresh claim exists — it cannot touch status, files, drawings or any customer data either; and (g) inside retryRoofOrder, the version-guarded reset of ONLY the finish/refresh failure bookkeeping (finish_state, finish_claimed_at, refresh_state, refresh_note, refresh_attempted_at) on the exact report row its preceding RLS-scoped read just loaded — it cannot touch status, files, drawings or any customer data either. The trial-gate pre-check inside createRoofOrder reads only through the caller's authenticated client (the caller's membership, the company's own subscription row, a count of its own report orders) and writes nothing; trial enforcement itself lives in the migration 0115 database triggers.
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -13,11 +13,65 @@ import {
 } from "./roof-order-schema";
 import { materialOrder } from "./material-order";
 import { REFRESH_RETRY_INTERVAL_MS } from "./report-refresh";
+import {
+  deriveTrialState,
+  TRIAL_ENDED_MESSAGE,
+  TRIAL_MEASUREMENT_LIMIT,
+  TRIAL_MEASUREMENT_LIMIT_MESSAGE,
+  type CompanySubscription,
+} from "./subscription";
 
 export const createRoofOrder = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => ownRoofReportSchema.parse(input))
   .handler(async ({ data, context }) => {
+    // Trial gate pre-check (migration 0115 enforces the same rules in
+    // the database, on every creation path; this read through the
+    // caller's own authenticated client exists so the refusal reaches
+    // the user as the honest trial message, not a raw database error).
+    // Companies on a plan, without a subscription row, or in the
+    // open-ended backfill state (trial_ends_at NULL — Roofer Masters
+    // itself) skip both checks entirely.
+    const { data: membership, error: membershipError } = await context.supabase
+      .from("crm_company_memberships")
+      .select("company_id,role")
+      .eq("user_id", context.userId)
+      .maybeSingle();
+    if (membershipError || !membership) throw new Error("A single company membership is required");
+    // crm_company_subscriptions is not in the generated types yet
+    // (migration 0100) — same scoped untyped handle Billing uses.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: subRow } = await (context.supabase as any)
+      .from("crm_company_subscriptions")
+      .select(
+        "company_id, plan_id, status, trial_ends_at, current_period_start, current_period_end, created_at",
+      )
+      .eq("company_id", membership.company_id)
+      .maybeSingle();
+    if (subRow) {
+      const subscription: CompanySubscription = {
+        companyId: subRow.company_id,
+        planId: subRow.plan_id,
+        status: subRow.status,
+        trialEndsAt: subRow.trial_ends_at,
+        currentPeriodStart: subRow.current_period_start,
+        currentPeriodEnd: subRow.current_period_end,
+        createdAt: subRow.created_at,
+      };
+      const trialState = deriveTrialState(subscription);
+      if (trialState.phase === "expired") throw new Error(TRIAL_ENDED_MESSAGE);
+      if (trialState.phase === "active" && subRow.created_at) {
+        const { count, error: countError } = await context.supabase
+          .from("roof_report_orders")
+          .select("id", { count: "exact", head: true })
+          .eq("company_id", membership.company_id)
+          .gte("created_at", subRow.created_at);
+        if (countError) throw new Error("Could not check your trial measurement balance");
+        if ((count ?? 0) >= TRIAL_MEASUREMENT_LIMIT) {
+          throw new Error(TRIAL_MEASUREMENT_LIMIT_MESSAGE);
+        }
+      }
+    }
     const { data: id, error } = await context.supabase.rpc("create_roof_report_request", {
       p_address: data.address,
       p_title: data.title,
@@ -27,6 +81,15 @@ export const createRoofOrder = createServerFn({ method: "POST" })
       p_customer_email: data.customer_email,
     });
     if (error) {
+      // The migration 0115 trial triggers refuse the insert inside the
+      // RPC; translate their stable message prefixes into the same
+      // honest copy the pre-check uses.
+      if (error.message.includes("trial_measurement_limit")) {
+        throw new Error(TRIAL_MEASUREMENT_LIMIT_MESSAGE);
+      }
+      if (error.message.includes("trial_expired")) {
+        throw new Error(TRIAL_ENDED_MESSAGE);
+      }
       // Preserve actionable Postgres/PostgREST diagnostics for the CRM toast.
       // Supabase error messages do not include the submitted customer address.
       if (error.message.includes("Access denied")) {

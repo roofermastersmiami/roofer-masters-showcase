@@ -15,6 +15,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { createRoofOrder } from "@/lib/roof-orders.functions";
+import { deriveTrialState, trialMeasurementMeter } from "@/lib/subscription";
+import { trialStatusQuery } from "./trial-status-data";
 import { AWAITING_PIPELINE_NOTE, refreshFieldsOf } from "@/lib/report-refresh";
 import { lookupRoofAddress } from "@/lib/roof-address.functions";
 import { roofOrderSchema } from "@/lib/roof-order-schema";
@@ -62,6 +64,7 @@ export function RoofMeasurementsTab({
   onRequestHandled: () => void;
 }) {
   const orders = useQuery(roofOrdersQuery);
+  const trialStatus = useQuery(trialStatusQuery);
   const drawings = useQuery(drawingsQuery);
   const customers = useQuery(customersQuery);
   const qc = useQueryClient();
@@ -520,6 +523,21 @@ export function RoofMeasurementsTab({
         public LiDAR data, saves the measurement PDF back to Roof reports, and builds the material
         list.
       </p>
+      {(() => {
+        if (!trialStatus.data) return null;
+        const state = deriveTrialState(trialStatus.data.subscription);
+        if (state.phase !== "active" && state.phase !== "expired") return null;
+        const meter = trialMeasurementMeter(trialStatus.data.measurementsUsed);
+        return (
+          <p role="status" className="mb-5 text-sm font-medium text-foreground">
+            {state.phase === "expired"
+              ? "Your free trial has ended — new measurements are paused until you pick a plan. Reports you already have stay right here."
+              : meter.exhausted
+                ? `Trial measurements: all ${meter.limit} used. Subscribe — Pro includes 15 measurements a month — or pay per measurement at $15 each to keep measuring.`
+                : `Trial measurements: ${meter.used} of ${meter.limit} used · ${meter.remaining} left.`}
+          </p>
+        );
+      })()}
       {orders.error || drawings.error ? (
         <p role="alert" className="mb-4 text-destructive">
           Roof measurement records could not load.
