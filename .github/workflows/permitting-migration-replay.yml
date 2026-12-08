@@ -1119,7 +1119,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
           DO $verify_samples$
           BEGIN
             IF to_regclass('public.crm_drawing_samples') IS NULL THEN
