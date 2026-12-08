@@ -6,6 +6,7 @@ import {
   BILLING_NOT_LIVE_NOTICE,
   companySetupSchema,
   deriveOnboardingChecklist,
+  deriveTrialState,
   describeSubscription,
   formatMeasurementAllowance,
   formatPlanPrice,
@@ -13,6 +14,10 @@ import {
   ONBOARDING_STEPS,
   PLAN_CATALOG,
   planDefinition,
+  trialMeasurementMeter,
+  TRIAL_ENDED_MESSAGE,
+  TRIAL_MEASUREMENT_LIMIT,
+  TRIAL_MEASUREMENT_LIMIT_MESSAGE,
   type CompanySubscription,
   type SubscriptionPlan,
 } from "@/lib/subscription";
@@ -32,6 +37,7 @@ function sub(overrides: Partial<CompanySubscription> = {}): CompanySubscription 
     trialEndsAt: "2027-01-15T12:00:00.000Z",
     currentPeriodStart: null,
     currentPeriodEnd: null,
+    createdAt: "2026-12-16T12:00:00.000Z",
     ...overrides,
   };
 }
@@ -141,6 +147,84 @@ describe("plan catalog — the packaging both surfaces render", () => {
     // Platform billing surfaces never name the customer-payment provider
     // (the billing-no-charge guard's rule, kept here too).
     expect(allCopy).not.toContain("stripe");
+  });
+});
+
+describe("trial state and the 3-measurement trial cap", () => {
+  const now = new Date("2026-12-20T12:00:00.000Z");
+
+  it("fixes the trial measurement limit at 3 (Fredy's number)", () => {
+    expect(TRIAL_MEASUREMENT_LIMIT).toBe(3);
+  });
+
+  it("derives no trial for missing or on-plan subscriptions", () => {
+    expect(deriveTrialState(null, now).phase).toBe("none");
+    expect(deriveTrialState(sub({ status: "active" }), now).phase).toBe("none");
+    expect(deriveTrialState(sub({ status: "canceled" }), now).phase).toBe("none");
+  });
+
+  it("treats a trialing record with no end date as open-ended — never capped, never expired", () => {
+    // The 0100 backfill state of pre-signup companies, Roofer Masters
+    // itself included: this phase is what keeps the owner uncapped.
+    const state = deriveTrialState(sub({ trialEndsAt: null }), now);
+    expect(state.phase).toBe("open-ended");
+    expect(state.daysLeft).toBeNull();
+  });
+
+  it("derives an active trial with ceiling-rounded days left", () => {
+    const state = deriveTrialState(sub({ trialEndsAt: "2026-12-22T13:00:00.000Z" }), now);
+    expect(state.phase).toBe("active");
+    expect(state.daysLeft).toBe(3);
+    expect(state.endsAt).toBe("2026-12-22T13:00:00.000Z");
+  });
+
+  it("derives an expired trial once the window passes with no plan chosen", () => {
+    const state = deriveTrialState(sub({ trialEndsAt: "2026-12-19T12:00:00.000Z" }), now);
+    expect(state.phase).toBe("expired");
+    expect(state.daysLeft).toBe(0);
+  });
+
+  it("meters trial measurements: the 3rd still leaves the trial usable, the 4th is refused", () => {
+    expect(trialMeasurementMeter(0)).toEqual({ used: 0, limit: 3, remaining: 3, exhausted: false });
+    expect(trialMeasurementMeter(2)).toEqual({ used: 2, limit: 3, remaining: 1, exhausted: false });
+    expect(trialMeasurementMeter(3)).toEqual({ used: 3, limit: 3, remaining: 0, exhausted: true });
+    expect(trialMeasurementMeter(7).remaining).toBe(0);
+    expect(trialMeasurementMeter(7).exhausted).toBe(true);
+  });
+
+  it("presents Fredy's two doors at the cap, with billing-off honesty", () => {
+    expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("all 3 roof measurements");
+    // Door one: subscribe — Pro's packaged allowance.
+    expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("Pro includes 15 measurements every month");
+    // Door two: pay per measurement at the packaged overage rate.
+    expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("$15 each");
+    // Neither door pretends a purchase can happen while billing is off.
+    expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("not being charged");
+    expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("open when billing turns on");
+  });
+
+  it("promises an ended trial keeps every record and pauses only new work", () => {
+    expect(TRIAL_ENDED_MESSAGE).toContain("still here");
+    expect(TRIAL_ENDED_MESSAGE).toContain("creating new work is paused");
+    expect(TRIAL_ENDED_MESSAGE).toContain("not being charged");
+  });
+
+  it("describes an expired trial as ended — not as still running", () => {
+    const summary = describeSubscription(
+      sub({ trialEndsAt: "2026-12-19T12:00:00.000Z" }),
+      proPlan,
+      now,
+    );
+    expect(summary.headline).toContain("free trial ended");
+    expect(summary.detail).toContain("December 19, 2026");
+    expect(summary.detail).toContain("creating new work is paused");
+    expect(summary.charging).toBe(false);
+  });
+
+  it("describes a running trial with its measurement allowance", () => {
+    const summary = describeSubscription(sub(), proPlan, now);
+    expect(summary.headline).toContain("free trial");
+    expect(summary.detail).toContain("includes 3 roof measurements in total");
   });
 });
 

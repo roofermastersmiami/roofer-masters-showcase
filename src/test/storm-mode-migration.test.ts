@@ -15,18 +15,18 @@ const replayWorkflow = readFileSync(
 );
 
 describe("storm mode migration 0110", () => {
-  it("registers migration 0110 after 0109 and bumps the replay counts to 114", () => {
+  it("registers migration 0110 after 0109 and bumps the replay counts to 115", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 110);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 109);
     expect(entry).toMatchObject({ idx: 110, tag: "0110_storm_mode" });
     expect(previous).toMatchObject({ idx: 109, tag: "0109_homeowner_portal" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(114);
-    expect(replayWorkflow).toContain("journal.entries.length !== 114");
-    expect(replayWorkflow).toContain("Expected 114 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 114");
+    expect(journal.entries).toHaveLength(115);
+    expect(replayWorkflow).toContain("journal.entries.length !== 115");
+    expect(replayWorkflow).toContain("Expected 115 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 115");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 114",
+      "max(sequence_no) FROM public.migration_replay_history) <> 115",
     );
     expect(replayWorkflow).toContain("Verify storm mode email event log (0110)");
   });
