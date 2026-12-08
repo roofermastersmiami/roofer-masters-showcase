@@ -24,6 +24,7 @@ import {
   snapScreenPoint,
   snapSegmentPoint,
   snapVertexPosition,
+  translateDrawing,
   validateSketchDrawing,
   worldPxToLatLon,
 } from "@/lib/sketch-editor";
@@ -389,5 +390,78 @@ describe("snapScreenPoint", () => {
   it("ignores zero-length segments", () => {
     const degenerate = [{ a: { px: 150, py: 150 }, b: { px: 150, py: 150 } }];
     expect(snapScreenPoint(152, 152, [], degenerate)).toBeNull();
+  });
+});
+
+describe("right-angle snap (90-degree step, point-to-point tool)", () => {
+  it("locks the new segment to a right angle off the previous segment", () => {
+    // Previous segment runs east into the anchor at (10, 0); the
+    // candidate heads south-east — the right angle (due south)
+    // must win, at the candidate's own distance.
+    const snapped = snapSegmentPoint({ x: 10, z: 0 }, { x: 0, z: 0 }, { x: 14, z: 11 }, 90);
+    expect(snapped.x).toBeCloseTo(10, 6);
+    expect(snapped.z).toBeCloseTo(Math.hypot(4, 11), 6);
+  });
+  it("keeps a nearly-straight continuation straight instead of forcing a turn", () => {
+    // Candidate mostly continues east with a slight southward
+    // drift: the nearest multiple of 90° is 0° (straight on).
+    const snapped = snapSegmentPoint({ x: 10, z: 0 }, { x: 0, z: 0 }, { x: 22, z: 2 }, 90);
+    expect(snapped.z).toBeCloseTo(0, 6);
+    expect(snapped.x).toBeCloseTo(10 + Math.hypot(12, 2), 6);
+  });
+  it("turns relative to a diagonal predecessor, not the plan axes", () => {
+    // Previous segment runs north-east (dx +, dz −); a candidate
+    // heading south-east is the right-angle turn off it.
+    const snapped = snapSegmentPoint({ x: 10, z: -10 }, { x: 0, z: 0 }, { x: 19, z: -2 }, 90);
+    const dx = snapped.x - 10;
+    const dz = snapped.z - -10;
+    // Direction must be perpendicular to (1, −1): dot product 0.
+    expect(dx * 1 + dz * -1).toBeCloseTo(0, 5);
+  });
+  it("snaps the first segment to the plan axes when there is no predecessor", () => {
+    const snapped = snapSegmentPoint({ x: 0, z: 0 }, null, { x: 10, z: 1 }, 90);
+    expect(snapped.z).toBeCloseTo(0, 6);
+    expect(snapped.x).toBeCloseTo(Math.hypot(10, 1), 6);
+  });
+});
+
+describe("translateDrawing (group move)", () => {
+  it("translates every facet corner, line end and pin by the same delta", () => {
+    const d = drawingWith([square]);
+    d.sketch_lines = [createSketchLine({ x: 1, y: 10, z: 2 }, { x: 9, y: 10, z: 2 }, "ridge")];
+    d.penetrations = [{ id: "pin1", kind: "pipe", x: 5, z: 5, width: 1, length: 1 }];
+    const next = translateDrawing(d, 3, -2);
+    expect(next.planes[0]?.points[0]).toEqual({ x: 3, y: 10, z: -2 });
+    expect(next.planes[0]?.points[2]).toEqual({ x: 43, y: 10, z: 28 });
+    expect(next.sketch_lines?.[0]?.a).toEqual({ x: 4, y: 10, z: 0 });
+    expect(next.sketch_lines?.[0]?.b).toEqual({ x: 12, y: 10, z: 0 });
+    expect(next.penetrations[0]).toMatchObject({ x: 8, z: 3 });
+    // The original is untouched.
+    expect(d.planes[0]?.points[0]).toEqual({ x: 0, y: 10, z: 0 });
+  });
+  it("changes no length and no angle: the move is rigid", () => {
+    const d = drawingWith([square]);
+    d.sketch_lines = [createSketchLine({ x: 1, y: 10, z: 2 }, { x: 9, y: 12, z: 6 }, "valley")];
+    const next = translateDrawing(d, -7, 11);
+    for (let i = 0; i < 4; i++) {
+      const a = d.planes[0]!.points[i]!;
+      const b = d.planes[0]!.points[(i + 1) % 4]!;
+      const na = next.planes[0]!.points[i]!;
+      const nb = next.planes[0]!.points[(i + 1) % 4]!;
+      expect(edgeLengthFt(na, nb)).toBeCloseTo(edgeLengthFt(a, b), 9);
+      // Segment direction is identical, component by component.
+      expect(nb.x - na.x).toBeCloseTo(b.x - a.x, 9);
+      expect(nb.z - na.z).toBeCloseTo(b.z - a.z, 9);
+    }
+    expect(sketchLineLengthFt(next.sketch_lines![0]!)).toBeCloseTo(
+      sketchLineLengthFt(d.sketch_lines![0]!),
+      9,
+    );
+    const info = planePitchArea(next.planes[0]!);
+    expect(info?.area).toBeCloseTo(planePitchArea(d.planes[0]!)!.area, 6);
+  });
+  it("is a no-op (same object) for a zero delta", () => {
+    const d = drawingWith([square]);
+    expect(translateDrawing(d, 0, 0)).toBe(d);
   });
 });

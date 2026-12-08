@@ -244,7 +244,9 @@ describe("Draw sample navigation + studio screen", () => {
     // The studio is its own screen, with its own chrome.
     expect(screen.getByRole("dialog", { name: "Draw sample" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    // The studio carries its own header Save (for the sample), not
+    // the editor's mode toolbar.
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edges" })).toBeNull();
     expect(screen.queryByRole("button", { name: "3D" })).toBeNull();
     // The next action is spelled out at the top of the view, and

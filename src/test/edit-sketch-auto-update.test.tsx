@@ -341,7 +341,7 @@ describe("Edit Sketch save → automatic update everywhere", () => {
       expect(hitLines.length).toBeGreaterThan(0);
       fireEvent.pointerDown(hitLines[0]!);
       fireEvent.click(screen.getByRole("button", { name: "Valley" }));
-      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
       // The editor saved exactly one new revision, and the engine —
       // not the editor — attached exactly one regenerated PDF.

@@ -253,6 +253,35 @@ export function moveSketchLine(
   };
 }
 
+/**
+ * Group move: translate the ENTIRE drawing by one plan delta —
+ * every facet corner, every standalone line end and every pin —
+ * as one rigid unit (Fredy, 2026-12-08: when a house "has been
+ * measured automatically but the alignment is not correct", he
+ * grabs the whole drawing and slides it until it sits exactly on
+ * the house). A pure translation: shared vertices stay shared, no
+ * length or angle changes, and elevations (y) are untouched —
+ * plan alignment never invents heights. The editor commits the
+ * result through the same history and save path as any other
+ * owner hand-edit.
+ */
+export function translateDrawing(drawing: RoofDrawing, dx: number, dz: number): RoofDrawing {
+  if (dx === 0 && dz === 0) return drawing;
+  return {
+    ...drawing,
+    planes: drawing.planes.map((plane) => ({
+      ...plane,
+      points: plane.points.map((point) => ({ ...point, x: point.x + dx, z: point.z + dz })),
+    })),
+    sketch_lines: sketchLines(drawing).map((line) => ({
+      ...line,
+      a: { ...line.a, x: line.a.x + dx, z: line.a.z + dz },
+      b: { ...line.b, x: line.b.x + dx, z: line.b.z + dz },
+    })),
+    penetrations: drawing.penetrations.map((pin) => ({ ...pin, x: pin.x + dx, z: pin.z + dz })),
+  };
+}
+
 /** Split an edge by inserting a corner at the given point. Both
  * halves keep the original edge's classification. */
 export function insertVertexOnEdge(

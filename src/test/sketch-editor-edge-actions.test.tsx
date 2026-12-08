@@ -148,7 +148,7 @@ describe("SketchEditor edge actions via facet-body clicks", () => {
     expect(screen.getByText(/Edge 3 · Back slope ·/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Valley" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onDone).toHaveBeenCalledTimes(1);
     const [next, changed] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(changed).toBe(true);
@@ -168,7 +168,7 @@ describe("SketchEditor edge actions via facet-body clicks", () => {
     clickFacetBody(container, 0, "bottom");
     expect(screen.queryByText("Click an edge or a line in the drawing to select it.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Delete Edge" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next, changed] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(changed).toBe(true);
     const totalEdges = next.planes.reduce((sum, plane) => sum + plane.edges.length, 0);
@@ -192,7 +192,7 @@ describe("SketchEditor edge actions via facet-body clicks", () => {
     expect(polygons.length).toBe(0);
     // An empty drawing cannot be saved — Done surfaces the validator's
     // message instead of calling onDone.
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(screen.getByText("Draw at least one roof facet before saving.")).toBeTruthy();
     expect(onDone).not.toHaveBeenCalled();
     confirmSpy.mockRestore();

@@ -101,7 +101,7 @@ describe("snapping to existing geometry", () => {
     canvasClick(container, 595, 205);
     expect(screen.getByText("Label this line")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Ridge" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(next.sketch_lines?.[0]?.a.x).toBeCloseTo(0, 4);
     expect(next.sketch_lines?.[0]?.a.z).toBeCloseTo(0, 4);
@@ -132,7 +132,7 @@ describe("snapping to existing geometry", () => {
     pointer(handle, "pointerdown", { clientX: 250, clientY: 493 });
     pointer(svg, "pointermove", { clientX: 474, clientY: 314 });
     pointer(svg, "pointerup", { clientX: 474, clientY: 314 });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(next.planes[0]?.points[3]?.x).toBeCloseTo(20, 4);
     expect(next.planes[0]?.points[3]?.z).toBeCloseTo(15, 4);
@@ -157,7 +157,7 @@ describe("snapping to existing geometry", () => {
     pointer(hit, "pointerdown", { clientX: 537, clientY: 320 });
     pointer(svg, "pointermove", { clientX: 537, clientY: 153 });
     pointer(svg, "pointerup", { clientX: 537, clientY: 153 });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     const line = next.sketch_lines?.[0];
     expect(line?.a.x).toBeCloseTo(20, 4);
@@ -177,7 +177,7 @@ describe("snapping to existing geometry", () => {
     pointer(handle, "pointerdown", { clientX: 250, clientY: 493 });
     pointer(svg, "pointermove", { clientX: 704, clientY: 153 });
     pointer(svg, "pointerup", { clientX: 704, clientY: 153 });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     const moved = next.planes[0]?.points[3];
     expect(moved?.x).not.toBeCloseTo(40, 4);
@@ -197,7 +197,7 @@ describe("Step and Wall line types (RoofSnap labels)", () => {
     }
     fireEvent.click(screen.getByRole("button", { name: "Step" }));
     expect(screen.getByText(/Line · 20.0ft · Step/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(next.sketch_lines?.[0]?.type).toBe("step");
   });
@@ -210,7 +210,7 @@ describe("Step and Wall line types (RoofSnap labels)", () => {
     pointer(svg, "pointerup", { clientX: 480, clientY: 493 });
     expect(screen.getByText(/Edge 3 · Main ·/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Wall" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(next.planes[0]?.edges[2]).toBe("wall");
   });
@@ -227,7 +227,7 @@ describe("touch-sized handles and hover feedback", () => {
     pointer(svg, "pointerdown", { clientX: 265, clientY: 147 });
     pointer(svg, "pointermove", { clientX: 300, clientY: 200 });
     pointer(svg, "pointerup", { clientX: 300, clientY: 200 });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(next.planes[0]?.points[0]?.x).toBeCloseTo(4.375, 1);
     expect(next.planes[0]?.points[0]?.z).toBeCloseTo(4.583, 1);

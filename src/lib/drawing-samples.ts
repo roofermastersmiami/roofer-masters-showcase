@@ -117,6 +117,25 @@ export function sampleTotalLengthFt(strokes: SampleStroke[]): number {
   return strokes.reduce((sum, stroke) => sum + strokeLengthFt(stroke), 0);
 }
 
+/**
+ * Group move for a sample: translate EVERY stroke by the same plan
+ * delta, as one rigid unit (Fredy, 2026-12-08 — the Draw sample
+ * counterpart of sliding a whole misaligned drawing onto the
+ * house). Lengths and angles are unchanged by construction; the
+ * strokes stay a sample and never touch the measured drawing.
+ */
+export function translateSampleStrokes(
+  strokes: SampleStroke[],
+  dx: number,
+  dz: number,
+): SampleStroke[] {
+  if (dx === 0 && dz === 0) return strokes;
+  return strokes.map((stroke) => ({
+    ...stroke,
+    points: stroke.points.map((point) => ({ x: point.x + dx, z: point.z + dz })),
+  }));
+}
+
 /** Plan bounds covering every stroke point, or null when empty. */
 export function sampleBounds(
   strokes: SampleStroke[],

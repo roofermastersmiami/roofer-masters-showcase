@@ -210,8 +210,8 @@ describe("Edit sketch inside the measurement workspace", () => {
     expect(screen.getByText("Roof plane measurements")).toBeTruthy();
     // …and the sketch editor is open over it, loaded with THIS
     // report's drawing: both planes, all eight edges pickable.
-    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
     expect(editorHitLines(container).length).toBe(8);
     // The one-shot request is handed back so plain workspace visits
     // do not reopen the editor.
@@ -220,32 +220,32 @@ describe("Edit sketch inside the measurement workspace", () => {
 
   it("does not open the editor on a plain workspace visit; the workspace's own Edit sketch button opens it", () => {
     renderWorkspace();
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /edit sketch/i }));
-    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
-    // Done with no edits closes without saving a revision.
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    // Save with no edits closes without saving a revision.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(saveMock).not.toHaveBeenCalled();
   });
 
-  it("Cancel closes the editor back into the workspace without saving", () => {
+  it("Back closes the editor back into the workspace without saving", () => {
     renderWorkspace({ startInSketchEditor: true });
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(saveMock).not.toHaveBeenCalled();
     // Still in the workspace, not bounced back to a list.
     expect(screen.getByText("Roof plane measurements")).toBeTruthy();
   });
 
-  it("Done saves the edit as a new unreviewed revision through the workspace save path and hands the PDF to the finisher", async () => {
+  it("Save saves the edit as a new unreviewed revision through the workspace save path and hands the PDF to the finisher", async () => {
     const { container } = renderWorkspace({ startInSketchEditor: true });
     fireEvent.click(screen.getByRole("button", { name: "Edges" }));
     const hitLines = editorHitLines(container);
     expect(hitLines.length).toBe(8);
     fireEvent.pointerDown(hitLines[0]!);
     fireEvent.click(screen.getByRole("button", { name: "Valley" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1));
     const input = saveMock.mock.calls[0]![0] as {
@@ -273,7 +273,7 @@ describe("Edit sketch inside the measurement workspace", () => {
     expect(refreshMock).toHaveBeenCalledWith(report.id, SAVED_ROW_ID);
     expect(releaseMock).toHaveBeenCalled();
     // Editor closed; Fredy is back in the workspace.
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Done" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
     expect(screen.getByText("Roof plane measurements")).toBeTruthy();
   });
 
@@ -290,7 +290,9 @@ describe("Edit sketch inside the measurement workspace", () => {
     // The editor screen is gone; the Draw sample screen is up.
     expect(screen.queryByRole("dialog", { name: "Edit roof sketch" })).toBeNull();
     const studio = screen.getByRole("dialog", { name: "Draw sample" });
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    // The editor's toolbar is gone with the editor (the studio's
+    // own header Save is a different button, for the sample).
+    expect(screen.queryByRole("button", { name: "Edges" })).toBeNull();
     expect(
       within(studio).getByText("Pick a line type, then draw on the roof. Save when done."),
     ).toBeTruthy();
