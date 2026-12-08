@@ -4,6 +4,7 @@ import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { shareIsActive } from "./proposal-schema";
+import { parseFinancingSettings, type FinancingSettings } from "./financing";
 import {
   parseProposalOptions,
   proposalOptionsSchema,
@@ -200,13 +201,11 @@ export const getProposalSigningActivity = createServerFn({ method: "GET" })
     return {
       status: proposalStatus,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      shares: (shares ?? []).map(
-        (s: any): SigningActivityShare => ({
-          ...(s as SigningActivityShare),
-          options: parseProposalOptions(s.options),
-          views: views.filter((v: { share_id: string }) => v.share_id === s.id),
-        }),
-      ),
+      shares: (shares ?? []).map((s: any): SigningActivityShare => ({
+        ...(s as SigningActivityShare),
+        options: parseProposalOptions(s.options),
+        views: views.filter((v: { share_id: string }) => v.share_id === s.id),
+      })),
     };
   });
 
@@ -284,6 +283,23 @@ export const getSharedProposal = createServerFn({ method: "GET" })
     } catch {
       language = null;
     }
+    // The company's financing display line (WS7, migration 0117) rides
+    // in the same kind of tolerant read: until the migration is applied
+    // — or until the company configures BOTH its lender name and its
+    // own terms text — the slot stays inert and the page renders
+    // exactly as before. The text is the company's own words, served
+    // verbatim; nothing is computed or fetched from any lender.
+    let financing: FinancingSettings | null = null;
+    try {
+      const finResult = await admin
+        .from("crm_company_financing_settings")
+        .select("lender_name, terms_text")
+        .eq("company_id", share.company_id)
+        .maybeSingle();
+      if (!finResult.error) financing = parseFinancingSettings(finResult.data);
+    } catch {
+      financing = null;
+    }
     const { data: signed, error: signedError } = await supabaseAdmin.storage
       .from("roofing-proposals")
       .createSignedUrl(proposal.file_path, 60);
@@ -308,6 +324,8 @@ export const getSharedProposal = createServerFn({ method: "GET" })
       options: parseProposalOptions(share.options),
       // So the share/sign page renders in the customer's language.
       language,
+      // The company's own financing line, or null while unconfigured.
+      financing,
     };
   });
 

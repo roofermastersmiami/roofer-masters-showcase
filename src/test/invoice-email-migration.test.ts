@@ -15,16 +15,16 @@ const replayWorkflow = readFileSync(
 );
 
 describe("invoice email automation migration 0104", () => {
-  it("registers migration 0104 after 0103 and bumps the replay counts to 116", () => {
+  it("registers migration 0104 after 0103 and bumps the replay counts to 117", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 104);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 103);
     expect(entry).toMatchObject({ idx: 104, tag: "0104_invoice_email_automation" });
     expect(previous).toMatchObject({ idx: 103, tag: "0103_invoice_draw_schedules" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(116);
-    expect(replayWorkflow).toContain("journal.entries.length !== 116");
-    expect(replayWorkflow).toContain("Expected 116 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 116");
+    expect(journal.entries).toHaveLength(117);
+    expect(replayWorkflow).toContain("journal.entries.length !== 117");
+    expect(replayWorkflow).toContain("Expected 117 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 117");
   });
 
   it("creates the email event log with the dedupe constraint", () => {
