@@ -43,6 +43,7 @@ export const CRM_SECTION_IDS = [
   "instant",
   "team",
   "billing",
+  "suggestions",
   "my-jobs",
 ] as const;
 /** Which roles (besides the owner, who sees everything) may open each CRM section. Mirrors database rules. */
@@ -78,6 +79,9 @@ export const SECTION_ROLES: Record<string, readonly R[]> = {
   // Plan & billing is the owner's page, like team management: it shows the
   // company's subscription state (read-only — billing is not live).
   billing: [],
+  // The suggestions board is the whole team's channel to the platform:
+  // anyone who works in the CRM (not just the owner) may read and post.
+  suggestions: ["office", "sales", "production_manager", "accounting"],
   "my-jobs": ["crew"],
 };
 export function canOpen(roles: readonly string[], section: string) {
