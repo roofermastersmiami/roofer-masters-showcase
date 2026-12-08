@@ -229,6 +229,24 @@ describe("structure picker data", () => {
     expect(total).toEqual({ ridge: 11, hip: 22, valley: 33, eave: 44, rake: 55, pitch_change: 66 });
   });
 
+  it("carries cover_junction through the sum only when a source carried it", () => {
+    const withClass = sumServiceEdges([
+      { ridge: 1, hip: 2, valley: 3, eave: 4, rake: 5, pitch_change: 6, cover_junction: 10 },
+      { ridge: 10, hip: 20, valley: 30, eave: 40, rake: 50, pitch_change: 60, cover_junction: 2.5 },
+    ]);
+    expect(withClass.cover_junction).toBe(12.5);
+    const mixed = sumServiceEdges([
+      { ridge: 1, hip: 2, valley: 3, eave: 4, rake: 5, pitch_change: 6, cover_junction: 10 },
+      { ridge: 10, hip: 20, valley: 30, eave: 40, rake: 50, pitch_change: 60 },
+    ]);
+    expect(mixed.cover_junction).toBe(10);
+    const withoutClass = sumServiceEdges([
+      { ridge: 1, hip: 2, valley: 3, eave: 4, rake: 5, pitch_change: 6 },
+      { ridge: 10, hip: 20, valley: 30, eave: 40, rake: 50, pitch_change: 60 },
+    ]);
+    expect("cover_junction" in withoutClass).toBe(false);
+  });
+
   it("combined drawing of a single structure is that structure", () => {
     const drawing = detectedFacetsToDrawing(response, "Shingle Roof");
     const combined = combinedStructureDrawing(structureEntries(drawing));

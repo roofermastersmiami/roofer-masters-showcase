@@ -55,6 +55,7 @@ export function sumServiceEdges(list: ServiceEdges[]): ServiceEdges {
     rake: 0,
     pitch_change: 0,
   };
+  let coverJunction: number | undefined;
   for (const edges of list) {
     total.ridge += edges.ridge;
     total.hip += edges.hip;
@@ -62,7 +63,14 @@ export function sumServiceEdges(list: ServiceEdges[]): ServiceEdges {
     total.eave += edges.eave;
     total.rake += edges.rake;
     total.pitch_change += edges.pitch_change;
+    if (edges.cover_junction !== undefined) {
+      coverJunction = (coverJunction ?? 0) + edges.cover_junction;
+    }
   }
+  // cover_junction stays absent (not 0) when no structure carried
+  // the class, so a summed drawing reads exactly like its sources:
+  // pre-5j structures never invent a Cover junction total.
+  if (coverJunction !== undefined) total.cover_junction = coverJunction;
   return total;
 }
 
