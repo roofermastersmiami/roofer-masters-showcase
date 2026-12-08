@@ -29,7 +29,9 @@ describe("trial limits migration 0115", () => {
     expect(replayWorkflow).toContain(
       "max(sequence_no) FROM public.migration_replay_history) <> 115",
     );
-    expect(replayWorkflow).toContain("Verify trial limits — 3-measurement cap and trial-end pause (0115)");
+    expect(replayWorkflow).toContain(
+      "Verify trial limits — 3-measurement cap and trial-end pause (0115)",
+    );
   });
 
   it("gates only a dated trial window: no row, no plan status, no end date — never blocked", () => {
@@ -77,7 +79,9 @@ describe("trial limits migration 0115", () => {
   });
 
   it("keeps the helper functions uncallable by client roles and adds no tables, cron or charging", () => {
-    expect(migration).toMatch(/REVOKE ALL ON FUNCTION public\.crm_trial_insert_block\(uuid, boolean\)/);
+    expect(migration).toMatch(
+      /REVOKE ALL ON FUNCTION public\.crm_trial_insert_block\(uuid, boolean\)/,
+    );
     expect(migration).toMatch(/tenant-audit: reviewed/);
     expect(migration).not.toMatch(/CREATE TABLE/);
     expect(migration).not.toMatch(/cron\.schedule/i);
