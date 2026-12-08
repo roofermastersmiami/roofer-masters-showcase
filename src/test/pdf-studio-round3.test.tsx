@@ -173,22 +173,27 @@ describe("PDF Studio round 3", () => {
     // that takes longer than the default 1s query timeout. The panel
     // is ready when its on-page guidance replaces the reading note.
     await screen.findByText(/Everything happens on the page/, undefined, { timeout: 30000 });
-    const img = await screen.findByAltText("Page 1 of report.pdf", undefined, {
-      timeout: 30000,
-    });
-    stubPageGeometry(img);
     // The old list flow is gone: no per-line buttons, no panel form.
     expect(screen.queryByRole("button", { name: /Edit line:/ })).not.toBeInTheDocument();
     expect(screen.queryByText("Save change into the PDF")).not.toBeInTheDocument();
     // Tap the TOTAL PRICE line right on the page (baseline y=660pt →
     // clientY 792−660=132 with the stub) and the editor opens over
-    // the line itself, pre-filled with its words.
+    // the line itself, pre-filled with its words. The page image is
+    // re-queried on every retry: the viewer replaces the node when a
+    // save reloads the document, and taps on a detached node are
+    // silently lost.
     await waitFor(
-      () => {
-        if (!screen.queryByTestId("studio-inline-editor-input")) tapPage(img, 100, 132);
+      async () => {
+        if (!screen.queryByTestId("studio-inline-editor-input")) {
+          const imgNow = await screen.findByAltText("Page 1 of report.pdf", undefined, {
+            timeout: 10000,
+          });
+          stubPageGeometry(imgNow);
+          tapPage(imgNow, 100, 132);
+        }
         expect(screen.getByTestId("studio-inline-editor-input")).toBeInTheDocument();
       },
-      { timeout: 30000, interval: 500 },
+      { timeout: 60000, interval: 400 },
     );
     const input = screen.getByTestId("studio-inline-editor-input");
     expect(input).toHaveValue("TOTAL PRICE 44500");
@@ -198,16 +203,18 @@ describe("PDF Studio round 3", () => {
       await screen.findByText(/Saved into the file/, undefined, { timeout: 30000 }),
     ).toBeInTheDocument();
     // Reopen the line on the page: it now carries the new words.
-    const imgAfter = await screen.findByAltText("Page 1 of report.pdf", undefined, {
-      timeout: 30000,
-    });
-    stubPageGeometry(imgAfter);
     await waitFor(
-      () => {
-        if (!screen.queryByTestId("studio-inline-editor-input")) tapPage(imgAfter, 100, 132);
+      async () => {
+        if (!screen.queryByTestId("studio-inline-editor-input")) {
+          const imgNow = await screen.findByAltText("Page 1 of report.pdf", undefined, {
+            timeout: 10000,
+          });
+          stubPageGeometry(imgNow);
+          tapPage(imgNow, 100, 132);
+        }
         expect(screen.getByTestId("studio-inline-editor-input")).toHaveValue("TOTAL PRICE 46500");
       },
-      { timeout: 30000, interval: 500 },
+      { timeout: 60000, interval: 400 },
     );
   }, 120000);
 
@@ -227,21 +234,24 @@ describe("PDF Studio round 3", () => {
     crmState.pdfStudioRequest = { doc: { bytes, name: "invoice.pdf" } };
     render(<PdfStudio />);
     fireEvent.click(await screen.findByRole("button", { name: /Elements/ }));
-    const img = await screen.findByAltText("Page 1 of invoice.pdf", undefined, {
-      timeout: 30000,
-    });
-    stubPageGeometry(img);
     // The old picture list is gone.
     expect(screen.queryByRole("button", { name: /Picture 1/ })).not.toBeInTheDocument();
     expect(screen.queryByText("Delete picture")).not.toBeInTheDocument();
     // Tap the logo on the page (centre 160pt, 630pt → clientY 162)
-    // and it picks up with a frame; Remove rides the frame.
+    // and it picks up with a frame; Remove rides the frame. (The
+    // page image is re-queried per retry — see the edit test.)
     await waitFor(
-      () => {
-        if (!screen.queryByRole("button", { name: "Remove" })) tapPage(img, 160, 162);
+      async () => {
+        if (!screen.queryByRole("button", { name: "Remove" })) {
+          const imgNow = await screen.findByAltText("Page 1 of invoice.pdf", undefined, {
+            timeout: 10000,
+          });
+          stubPageGeometry(imgNow);
+          tapPage(imgNow, 160, 162);
+        }
         expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
       },
-      { timeout: 30000, interval: 500 },
+      { timeout: 60000, interval: 400 },
     );
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(

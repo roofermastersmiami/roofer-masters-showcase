@@ -379,14 +379,18 @@ describe("PDF Studio shapes", () => {
     ).toBeInTheDocument();
     await waitStudioReady();
 
-    const imgAfter = await pageImg("report.pdf");
-    fireEvent.click(screen.getByRole("button", { name: "Ellipse tool" }));
-    dragPage(imgAfter, { x: 150, y: 250 }, { x: 350, y: 450 });
-    expect(
-      await screen.findByText(/Ellipse drawn and saved into the file/, undefined, {
-        timeout: 30000,
-      }),
-    ).toBeInTheDocument();
+    // The drag re-queries the page image on every retry (the viewer
+    // replaces the node when a save reloads the document).
+    await waitFor(
+      async () => {
+        if (!screen.queryByText(/Ellipse drawn and saved into the file/)) {
+          fireEvent.click(screen.getByRole("button", { name: "Ellipse tool" }));
+          dragPage(await pageImg("report.pdf"), { x: 150, y: 250 }, { x: 350, y: 450 });
+        }
+        expect(screen.getByText(/Ellipse drawn and saved into the file/)).toBeInTheDocument();
+      },
+      { timeout: 60000, interval: 600 },
+    );
     await screen.findByTestId("studio-item-frame", undefined, { timeout: 30000 });
   }, 120000);
 
