@@ -6,6 +6,7 @@ import {
   useState,
   type ComponentType,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefAttributes,
 } from "react";
@@ -14,6 +15,7 @@ import SignatureCanvas, { type SignatureCanvasProps } from "react-signature-canv
 import { toast } from "sonner";
 import {
   Archive,
+  Check,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -24,21 +26,27 @@ import {
   FilePlus2,
   FileSignature,
   Files,
+  GripVertical,
   ImagePlus,
   ListOrdered,
   Lock,
   Mail,
   MessageSquarePlus,
+  Minus,
+  MousePointer2,
   PenLine,
   PenTool,
   RotateCw,
   ScanText,
   Square,
+  Trash2,
+  Triangle,
+  Circle,
   Upload,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { StandardFonts } from "pdf-lib";
+import { PDFDocument, StandardFonts } from "pdf-lib";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -89,7 +97,13 @@ import {
   zoomIn,
   zoomOut,
 } from "@/lib/pdf-zoom";
-import { getPdfLineStyle, replacePdfTextLine, type PdfRgb } from "@/lib/pdf-text-replace";
+import {
+  getPdfLineStyle,
+  replacePdfTextLine,
+  type PdfLineStyle,
+  type PdfRgb,
+  type ReplaceTextResult,
+} from "@/lib/pdf-text-replace";
 import {
   addPdfImage,
   addPdfRect,
@@ -99,6 +113,17 @@ import {
   removePdfImage,
   type PdfImagePlacement,
 } from "@/lib/pdf-elements";
+import {
+  addPdfShape,
+  detectPdfShapes,
+  removePdfShape,
+  shapeBBox,
+  shapeWithBBox,
+  translateShape,
+  updatePdfShape,
+  type PdfShape,
+  type PdfShapeKind,
+} from "@/lib/pdf-shapes";
 import logoMark from "@/assets/logo-mark.webp";
 import { useCrm } from "./CrmContext";
 import { PdfSignatureStudio } from "./PdfSignatureStudio";
@@ -145,7 +170,7 @@ const TOOLS: Array<{ id: ToolId; label: string; blurb: string; icon: typeof File
   {
     id: "edittext",
     label: "Edit text",
-    blurb: "Change the words already in the file",
+    blurb: "Change words on the page, move pictures, draw shapes",
     icon: PenLine,
   },
   {
@@ -156,7 +181,12 @@ const TOOLS: Array<{ id: ToolId; label: string; blurb: string; icon: typeof File
   },
   { id: "export", label: "Export a PDF", blurb: "Pages to images or text", icon: FileOutput },
   { id: "edit", label: "Add text", blurb: "Place new text on top of a page", icon: PenLine },
-  { id: "create", label: "Create a PDF", blurb: "From text or photos", icon: FilePlus2 },
+  {
+    id: "create",
+    label: "Create a PDF",
+    blurb: "Blank page, text or photos — opens here on the canvas",
+    icon: FilePlus2,
+  },
   { id: "combine", label: "Combine files", blurb: "Merge PDFs into one", icon: Files },
   {
     id: "organize",
@@ -197,7 +227,17 @@ type StudioDoc = { bytes: Uint8Array; name: string };
  */
 export type StudioOverlay = {
   page: number; // 0-based
-  kind: "point" | "text" | "rect" | "signature" | "field" | "comment" | "line" | "image";
+  kind:
+    | "point"
+    | "text"
+    | "rect"
+    | "signature"
+    | "field"
+    | "comment"
+    | "line"
+    | "image"
+    | "editor"
+    | "item";
   x: number;
   y: number;
   width?: number; // points
@@ -205,6 +245,36 @@ export type StudioOverlay = {
   label?: string;
   index?: number; // comment number
   selected?: boolean; // "line" overlays: the line being edited
+  /** "editor" overlays: the inline text editor's seed + matched style. */
+  editor?: {
+    value: string;
+    /** Font size in points, rendered true-to-scale via cqw units. */
+    size: number;
+    colorHex: string;
+    /** CSS approximations of the line's own font for the editor text. */
+    fontFamily: string;
+    fontWeight: number;
+    fontStyle: string;
+    /** Standard-font override seed ("" = keep the line's own font). */
+    font: StandardFonts | "";
+    /** What the "keep own font" option says, e.g. "Keep the line's own font (Helvetica)". */
+    fontLabel: string;
+    /** The line can't be excised directly — saving covers it (disclosed). */
+    coverWarning: boolean;
+  };
+  /** "item" overlays: a selected picture/shape frame with its action bar. */
+  item?: {
+    id: string;
+    kind: "image" | "shape";
+    label: string;
+  };
+};
+
+/** Style choices handed back when an inline edit commits. */
+export type InlineEditStyle = {
+  font: StandardFonts | "";
+  size: number;
+  colorHex: string;
 };
 
 type PagePoint = { x: number; y: number };
@@ -223,6 +293,42 @@ type Interaction = {
    * pick elements up and drop them somewhere else.
    */
   onDrag?: (start: PagePoint, end: PagePoint, pageIndex: number) => void;
+  /**
+   * Live drag plumbing for the Edit tool: fired at press and on every
+   * move while pressed, so drags can show a ghost that follows the
+   * pointer instead of only reporting the drop point at release.
+   */
+  onDragStart?: (start: PagePoint, pageIndex: number) => void;
+  onDragMove?: (start: PagePoint, current: PagePoint, pageIndex: number) => void;
+  /** Inline editor (an "editor" overlay) lifecycle. A commit may
+   * carry a move target (the Move grip's drop point): words, style
+   * and new position then save together in one operation. */
+  onEditorCommit?: (text: string, style: InlineEditStyle, moveTo?: PagePoint) => void;
+  onEditorDelete?: (style: InlineEditStyle) => void;
+  onEditorCancel?: () => void;
+  /** The editor lost focus — the tool may commit after a short grace. */
+  onEditorBlur?: () => void;
+  /** The editor's current words + style, reported as they change so
+   * a blur-commit saves what is actually on screen. */
+  onEditorChange?: (text: string, style: InlineEditStyle) => void;
+  /** Dragging the open line by the editor bar's Move grip. */
+  onEditorDrag?: (point: PagePoint, phase: "start" | "move" | "end", pageIndex: number) => void;
+  /** Buttons on a selected item's on-canvas action bar. */
+  onItemAction?: (itemId: string, action: "replace" | "remove" | "done") => void;
+  /** Dragging a selected item by its frame (mouse or one-finger touch). */
+  onItemDrag?: (
+    itemId: string,
+    point: PagePoint,
+    phase: "start" | "move" | "end",
+    pageIndex: number,
+  ) => void;
+  /** Dragging a selected item's corner resize handle. */
+  onItemResize?: (
+    itemId: string,
+    point: PagePoint,
+    phase: "start" | "move" | "end",
+    pageIndex: number,
+  ) => void;
   overlays?: StudioOverlay[];
 };
 
@@ -454,119 +560,482 @@ function PanelShell({
 /**
  * Queued-annotation preview for one rendered page: absolutely-positioned
  * markers over the page image, in percentages of the page size so they
- * track zoom exactly. The layer is pointer-events-none — clicks pass
- * through to the image underneath, which owns placement. Only rendered
- * when the view is unrotated: placement is disabled while rotated, and
- * the point math assumes the unrotated frame.
+ * track zoom exactly. The passive layer is pointer-events-none — clicks
+ * pass through to the image underneath, which owns placement. Only
+ * rendered when the view is unrotated: placement is disabled while
+ * rotated, and the point math assumes the unrotated frame.
+ *
+ * Two overlay kinds are INTERACTIVE and render outside the passive
+ * layer: "editor" (the Edit tool's inline text editor, sitting on the
+ * line being changed) and "item" (a selected picture/shape frame with
+ * its on-canvas action bar and resize handle). They take pointer
+ * input directly and report through the interaction callbacks.
  */
 function PageOverlays({
   overlays,
   preview,
+  interaction,
 }: {
   overlays: StudioOverlay[];
   preview: PdfPagePreview;
+  interaction: Interaction | null;
 }) {
   if (overlays.length === 0) return null;
   const pctX = (x: number) => `${(x / preview.widthPt) * 100}%`;
   const pctYFromBottom = (y: number) => `${(y / preview.heightPt) * 100}%`;
   const pctW = (w: number) => `${(w / preview.widthPt) * 100}%`;
   const pctH = (h: number) => `${(h / preview.heightPt) * 100}%`;
+  const passive = overlays.filter(
+    (overlay) => overlay.kind !== "editor" && overlay.kind !== "item",
+  );
+  const interactive = overlays.filter(
+    (overlay) => overlay.kind === "editor" || overlay.kind === "item",
+  );
   return (
-    <div aria-hidden="true" className="pointer-events-none absolute inset-0">
-      {overlays.map((overlay, index) => {
-        if (overlay.kind === "point") {
-          return (
-            <span
-              key={index}
-              data-testid="studio-overlay-point"
-              className="absolute size-4 -translate-x-1/2 translate-y-1/2 rounded-full border-2 border-primary bg-primary/25"
-              style={{ left: pctX(overlay.x), bottom: pctYFromBottom(overlay.y) }}
-              title="Placement point"
-            />
-          );
-        }
-        if (overlay.kind === "comment") {
-          return (
-            <span
-              key={index}
-              data-testid="studio-overlay-comment"
-              className="absolute grid place-items-center border border-yellow-700 bg-yellow-300 text-[10px] font-bold text-yellow-950"
-              style={{
-                left: pctX(overlay.x),
-                bottom: pctYFromBottom(overlay.y),
-                width: pctW(16),
-                height: pctH(16),
-              }}
-            >
-              {overlay.index ?? ""}
-            </span>
-          );
-        }
-        if (overlay.kind === "text") {
-          const width = overlay.width ?? 100;
-          const height = overlay.height ?? 18;
-          return (
-            <span
-              key={index}
-              data-testid="studio-overlay-text"
-              className="absolute overflow-hidden border border-dashed border-primary bg-primary/10 px-0.5 text-[12px] leading-tight text-primary"
-              style={{
-                left: pctX(overlay.x - 2),
-                bottom: pctYFromBottom(overlay.y - 2),
-                width: pctW(width),
-                height: pctH(height),
-              }}
-            >
-              {overlay.label ?? ""}
-            </span>
-          );
-        }
-        if (overlay.kind === "signature") {
-          return (
-            <span
-              key={index}
-              data-testid="studio-overlay-signature"
-              className="absolute grid place-items-center border-2 border-dashed border-blue-600 bg-blue-500/10 text-[11px] font-medium text-blue-700"
-              style={{
-                left: pctX(overlay.x),
-                bottom: pctYFromBottom(overlay.y),
-                width: pctW(overlay.width ?? 170),
-                height: pctH(overlay.height ?? 60),
-              }}
-            >
-              Signature
-            </span>
-          );
-        }
-        // "rect" (redaction) and "field" (form field): dashed boxes.
-        // "line" (an editable text line) and "image" (a placed
-        // picture) are solid boxes in the same frame math.
-        const boxClass =
-          overlay.kind === "rect"
-            ? "border-2 border-dashed border-red-600 bg-red-500/10 text-red-700"
-            : overlay.kind === "image"
-              ? "border-2 border-blue-600 bg-blue-500/10 text-blue-700"
-              : overlay.kind === "line"
-                ? overlay.selected
-                  ? "border-2 border-primary bg-primary/15 text-primary"
-                  : "border border-primary/50 bg-primary/5 text-primary"
-                : "border-2 border-dashed border-emerald-600 bg-emerald-500/10 text-emerald-700";
-        return (
-          <span
-            key={index}
-            data-testid={`studio-overlay-${overlay.kind}`}
-            className={`absolute grid place-items-center overflow-hidden text-[11px] font-medium ${boxClass}`}
-            style={{
-              left: pctX(overlay.x),
-              top: `${((preview.heightPt - overlay.y - (overlay.height ?? 0)) / preview.heightPt) * 100}%`,
-              width: pctW(overlay.width ?? 0),
-              height: pctH(overlay.height ?? 0),
-            }}
+    <>
+      {passive.length > 0 && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+          {passive.map((overlay, index) => {
+            if (overlay.kind === "point") {
+              return (
+                <span
+                  key={index}
+                  data-testid="studio-overlay-point"
+                  className="absolute size-4 -translate-x-1/2 translate-y-1/2 rounded-full border-2 border-primary bg-primary/25"
+                  style={{ left: pctX(overlay.x), bottom: pctYFromBottom(overlay.y) }}
+                  title="Placement point"
+                />
+              );
+            }
+            if (overlay.kind === "comment") {
+              return (
+                <span
+                  key={index}
+                  data-testid="studio-overlay-comment"
+                  className="absolute grid place-items-center border border-yellow-700 bg-yellow-300 text-[10px] font-bold text-yellow-950"
+                  style={{
+                    left: pctX(overlay.x),
+                    bottom: pctYFromBottom(overlay.y),
+                    width: pctW(16),
+                    height: pctH(16),
+                  }}
+                >
+                  {overlay.index ?? ""}
+                </span>
+              );
+            }
+            if (overlay.kind === "text") {
+              const width = overlay.width ?? 100;
+              const height = overlay.height ?? 18;
+              return (
+                <span
+                  key={index}
+                  data-testid="studio-overlay-text"
+                  className="absolute overflow-hidden border border-dashed border-primary bg-primary/10 px-0.5 text-[12px] leading-tight text-primary"
+                  style={{
+                    left: pctX(overlay.x - 2),
+                    bottom: pctYFromBottom(overlay.y - 2),
+                    width: pctW(width),
+                    height: pctH(height),
+                  }}
+                >
+                  {overlay.label ?? ""}
+                </span>
+              );
+            }
+            if (overlay.kind === "signature") {
+              return (
+                <span
+                  key={index}
+                  data-testid="studio-overlay-signature"
+                  className="absolute grid place-items-center border-2 border-dashed border-blue-600 bg-blue-500/10 text-[11px] font-medium text-blue-700"
+                  style={{
+                    left: pctX(overlay.x),
+                    bottom: pctYFromBottom(overlay.y),
+                    width: pctW(overlay.width ?? 170),
+                    height: pctH(overlay.height ?? 60),
+                  }}
+                >
+                  Signature
+                </span>
+              );
+            }
+            // "rect" (redaction) and "field" (form field): dashed boxes.
+            // "line" (an editable text line) and "image" (a placed
+            // picture) are solid boxes in the same frame math.
+            const boxClass =
+              overlay.kind === "rect"
+                ? "border-2 border-dashed border-red-600 bg-red-500/10 text-red-700"
+                : overlay.kind === "image"
+                  ? "border-2 border-blue-600 bg-blue-500/10 text-blue-700"
+                  : overlay.kind === "line"
+                    ? overlay.selected
+                      ? "border-2 border-primary bg-primary/15 text-primary"
+                      : "border border-primary/50 bg-primary/5 text-primary"
+                    : "border-2 border-dashed border-emerald-600 bg-emerald-500/10 text-emerald-700";
+            return (
+              <span
+                key={index}
+                data-testid={`studio-overlay-${overlay.kind}`}
+                className={`absolute grid place-items-center overflow-hidden text-[11px] font-medium ${boxClass}`}
+                style={{
+                  left: pctX(overlay.x),
+                  top: `${((preview.heightPt - overlay.y - (overlay.height ?? 0)) / preview.heightPt) * 100}%`,
+                  width: pctW(overlay.width ?? 0),
+                  height: pctH(overlay.height ?? 0),
+                }}
+              >
+                {overlay.label ?? ""}
+              </span>
+            );
+          })}
+        </div>
+      )}
+      {interactive.map((overlay, index) =>
+        overlay.kind === "editor" ? (
+          <InlineTextEditor
+            key={`editor-${index}`}
+            overlay={overlay}
+            preview={preview}
+            interaction={interaction}
+          />
+        ) : (
+          <ItemFrame
+            key={`item-${index}`}
+            overlay={overlay}
+            preview={preview}
+            interaction={interaction}
+          />
+        ),
+      )}
+    </>
+  );
+}
+
+/**
+ * Convert pointer-event client coordinates into PDF points, measured
+ * against the page frame (the element wrapping the page image and its
+ * overlays) that contains the event's target.
+ */
+function clientToPdfPoint(
+  clientX: number,
+  clientY: number,
+  element: HTMLElement,
+  preview: PdfPagePreview,
+): PagePoint {
+  const frame = element.closest("[data-pdf-page-frame]") as HTMLElement | null;
+  const rect = (frame ?? element).getBoundingClientRect();
+  const fx = rect.width > 0 ? (clientX - rect.left) / rect.width : 0;
+  const fy = rect.height > 0 ? (clientY - rect.top) / rect.height : 0;
+  return { x: fx * preview.widthPt, y: preview.heightPt - fy * preview.heightPt };
+}
+
+/**
+ * The Edit tool's inline text editor: an input sitting ON the line
+ * being changed, on the page itself — white-backed, pre-filled with
+ * the line's words, its text rendered at the line's true size (cqw
+ * units against the page frame, so it tracks zoom exactly), in the
+ * line's color and a close font approximation. A small bar rides
+ * above it (below it near the page top): Move grip, font, size,
+ * color, Delete, Done. Enter or Done commits; Esc cancels; focus
+ * leaving the editor entirely asks the tool to commit shortly after.
+ */
+function InlineTextEditor({
+  overlay,
+  preview,
+  interaction,
+}: {
+  overlay: StudioOverlay;
+  preview: PdfPagePreview;
+  interaction: Interaction | null;
+}) {
+  const spec = overlay.editor!;
+  const [text, setText] = useState(spec.value);
+  const [font, setFont] = useState<StandardFonts | "">(spec.font);
+  const [sizeText, setSizeText] = useState(String(Math.max(4, Math.round(spec.size))));
+  const [colorHex, setColorHex] = useState(spec.colorHex);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const gripDrag = useRef(false);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+
+  // Keep the tool's draft in step with what is on screen, so a
+  // tap-away commit saves these words, not the line's original ones.
+  useEffect(() => {
+    interaction?.onEditorChange?.(text, {
+      font,
+      size: Math.min(72, Math.max(4, Number(sizeText) || spec.size)),
+      colorHex,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, font, sizeText, colorHex]);
+
+  const currentStyle = (): InlineEditStyle => ({
+    font,
+    size: Math.min(72, Math.max(4, Number(sizeText) || spec.size)),
+    colorHex,
+  });
+  const fontSizeCqw = (spec.size / preview.widthPt) * 100;
+  const nearTop = overlay.y > preview.heightPt * 0.75;
+
+  return (
+    <div
+      data-testid="studio-inline-editor"
+      className="absolute z-20"
+      style={{
+        left: `${((overlay.x - 2) / preview.widthPt) * 100}%`,
+        bottom: `${((overlay.y - spec.size * 0.32) / preview.heightPt) * 100}%`,
+        width: `max(${(((overlay.width ?? spec.size * 6) + 24) / preview.widthPt) * 100}%, 190px)`,
+      }}
+      onBlur={(event) => {
+        // Focus moving inside the editor (input → font picker → Done)
+        // is not leaving; only a true exit asks the tool to commit.
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        interaction?.onEditorBlur?.();
+      }}
+    >
+      <div
+        className={`absolute left-0 flex items-center gap-1 rounded border bg-background p-1 shadow-md ${
+          nearTop ? "top-full mt-1" : "bottom-full mb-1"
+        }`}
+      >
+        <button
+          type="button"
+          aria-label="Move line"
+          title="Drag to move this line"
+          className="grid size-7 shrink-0 cursor-move place-items-center rounded hover:bg-muted"
+          style={{ touchAction: "none" }}
+          onPointerDown={(event) => {
+            if (!interaction?.onEditorDrag) return;
+            (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+            gripDrag.current = true;
+            interaction.onEditorDrag(
+              clientToPdfPoint(event.clientX, event.clientY, event.currentTarget, preview),
+              "start",
+              overlay.page,
+            );
+          }}
+          onPointerMove={(event) => {
+            if (!gripDrag.current) return;
+            interaction?.onEditorDrag?.(
+              clientToPdfPoint(event.clientX, event.clientY, event.currentTarget, preview),
+              "move",
+              overlay.page,
+            );
+          }}
+          onPointerUp={(event) => {
+            if (!gripDrag.current) return;
+            gripDrag.current = false;
+            // The drop commits words + style + new position in one save.
+            interaction?.onEditorCommit?.(
+              text,
+              currentStyle(),
+              clientToPdfPoint(event.clientX, event.clientY, event.currentTarget, preview),
+            );
+          }}
+          onPointerCancel={() => {
+            gripDrag.current = false;
+          }}
+        >
+          <GripVertical className="size-4" />
+        </button>
+        <select
+          aria-label="Font"
+          className="h-7 max-w-32 rounded border border-input bg-transparent px-1 text-xs"
+          value={font}
+          onChange={(event) => setFont(event.target.value as StandardFonts | "")}
+        >
+          <option value="">{spec.fontLabel}</option>
+          {STANDARD_FONT_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label="Text size"
+          type="number"
+          className="h-7 w-14 rounded border border-input bg-transparent px-1 text-xs"
+          value={sizeText}
+          onChange={(event) => setSizeText(event.target.value)}
+        />
+        <input
+          aria-label="Text color"
+          type="color"
+          className="h-7 w-9 rounded border border-input bg-transparent p-0.5"
+          value={colorHex}
+          onChange={(event) => setColorHex(event.target.value)}
+        />
+        <button
+          type="button"
+          aria-label="Delete this line"
+          title="Delete this line"
+          className="grid size-7 shrink-0 place-items-center rounded text-destructive hover:bg-destructive/10"
+          onClick={() => interaction?.onEditorDelete?.(currentStyle())}
+        >
+          <Trash2 className="size-4" />
+        </button>
+        <button
+          type="button"
+          aria-label="Done editing"
+          title="Save this line"
+          className="grid size-7 shrink-0 place-items-center rounded bg-primary text-primary-foreground hover:bg-primary/90"
+          onClick={() => interaction?.onEditorCommit?.(text, currentStyle())}
+        >
+          <Check className="size-4" />
+        </button>
+      </div>
+      <input
+        ref={inputRef}
+        aria-label="Line text"
+        data-testid="studio-inline-editor-input"
+        className="w-full rounded-sm border border-primary bg-white px-0.5 shadow"
+        style={{
+          fontSize: `${fontSizeCqw}cqw`,
+          lineHeight: 1.3,
+          color: colorHex,
+          fontFamily: spec.fontFamily,
+          fontWeight: spec.fontWeight,
+          fontStyle: spec.fontStyle,
+        }}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            interaction?.onEditorCommit?.(text, currentStyle());
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            interaction?.onEditorCancel?.();
+          }
+        }}
+      />
+      {spec.coverWarning && (
+        <p className="mt-0.5 rounded bg-yellow-100 px-1 text-[10px] leading-tight text-yellow-900">
+          This line can&apos;t be lifted out directly — saving covers it with a white box and types
+          over it.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A selected picture/shape on the page: a frame the roofer can drag
+ * (mouse, or one finger on touch — the frame takes touch-action:none
+ * so the drag wins over page scroll; a second finger still pinches
+ * to zoom because the viewer's container hears it), a corner resize
+ * handle, and an action bar riding the frame: Replace (pictures),
+ * Remove, Done.
+ */
+function ItemFrame({
+  overlay,
+  preview,
+  interaction,
+}: {
+  overlay: StudioOverlay;
+  preview: PdfPagePreview;
+  interaction: Interaction | null;
+}) {
+  const item = overlay.item!;
+  const dragMode = useRef<"drag" | "resize" | null>(null);
+  const height = overlay.height ?? 0;
+  const nearTop = overlay.y + height > preview.heightPt * 0.8;
+
+  const report =
+    (mode: "drag" | "resize") =>
+    (phase: "start" | "move" | "end") =>
+    (event: ReactPointerEvent<HTMLElement>) => {
+      const point = clientToPdfPoint(event.clientX, event.clientY, event.currentTarget, preview);
+      if (mode === "drag") interaction?.onItemDrag?.(item.id, point, phase, overlay.page);
+      else interaction?.onItemResize?.(item.id, point, phase, overlay.page);
+    };
+
+  return (
+    <div
+      data-testid="studio-item-frame"
+      className="absolute z-20 border-2 border-primary bg-primary/5"
+      style={{
+        left: `${(overlay.x / preview.widthPt) * 100}%`,
+        top: `${((preview.heightPt - overlay.y - height) / preview.heightPt) * 100}%`,
+        width: `${((overlay.width ?? 0) / preview.widthPt) * 100}%`,
+        height: `${(height / preview.heightPt) * 100}%`,
+        touchAction: "none",
+        cursor: "move",
+      }}
+      onPointerDown={(event) => {
+        (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+        dragMode.current = "drag";
+        report("drag")("start")(event);
+      }}
+      onPointerMove={(event) => {
+        if (dragMode.current) report(dragMode.current)("move")(event);
+      }}
+      onPointerUp={(event) => {
+        if (!dragMode.current) return;
+        const mode = dragMode.current;
+        dragMode.current = null;
+        report(mode)("end")(event);
+      }}
+      onPointerCancel={() => {
+        dragMode.current = null;
+      }}
+    >
+      <div
+        className={`absolute left-0 flex gap-1 ${nearTop ? "top-full mt-1" : "bottom-full mb-1"}`}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        {item.kind === "image" && (
+          <button
+            type="button"
+            className="rounded border bg-background px-2 py-1 text-xs font-medium shadow hover:bg-muted"
+            onClick={() => interaction?.onItemAction?.(item.id, "replace")}
           >
-            {overlay.label ?? ""}
-          </span>
-        );
-      })}
+            Replace
+          </button>
+        )}
+        <button
+          type="button"
+          className="rounded border bg-background px-2 py-1 text-xs font-medium text-destructive shadow hover:bg-destructive/10"
+          onClick={() => interaction?.onItemAction?.(item.id, "remove")}
+        >
+          Remove
+        </button>
+        <button
+          type="button"
+          className="rounded border bg-background px-2 py-1 text-xs font-medium shadow hover:bg-muted"
+          onClick={() => interaction?.onItemAction?.(item.id, "done")}
+        >
+          Done
+        </button>
+      </div>
+      <span
+        role="button"
+        aria-label="Resize item"
+        data-testid="studio-item-resize"
+        className="absolute -right-2 -bottom-2 size-4 cursor-nwse-resize rounded-sm border-2 border-primary bg-background"
+        style={{ touchAction: "none" }}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+          dragMode.current = "resize";
+          report("resize")("start")(event);
+        }}
+        onPointerMove={(event) => {
+          if (dragMode.current === "resize") report("resize")("move")(event);
+        }}
+        onPointerUp={(event) => {
+          if (dragMode.current !== "resize") return;
+          dragMode.current = null;
+          report("resize")("end")(event);
+        }}
+        onPointerCancel={() => {
+          if (dragMode.current === "resize") dragMode.current = null;
+        }}
+      />
     </div>
   );
 }
@@ -579,6 +1048,7 @@ export function StudioViewer({
   thumbs,
   interaction,
   overlays = [],
+  onOpenRequest,
 }: {
   doc: StudioDoc | null;
   pageCount: number;
@@ -587,6 +1057,8 @@ export function StudioViewer({
   thumbs: string[];
   interaction: Interaction | null;
   overlays?: StudioOverlay[];
+  /** The empty start area was clicked — open the file picker. */
+  onOpenRequest?: () => void;
 }) {
   const [pages, setPages] = useState<PdfPagePreview[]>([]);
   const [renderError, setRenderError] = useState("");
@@ -869,20 +1341,38 @@ export function StudioViewer({
 
   if (!doc)
     return (
-      <div className="grid min-h-[420px] place-items-center rounded border border-dashed bg-muted/30 p-8 text-center">
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label="Open a PDF"
+        data-testid="studio-start-area"
+        className="grid min-h-[420px] cursor-pointer place-items-center rounded border border-dashed bg-muted/30 p-8 text-center hover:bg-muted/50"
+        onClick={() => onOpenRequest?.()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onOpenRequest?.();
+          }
+        }}
+      >
         <div className="max-w-sm">
           <Upload className="mx-auto mb-3 size-10 text-muted-foreground" />
           <p className="font-medium">Open a PDF to start</p>
           <p className="mt-1 text-sm text-muted-foreground">
-            Drag &amp; drop a PDF anywhere on this page, or use the Open button above. The document
-            opens here and every tool works on it — nothing leaves your computer.
+            Click here to browse your files, or drag &amp; drop a PDF anywhere on this page. The
+            document opens here and every tool works on it — nothing leaves your computer.
           </p>
         </div>
       </div>
     );
 
   const interactive = Boolean(
-    interaction && (interaction.onPoint || interaction.onRect || interaction.onDrag),
+    interaction &&
+    (interaction.onPoint ||
+      interaction.onRect ||
+      interaction.onDrag ||
+      interaction.onDragStart ||
+      interaction.onDragMove),
   );
   const toPdf = (event: ReactMouseEvent<HTMLImageElement>, preview: PdfPagePreview) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -1046,7 +1536,11 @@ export function StudioViewer({
                   <span className="text-xs text-muted-foreground">
                     Page {index + 1} of {pageCount}
                   </span>
-                  <div className="relative">
+                  <div
+                    className="relative"
+                    data-pdf-page-frame=""
+                    style={{ containerType: "inline-size" }}
+                  >
                     <img
                       src={preview.dataUrl}
                       alt={`Page ${index + 1} of ${doc.name}`}
@@ -1061,6 +1555,18 @@ export function StudioViewer({
                         if (!interactive || rotation !== 0) return;
                         const point = toPdf(event, preview);
                         dragStart.current = { fx: point.fx, fy: point.fy, x: point.x, y: point.y };
+                        interaction?.onDragStart?.({ x: point.x, y: point.y }, index);
+                      }}
+                      onMouseMove={(event) => {
+                        if (!interactive || rotation !== 0) return;
+                        const start = dragStart.current;
+                        if (!start || !interaction?.onDragMove) return;
+                        const current = toPdf(event, preview);
+                        interaction.onDragMove(
+                          { x: start.x, y: start.y },
+                          { x: current.x, y: current.y },
+                          index,
+                        );
                       }}
                       onMouseUp={(event) => {
                         if (!interactive || rotation !== 0) return;
@@ -1100,6 +1606,7 @@ export function StudioViewer({
                       <PageOverlays
                         overlays={overlays.filter((overlay) => overlay.page === index)}
                         preview={preview}
+                        interaction={interaction}
                       />
                     )}
                   </div>
@@ -1489,33 +1996,837 @@ function lineAtPoint(lines: PdfTextLine[], x: number, y: number): PdfTextLine | 
   return best;
 }
 
+/** CSS font stack approximating a standard PDF font, for the inline editor. */
+function cssFontFamily(standardFont: StandardFonts | null): string {
+  if (!standardFont) return "Arial, Helvetica, sans-serif";
+  if (standardFont.startsWith("Times")) return "Georgia, 'Times New Roman', serif";
+  if (standardFont.startsWith("Courier")) return "'Courier New', monospace";
+  return "Arial, Helvetica, sans-serif";
+}
+
+type EditDrawTool = "select" | PdfShapeKind | "image";
+type ItemSelection = { kind: "image" | "shape"; id: string };
+type DragCandidate =
+  | { type: "text"; line: PdfTextLine }
+  | { type: "image"; item: PdfImagePlacement }
+  | { type: "shape"; item: PdfShape }
+  | { type: "draw" }
+  | { type: "place" };
+
+const SHAPE_KIND_LABEL: Record<PdfShapeKind, string> = {
+  rect: "Rectangle",
+  ellipse: "Ellipse",
+  triangle: "Triangle",
+  line: "Line",
+};
+
+/**
+ * The Edit tool — direct manipulation on the page, the way Acrobat
+ * and Photoshop taught everyone to expect: tap the words ON the page
+ * and type over them in place; drag words, pictures and shapes to
+ * move them; tap a picture or shape for its on-canvas frame (Replace
+ * / Remove / resize handle); draw rectangles, ellipses, triangles
+ * and lines with fill and outline colors from the tool strip. There
+ * is no list of lines and no edit form — what you see on the page is
+ * what you edit. Every change saves into the file itself through the
+ * same engines the studio has always used (real text replacement,
+ * real image excision, drawn shapes in their own streams).
+ */
 function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectTool }: PanelProps) {
   const { busy, error, run } = useRun();
   const [extraction, setExtraction] = useState<PdfTextExtraction | null>(null);
   const [extractError, setExtractError] = useState("");
-  const [selection, setSelection] = useState<{
+  const [images, setImages] = useState<PdfImagePlacement[]>([]);
+  const [shapes, setShapes] = useState<PdfShape[]>([]);
+  const [drawTool, setDrawTool] = useState<EditDrawTool>("select");
+  const [session, setSession] = useState<{
     line: PdfTextLine;
-    pageLines: PdfTextLine[];
+    style: PdfLineStyle | null;
+    coverWarning: boolean;
   } | null>(null);
-  const [draft, setDraft] = useState("");
-  const [font, setFont] = useState<StandardFonts | "">("");
-  const [size, setSize] = useState("12");
-  const [colorHex, setColorHex] = useState("#000000");
-  const [matchedFont, setMatchedFont] = useState<string | null>(null);
-  const [coverWarning, setCoverWarning] = useState(false);
-  const [moveTarget, setMoveTarget] = useState<{ x: number; y: number } | null>(null);
+  const [selection, setSelection] = useState<ItemSelection | null>(null);
+  const [ghost, setGhost] = useState<StudioOverlay | null>(null);
+  const [fillHex, setFillHex] = useState("#fde047");
+  const [fillNone, setFillNone] = useState(false);
+  const [strokeHex, setStrokeHex] = useState("#111111");
+  const [strokeNone, setStrokeNone] = useState(false);
+  const [strokeWidthText, setStrokeWidthText] = useState("2");
+  const [pendingAdd, setPendingAdd] = useState<{
+    bytes: Uint8Array;
+    kind: "png" | "jpg";
+    name: string;
+    aspect: number;
+  } | null>(null);
   const [notice, setNotice] = useState("");
+  const imageInput = useRef<HTMLInputElement>(null);
+  const replaceInput = useRef<HTMLInputElement>(null);
+
+  // The interaction callbacks are registered once per overlay change
+  // and must never read stale state: everything they need is mirrored
+  // into refs on every render.
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const openDocRef = useRef(openDoc);
+  openDocRef.current = openDoc;
+  const runRef = useRef(run);
+  runRef.current = run;
+  const extractionRef = useRef(extraction);
+  extractionRef.current = extraction;
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
+  const shapesRef = useRef(shapes);
+  shapesRef.current = shapes;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const drawToolRef = useRef(drawTool);
+  drawToolRef.current = drawTool;
+  const pendingAddRef = useRef(pendingAdd);
+  pendingAddRef.current = pendingAdd;
+  const shapeStyleRef = useRef({ fillHex, fillNone, strokeHex, strokeNone, strokeWidthText });
+  shapeStyleRef.current = { fillHex, fillNone, strokeHex, strokeNone, strokeWidthText };
+  const draftRef = useRef<{ text: string; style: InlineEditStyle } | null>(null);
+  const gestureRef = useRef<{
+    candidate: DragCandidate | null;
+    moved: boolean;
+    startedWhileEditing: boolean;
+    /** The press landed on the very line already being edited. */
+    sameLine: boolean;
+    page: number;
+  } | null>(null);
+  const pendingTapRef = useRef<(PagePoint & { page: number }) | null>(null);
+  const pendingShapeSelectRef = useRef<number | null>(null);
+  const commitGuardRef = useRef<{
+    inFlight: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({ inFlight: false, timer: null });
+  const itemDragRef = useRef<{
+    kind: "image" | "shape";
+    item: PdfImagePlacement | PdfShape;
+    start: PagePoint;
+    moved: boolean;
+  } | null>(null);
+  const resizeRef = useRef<{
+    kind: "image" | "shape";
+    item: PdfImagePlacement | PdfShape;
+    orig: { x: number; y: number; width: number; height: number };
+  } | null>(null);
+  const gripRef = useRef<{ start: PagePoint } | null>(null);
+  const replaceTargetRef = useRef<PdfImagePlacement | null>(null);
+
+  const pageLinesFor = useCallback(
+    (page: number) => (extractionRef.current?.lines ?? []).filter((line) => line.page === page),
+    [],
+  );
+
+  /* ---------------- text sessions ---------------- */
+
+  const saveLine = useCallback(
+    (args: {
+      line: PdfTextLine;
+      text: string;
+      style?: InlineEditStyle;
+      moveTo?: { x: number; y: number };
+      deleted?: boolean;
+    }) => {
+      const currentDoc = docRef.current;
+      if (!currentDoc || commitGuardRef.current.inFlight) return;
+      commitGuardRef.current.inFlight = true;
+      runRef.current(async () => {
+        try {
+          const result = await replacePdfTextLine(
+            currentDoc.bytes,
+            args.line.page,
+            args.line,
+            pageLinesFor(args.line.page),
+            args.text,
+            {
+              ...(args.style?.font ? { font: args.style.font } : {}),
+              ...(args.style
+                ? { size: args.style.size, color: hexToRgb(args.style.colorHex) }
+                : {}),
+              ...(args.moveTo ? { x: args.moveTo.x, y: args.moveTo.y } : {}),
+            },
+          );
+          openDocRef.current({ bytes: result.bytes, name: currentDoc.name });
+          setSession(null);
+          draftRef.current = null;
+          if (args.deleted) {
+            setNotice(
+              result.method === "stream"
+                ? "Line deleted — its words are out of the file."
+                : "Line deleted — it was covered with a white box, so the old words may still sit hidden in the file's text layer under the box.",
+            );
+            toast.success("Line deleted");
+          } else {
+            setNotice(
+              result.method === "stream"
+                ? result.fontSubstituted
+                  ? "Saved into the file: the old words were removed and the new text drawn as real text in a close-matching standard font — the original font isn't one that can be reused."
+                  : "Saved into the file: the old words were removed and replaced with real text in the matching font, size and color."
+                : "Saved — but this line could not be removed directly, so it was covered with a white box and the new text drawn over it. The old words may still sit hidden in the file's text layer under the box.",
+            );
+            toast.success("Text saved into the PDF");
+          }
+        } finally {
+          commitGuardRef.current.inFlight = false;
+        }
+      });
+    },
+    [pageLinesFor],
+  );
+
+  const commitSession = useCallback(
+    (override?: { text: string; style: InlineEditStyle; moveTo?: PagePoint }) => {
+      const current = sessionRef.current;
+      if (!current || commitGuardRef.current.inFlight) return;
+      if (commitGuardRef.current.timer) {
+        clearTimeout(commitGuardRef.current.timer);
+        commitGuardRef.current.timer = null;
+      }
+      const text = override?.text ?? draftRef.current?.text ?? current.line.text;
+      const style = override?.style ?? draftRef.current?.style;
+      let moveTo: { x: number; y: number } | undefined;
+      if (override?.moveTo && gripRef.current) {
+        moveTo = {
+          x: Math.max(0, current.line.x + (override.moveTo.x - gripRef.current.start.x)),
+          y: Math.max(0, current.line.y + (override.moveTo.y - gripRef.current.start.y)),
+        };
+      }
+      gripRef.current = null;
+      saveLine({
+        line: current.line,
+        text,
+        ...(style ? { style } : {}),
+        ...(moveTo ? { moveTo } : {}),
+      });
+    },
+    [saveLine],
+  );
+
+  const openSession = useCallback(
+    (line: PdfTextLine) => {
+      const currentDoc = docRef.current;
+      if (!currentDoc) return;
+      setSelection(null);
+      setSession({ line, style: null, coverWarning: false });
+      draftRef.current = {
+        text: line.text,
+        style: { font: "", size: line.size, colorHex: "#000000" },
+      };
+      void getPdfLineStyle(currentDoc.bytes, line.page, line, pageLinesFor(line.page)).then(
+        (style) => {
+          if (sessionRef.current?.line.id !== line.id) return;
+          if (!style) {
+            setSession({
+              line,
+              style: {
+                fontName: "",
+                standardFont: null,
+                size: line.size,
+                color: { r: 0, g: 0, b: 0 },
+              },
+              coverWarning: true,
+            });
+            return;
+          }
+          setSession({ line, style, coverWarning: false });
+          draftRef.current = {
+            text: draftRef.current?.text ?? line.text,
+            style: {
+              font: style.standardFont ?? "",
+              size: style.size,
+              colorHex: rgbToHex(style.color),
+            },
+          };
+        },
+      );
+    },
+    [pageLinesFor],
+  );
+
+  const cancelSession = useCallback(() => {
+    if (commitGuardRef.current.timer) {
+      clearTimeout(commitGuardRef.current.timer);
+      commitGuardRef.current.timer = null;
+    }
+    gripRef.current = null;
+    draftRef.current = null;
+    setSession(null);
+  }, []);
+
+  /* ---------------- hit testing ---------------- */
+
+  const hitTest = useCallback(
+    (page: number, point: PagePoint): DragCandidate | null => {
+      for (const shape of [...shapesRef.current.filter((entry) => entry.page === page)].reverse()) {
+        const box = shapeBBox(shape);
+        if (
+          point.x >= box.x - 2 &&
+          point.x <= box.x + box.width + 2 &&
+          point.y >= box.y - 2 &&
+          point.y <= box.y + box.height + 2
+        ) {
+          return { type: "shape", item: shape };
+        }
+      }
+      for (const image of [...imagesRef.current.filter((entry) => entry.page === page)].reverse()) {
+        if (
+          point.x >= image.x &&
+          point.x <= image.x + image.width &&
+          point.y >= image.y &&
+          point.y <= image.y + image.height
+        ) {
+          return { type: "image", item: image };
+        }
+      }
+      const line = lineAtPoint(pageLinesFor(page), point.x, point.y);
+      if (line) return { type: "text", line };
+      return null;
+    },
+    [pageLinesFor],
+  );
+
+  const resolveSelection = useCallback((): {
+    kind: "image" | "shape";
+    item: PdfImagePlacement | PdfShape;
+  } | null => {
+    const current = selectionRef.current;
+    if (!current) return null;
+    const item =
+      current.kind === "image"
+        ? imagesRef.current.find((entry) => entry.id === current.id)
+        : shapesRef.current.find((entry) => entry.id === current.id);
+    return item ? { kind: current.kind, item } : null;
+  }, []);
+
+  const itemBBox = (kind: "image" | "shape", item: PdfImagePlacement | PdfShape) =>
+    kind === "image"
+      ? {
+          x: (item as PdfImagePlacement).x,
+          y: (item as PdfImagePlacement).y,
+          width: (item as PdfImagePlacement).width,
+          height: (item as PdfImagePlacement).height,
+        }
+      : shapeBBox(item as PdfShape);
+
+  /* ---------------- item operations ---------------- */
+
+  const moveImageTo = useCallback(
+    (
+      placement: PdfImagePlacement,
+      rect: { x: number; y: number; width: number; height: number },
+    ) => {
+      const currentDoc = docRef.current;
+      if (!currentDoc) return;
+      if (placement.rotated) {
+        setNotice(
+          "This picture sits at an angle — it can be deleted here, but not moved or resized.",
+        );
+        return;
+      }
+      runRef.current(async () => {
+        const extracted = await extractPdfImage(currentDoc.bytes, placement);
+        if (!extracted) {
+          setNotice(
+            "That picture couldn't be lifted out of the file cleanly, so it can't be moved — you can still delete it, or cover it with a color box.",
+          );
+          return;
+        }
+        let image: { kind: "png" | "jpg"; bytes: Uint8Array };
+        if (extracted.kind === "jpg") {
+          image = { kind: "jpg", bytes: extracted.bytes };
+        } else {
+          const png = await imageSamplesToPng(
+            extracted.samples,
+            extracted.width,
+            extracted.height,
+            extracted.colorSpace,
+          );
+          if (!png) {
+            setNotice(
+              "That picture couldn't be lifted out of the file cleanly, so it can't be moved — you can still delete it, or cover it with a color box.",
+            );
+            return;
+          }
+          image = { kind: "png", bytes: png };
+        }
+        const bytes = await movePdfImage(currentDoc.bytes, placement, image, rect);
+        openDocRef.current({ bytes, name: currentDoc.name });
+        setNotice("Picture moved and saved into the file.");
+        toast.success("Picture moved");
+      });
+    },
+    [],
+  );
+
+  const moveShapeTo = useCallback((shape: PdfShape, dx: number, dy: number) => {
+    const currentDoc = docRef.current;
+    if (!currentDoc) return;
+    runRef.current(async () => {
+      const bytes = await updatePdfShape(currentDoc.bytes, translateShape(shape, dx, dy));
+      openDocRef.current({ bytes, name: currentDoc.name });
+      setNotice("Shape moved and saved into the file.");
+    });
+  }, []);
+
+  const resizeItemTo = useCallback(
+    (
+      kind: "image" | "shape",
+      item: PdfImagePlacement | PdfShape,
+      bbox: { x: number; y: number; width: number; height: number },
+    ) => {
+      if (kind === "image") {
+        moveImageTo(item as PdfImagePlacement, bbox);
+        return;
+      }
+      const currentDoc = docRef.current;
+      if (!currentDoc) return;
+      runRef.current(async () => {
+        const bytes = await updatePdfShape(currentDoc.bytes, shapeWithBBox(item as PdfShape, bbox));
+        openDocRef.current({ bytes, name: currentDoc.name });
+        setNotice("Shape resized and saved into the file.");
+      });
+    },
+    [moveImageTo],
+  );
+
+  const removeSelectedItem = useCallback(() => {
+    const resolved = resolveSelection();
+    const currentDoc = docRef.current;
+    if (!resolved || !currentDoc) return;
+    setSelection(null);
+    if (resolved.kind === "shape") {
+      const shape = resolved.item as PdfShape;
+      runRef.current(async () => {
+        const bytes = await removePdfShape(currentDoc.bytes, shape);
+        openDocRef.current({ bytes, name: currentDoc.name });
+        setNotice("Shape removed — it is out of the file.");
+        toast.success("Shape removed");
+      });
+      return;
+    }
+    const placement = resolved.item as PdfImagePlacement;
+    runRef.current(async () => {
+      try {
+        const bytes = await removePdfImage(currentDoc.bytes, placement);
+        openDocRef.current({ bytes, name: currentDoc.name });
+        setNotice("Picture removed — it is out of the file, not just hidden.");
+        toast.success("Picture removed");
+      } catch {
+        const bytes = await addPdfRect(
+          currentDoc.bytes,
+          placement.page,
+          { x: placement.x, y: placement.y, width: placement.width, height: placement.height },
+          { r: 1, g: 1, b: 1 },
+        );
+        openDocRef.current({ bytes, name: currentDoc.name });
+        setNotice(
+          "That picture's placement couldn't be taken out directly, so it was covered with a white box. It no longer shows, but its data stays in the file — Redact removes content permanently.",
+        );
+      }
+    });
+  }, [resolveSelection]);
+
+  /* ---------------- shape drawing ---------------- */
+
+  const currentShapeStyle = useCallback(() => {
+    const style = shapeStyleRef.current;
+    return {
+      fill: style.fillNone ? null : hexToRgb(style.fillHex),
+      stroke: style.strokeNone ? null : hexToRgb(style.strokeHex),
+      strokeWidth: Math.min(24, Math.max(0.5, Number(style.strokeWidthText) || 2)),
+    };
+  }, []);
+
+  const drawShape = useCallback(
+    (kind: PdfShapeKind, start: PagePoint, end: PagePoint, page: number) => {
+      const currentDoc = docRef.current;
+      if (!currentDoc) return;
+      const rect = {
+        x: Math.min(start.x, end.x),
+        y: Math.min(start.y, end.y),
+        width: Math.abs(end.x - start.x),
+        height: Math.abs(end.y - start.y),
+      };
+      if (rect.width < 6 || (kind !== "line" && rect.height < 6)) {
+        setNotice("Press on the page, pull to size the shape, then let go.");
+        return;
+      }
+      const style = currentShapeStyle();
+      if (!style.fill && !style.stroke) {
+        setNotice("Give the shape a fill color or an outline color first.");
+        return;
+      }
+      const points =
+        kind === "rect"
+          ? [rect.x, rect.y, rect.width, rect.height]
+          : kind === "ellipse"
+            ? [rect.x + rect.width / 2, rect.y + rect.height / 2, rect.width / 2, rect.height / 2]
+            : kind === "triangle"
+              ? [
+                  rect.x,
+                  rect.y,
+                  rect.x + rect.width,
+                  rect.y,
+                  rect.x + rect.width / 2,
+                  rect.y + rect.height,
+                ]
+              : [start.x, start.y, end.x, end.y];
+      runRef.current(async () => {
+        const bytes = await addPdfShape(currentDoc.bytes, page, {
+          page,
+          kind,
+          points,
+          fill: style.fill,
+          stroke: style.stroke,
+          strokeWidth: style.strokeWidth,
+        });
+        openDocRef.current({ bytes, name: currentDoc.name });
+        pendingShapeSelectRef.current = page;
+        setNotice(`${SHAPE_KIND_LABEL[kind]} drawn and saved into the file.`);
+        toast.success(`${SHAPE_KIND_LABEL[kind]} drawn`);
+      });
+    },
+    [currentShapeStyle],
+  );
+
+  const placePendingImage = useCallback(
+    (start: PagePoint, end: PagePoint, page: number, dragged: boolean) => {
+      const adding = pendingAddRef.current;
+      const currentDoc = docRef.current;
+      if (!adding || !currentDoc) return;
+      const width = dragged ? Math.max(20, Math.abs(end.x - start.x)) : 170;
+      const height = width / adding.aspect;
+      const target = dragged
+        ? { x: Math.min(start.x, end.x), y: Math.max(start.y, end.y) - height, width, height }
+        : {
+            x: Math.max(0, start.x - width / 2),
+            y: Math.max(0, start.y - height / 2),
+            width,
+            height,
+          };
+      runRef.current(async () => {
+        const bytes = await addPdfImage(
+          currentDoc.bytes,
+          page,
+          { kind: adding.kind, bytes: adding.bytes },
+          target,
+        );
+        openDocRef.current({ bytes, name: currentDoc.name });
+        setPendingAdd(null);
+        setNotice(`Added ${adding.name} on page ${page + 1} and saved it into the file.`);
+        toast.success("Picture added");
+      });
+    },
+    [],
+  );
+
+  /* ---------------- pointer handlers ---------------- */
+
+  const handleDragStart = useCallback(
+    (start: PagePoint, page: number) => {
+      const tool = drawToolRef.current;
+      let candidate: DragCandidate | null = null;
+      if (tool === "rect" || tool === "ellipse" || tool === "triangle" || tool === "line") {
+        candidate = { type: "draw" };
+      } else if (tool === "image" && pendingAddRef.current) {
+        candidate = { type: "place" };
+      } else if (tool === "select") {
+        candidate = hitTest(page, start);
+      }
+      // Pressing the very line that is already being edited is not a
+      // tap-away: it must not commit (a quick second tap while the
+      // editor is still opening would otherwise save a no-change
+      // edit and flash "Saved"). The editor simply stays open.
+      const session = sessionRef.current;
+      const sameLine = !!(
+        session &&
+        candidate?.type === "text" &&
+        candidate.line.id === session.line.id
+      );
+      const gesture = {
+        candidate,
+        moved: false,
+        startedWhileEditing: !!session && !sameLine,
+        sameLine,
+        page,
+      };
+      gestureRef.current = gesture;
+      if (session && !sameLine) commitSession();
+    },
+    [commitSession, hitTest],
+  );
+
+  const handleDragMove = useCallback((start: PagePoint, current: PagePoint, page: number) => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.page !== page || !gesture.candidate) return;
+    const dx = current.x - start.x;
+    const dy = current.y - start.y;
+    if (Math.hypot(dx, dy) > 4) gesture.moved = true;
+    if (!gesture.moved) return;
+    const candidate = gesture.candidate;
+    if (candidate.type === "draw") {
+      setGhost({
+        page,
+        kind: "line",
+        x: Math.min(start.x, current.x),
+        y: Math.min(start.y, current.y),
+        width: Math.abs(dx),
+        height: Math.abs(dy),
+        label: "New shape",
+      });
+    } else if (candidate.type === "text") {
+      const text = draftRef.current?.text ?? candidate.line.text;
+      setGhost({
+        page,
+        kind: "text",
+        x: candidate.line.x + dx,
+        y: candidate.line.y + dy,
+        width: Math.max(candidate.line.width, text.length * candidate.line.size * 0.55),
+        height: candidate.line.size * 1.5,
+        label: text,
+      });
+    } else if (candidate.type === "image") {
+      setGhost({
+        page,
+        kind: "image",
+        x: candidate.item.x + dx,
+        y: candidate.item.y + dy,
+        width: candidate.item.width,
+        height: candidate.item.height,
+        label: "Picture",
+      });
+    } else if (candidate.type === "shape") {
+      const box = shapeBBox(candidate.item);
+      setGhost({
+        page,
+        kind: "line",
+        x: box.x + dx,
+        y: box.y + dy,
+        width: box.width,
+        height: box.height,
+        label: "Shape",
+      });
+    }
+  }, []);
+
+  const handleDrag = useCallback(
+    (start: PagePoint, end: PagePoint, page: number) => {
+      const gesture = gestureRef.current;
+      gestureRef.current = null;
+      setGhost(null);
+      if (!gesture) return;
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const candidate = gesture.candidate;
+      if (candidate?.type === "draw") {
+        const tool = drawToolRef.current;
+        if (tool === "rect" || tool === "ellipse" || tool === "triangle" || tool === "line") {
+          drawShape(tool, start, end, page);
+        }
+        return;
+      }
+      if (candidate?.type === "place") {
+        placePendingImage(start, end, page, gesture.moved);
+        return;
+      }
+      if (candidate && gesture.moved) {
+        if (candidate.type === "text") {
+          const fresh =
+            pageLinesFor(candidate.line.page).find((line) => line.id === candidate.line.id) ??
+            candidate.line;
+          const editing = sessionRef.current?.line.id === candidate.line.id;
+          saveLine({
+            line: fresh,
+            text: editing ? (draftRef.current?.text ?? fresh.text) : fresh.text,
+            ...(editing && draftRef.current ? { style: draftRef.current.style } : {}),
+            moveTo: { x: Math.max(0, fresh.x + dx), y: Math.max(0, fresh.y + dy) },
+          });
+        } else if (candidate.type === "image") {
+          moveImageTo(candidate.item, {
+            x: candidate.item.x + dx,
+            y: candidate.item.y + dy,
+            width: candidate.item.width,
+            height: candidate.item.height,
+          });
+        } else if (candidate.type === "shape") {
+          moveShapeTo(candidate.item, dx, dy);
+        }
+        return;
+      }
+      // A tap.
+      if (gesture.sameLine) {
+        // The line's own editor is already open — leave it alone.
+        return;
+      }
+      if (gesture.startedWhileEditing) {
+        // The edit committed at drag start; the doc is reloading.
+        // Hit-test again once the fresh text arrives (pending tap).
+        pendingTapRef.current = { ...start, page };
+        return;
+      }
+      if (!candidate) {
+        setSelection(null);
+        return;
+      }
+      if (candidate.type === "text") openSession(candidate.line);
+      else if (candidate.type === "image" || candidate.type === "shape") {
+        setSelection({ kind: candidate.type, id: candidate.item.id });
+      }
+    },
+    [drawShape, moveImageTo, moveShapeTo, openSession, pageLinesFor, placePendingImage, saveLine],
+  );
+
+  const handleItemDrag = useCallback(
+    (itemId: string, point: PagePoint, phase: "start" | "move" | "end") => {
+      if (phase === "start") {
+        const resolved = resolveSelection();
+        if (resolved && resolved.item.id === itemId) {
+          itemDragRef.current = {
+            kind: resolved.kind,
+            item: resolved.item,
+            start: point,
+            moved: false,
+          };
+        }
+        return;
+      }
+      const drag = itemDragRef.current;
+      if (!drag) return;
+      const dx = point.x - drag.start.x;
+      const dy = point.y - drag.start.y;
+      if (phase === "move") {
+        if (Math.hypot(dx, dy) > 4) drag.moved = true;
+        if (drag.moved) {
+          const box = itemBBox(drag.kind, drag.item);
+          setGhost({
+            page: drag.item.page,
+            kind: drag.kind === "image" ? "image" : "line",
+            x: box.x + dx,
+            y: box.y + dy,
+            width: box.width,
+            height: box.height,
+            label: drag.kind === "image" ? "Picture" : "Shape",
+          });
+        }
+        return;
+      }
+      itemDragRef.current = null;
+      setGhost(null);
+      if (!drag.moved) return;
+      if (drag.kind === "image") {
+        const placement = drag.item as PdfImagePlacement;
+        moveImageTo(placement, {
+          x: placement.x + dx,
+          y: placement.y + dy,
+          width: placement.width,
+          height: placement.height,
+        });
+      } else {
+        moveShapeTo(drag.item as PdfShape, dx, dy);
+      }
+    },
+    [moveImageTo, moveShapeTo, resolveSelection],
+  );
+
+  const handleItemResize = useCallback(
+    (itemId: string, point: PagePoint, phase: "start" | "move" | "end") => {
+      if (phase === "start") {
+        const resolved = resolveSelection();
+        if (resolved && resolved.item.id === itemId) {
+          resizeRef.current = {
+            kind: resolved.kind,
+            item: resolved.item,
+            orig: itemBBox(resolved.kind, resolved.item),
+          };
+        }
+        return;
+      }
+      const resize = resizeRef.current;
+      if (!resize) return;
+      const bbox = {
+        x: resize.orig.x,
+        y: point.y,
+        width: Math.max(8, point.x - resize.orig.x),
+        height: Math.max(8, resize.orig.y + resize.orig.height - point.y),
+      };
+      if (phase === "move") {
+        setGhost({
+          page: resize.item.page,
+          kind: resize.kind === "image" ? "image" : "line",
+          ...bbox,
+          label: resize.kind === "image" ? "Picture" : "Shape",
+        });
+        return;
+      }
+      resizeRef.current = null;
+      setGhost(null);
+      resizeItemTo(resize.kind, resize.item, bbox);
+    },
+    [resizeItemTo, resolveSelection],
+  );
+
+  const handleItemAction = useCallback(
+    (itemId: string, action: "replace" | "remove" | "done") => {
+      const resolved = resolveSelection();
+      if (!resolved || resolved.item.id !== itemId) return;
+      if (action === "done") {
+        setSelection(null);
+        return;
+      }
+      if (action === "remove") {
+        removeSelectedItem();
+        return;
+      }
+      if (action === "replace" && resolved.kind === "image") {
+        replaceTargetRef.current = resolved.item as PdfImagePlacement;
+        replaceInput.current?.click();
+      }
+    },
+    [removeSelectedItem, resolveSelection],
+  );
+
+  /* ---------------- document lifecycle ---------------- */
 
   useEffect(() => {
+    setSession(null);
     setSelection(null);
-    setMoveTarget(null);
+    setGhost(null);
+    setPendingAdd(null);
+    setDrawTool("select");
     setExtraction(null);
     setExtractError("");
+    setImages([]);
+    setShapes([]);
     if (!doc) return;
     let cancelled = false;
     extractPdfTextLines(doc.bytes)
-      .then((result) => {
-        if (!cancelled) setExtraction(result);
+      .then(async (result) => {
+        if (cancelled) return;
+        setExtraction(result);
+        const allImages: PdfImagePlacement[] = [];
+        const allShapes: PdfShape[] = [];
+        for (let page = 0; page < result.pageCount; page++) {
+          const [foundImages, foundShapes] = await Promise.all([
+            detectPdfImages(doc.bytes, page).catch(() => [] as PdfImagePlacement[]),
+            detectPdfShapes(doc.bytes, page).catch(() => [] as PdfShape[]),
+          ]);
+          if (cancelled) return;
+          allImages.push(...foundImages);
+          allShapes.push(...foundShapes);
+        }
+        if (cancelled) return;
+        setImages(allImages);
+        setShapes(allShapes);
+        const pendingPage = pendingShapeSelectRef.current;
+        if (pendingPage !== null) {
+          pendingShapeSelectRef.current = null;
+          const onPage = allShapes.filter((shape) => shape.page === pendingPage);
+          const last = onPage[onPage.length - 1];
+          if (last) setSelection({ kind: "shape", id: last.id });
+        }
       })
       .catch((caught) => {
         if (!cancelled) {
@@ -1529,124 +2840,204 @@ function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectT
     };
   }, [doc]);
 
-  const pageLines = useMemo(
-    () => extraction?.lines.filter((line) => line.page === pageIndex) ?? [],
-    [extraction, pageIndex],
-  );
-  const pageInfo = extraction?.pages[pageIndex];
+  // A tap that landed while an edit was committing opens against the
+  // refreshed text (line ids are positional, so this is exact).
+  useEffect(() => {
+    const pending = pendingTapRef.current;
+    if (!pending || !extraction) return;
+    pendingTapRef.current = null;
+    const hit = hitTest(pending.page, pending);
+    if (!hit) {
+      setSelection(null);
+      return;
+    }
+    if (hit.type === "text") openSession(hit.line);
+    else if (hit.type === "image" || hit.type === "shape") {
+      setSelection({ kind: hit.type, id: hit.item.id });
+    }
+  }, [extraction, hitTest, openSession]);
 
-  const selectLine = useCallback(
-    (line: PdfTextLine | null) => {
-      setMoveTarget(null);
-      if (!line || !doc || !extraction) {
-        setSelection(null);
-        return;
-      }
-      const linesForPage = extraction.lines.filter((entry) => entry.page === line.page);
-      setSelection({ line, pageLines: linesForPage });
-      setDraft(line.text);
-      setCoverWarning(false);
-      setMatchedFont(null);
-      void getPdfLineStyle(doc.bytes, line.page, line, linesForPage).then((style) => {
-        if (!style) {
-          setCoverWarning(true);
-          return;
-        }
-        setMatchedFont(style.fontName);
-        setFont(style.standardFont ?? "");
-        setSize(String(Math.round(style.size)));
-        setColorHex(rgbToHex(style.color));
-      });
-    },
-    [doc, extraction],
-  );
+  /* ---------------- overlays + registration ---------------- */
 
   const overlays = useMemo<StudioOverlay[]>(() => {
-    const list: StudioOverlay[] = pageLines.map((line) => ({
-      page: line.page,
-      kind: "line" as const,
-      x: line.x,
-      y: line.y - line.size * 0.3,
-      width: line.width,
-      height: line.size * 1.35,
-      selected: selection?.line.id === line.id,
-    }));
-    if (selection && selection.line.page !== pageIndex) {
-      list.push({
-        page: selection.line.page,
-        kind: "line" as const,
-        x: selection.line.x,
-        y: selection.line.y - selection.line.size * 0.3,
-        width: selection.line.width,
-        height: selection.line.size * 1.35,
-        selected: true,
-      });
+    const list: StudioOverlay[] = [];
+    if (ghost) list.push(ghost);
+    if (selection) {
+      const item =
+        selection.kind === "image"
+          ? images.find((entry) => entry.id === selection.id)
+          : shapes.find((entry) => entry.id === selection.id);
+      if (item) {
+        const box = itemBBox(selection.kind, item);
+        list.push({
+          page: item.page,
+          kind: "item",
+          ...box,
+          item: {
+            id: item.id,
+            kind: selection.kind,
+            label: selection.kind === "image" ? "Picture" : "Shape",
+          },
+        });
+      }
     }
-    if (selection && moveTarget) {
-      list.push({
-        page: selection.line.page,
-        kind: "text" as const,
-        x: moveTarget.x,
-        y: moveTarget.y,
-        width: Math.max(selection.line.width, draft.length * (Number(size) || 12) * 0.55),
-        height: (Number(size) || 12) * 1.5,
-        label: draft,
-      });
+    if (session) {
+      if (session.style) {
+        const style = session.style;
+        list.push({
+          page: session.line.page,
+          kind: "editor",
+          x: session.line.x,
+          y: session.line.y,
+          width: session.line.width,
+          editor: {
+            value: session.line.text,
+            size: style.size,
+            colorHex: rgbToHex(style.color),
+            fontFamily: cssFontFamily(style.standardFont),
+            fontWeight: style.standardFont?.includes("Bold") ? 700 : 400,
+            fontStyle:
+              style.standardFont?.includes("Oblique") || style.standardFont?.includes("Italic")
+                ? "italic"
+                : "normal",
+            font: style.standardFont ?? "",
+            fontLabel: style.fontName
+              ? `Keep the line's own font (${style.fontName})`
+              : "Keep the line's own font",
+            coverWarning: session.coverWarning,
+          },
+        });
+      } else {
+        list.push({
+          page: session.line.page,
+          kind: "line",
+          x: session.line.x,
+          y: session.line.y - session.line.size * 0.3,
+          width: session.line.width,
+          height: session.line.size * 1.35,
+          selected: true,
+        });
+      }
     }
     return list;
-  }, [pageLines, selection, pageIndex, moveTarget, draft, size]);
+  }, [ghost, selection, images, shapes, session]);
+
+  const handlersRef = useRef({
+    handleDragStart,
+    handleDragMove,
+    handleDrag,
+    handleItemDrag,
+    handleItemResize,
+    handleItemAction,
+    commitSession,
+    cancelSession,
+  });
+  handlersRef.current = {
+    handleDragStart,
+    handleDragMove,
+    handleDrag,
+    handleItemDrag,
+    handleItemResize,
+    handleItemAction,
+    commitSession,
+    cancelSession,
+  };
 
   useEffect(() => {
     registerInteraction({
-      onDrag: (start, end, page) => {
-        if (!extraction) return;
-        const linesForPage = extraction.lines.filter((line) => line.page === page);
-        const moved = Math.hypot(end.x - start.x, end.y - start.y) > 4;
-        const hit = lineAtPoint(linesForPage, start.x, start.y);
-        if (selection && moved && hit?.id === selection.line.id) {
-          setMoveTarget({
-            x: Math.max(0, selection.line.x + (end.x - start.x)),
-            y: Math.max(0, selection.line.y + (end.y - start.y)),
+      onDragStart: (start, page) => handlersRef.current.handleDragStart(start, page),
+      onDragMove: (start, current, page) =>
+        handlersRef.current.handleDragMove(start, current, page),
+      onDrag: (start, end, page) => handlersRef.current.handleDrag(start, end, page),
+      onItemDrag: (itemId, point, phase) =>
+        handlersRef.current.handleItemDrag(itemId, point, phase),
+      onItemResize: (itemId, point, phase) =>
+        handlersRef.current.handleItemResize(itemId, point, phase),
+      onItemAction: (itemId, action) => handlersRef.current.handleItemAction(itemId, action),
+      onEditorCommit: (text, style, moveTo) =>
+        handlersRef.current.commitSession({ text, style, ...(moveTo ? { moveTo } : {}) }),
+      onEditorDelete: (style) => {
+        const current = sessionRef.current;
+        if (current) saveLine({ line: current.line, text: "", style, deleted: true });
+      },
+      onEditorCancel: () => handlersRef.current.cancelSession(),
+      onEditorChange: (text, style) => {
+        draftRef.current = { text, style };
+      },
+      onEditorBlur: () => {
+        if (!sessionRef.current || commitGuardRef.current.inFlight || gestureRef.current) return;
+        if (commitGuardRef.current.timer) clearTimeout(commitGuardRef.current.timer);
+        commitGuardRef.current.timer = setTimeout(() => {
+          commitGuardRef.current.timer = null;
+          handlersRef.current.commitSession();
+        }, 120);
+      },
+      onEditorDrag: (point, phase) => {
+        const current = sessionRef.current;
+        if (!current) return;
+        if (phase === "start") {
+          gripRef.current = { start: point };
+          return;
+        }
+        if (phase === "move" && gripRef.current) {
+          const dx = point.x - gripRef.current.start.x;
+          const dy = point.y - gripRef.current.start.y;
+          const text = draftRef.current?.text ?? current.line.text;
+          setGhost({
+            page: current.line.page,
+            kind: "text",
+            x: current.line.x + dx,
+            y: current.line.y + dy,
+            width: Math.max(current.line.width, text.length * current.line.size * 0.55),
+            height: current.line.size * 1.5,
+            label: text,
           });
           return;
         }
-        if (hit) selectLine(hit);
+        setGhost(null);
       },
       overlays,
     });
     return () => registerInteraction(null);
-  }, [registerInteraction, overlays, extraction, selection, selectLine]);
+  }, [registerInteraction, overlays, saveLine]);
 
-  const save = (text: string) => {
-    if (!doc || !selection) return;
-    run(async () => {
-      const result = await replacePdfTextLine(
-        doc.bytes,
-        selection.line.page,
-        selection.line,
-        selection.pageLines,
-        text,
-        {
-          // Omit unset overrides: the replacer defaults each one
-          // (exactOptionalPropertyTypes rejects explicit undefined).
-          ...(font ? { font } : {}),
-          size: Math.min(72, Math.max(4, Number(size) || selection.line.size)),
-          color: hexToRgb(colorHex),
-          ...(moveTarget ? { x: moveTarget.x, y: moveTarget.y } : {}),
-        },
-      );
-      openDoc({ bytes: result.bytes, name: doc.name });
-      setSelection(null);
-      setMoveTarget(null);
-      setNotice(
-        result.method === "stream"
-          ? result.fontSubstituted
-            ? "Saved into the file: the old words were removed and the new text drawn as real text in a close-matching standard font — the original font isn't one that can be reused."
-            : "Saved into the file: the old words were removed and replaced with real text in the matching font, size and color."
-          : "Saved — but this line could not be removed directly, so it was covered with a white box and the new text drawn over it. The old words may still sit hidden in the file's text layer under the box.",
-      );
-      toast.success("Text saved into the PDF");
+  /* ---------------- panel UI ---------------- */
+
+  const pageInfo = extraction?.pages[pageIndex];
+  const selectedShape =
+    selection?.kind === "shape"
+      ? (shapes.find((shape) => shape.id === selection.id) ?? null)
+      : null;
+
+  // Seed the color strip from a selected shape so what it shows is
+  // the shape's own colors; edits then apply back to that shape.
+  useEffect(() => {
+    if (!selectedShape) return;
+    setFillNone(selectedShape.fill === null);
+    if (selectedShape.fill) setFillHex(rgbToHex(selectedShape.fill));
+    setStrokeNone(selectedShape.stroke === null);
+    if (selectedShape.stroke) setStrokeHex(rgbToHex(selectedShape.stroke));
+    setStrokeWidthText(String(selectedShape.strokeWidth));
+  }, [selectedShape]);
+
+  const applyShapeStyle = (
+    patch: Partial<{ fill: PdfRgb | null; stroke: PdfRgb | null; strokeWidth: number }>,
+  ) => {
+    const shape = selectedShape;
+    const currentDoc = docRef.current;
+    if (!shape || !currentDoc) return;
+    runRef.current(async () => {
+      const bytes = await updatePdfShape(currentDoc.bytes, { ...shape, ...patch });
+      openDocRef.current({ bytes, name: currentDoc.name });
+      setNotice("Shape colors saved into the file.");
     });
+  };
+
+  const chooseTool = (tool: EditDrawTool) => {
+    if (sessionRef.current) commitSession();
+    setSelection(null);
+    setDrawTool(tool);
+    if (tool !== "image") setPendingAdd(null);
   };
 
   if (doc && !extraction && !extractError) {
@@ -1656,13 +3047,81 @@ function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectT
       </PanelShell>
     );
   }
+
+  const toolButtons: Array<{ id: EditDrawTool; label: string; icon: typeof Square }> = [
+    { id: "select", label: "Select", icon: MousePointer2 },
+    { id: "rect", label: "Rectangle", icon: Square },
+    { id: "ellipse", label: "Ellipse", icon: Circle },
+    { id: "triangle", label: "Triangle", icon: Triangle },
+    { id: "line", label: "Line", icon: Minus },
+    { id: "image", label: "Image", icon: ImagePlus },
+  ];
+  const showStyleStrip =
+    drawTool === "rect" ||
+    drawTool === "ellipse" ||
+    drawTool === "triangle" ||
+    drawTool === "line" ||
+    selectedShape !== null;
+
   return (
     <PanelShell error={error || extractError} needsDoc doc={doc}>
-      {extraction && extraction.lines.length === 0 ? (
+      <input
+        ref={imageInput}
+        type="file"
+        accept="image/*"
+        data-testid="studio-add-image-input"
+        className="hidden"
+        onChange={async (event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (!file) return;
+          run(async () => {
+            const prepared = await prepareImageFile(file);
+            setPendingAdd(prepared);
+            setNotice(
+              `Ready to place ${prepared.name} — drag a box on the page to size it, or tap where it should go.`,
+            );
+          });
+        }}
+      />
+      <input
+        ref={replaceInput}
+        type="file"
+        accept="image/*"
+        data-testid="studio-replace-input"
+        className="hidden"
+        onChange={async (event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          const target = replaceTargetRef.current;
+          replaceTargetRef.current = null;
+          if (!file || !target) return;
+          run(async () => {
+            const prepared = await prepareImageFile(file);
+            const removed = await removePdfImage(doc!.bytes, target);
+            const bytes = await addPdfImage(
+              removed,
+              target.page,
+              { kind: prepared.kind, bytes: prepared.bytes },
+              { x: target.x, y: target.y, width: target.width, height: target.height },
+            );
+            openDoc({ bytes, name: doc!.name });
+            setNotice("Picture replaced and saved into the file.");
+            toast.success("Picture replaced");
+          });
+        }}
+      />
+      <p className="text-sm text-muted-foreground">
+        Everything happens on the page: tap any words to change them right where they sit, drag
+        words, pictures and shapes to move them, and tap a picture or shape to replace, resize or
+        remove it. Pick a shape tool and drag on the page to draw. Every change saves into the file
+        itself.
+      </p>
+      {extraction && extraction.lines.length === 0 && (
         <div className="grid gap-2">
           <p className="text-sm">
             This PDF has no text layer — every page is a picture (a scan or a photo), so there are
-            no words inside the file to edit.
+            no words inside the file to edit. Shapes and pictures above still work on it.
           </p>
           <p className="text-sm text-muted-foreground">
             You can still type over the page with Add text, or run Scan &amp; OCR first to make a
@@ -1674,105 +3133,194 @@ function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectT
             </Button>
           </div>
         </div>
-      ) : (
-        <>
-          <p className="text-sm text-muted-foreground">
-            Tap a line on the page — or pick it from the list — then change its words and save. The
-            change is written into the file itself: the old words come out and the new words are
-            real text, not a picture pasted on top. Drag a selected line on the page to move it.
-          </p>
-          {pageInfo && pageInfo.rotation !== 0 && (
-            <p className="text-sm text-muted-foreground">
-              This page is turned {pageInfo.rotation}°, so its text can't be edited in place yet —
-              use Organize pages to turn it upright first.
-            </p>
-          )}
-          {pageLines.length === 0 && extraction && (
-            <p className="text-sm text-muted-foreground">
-              Page {pageIndex + 1} has no editable text. Scroll to a page with words and its lines
-              appear here.
-            </p>
-          )}
-          {pageLines.length > 0 && (
-            <div className="grid max-h-44 content-start gap-1 overflow-y-auto" role="list">
-              {pageLines.map((line) => (
-                <button
-                  key={line.id}
-                  type="button"
-                  onClick={() => selectLine(line)}
-                  aria-label={`Edit line: ${line.text}`}
-                  aria-pressed={selection?.line.id === line.id}
-                  className={`truncate rounded border px-2 py-1.5 text-left text-sm ${
-                    selection?.line.id === line.id
-                      ? "border-primary bg-primary/5"
-                      : "hover:bg-muted/50"
-                  }`}
-                >
-                  {line.text || "(blank line)"}
-                </button>
-              ))}
-            </div>
-          )}
-          {selection && (
-            <div className="grid gap-2 rounded border p-3">
-              <Label>
-                Line on page {selection.line.page + 1}
-                <Input
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  aria-label="Line text"
-                />
-              </Label>
-              <TextStyleControls
-                font={font}
-                onFontChange={setFont}
-                size={size}
-                onSizeChange={setSize}
-                colorHex={colorHex}
-                onColorChange={setColorHex}
-                matchLabel={
-                  matchedFont
-                    ? `Keep the line's own font (${matchedFont})`
-                    : "Keep the line's own font"
-                }
-              />
-              {coverWarning && (
-                <p className="text-sm text-muted-foreground">
-                  This line's words are locked into the page in a way that can't be taken out
-                  directly. Saving covers the line with a white box and types over it — the old
-                  words stay hidden in the file underneath.
-                </p>
-              )}
-              {moveTarget && (
-                <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                  The line will move to the spot you dragged it to when you save.
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setMoveTarget(null)}
-                  >
-                    Undo move
-                  </Button>
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" disabled={busy} onClick={() => save(draft)}>
-                  Save change into the PDF
-                </Button>
-                <Button type="button" variant="outline" disabled={busy} onClick={() => save("")}>
-                  Delete this line
-                </Button>
-              </div>
-            </div>
-          )}
-          {notice && <p className="text-sm text-muted-foreground">{notice}</p>}
-        </>
       )}
+      {pageInfo && pageInfo.rotation !== 0 && (
+        <p className="text-sm text-muted-foreground">
+          This page is turned {pageInfo.rotation}°, so its text can&apos;t be edited in place yet —
+          use Organize pages to turn it upright first.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Drawing and editing tools">
+        {toolButtons.map((tool) => (
+          <Button
+            key={tool.id}
+            type="button"
+            size="sm"
+            variant={drawTool === tool.id ? "default" : "outline"}
+            aria-label={`${tool.label} tool`}
+            aria-pressed={drawTool === tool.id}
+            onClick={() => chooseTool(tool.id)}
+            className="pointer-coarse:h-11"
+          >
+            <tool.icon className="mr-1 size-4" /> {tool.label}
+          </Button>
+        ))}
+      </div>
+      {drawTool === "image" && (
+        <div className="grid gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => imageInput.current?.click()}
+            >
+              <ImagePlus className="mr-2 size-4" /> Add a picture
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const logo = await loadCompanyLogo();
+                  setPendingAdd({
+                    bytes: logo.bytes,
+                    kind: "png",
+                    name: "the company logo",
+                    aspect: logo.aspect,
+                  });
+                  setNotice(
+                    "Ready to place the company logo — drag a box on the page to size it, or tap where it should go.",
+                  );
+                })
+              }
+            >
+              Add company logo
+            </Button>
+          </div>
+          {pendingAdd && (
+            <p className="text-sm text-muted-foreground">
+              Placing {pendingAdd.name}: drag on the page to size it, or tap to drop it at a
+              standard size.{" "}
+              <Button type="button" variant="ghost" size="sm" onClick={() => setPendingAdd(null)}>
+                Cancel
+              </Button>
+            </p>
+          )}
+        </div>
+      )}
+      {showStyleStrip && (
+        <div className="grid gap-2 rounded border p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="w-16 text-sm font-medium">Fill</span>
+            {BOX_COLORS.map((color) => (
+              <button
+                key={`fill-${color}`}
+                type="button"
+                aria-label={`Fill color ${color}`}
+                aria-pressed={!fillNone && fillHex === color}
+                onClick={() => {
+                  setFillHex(color);
+                  setFillNone(false);
+                  if (selectedShape) applyShapeStyle({ fill: hexToRgb(color) });
+                }}
+                className={`size-7 rounded-full border-2 ${!fillNone && fillHex === color ? "border-primary" : "border-border"}`}
+                style={{ backgroundColor: color }}
+              />
+            ))}
+            <Input
+              type="color"
+              className="w-14 p-1"
+              value={fillHex}
+              aria-label="Custom fill color"
+              onChange={(event) => {
+                setFillHex(event.target.value);
+                setFillNone(false);
+                if (selectedShape) applyShapeStyle({ fill: hexToRgb(event.target.value) });
+              }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant={fillNone ? "default" : "outline"}
+              aria-pressed={fillNone}
+              onClick={() => {
+                const next = !fillNone;
+                setFillNone(next);
+                if (selectedShape) applyShapeStyle({ fill: next ? null : hexToRgb(fillHex) });
+              }}
+            >
+              No fill
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="w-16 text-sm font-medium">Outline</span>
+            {BOX_COLORS.map((color) => (
+              <button
+                key={`stroke-${color}`}
+                type="button"
+                aria-label={`Outline color ${color}`}
+                aria-pressed={!strokeNone && strokeHex === color}
+                onClick={() => {
+                  setStrokeHex(color);
+                  setStrokeNone(false);
+                  if (selectedShape) applyShapeStyle({ stroke: hexToRgb(color) });
+                }}
+                className={`size-7 rounded-full border-2 ${!strokeNone && strokeHex === color ? "border-primary" : "border-border"}`}
+                style={{ backgroundColor: color }}
+              />
+            ))}
+            <Input
+              type="color"
+              className="w-14 p-1"
+              value={strokeHex}
+              aria-label="Custom outline color"
+              onChange={(event) => {
+                setStrokeHex(event.target.value);
+                setStrokeNone(false);
+                if (selectedShape) applyShapeStyle({ stroke: hexToRgb(event.target.value) });
+              }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant={strokeNone ? "default" : "outline"}
+              aria-pressed={strokeNone}
+              onClick={() => {
+                const next = !strokeNone;
+                setStrokeNone(next);
+                if (selectedShape) applyShapeStyle({ stroke: next ? null : hexToRgb(strokeHex) });
+              }}
+            >
+              No outline
+            </Button>
+            <Label className="flex items-center gap-2">
+              Width
+              <Input
+                type="number"
+                className="w-20"
+                value={strokeWidthText}
+                aria-label="Outline width"
+                onChange={(event) => setStrokeWidthText(event.target.value)}
+                onBlur={() => {
+                  if (selectedShape) {
+                    applyShapeStyle({
+                      strokeWidth: Math.min(24, Math.max(0.5, Number(strokeWidthText) || 2)),
+                    });
+                  }
+                }}
+              />
+            </Label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {selectedShape
+              ? "These colors belong to the selected shape — changing one saves it into the file."
+              : "These colors belong to the next shape you draw."}
+          </p>
+        </div>
+      )}
+      {selection?.kind === "image" && (
+        <p className="text-sm text-muted-foreground">
+          The picture is picked up on the page: drag its frame to move it, drag the corner square to
+          resize it, or use its Replace / Remove buttons. Pictures placed inside the file&apos;s own
+          building blocks (like a scanned page&apos;s background) can&apos;t be picked up here.
+        </p>
+      )}
+      {notice && <p className="text-sm text-muted-foreground">{notice}</p>}
     </PanelShell>
   );
 }
-
 /** Convert any picked image file into embeddable PNG/JPEG bytes. */
 async function prepareImageFile(
   file: File,
@@ -1828,6 +3376,14 @@ async function loadCompanyLogo(): Promise<{ bytes: Uint8Array; aspect: number }>
 
 const BOX_COLORS = ["#ffffff", "#fde047", "#ef4444", "#3b82f6", "#22c55e", "#111111"];
 
+/**
+ * Elements — pictures and color boxes, worked directly on the page
+ * like the Edit tool: tap a picture and it picks up with a frame —
+ * drag the frame to move it, drag the corner to resize it, Replace
+ * or Remove it from the buttons riding the frame. Adding (a picture,
+ * the company logo, a color box) stays a creation row above the
+ * panel; there is no picture list and no selected-picture form.
+ */
 function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelProps) {
   const { busy, error, run } = useRun();
   const [placements, setPlacements] = useState<PdfImagePlacement[]>([]);
@@ -1841,14 +3397,26 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
   } | null>(null);
   const [rectMode, setRectMode] = useState(false);
   const [boxColor, setBoxColor] = useState("#fde047");
-  const [scalePct, setScalePct] = useState("100");
+  const [ghost, setGhost] = useState<StudioOverlay | null>(null);
   const [notice, setNotice] = useState("");
   const imageInput = useRef<HTMLInputElement>(null);
+  const replaceInput = useRef<HTMLInputElement>(null);
+  const replaceTargetRef = useRef<PdfImagePlacement | null>(null);
+  const frameDragRef = useRef<{
+    placement: PdfImagePlacement;
+    start: PagePoint;
+    moved: boolean;
+  } | null>(null);
+  const resizeRef = useRef<{
+    placement: PdfImagePlacement;
+    orig: { x: number; y: number; width: number; height: number };
+  } | null>(null);
 
   useEffect(() => {
     setSelectedId(null);
     setPendingAdd(null);
     setRectMode(false);
+    setGhost(null);
     if (!doc) {
       setPlacements([]);
       return;
@@ -1887,6 +3455,12 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
       rect: { x: number; y: number; width: number; height: number },
     ) => {
       if (!doc) return;
+      if (placement.rotated) {
+        setNotice(
+          "This picture sits at an angle — it can be deleted here, but not moved or resized.",
+        );
+        return;
+      }
       runRef.current(async () => {
         const extracted = await extractPdfImage(doc.bytes, placement);
         if (!extracted) {
@@ -1922,19 +3496,54 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
     [doc, openDoc],
   );
 
-  const overlays = useMemo<StudioOverlay[]>(
-    () =>
-      placements.map((placement) => ({
-        page: placement.page,
-        kind: "image" as const,
-        x: placement.x,
-        y: placement.y,
-        width: placement.width,
-        height: placement.height,
-        label: placement.id === selectedId ? "Selected — drag to move" : "Picture",
-      })),
-    [placements, selectedId],
+  const removeImage = useCallback(
+    (placement: PdfImagePlacement) => {
+      if (!doc) return;
+      setSelectedId(null);
+      runRef.current(async () => {
+        try {
+          const bytes = await removePdfImage(doc.bytes, placement);
+          openDoc({ bytes, name: doc.name });
+          setNotice("Picture removed — it is out of the file, not just hidden.");
+          toast.success("Picture removed");
+        } catch {
+          const bytes = await addPdfRect(
+            doc.bytes,
+            placement.page,
+            {
+              x: placement.x,
+              y: placement.y,
+              width: placement.width,
+              height: placement.height,
+            },
+            { r: 1, g: 1, b: 1 },
+          );
+          openDoc({ bytes, name: doc.name });
+          setNotice(
+            "That picture's placement couldn't be taken out directly, so it was covered with a white box. It no longer shows, but its data stays in the file — Redact removes content permanently.",
+          );
+        }
+      });
+    },
+    [doc, openDoc],
   );
+
+  const overlays = useMemo<StudioOverlay[]>(() => {
+    const list: StudioOverlay[] = [];
+    if (ghost) list.push(ghost);
+    if (selected) {
+      list.push({
+        page: selected.page,
+        kind: "item",
+        x: selected.x,
+        y: selected.y,
+        width: selected.width,
+        height: selected.height,
+        item: { id: selected.id, kind: "image", label: "Picture" },
+      });
+    }
+    return list;
+  }, [ghost, selected]);
 
   useEffect(() => {
     registerInteraction({
@@ -2007,6 +3616,84 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
         }
         setSelectedId(hit.id);
       },
+      onItemDrag: (itemId, point, phase) => {
+        const placement = placements.find((entry) => entry.id === itemId);
+        if (!placement) return;
+        if (phase === "start") {
+          frameDragRef.current = { placement, start: point, moved: false };
+          return;
+        }
+        const drag = frameDragRef.current;
+        if (!drag) return;
+        const dx = point.x - drag.start.x;
+        const dy = point.y - drag.start.y;
+        if (phase === "move") {
+          if (Math.hypot(dx, dy) > 4) drag.moved = true;
+          if (drag.moved) {
+            setGhost({
+              page: placement.page,
+              kind: "image",
+              x: placement.x + dx,
+              y: placement.y + dy,
+              width: placement.width,
+              height: placement.height,
+              label: "Picture",
+            });
+          }
+          return;
+        }
+        frameDragRef.current = null;
+        setGhost(null);
+        if (drag.moved) {
+          moveImage(placement, {
+            x: placement.x + dx,
+            y: placement.y + dy,
+            width: placement.width,
+            height: placement.height,
+          });
+        }
+      },
+      onItemResize: (itemId, point, phase) => {
+        const placement = placements.find((entry) => entry.id === itemId);
+        if (!placement) return;
+        if (phase === "start") {
+          resizeRef.current = {
+            placement,
+            orig: {
+              x: placement.x,
+              y: placement.y,
+              width: placement.width,
+              height: placement.height,
+            },
+          };
+          return;
+        }
+        const resize = resizeRef.current;
+        if (!resize) return;
+        const bbox = {
+          x: resize.orig.x,
+          y: point.y,
+          width: Math.max(8, point.x - resize.orig.x),
+          height: Math.max(8, resize.orig.y + resize.orig.height - point.y),
+        };
+        if (phase === "move") {
+          setGhost({ page: placement.page, kind: "image", ...bbox, label: "Picture" });
+          return;
+        }
+        resizeRef.current = null;
+        setGhost(null);
+        moveImage(placement, bbox);
+      },
+      onItemAction: (itemId, action) => {
+        const placement = placements.find((entry) => entry.id === itemId);
+        if (!placement) return;
+        if (action === "done") setSelectedId(null);
+        else if (action === "remove") removeImage(placement);
+        else if (action === "replace") {
+          replaceTargetRef.current = placement;
+          replaceInput.current?.click();
+        }
+      },
       overlays,
     });
     return () => registerInteraction(null);
@@ -2021,6 +3708,7 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
     placements,
     selectedId,
     moveImage,
+    removeImage,
     openDoc,
   ]);
 
@@ -2033,14 +3721,16 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
   return (
     <PanelShell error={error} needsDoc doc={doc}>
       <p className="text-sm text-muted-foreground">
-        Working on page {pageIndex + 1}. Tap a picture on the page to select it, then drag it to
-        move it. Pictures placed inside the file's own building blocks (like a scanned page's
-        background) can't be picked up here.
+        Working on page {pageIndex + 1}. Tap a picture on the page and it picks up with a frame:
+        drag the frame to move it, drag the corner square to resize it, or use its Replace / Remove
+        buttons. Pictures placed inside the file&apos;s own building blocks (like a scanned
+        page&apos;s background) can&apos;t be picked up here.
       </p>
       <input
         ref={imageInput}
         type="file"
         accept="image/*"
+        data-testid="studio-add-image-input"
         className="hidden"
         onChange={async (event) => {
           const file = event.target.files?.[0];
@@ -2053,6 +3743,33 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
             setNotice(
               `Ready to place ${prepared.name} — drag a box on page ${pageIndex + 1}, or tap where it should go.`,
             );
+          });
+        }}
+      />
+      <input
+        ref={replaceInput}
+        type="file"
+        accept="image/*"
+        data-testid="studio-replace-input"
+        className="hidden"
+        onChange={async (event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          const target = replaceTargetRef.current;
+          replaceTargetRef.current = null;
+          if (!file || !target || !doc) return;
+          run(async () => {
+            const prepared = await prepareImageFile(file);
+            const removed = await removePdfImage(doc.bytes, target);
+            const bytes = await addPdfImage(
+              removed,
+              target.page,
+              { kind: prepared.kind, bytes: prepared.bytes },
+              { x: target.x, y: target.y, width: target.width, height: target.height },
+            );
+            openDoc({ bytes, name: doc.name });
+            setNotice("Picture replaced and saved into the file.");
+            toast.success("Picture replaced");
           });
         }}
       />
@@ -2133,120 +3850,29 @@ function ElementsPanel({ doc, pageIndex, openDoc, registerInteraction }: PanelPr
           </Button>
         </p>
       )}
-      {placements.length > 0 && (
-        <div className="grid gap-1">
-          <span className="text-sm font-medium">Pictures on page {pageIndex + 1}</span>
-          {placements.map((placement, index) => (
-            <button
-              key={placement.id}
-              type="button"
-              onClick={() => setSelectedId(placement.id)}
-              aria-pressed={selectedId === placement.id}
-              className={`rounded border px-2 py-1.5 text-left text-sm ${
-                selectedId === placement.id ? "border-primary bg-primary/5" : "hover:bg-muted/50"
-              }`}
-            >
-              Picture {index + 1} — {Math.round(placement.width)} × {Math.round(placement.height)}{" "}
-              pt
-              {placement.pixelWidth > 0
-                ? ` (${placement.pixelWidth} × ${placement.pixelHeight} px)`
-                : ""}
-            </button>
-          ))}
-        </div>
-      )}
       {placements.length === 0 && (
         <p className="text-sm text-muted-foreground">
           No pictures sit directly on page {pageIndex + 1}.
         </p>
       )}
-      {selected && (
-        <div className="grid gap-2 rounded border p-3">
-          <span className="text-sm font-medium">Selected picture</span>
-          {fullPagePicture && (
-            <p className="text-sm text-muted-foreground">
-              This picture IS the whole page — the page is a scan or photo. Moving or deleting it
-              moves or removes the page's entire picture; there is no separate text underneath to
-              edit.
-            </p>
-          )}
-          {selected.rotated ? (
-            <p className="text-sm text-muted-foreground">
-              This picture sits at an angle — it can be deleted here, but not moved or resized.
-            </p>
-          ) : (
-            <div className="flex flex-wrap items-end gap-2">
-              <Label>
-                Size (%)
-                <Input
-                  type="number"
-                  className="w-20"
-                  value={scalePct}
-                  onChange={(event) => setScalePct(event.target.value)}
-                  aria-label="Picture size percent"
-                />
-              </Label>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() => {
-                  const factor = Math.min(4, Math.max(0.1, (Number(scalePct) || 100) / 100));
-                  moveImage(selected, {
-                    x: selected.x,
-                    y: selected.y,
-                    width: selected.width * factor,
-                    height: selected.height * factor,
-                  });
-                }}
-              >
-                Resize picture
-              </Button>
-            </div>
-          )}
-          <div>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  try {
-                    const bytes = await removePdfImage(doc!.bytes, selected);
-                    openDoc({ bytes, name: doc!.name });
-                    setNotice("Picture removed — it is out of the file, not just hidden.");
-                    toast.success("Picture removed");
-                  } catch {
-                    const bytes = await addPdfRect(
-                      doc!.bytes,
-                      selected.page,
-                      {
-                        x: selected.x,
-                        y: selected.y,
-                        width: selected.width,
-                        height: selected.height,
-                      },
-                      { r: 1, g: 1, b: 1 },
-                    );
-                    openDoc({ bytes, name: doc!.name });
-                    setNotice(
-                      "That picture's placement couldn't be taken out directly, so it was covered with a white box. It no longer shows, but its data stays in the file — Redact removes content permanently.",
-                    );
-                  }
-                })
-              }
-            >
-              Delete picture
-            </Button>
-          </div>
-        </div>
+      {selected && fullPagePicture && (
+        <p className="text-sm text-muted-foreground">
+          The picked-up picture IS the whole page — the page is a scan or photo. Moving or deleting
+          it moves or removes the page&apos;s entire picture; there is no separate text underneath
+          to edit.
+        </p>
+      )}
+      {selected && selected.rotated && (
+        <p className="text-sm text-muted-foreground">
+          The picked-up picture sits at an angle — it can be deleted here, but not moved or resized.
+        </p>
       )}
       {notice && <p className="text-sm text-muted-foreground">{notice}</p>}
     </PanelShell>
   );
 }
 
-function CreatePanel({ onResult }: PanelProps) {
+function CreatePanel({ openDoc, onSelectTool }: PanelProps) {
   const { busy, error, run } = useRun();
   const [mode, setMode] = useState<"text" | "images">("text");
   const [title, setTitle] = useState("");
@@ -2254,8 +3880,39 @@ function CreatePanel({ onResult }: PanelProps) {
   const [images, setImages] = useState<
     Array<{ bytes: Uint8Array; kind: "png" | "jpg"; name: string }>
   >([]);
+
+  // Creating IS editing: every start opens the new document right
+  // here on the studio canvas, in the Edit tool, with the full tool
+  // strip live from the first moment — the same big workspace as
+  // opening an existing file, never a separate little wizard.
+  const startInStudio = (bytes: Uint8Array, name: string) => {
+    openDoc({ bytes, name });
+    onSelectTool("edittext");
+    toast.success("Your new PDF is open on the canvas — every tool is ready.");
+  };
+
   return (
     <PanelShell error={error} doc={null}>
+      <p className="text-sm text-muted-foreground">
+        Start a new document and it opens right here on the big canvas with every tool ready — type
+        on it, draw shapes, drop in pictures and the company logo, then download it from above the
+        pages.
+      </p>
+      <div>
+        <Button
+          type="button"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              const blank = await PDFDocument.create();
+              blank.addPage([612, 792]);
+              startInStudio(await blank.save(), "untitled.pdf");
+            })
+          }
+        >
+          <FilePlus2 className="mr-2 size-4" /> Start with a blank page
+        </Button>
+      </div>
       <div className="flex gap-2">
         <Button
           type="button"
@@ -2297,11 +3954,11 @@ function CreatePanel({ onResult }: PanelProps) {
             onClick={() =>
               run(async () => {
                 const bytes = await createPdfFromText(title, body);
-                onResult({ bytes, name: `${title.trim() || "document"}.pdf` });
+                startInStudio(bytes, `${title.trim() || "document"}.pdf`);
               })
             }
           >
-            Create PDF
+            Create PDF and open it here
           </Button>
         </div>
       ) : (
@@ -2334,11 +3991,11 @@ function CreatePanel({ onResult }: PanelProps) {
             onClick={() =>
               run(async () => {
                 const bytes = await createPdfFromImages(images);
-                onResult({ bytes, name: "images.pdf" });
+                startInStudio(bytes, "images.pdf");
               })
             }
           >
-            Create PDF from images
+            Create PDF from images and open it here
           </Button>
         </div>
       )}
@@ -2346,7 +4003,7 @@ function CreatePanel({ onResult }: PanelProps) {
   );
 }
 
-function CombinePanel({ onResult }: PanelProps) {
+function CombinePanel({ onResult, openDoc }: PanelProps) {
   const { busy, error, run } = useRun();
   const [files, setFiles] = useState<StudioDoc[]>([]);
   return (
@@ -2389,6 +4046,10 @@ function CombinePanel({ onResult }: PanelProps) {
         onClick={() =>
           run(async () => {
             const bytes = await combinePdfs(files.map((file) => file.bytes));
+            // The combined file opens right here on the canvas — the
+            // workflow continues in the studio, and the result bar
+            // still offers download / email.
+            openDoc({ bytes, name: "combined.pdf" });
             onResult({ bytes, name: "combined.pdf" });
           })
         }
@@ -2399,7 +4060,7 @@ function CombinePanel({ onResult }: PanelProps) {
   );
 }
 
-function OrganizePanel({ doc, pageCount, thumbs, onResult }: PanelProps) {
+function OrganizePanel({ doc, pageCount, thumbs, onResult, openDoc }: PanelProps) {
   const { busy, error, run } = useRun();
   const [order, setOrder] = useState<number[]>([]);
   const [rotations, setRotations] = useState<Record<number, number>>({});
@@ -2501,6 +4162,7 @@ function OrganizePanel({ doc, pageCount, thumbs, onResult }: PanelProps) {
         onClick={() =>
           run(async () => {
             const bytes = await organizePages(doc!.bytes, order, rotations);
+            openDoc({ bytes, name: `${baseName(doc!.name)}-organized.pdf` });
             onResult({ bytes, name: `${baseName(doc!.name)}-organized.pdf` });
           })
         }
@@ -2511,7 +4173,7 @@ function OrganizePanel({ doc, pageCount, thumbs, onResult }: PanelProps) {
   );
 }
 
-function CommentsPanel({ doc, onResult, registerInteraction }: PanelProps) {
+function CommentsPanel({ doc, onResult, openDoc, registerInteraction }: PanelProps) {
   const { busy, error, run } = useRun();
   const [comments, setComments] = useState<PdfComment[]>([]);
   const [text, setText] = useState("");
@@ -2597,6 +4259,7 @@ function CommentsPanel({ doc, onResult, registerInteraction }: PanelProps) {
         onClick={() =>
           run(async () => {
             const bytes = await addComments(doc!.bytes, comments);
+            openDoc({ bytes, name: `${baseName(doc!.name)}-commented.pdf` });
             onResult({ bytes, name: `${baseName(doc!.name)}-commented.pdf` });
           })
         }
@@ -2624,6 +4287,7 @@ function OcrPanel({ doc, onResult, openDoc }: PanelProps) {
               });
               setProgress("");
               setText(outcome.text);
+              openDoc({ bytes: outcome.bytes, name: `${baseName(doc!.name)}-searchable.pdf` });
               onResult({ bytes: outcome.bytes, name: `${baseName(doc!.name)}-searchable.pdf` });
             })
           }
@@ -2727,7 +4391,7 @@ function ProtectPanel({ doc, onResult }: PanelProps) {
   );
 }
 
-function RedactPanel({ doc, onResult, registerInteraction }: PanelProps) {
+function RedactPanel({ doc, onResult, openDoc, registerInteraction }: PanelProps) {
   const { busy, error, run } = useRun();
   const [rects, setRects] = useState<RedactionRect[]>([]);
   const overlays = useMemo<StudioOverlay[]>(
@@ -2779,6 +4443,7 @@ function RedactPanel({ doc, onResult, registerInteraction }: PanelProps) {
               quality: 0.9,
               redactions: rects,
             });
+            openDoc({ bytes, name: `${baseName(doc!.name)}-redacted.pdf` });
             onResult({ bytes, name: `${baseName(doc!.name)}-redacted.pdf` });
           })
         }
@@ -2793,7 +4458,7 @@ function RedactPanel({ doc, onResult, registerInteraction }: PanelProps) {
   );
 }
 
-function CompressPanel({ doc, onResult }: PanelProps) {
+function CompressPanel({ doc, onResult, openDoc }: PanelProps) {
   const { busy, error, run } = useRun();
   return (
     <PanelShell error={error} needsDoc doc={doc}>
@@ -2809,6 +4474,7 @@ function CompressPanel({ doc, onResult }: PanelProps) {
           onClick={() =>
             run(async () => {
               const bytes = await rasterizePdf(doc!.bytes, { dpi: 150, quality: 0.8 });
+              openDoc({ bytes, name: `${baseName(doc!.name)}-compressed.pdf` });
               onResult({ bytes, name: `${baseName(doc!.name)}-compressed.pdf` });
             })
           }
@@ -2822,6 +4488,7 @@ function CompressPanel({ doc, onResult }: PanelProps) {
           onClick={() =>
             run(async () => {
               const bytes = await rasterizePdf(doc!.bytes, { dpi: 100, quality: 0.7 });
+              openDoc({ bytes, name: `${baseName(doc!.name)}-smallest.pdf` });
               onResult({ bytes, name: `${baseName(doc!.name)}-smallest.pdf` });
             })
           }
@@ -2835,6 +4502,7 @@ function CompressPanel({ doc, onResult }: PanelProps) {
           onClick={() =>
             run(async () => {
               const bytes = await compressPdfLossless(doc!.bytes);
+              openDoc({ bytes, name: `${baseName(doc!.name)}-optimized.pdf` });
               onResult({ bytes, name: `${baseName(doc!.name)}-optimized.pdf` });
             })
           }
@@ -2851,7 +4519,7 @@ function CompressPanel({ doc, onResult }: PanelProps) {
   );
 }
 
-function FormPanel({ doc, onResult, registerInteraction }: PanelProps) {
+function FormPanel({ doc, onResult, openDoc, registerInteraction }: PanelProps) {
   const { busy, error, run } = useRun();
   const [fields, setFields] = useState<FormFieldSpec[]>([]);
   const [name, setName] = useState("");
@@ -2945,6 +4613,7 @@ function FormPanel({ doc, onResult, registerInteraction }: PanelProps) {
         onClick={() =>
           run(async () => {
             const bytes = await prepareForm(doc!.bytes, fields);
+            openDoc({ bytes, name: `${baseName(doc!.name)}-form.pdf` });
             onResult({ bytes, name: `${baseName(doc!.name)}-form.pdf` });
           })
         }
@@ -3295,17 +4964,16 @@ export function PdfStudio() {
               Viewing is the home mode — nothing changes the file until you switch modes and save.
             </span>
           </div>
-          {tool !== "esign" && (
-            <StudioViewer
-              doc={doc}
-              pageCount={pageCount}
-              pageIndex={pageIndex}
-              onPageChange={setPageIndex}
-              thumbs={thumbs}
-              interaction={interaction}
-              overlays={interaction?.overlays ?? []}
-            />
-          )}
+          <StudioViewer
+            doc={doc}
+            pageCount={pageCount}
+            pageIndex={pageIndex}
+            onPageChange={setPageIndex}
+            thumbs={thumbs}
+            interaction={interaction}
+            overlays={interaction?.overlays ?? []}
+            onOpenRequest={() => fileInput.current?.click()}
+          />
           <div className="rounded border p-4">
             <h3 className="mb-3 font-medium">{active.label}</h3>
             {result && (

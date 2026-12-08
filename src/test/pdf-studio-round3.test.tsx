@@ -1,7 +1,7 @@
 import { Blob as NodeBlob } from "node:buffer";
 import { resolve } from "node:path";
 import { createCanvas, DOMMatrix, ImageData, Path2D, type Canvas } from "@napi-rs/canvas";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PdfStudio, StudioViewer } from "@/components/dashboard/PdfStudio";
@@ -122,6 +122,31 @@ function dispatchGesture(target: HTMLElement, type: string, scale?: number) {
   });
 }
 
+/** jsdom reports zero geometry; give the page image and its frame a
+ * real 612x792 box so page taps land in PDF points (clientX = PDF x,
+ * clientY = 792 - PDF y). */
+function stubPageGeometry(img: HTMLElement) {
+  const rect = {
+    left: 0,
+    top: 0,
+    width: 612,
+    height: 792,
+    right: 612,
+    bottom: 792,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  } as DOMRect;
+  vi.spyOn(img, "getBoundingClientRect").mockReturnValue(rect);
+  const frame = img.closest("[data-pdf-page-frame]");
+  if (frame) vi.spyOn(frame as HTMLElement, "getBoundingClientRect").mockReturnValue(rect);
+}
+
+function tapPage(img: HTMLElement, clientX: number, clientY: number) {
+  fireEvent.mouseDown(img, { clientX, clientY });
+  fireEvent.mouseUp(img, { clientX, clientY });
+}
+
 describe("PDF Studio round 3", () => {
   it("opens a handed-over report PDF in View mode, never in the sign flow", async () => {
     const bytes = await reportFixture();
@@ -145,30 +170,52 @@ describe("PDF Studio round 3", () => {
     render(<PdfStudio />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit text mode" }));
     // Extraction runs through the pdf.js worker; on a cold CI runner
-    // that takes longer than the default 1s query timeout.
-    const lineButton = await screen.findByRole(
-      "button",
-      { name: "Edit line: TOTAL PRICE 44500" },
-      { timeout: 30000 },
+    // that takes longer than the default 1s query timeout. The panel
+    // is ready when its on-page guidance replaces the reading note.
+    await screen.findByText(/Everything happens on the page/, undefined, { timeout: 30000 });
+    // The old list flow is gone: no per-line buttons, no panel form.
+    expect(screen.queryByRole("button", { name: /Edit line:/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Save change into the PDF")).not.toBeInTheDocument();
+    // Tap the TOTAL PRICE line right on the page (baseline y=660pt →
+    // clientY 792−660=132 with the stub) and the editor opens over
+    // the line itself, pre-filled with its words. The page image is
+    // re-queried on every retry: the viewer replaces the node when a
+    // save reloads the document, and taps on a detached node are
+    // silently lost.
+    await waitFor(
+      async () => {
+        if (!screen.queryByTestId("studio-inline-editor-input")) {
+          const imgNow = await screen.findByAltText("Page 1 of report.pdf", undefined, {
+            timeout: 10000,
+          });
+          stubPageGeometry(imgNow);
+          tapPage(imgNow, 100, 132);
+        }
+        expect(screen.getByTestId("studio-inline-editor-input")).toBeInTheDocument();
+      },
+      { timeout: 60000, interval: 400 },
     );
-    fireEvent.click(lineButton);
-    const input = await screen.findByLabelText("Line text");
+    const input = screen.getByTestId("studio-inline-editor-input");
+    expect(input).toHaveValue("TOTAL PRICE 44500");
     fireEvent.change(input, { target: { value: "TOTAL PRICE 46500" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save change into the PDF" }));
+    fireEvent.keyDown(input, { key: "Enter" });
     expect(
       await screen.findByText(/Saved into the file/, undefined, { timeout: 30000 }),
     ).toBeInTheDocument();
-    // The reopened document's line list carries the new words.
-    expect(
-      await screen.findByRole(
-        "button",
-        { name: "Edit line: TOTAL PRICE 46500" },
-        { timeout: 30000 },
-      ),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Edit line: TOTAL PRICE 44500" }),
-    ).not.toBeInTheDocument();
+    // Reopen the line on the page: it now carries the new words.
+    await waitFor(
+      async () => {
+        if (!screen.queryByTestId("studio-inline-editor-input")) {
+          const imgNow = await screen.findByAltText("Page 1 of report.pdf", undefined, {
+            timeout: 10000,
+          });
+          stubPageGeometry(imgNow);
+          tapPage(imgNow, 100, 132);
+        }
+        expect(screen.getByTestId("studio-inline-editor-input")).toHaveValue("TOTAL PRICE 46500");
+      },
+      { timeout: 60000, interval: 400 },
+    );
   }, 120000);
 
   it("deletes a logo through the Elements UI and the file no longer contains it", async () => {
@@ -187,15 +234,26 @@ describe("PDF Studio round 3", () => {
     crmState.pdfStudioRequest = { doc: { bytes, name: "invoice.pdf" } };
     render(<PdfStudio />);
     fireEvent.click(await screen.findByRole("button", { name: /Elements/ }));
-    const pictureButton = await screen.findByRole(
-      "button",
-      { name: /Picture 1/ },
-      { timeout: 30000 },
+    // The old picture list is gone.
+    expect(screen.queryByRole("button", { name: /Picture 1/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Delete picture")).not.toBeInTheDocument();
+    // Tap the logo on the page (centre 160pt, 630pt → clientY 162)
+    // and it picks up with a frame; Remove rides the frame. (The
+    // page image is re-queried per retry — see the edit test.)
+    await waitFor(
+      async () => {
+        if (!screen.queryByRole("button", { name: "Remove" })) {
+          const imgNow = await screen.findByAltText("Page 1 of invoice.pdf", undefined, {
+            timeout: 10000,
+          });
+          stubPageGeometry(imgNow);
+          tapPage(imgNow, 160, 162);
+        }
+        expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
+      },
+      { timeout: 60000, interval: 400 },
     );
-    fireEvent.click(pictureButton);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Delete picture" }, { timeout: 30000 }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(
       await screen.findByText(/Picture removed — it is out of the file/, undefined, {
         timeout: 30000,
