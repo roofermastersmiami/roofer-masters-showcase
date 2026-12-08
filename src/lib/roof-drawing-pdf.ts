@@ -1010,6 +1010,15 @@ export async function roofDrawingPdf(
       }
     : m.edges;
   const pitchChangeLf = serviceEdges ? serviceEdges.pitch_change : 0;
+  // Cover junction: seams where a near-flat section dies into a
+  // slope (patio-cover tie-ins). The service classifies them
+  // separately from pitch_change (its drainage classifier), so a
+  // report whose only such seam is a cover tie-in otherwise prints
+  // "Pitch change 0.0 ft" and the seam appears nowhere in the
+  // numbers (2602: 28.9 lf). The row prints only when the service
+  // measured the class (> 0) — absent/pre-5j drawings and roofs
+  // without a cover tie-in keep the exact legacy table.
+  const coverJunctionLf = serviceEdges?.cover_junction ?? 0;
   const suggestedExtraSqFt =
     m.area * 0.05 + edges.valley * 2.3 + edges.hip * 0.7 + edges.rake * 0.25;
   const suggestedPct = m.area > 0 ? (suggestedExtraSqFt / m.area) * 100 : 0;
@@ -1146,6 +1155,9 @@ export async function roofDrawingPdf(
       ["Step", ft(0)],
       ["Wall", ft(0)],
       ["Pitch change", ft(pitchChangeLf)],
+      ...(coverJunctionLf > 0
+        ? ([["Cover junction", ft(coverJunctionLf)]] as Array<[string, string]>)
+        : []),
     ],
     30,
     158,

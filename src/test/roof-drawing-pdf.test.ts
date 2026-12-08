@@ -118,6 +118,79 @@ describe("service edge totals in the report (step 8)", () => {
   });
 });
 
+describe("cover junction row in the report (PDF-LINE-COVER-JUNCTION)", () => {
+  const pageTexts = async (bytes: Uint8Array) => {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({
+      data: bytes,
+      isEvalSupported: false,
+    } as never).promise;
+    const texts: string[] = [];
+    for (let index = 1; index <= doc.numPages; index++) {
+      const page = await doc.getPage(index);
+      const content = await page.getTextContent();
+      texts.push(content.items.map((item) => (item as { str: string }).str).join(" "));
+    }
+    return texts.join("\n");
+  };
+  const render = async (edgeLengths: Record<string, number>) => {
+    const variant = {
+      ...response,
+      roof: { ...response.roof, edge_lengths_lf: edgeLengths },
+    } as unknown as RoofDetectionResponse;
+    const drawing = detectedFacetsToDrawing(variant, "Metal Roof");
+    const bytes = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      "2602 West 71st Place, Hialeah, FL 33016",
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    return { drawing, text: await pageTexts(bytes) };
+  };
+
+  it("carries cover_junction into the drawing and prints the row when > 0", async () => {
+    const { drawing, text } = await render({
+      ridge: 14,
+      hip: 108,
+      valley: 0,
+      eave: 172,
+      rake: 0,
+      pitch_change: 0,
+      cover_junction: 28.9,
+    });
+    expect(drawing.service_edge_lengths_lf?.cover_junction).toBe(28.9);
+    expect(text).toContain("Cover junction");
+    expect(text).toContain("28.9 ft.");
+    expect(text).toContain("Pitch change");
+    expect(text).toContain("0.0 ft.");
+  });
+
+  it("prints no Cover junction row when the class is absent or zero", async () => {
+    const absent = await render({
+      ridge: 14,
+      hip: 108,
+      valley: 0,
+      eave: 172,
+      rake: 0,
+      pitch_change: 0,
+    });
+    expect(absent.text).not.toContain("Cover junction");
+    const zero = await render({
+      ridge: 14,
+      hip: 108,
+      valley: 0,
+      eave: 172,
+      rake: 0,
+      pitch_change: 0,
+      cover_junction: 0,
+    });
+    expect(zero.text).not.toContain("Cover junction");
+  });
+});
+
 describe("report polish (step 10)", () => {
   it("renders the filled pages when facet seam traces are offset by a hairline", async () => {
     // Two slopes whose traces of the shared seam sit 0.06 ft apart
