@@ -145,6 +145,22 @@ OUTLINE_SUPPORT_INNER_M = float(os.getenv("OUTLINE_SUPPORT_INNER_M", "0.35"))
 OUTLINE_SUPPORT_SHARE = float(os.getenv("OUTLINE_SUPPORT_SHARE", "0.25"))
 OUTLINE_MIN_OFFSET_M = float(os.getenv("OUTLINE_MIN_OFFSET_M", "0.05"))
 OUTLINE_SAMPLE_STEP_M = 0.25
+# The eave correction (_eave_corrected_outline): the shipped
+# outline is an area-matched uniform offset of the footprint, so
+# individual chains sit off the roof edge in both directions —
+# past it where the house's real overhang is below average
+# (Miramar 3062, Dec 2026: the north chain hangs ~0.75 m past the
+# last on-plane point toward the trees, the facet-2 west chain
+# ~1.0 m across the pool enclosure), short of it where the
+# overhang is above average. The correction is computed on the
+# shipped tiling and emitted as evidence (lidar.drawing_outline_
+# latlon) for the drawing layer to trim to: it never feeds back
+# into the measurement pipeline, whose arbitration is calibrated
+# on the uncorrected outline (re-running the labelling on a
+# corrected outline reshuffles the facet set — measured live:
+# Miramar's cone facet was withdrawn).
+EAVE_CORRECT_MIN_M = float(os.getenv("EAVE_CORRECT_MIN_M", "0.15"))
+EAVE_CORRECT_CAP_M = float(os.getenv("EAVE_CORRECT_CAP_M", "1.2"))
 RING_EVIDENCE_ADJACENCY_M = float(os.getenv("RING_EVIDENCE_ADJACENCY_M", "1.0"))
 RING_EVIDENCE_Z_CAP_M = float(os.getenv("RING_EVIDENCE_Z_CAP_M", "0.25"))
 # Competing planes: largest-first resolution drops a candidate that keeps
@@ -4026,6 +4042,201 @@ def _point_cloud_outline(
         return grown, strip
     except Exception:  # noqa: BLE001 — the outline must never break a drawing
         return base_outline, empty
+
+
+def _eave_corrected_outline(
+    outline: Polygon,
+    footprint: Polygon,
+    facet_polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    points: np.ndarray,
+) -> Polygon | None:
+    """The shipped outline pulled onto the point-supported roof
+    edge, chain by chain, in both directions — or None when the
+    evidence supports no correction (the caller then emits no
+    correction and the drawing keeps the shipped outline).
+
+    The shipped outline is an area-matched uniform offset of the
+    footprint: right on average, wrong chain by chain. This pass
+    re-measures each chain (ring hop) against the points that lie
+    on the chain's own facet plane, over the hop's whole corridor
+    — see the verdict code for the method and its measured
+    failure modes. A hop shifts by its corridor extent, capped
+    at EAVE_CORRECT_CAP_M, when the extent clears
+    EAVE_CORRECT_MIN_M; hops under a metre carry no verdict of
+    their own (their endpoints follow their neighbours' mitres).
+    The rebuilt ring (mitre intersections, bounded, with a bevel
+    fallback at near-parallel corners) must be valid and must
+    still cover the footprint — the wall line is the floor, and
+    a rebuild that would cut it is clamped to it. Any doubt
+    returns None.
+
+    The result is EVIDENCE for the drawing layer (emitted as
+    lidar.drawing_outline_latlon): the measurement pipeline
+    itself is never re-run on it (see the EAVE_CORRECT_*
+    constants for why)."""
+    try:
+        if (
+            points is None
+            or len(points) == 0
+            or outline.is_empty
+            or outline.geom_type != "Polygon"
+            or not facet_polygons
+        ):
+            return None
+        # No simplification: the tiling union's own vertices are
+        # the chain structure — they sit at facet corners, so each
+        # ring hop belongs to one facet and carries one extent
+        # verdict. (Douglas-Peucker would merge hops across facet
+        # boundaries into diagonals whose single offset is wrong
+        # for every facet they cross.)
+        base = outline
+        if base.is_empty or base.geom_type != "Polygon" or not base.is_valid:
+            return None
+        ring = list(base.exterior.coords)
+        if len(ring) < 4:
+            return None
+        n_seg = len(ring) - 1
+        seg_lens = [
+            math.hypot(x1 - x0, y1 - y0)
+            for (x0, y0), (x1, y1) in zip(ring, ring[1:])
+        ]
+        if any(length <= 1e-9 for length in seg_lens):
+            return None
+        pts_xy = points[:, :2]
+        pts_z = points[:, 2]
+        # One verdict per ring hop, measured on the hop's whole
+        # corridor (the cross-section method of the Dec 2026 eave
+        # audit): the owner is the facet inside the hop's midpoint,
+        # the supporters are the pool points on that facet's plane
+        # within the corridor, and the extent is their 95th
+        # percentile — the Phase 5h statistic, chosen there
+        # because real scans stripe along flight lines and any
+        # per-sample continuity chain breaks on sparse edges.
+        # Per-sample verdicts were tried first on Miramar and
+        # failed both ways: starved corridors on the tapering
+        # north edge (a third of the samples silent) and cross-
+        # talk where a hop spans two facets' edges. The pooled
+        # corridor reads the chain the audit's cross-sections
+        # verified. One guard the percentile needs: a detached
+        # coplanar cluster past the surface's end (the pool
+        # enclosure west of Miramar's facet-2: the roof ends at
+        # −1.0 m, the enclosure top resumes at +0.25 m on the same
+        # plane extension) — so the percentile is taken over the
+        # supporters up to the first wide gap above the median
+        # supporter: the surface's own mass, never a cluster
+        # floating past a void.
+        offsets: dict[int, float] = {}
+        for seg in range(n_seg):
+            if seg_lens[seg] < 1.0:
+                continue
+            (x0, y0), (x1, y1) = ring[seg], ring[seg + 1]
+            span = seg_lens[seg]
+            ux, uy = (x1 - x0) / span, (y1 - y0) / span
+            mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            nx, ny = _outward_normal(base, mx, my, ux, uy)
+            probe = Point(mx - nx * 0.4, my - ny * 0.4)
+            owner = _tiling_side_label(probe, facet_polygons)
+            if owner < 0 or owner >= len(plane_models):
+                continue
+            a, b, c = plane_models[owner]
+            rel = pts_xy - np.array([mx, my])
+            along = rel @ np.array([ux, uy])
+            perp = rel @ np.array([nx, ny])
+            plane_z = a * pts_xy[:, 0] + b * pts_xy[:, 1] + c
+            mask = (
+                (np.abs(along) <= span / 2.0)
+                & (perp >= -(EAVE_CORRECT_CAP_M + 0.6))
+                & (perp <= EAVE_CORRECT_CAP_M + 0.6)
+                & (np.abs(pts_z - plane_z) <= OUTLINE_SUPPORT_TOL_M)
+            )
+            sup = np.sort(perp[mask])
+            if len(sup) < 10:
+                continue
+            med = float(np.median(sup))
+            above = sup[sup >= med]
+            cut = len(sup)
+            if len(above) > 1:
+                big = np.nonzero(np.diff(above) > 0.5)[0]
+                if len(big):
+                    cut = int(np.searchsorted(sup, above[big[0]])) + 1
+            extent = float(np.percentile(sup[:cut], 95))
+            if extent >= EAVE_CORRECT_MIN_M:
+                offsets[seg] = min(extent, EAVE_CORRECT_CAP_M)
+            elif extent <= -EAVE_CORRECT_MIN_M:
+                offsets[seg] = max(extent, -EAVE_CORRECT_CAP_M)
+        if not offsets:
+            return None
+        # Rebuild the ring from the shifted edge lines.
+        edge_u: list[tuple[float, float]] = []
+        edge_q: list[tuple[float, float]] = []
+        for seg in range(n_seg):
+            (x0, y0), (x1, y1) = ring[seg], ring[seg + 1]
+            span = seg_lens[seg]
+            ux, uy = (x1 - x0) / span, (y1 - y0) / span
+            nx, ny = _outward_normal(base, x0, y0, ux, uy)
+            off = offsets.get(seg, 0.0)
+            edge_u.append((ux, uy))
+            edge_q.append((x0 + nx * off, y0 + ny * off))
+        vertices: list[tuple[float, float]] = []
+        bound = 2.5 * max(abs(v) for v in offsets.values()) + 0.25
+        for seg in range(n_seg):
+            prev = (seg - 1) % n_seg
+            vx, vy = ring[seg]
+            ux1, uy1 = edge_u[prev]
+            qx1, qy1 = edge_q[prev]
+            ux2, uy2 = edge_u[seg]
+            qx2, qy2 = edge_q[seg]
+            det = ux1 * uy2 - uy1 * ux2
+            if abs(det) <= 1e-9:
+                vertices.append((vx, vy))
+                continue
+            t = ((qx2 - qx1) * uy2 - (qy2 - qy1) * ux2) / det
+            px, py = qx1 + t * ux1, qy1 + t * uy1
+            if math.hypot(px - vx, py - vy) > bound:
+                # Near-parallel adjoining edges (a sub-sample hop
+                # in the tiling ring) put the mitre intersection
+                # arbitrarily far away: bevel the corner instead —
+                # shift the vertex by the two edges' average
+                # shift vector.
+                n1x, n1y = _outward_normal(base, vx, vy, ux1, uy1)
+                n2x, n2y = _outward_normal(base, vx, vy, ux2, uy2)
+                o1 = offsets.get(prev, 0.0)
+                o2 = offsets.get(seg, 0.0)
+                px = vx + 0.5 * (n1x * o1 + n2x * o2)
+                py = vy + 0.5 * (n1y * o1 + n2y * o2)
+                if math.hypot(px - vx, py - vy) > bound:
+                    return None
+            vertices.append((px, py))
+        corrected = Polygon(vertices + [vertices[0]])
+        if corrected.is_empty:
+            return None
+        if not corrected.is_valid or corrected.geom_type != "Polygon":
+            # A fold at a short corner hop (opposing offsets on a
+            # sub-sample hop can bowtie the ring): repair the
+            # validity and keep the main body; the footprint floor
+            # and symmetric-difference checks below still apply.
+            repaired = _largest_polygon_part(corrected.buffer(0))
+            if repaired is None or not repaired.is_valid:
+                return None
+            corrected = repaired
+        if footprint.difference(corrected).area > 0.001 * footprint.area:
+            # A chain whose evidence ends inside the wall line
+            # (the fitted surface stops at the wall on a chain the
+            # uniform offset pushed well past it) would cut the
+            # footprint: clamp the rebuild at the wall line
+            # instead of discarding every chain's correction.
+            clamped = _largest_polygon_part(corrected.union(footprint))
+            if clamped is None or not clamped.is_valid:
+                return None
+            corrected = clamped
+            if footprint.difference(corrected).area > 0.001 * footprint.area:
+                return None
+        if base.symmetric_difference(corrected).area > 0.25 * base.area:
+            return None
+        return corrected
+    except Exception:  # noqa: BLE001 — evidence must never break a measurement
+        return None
 
 
 def _grown_partition(
@@ -11409,6 +11620,7 @@ def _facets_from_local_points(
     from_local: Transformer,
     ring_points: np.ndarray | None = None,
     footprint_provider: str | None = None,
+    outline_out: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, float] | None, bool, dict[str, Any] | None]:
     """Fit roof planes to deduplicated local-metric points and express each
     facet boundary back in lat/lon with modeled elevations. Ring points
@@ -11526,6 +11738,19 @@ def _facets_from_local_points(
                     public["centre_lon"] = round(float(clon), 7)
                     public["slope"] = round(float(surf["slope"]), 3)
                 public["radius_m"] = round(float(surf["radius_m"]), 2)
+                if surf.get("rim_radius_m"):
+                    # The fitted RIM radius (the circle the turret's
+                    # edge actually sits on), as opposed to radius_m
+                    # above, which is the surface's support/claim
+                    # radius and runs metres past the rim. A renderer
+                    # that wants to draw the cone as its circle needs
+                    # this number; without it the only geometry on
+                    # the wire is the label-region ring, which is not
+                    # the rim (Miramar 3062: ring vertices run from
+                    # r=1.2 m to r=5.3 m around a 2.33 m rim).
+                    public["rim_radius_m"] = round(
+                        float(surf["rim_radius_m"]), 3
+                    )
                 raw_facets[-1]["curved"] = public
                 raw_facets[-1]["_surface"] = surf
     # Gutters: the drawing's own when one shipped, else the fitted
@@ -11617,6 +11842,44 @@ def _facets_from_local_points(
                     - emitted_totals["eave"],
                     1,
                 )
+    if outline_out is not None and drawing_ready:
+        # Eave correction evidence for the drawing layer: the
+        # shipped outline re-measured against the point-supported
+        # edge (see _eave_corrected_outline). Computed on the
+        # conditioned polygons that are about to ship; emitted
+        # only when a correction is supported, and never fed back
+        # into this pipeline.
+        try:
+            from shapely.ops import unary_union
+
+            shipped_outline = unary_union(boundary_polygons)
+            if shipped_outline.geom_type == "MultiPolygon":
+                shipped_outline = max(
+                    shipped_outline.geoms, key=lambda part: part.area
+                )
+            evidence_points = unique_points
+            if ring_points is not None and len(ring_points):
+                evidence_points = np.vstack([unique_points, ring_points])
+            corrected_outline = _eave_corrected_outline(
+                shipped_outline,
+                footprint_local,
+                boundary_polygons,
+                [
+                    tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
+                    for facet in raw_facets
+                ],
+                evidence_points,
+            )
+            if corrected_outline is not None:
+                outline_out["drawing_outline_latlon"] = [
+                    [round(float(lat), 7), round(float(lon), 7)]
+                    for lon, lat in (
+                        from_local.transform(x, y)
+                        for x, y in corrected_outline.exterior.coords
+                    )
+                ]
+        except Exception:  # noqa: BLE001 — evidence must never break a measurement
+            pass
     return all_facets, edge_lengths, drawing_ready, gutters
 
 
@@ -12170,12 +12433,19 @@ def _read_lidar_facets(
         if tile_ring_points
         else np.empty((0, 3))
     )
+    outline_out: dict[str, Any] = {}
     all_facets, edge_lengths, drawing_ready, gutters = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
+        outline_out=outline_out,
     )
 
     return all_facets, {
+        **(
+            {"drawing_outline_latlon": outline_out["drawing_outline_latlon"]}
+            if "drawing_outline_latlon" in outline_out
+            else {}
+        ),
         "edge_lengths_lf": edge_lengths,
         "gutters": gutters,
         "drawing_ready": drawing_ready,
@@ -12647,11 +12917,18 @@ def _tnm_points_local(
         if tile_ring_points
         else np.empty((0, 3))
     )
+    outline_out: dict[str, Any] = {}
     all_facets, edge_lengths, drawing_ready, gutters = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
+        outline_out=outline_out,
     )
     return all_facets, {
+        **(
+            {"drawing_outline_latlon": outline_out["drawing_outline_latlon"]}
+            if "drawing_outline_latlon" in outline_out
+            else {}
+        ),
         "edge_lengths_lf": edge_lengths,
         "gutters": gutters,
         "drawing_ready": drawing_ready,

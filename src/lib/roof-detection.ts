@@ -37,6 +37,25 @@ const facetSchema = z.object({
       ]),
     })
     .optional(),
+  // Phase 5d: a curved facet's descriptor. For a cone the service
+  // ships the fitted centre, the cone's constant slope, the support
+  // radius (radius_m — the claim disc, metres past the rim) and,
+  // when its rim redraw ran, rim_radius_m: the radius of the circle
+  // the turret's edge actually sits on. The facet's boundary ring is
+  // the cone's tiling REGION, not that circle — it can carry claim
+  // fragments metres outside the rim and chords dipping toward the
+  // centre — so the converter redraws a cone facet's drawing
+  // polygon from this descriptor (see the consolidation step).
+  curved: z
+    .object({
+      kind: z.string().min(1),
+      centre_lat: z.number().finite().min(-90).max(90).optional(),
+      centre_lon: z.number().finite().min(-180).max(180).optional(),
+      slope: z.number().finite().nonnegative().optional(),
+      radius_m: z.number().finite().positive().optional(),
+      rim_radius_m: z.number().finite().positive().optional(),
+    })
+    .optional(),
   // Phase 5j: the service's own classification of each ring
   // segment (segment k runs from boundary vertex k to k+1),
   // measured on the emitted rings with the service's geometric
@@ -96,6 +115,14 @@ const lidarSchema = z.object({
   building_class_points: z.number().int().nonnegative().optional(),
   raw_building_class_points: z.number().int().nonnegative().optional(),
   duplicate_points_removed: z.number().int().nonnegative().optional(),
+  // The eave correction: the shipped outline re-measured by the
+  // service against the point-supported roof edge, chain by
+  // chain (see _eave_corrected_outline in the service). Present
+  // only when a correction was supported; the converter trims
+  // the drawing's tiling to it below. [lat, lon] pairs, closed.
+  drawing_outline_latlon: z
+    .array(z.tuple([z.number().finite(), z.number().finite()]))
+    .optional(),
 });
 
 const roofSchema = z.object({
@@ -958,6 +985,11 @@ export function detectedFacetsToDrawing(
     };
     for (let i = 0; i < rings.length; i++)
       for (let j = i + 1; j < rings.length; j++) {
+        // A curved facet is never merged into a plane: its refit
+        // "plane" is the flat average of a round ring, which can
+        // sit within 2° of a genuinely flat neighbour (Miramar's
+        // facet-8) and would swallow the turret's disc whole.
+        if (projected[i]?.facet.curved || projected[j]?.facet.curved) continue;
         const planeI = facetPlanes[i];
         const planeJ = facetPlanes[j];
         if (!planeI || !planeJ) continue;
@@ -1513,6 +1545,365 @@ export function detectedFacetsToDrawing(
   } catch {
     // Consolidation is cosmetic; the unconsolidated facets still
     // convert and measure correctly.
+  }
+
+  // --- Curved cone facets: redraw the turret as its rim circle ---
+  // The service's ring for a cone facet is its tiling REGION — the
+  // territory the cone's label won in the DSM labelling — not the
+  // turret. On Miramar 3062 the shipped facet-11 ring runs from
+  // r=1.2 m (a chord dipping toward the centre) to r=5.3 m (a claim
+  // fragment east of the turret, over the main slope) around a
+  // fitted rim of r=2.33 m: drawn as-is the turret's circle never
+  // appears, the fragment reads as a phantom triangle on the main
+  // roof, and the planar facet whose territory overlaps the disc
+  // (facet-10) draws as a rectangle floating on the cone. The
+  // measurement is not in the ring — the service credits the cone
+  // its true curved area from the descriptor — so the DRAWING is
+  // re-tiled here, after consolidation (whose calibrated folds must
+  // see the geometry they were tuned on), inside the tiling union:
+  // the cone facet becomes the rim disc (a 64-gon; at turret radii
+  // its chords sit millimetres off the true circle, so the sketch
+  // reads as a circle — the drawing model has no arc primitive),
+  // neighbours give up the disc territory they held, and the cone's
+  // old territory outside the disc goes to the neighbours it
+  // borders, longest border first (the service's remainder rule).
+  // Any step that cannot keep the tiling exact abandons the redraw
+  // for that cone and keeps the service's ring as shipped.
+  for (let ci = 0; ci < facetsPoints.length; ci++) {
+    const curved = projected[ci]?.facet.curved;
+    if (!curved || curved.kind !== "cone") continue;
+    if (curved.centre_lat === undefined || curved.centre_lon === undefined) continue;
+    const rimM = curved.rim_radius_m;
+    if (!rimM || rimM < 0.5) continue;
+    const snapshot = facetsPoints.map((points) => points.map((p) => ({ ...p })));
+    const restore = () => {
+      facetsPoints.length = 0;
+      facetsPoints.push(...snapshot);
+    };
+    try {
+      type RingFt = [number, number][];
+      const closedOf = (points: LocalPoint[]): RingFt => {
+        const ring = points.map((p) => [p.x, p.z] as [number, number]);
+        const first = ring[0];
+        return first ? [...ring, first] : ring;
+      };
+      const areaOf = (ring: RingFt) => {
+        let area = 0;
+        for (let i = 0; i < ring.length - 1; i++) {
+          const a = ring[i]!;
+          const b = ring[i + 1]!;
+          area += a[0] * b[1] - b[0] * a[1];
+        }
+        return Math.abs(area) / 2;
+      };
+      // Length of chain (open ring) that runs along target's border,
+      // sampled — the border test the fold pass uses, restated for
+      // this scope.
+      const borderLength = (chain: RingFt, target: RingFt) => {
+        let bordered = 0;
+        for (let e = 0; e < chain.length - 1; e++) {
+          const a = chain[e]!;
+          const b = chain[e + 1]!;
+          const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (length < 1e-9) continue;
+          const steps = Math.max(1, Math.ceil(length / 0.25));
+          for (let s = 0; s < steps; s++) {
+            const t = (s + 0.5) / steps;
+            const px = a[0] + (b[0] - a[0]) * t;
+            const pz = a[1] + (b[1] - a[1]) * t;
+            let best = Infinity;
+            for (let j = 0; j < target.length - 1; j++) {
+              const c = target[j]!;
+              const d = target[j + 1]!;
+              const dx = d[0] - c[0];
+              const dz = d[1] - c[1];
+              const lenSq = dx * dx + dz * dz;
+              let u = lenSq === 0 ? 0 : ((px - c[0]) * dx + (pz - c[1]) * dz) / lenSq;
+              u = Math.max(0, Math.min(1, u));
+              best = Math.min(best, Math.hypot(px - (c[0] + u * dx), pz - (c[1] + u * dz)));
+            }
+            if (best <= 0.08) bordered += length / steps;
+          }
+        }
+        return bordered;
+      };
+      const centre = {
+        x: (curved.centre_lon - originLon) * longitudeScale * FEET_PER_METER,
+        z: (originLat - curved.centre_lat) * METERS_PER_LAT_DEGREE * FEET_PER_METER,
+      };
+      const rimFt = rimM * FEET_PER_METER;
+      const slope = curved.slope ?? 0;
+      const own = facetsPoints[ci]!;
+      // The cone's surface from its own emitted vertices:
+      // elevation = apex - slope * r, apex by least squares.
+      let apex = 0;
+      for (const p of own) apex += p.elevation + slope * Math.hypot(p.x - centre.x, p.z - centre.z);
+      apex = own.length ? apex / own.length : 0;
+      const coneElevation = (x: number, z: number) =>
+        apex - slope * Math.hypot(x - centre.x, z - centre.z);
+      const DISC_SEGMENTS = 64;
+      const disc: RingFt = [];
+      for (let k = 0; k < DISC_SEGMENTS; k++) {
+        const t = (k / DISC_SEGMENTS) * Math.PI * 2;
+        disc.push([centre.x + rimFt * Math.cos(t), centre.z + rimFt * Math.sin(t)]);
+      }
+      disc.push(disc[0]!);
+      const discArea = Math.PI * rimFt * rimFt;
+      const currentRings = facetsPoints.map((points) => closedOf(points));
+      const areaBefore = currentRings.reduce((sum, ring) => sum + areaOf(ring), 0);
+      const unionAll = polygonClipping.union(
+        [currentRings[0]!],
+        ...currentRings.slice(1).map((ring) => [ring]),
+      );
+      const clipped = polygonClipping.intersection([disc], unionAll);
+      let coneRing: RingFt | null = null;
+      let coneRingArea = 0;
+      for (const poly of clipped) {
+        const outer = poly[0];
+        if (!outer) continue;
+        const holeArea = poly.slice(1).reduce((sum, ring) => sum + areaOf(ring), 0);
+        const outerArea = areaOf(outer);
+        if (holeArea > Math.max(1, outerArea * 0.02)) continue;
+        if (outerArea > coneRingArea) {
+          coneRing = outer;
+          coneRingArea = outerArea;
+        }
+      }
+      if (!coneRing || coneRingArea < 0.6 * discArea) {
+        restore();
+        continue;
+      }
+      // Neighbours give up the disc territory they held.
+      let aborted = false;
+      const newRings: (RingFt | null)[] = currentRings.map((ring, j) => {
+        if (j === ci) return coneRing;
+        const diff = polygonClipping.difference([ring], [[coneRing!]]);
+        if (diff.length === 0) return null; // fully inside the disc: not ours to erase
+        let largest: RingFt | null = null;
+        let largestArea = 0;
+        let keptArea = 0;
+        for (const poly of diff) {
+          const outer = poly[0];
+          if (!outer) continue;
+          const holeArea = poly.slice(1).reduce((sum, r) => sum + areaOf(r), 0);
+          if (holeArea > Math.max(1, areaOf(outer) * 0.02)) return null;
+          keptArea += areaOf(outer);
+          if (areaOf(outer) > largestArea) {
+            largestArea = areaOf(outer);
+            largest = outer;
+          }
+        }
+        if (!largest) return null;
+        // A neighbour split into real parts by the disc is not a
+        // redraw this step can prove; abandon the cone instead.
+        if (keptArea - largestArea > Math.max(1, areaOf(ring) * 0.02)) return null;
+        return largest;
+      });
+      if (newRings.some((ring) => ring === null)) {
+        restore();
+        continue;
+      }
+      // The cone's old territory outside the disc (the claim
+      // fragment) goes to the neighbours it borders.
+      const wedge = polygonClipping.difference([currentRings[ci]!], [[coneRing]]);
+      for (const part of wedge) {
+        const outer = part[0];
+        if (!outer) continue;
+        const holeArea = part.slice(1).reduce((sum, r) => sum + areaOf(r), 0);
+        const partArea = areaOf(outer);
+        if (partArea < 0.05) continue; // hairline residue of the boolean ops
+        if (holeArea > Math.max(1, partArea * 0.02)) {
+          aborted = true;
+          break;
+        }
+        const candidates = newRings
+          .map((ring, j) => ({
+            j,
+            shared: j === ci || !ring ? 0 : borderLength(outer, ring),
+          }))
+          .filter((candidate) => candidate.shared >= 0.5)
+          .sort((a, b) => b.shared - a.shared);
+        let placed = false;
+        for (const { j } of candidates) {
+          const target = newRings[j]!;
+          const unioned = polygonClipping.union([target], [outer]);
+          if (unioned.length !== 1) continue;
+          const onlyPoly = unioned[0]!;
+          const onlyRing = onlyPoly.length === 1 ? onlyPoly[0] : undefined;
+          if (!onlyRing) continue;
+          const expected = areaOf(target) + partArea;
+          if (Math.abs(areaOf(onlyRing) - expected) > Math.max(1, expected * 0.02)) continue;
+          newRings[j] = onlyRing;
+          placed = true;
+          break;
+        }
+        if (!placed) {
+          aborted = true;
+          break;
+        }
+      }
+      if (aborted) {
+        restore();
+        continue;
+      }
+      const changed: number[] = [];
+      for (let j = 0; j < newRings.length; j++) {
+        const ring = newRings[j]!;
+        if (ring === currentRings[j]) continue;
+        const deduped: LocalPoint[] = [];
+        for (const [x, z] of ring.slice(0, -1)) {
+          const previous = deduped[deduped.length - 1];
+          if (previous && Math.hypot(x - previous.x, z - previous.z) <= 0.01) continue;
+          deduped.push({
+            x,
+            z,
+            elevation: j === ci ? coneElevation(x, z) : (planeElevation(j, x, z) ?? 0),
+          });
+        }
+        if (
+          deduped.length > 1 &&
+          Math.hypot(
+            deduped[0]!.x - deduped[deduped.length - 1]!.x,
+            deduped[0]!.z - deduped[deduped.length - 1]!.z,
+          ) <= 0.01
+        )
+          deduped.pop();
+        if (deduped.length < 3) {
+          aborted = true;
+          break;
+        }
+        facetsPoints[j] = deduped;
+        changed.push(j);
+      }
+      if (aborted || changed.length === 0) {
+        restore();
+        continue;
+      }
+      const areaAfter = facetsPoints.reduce((sum, points) => sum + areaOf(closedOf(points)), 0);
+      if (Math.abs(areaAfter - areaBefore) > Math.max(2, areaBefore * 0.015)) {
+        restore();
+        continue;
+      }
+      for (const j of changed) facetPlanes[j] = fitPlane(facetsPoints[j]!);
+    } catch {
+      restore();
+    }
+  }
+
+  // --- Eave correction: trim the tiling to the outline the
+  // service re-measured against the point-supported roof edge ---
+  // The shipped outline is an area-matched uniform offset of the
+  // footprint: right on average, wrong chain by chain — on
+  // Miramar 3062 the north chain hangs ~1 m past the last
+  // on-plane point toward the trees and the facet-2 west chain
+  // ~1.1 m across the pool enclosure, while other chains stop
+  // short of the surface they border. When the service emits its
+  // correction (lidar.drawing_outline_latlon, computed from the
+  // point cloud on the shipped tiling — the measurement pipeline
+  // itself is never re-run on it, its arbitration is calibrated
+  // on the uncorrected outline), the drawing is trimmed to it:
+  // every facet keeps its plane and its interior seams; only the
+  // boundary strip between the two outlines is cut away (or the
+  // facet extended to it). Any inconsistency — an outline whose
+  // area disagrees grossly with the tiling's, a facet that would
+  // vanish or lose most of its ground — abandons the trim and
+  // keeps the shipped tiling whole.
+  const correctedOutlineLatLon = result.lidar?.drawing_outline_latlon;
+  if (correctedOutlineLatLon && correctedOutlineLatLon.length >= 4) {
+    try {
+      type RingFt = [number, number][];
+      const areaOf = (ring: RingFt) => {
+        let area = 0;
+        for (let i = 0; i < ring.length - 1; i++) {
+          const a = ring[i]!;
+          const b = ring[i + 1]!;
+          area += a[0] * b[1] - b[0] * a[1];
+        }
+        return Math.abs(area) / 2;
+      };
+      const closedOf = (points: LocalPoint[]): RingFt => {
+        const ring = points.map((p) => [p.x, p.z] as [number, number]);
+        const first = ring[0];
+        return first ? [...ring, first] : ring;
+      };
+      const outlineRing: RingFt = correctedOutlineLatLon.map(([lat, lon]) => [
+        (lon - originLon) * longitudeScale * FEET_PER_METER,
+        (originLat - lat) * METERS_PER_LAT_DEGREE * FEET_PER_METER,
+      ]);
+      const oFirst = outlineRing[0]!;
+      const oLast = outlineRing[outlineRing.length - 1]!;
+      if (oFirst[0] !== oLast[0] || oFirst[1] !== oLast[1]) outlineRing.push(oFirst);
+      const outlineArea = areaOf(outlineRing);
+      const currentRings = facetsPoints.map((points) => closedOf(points));
+      const tilingArea = currentRings.reduce((sum, ring) => sum + areaOf(ring), 0);
+      if (outlineArea > 0 && Math.abs(outlineArea - tilingArea) <= 0.12 * tilingArea) {
+        let aborted = false;
+        const trimmedPoints: LocalPoint[][] = [];
+        const trimChanged: boolean[] = [];
+        for (let j = 0; j < facetsPoints.length && !aborted; j++) {
+          const ring = currentRings[j]!;
+          const ringArea = areaOf(ring);
+          const parts = polygonClipping.intersection([ring], [[outlineRing]]);
+          if (parts.length === 0) {
+            aborted = true;
+            break;
+          }
+          let best: RingFt | null = null;
+          let bestArea = 0;
+          for (const part of parts) {
+            if (part.length !== 1) {
+              aborted = true;
+              break;
+            }
+            const partArea = areaOf(part[0]!);
+            if (partArea > bestArea) {
+              bestArea = partArea;
+              best = part[0]!;
+            }
+          }
+          if (aborted || !best) {
+            aborted = true;
+            break;
+          }
+          if (bestArea < 0.4 * ringArea && ringArea >= 25) {
+            aborted = true;
+            break;
+          }
+          const deduped: LocalPoint[] = [];
+          for (const [x, z] of best.slice(0, -1)) {
+            const previous = deduped[deduped.length - 1];
+            if (previous && Math.hypot(x - previous.x, z - previous.z) <= 0.01) continue;
+            deduped.push({ x, z, elevation: planeElevation(j, x, z) ?? 0 });
+          }
+          if (
+            deduped.length > 1 &&
+            Math.hypot(
+              deduped[0]!.x - deduped[deduped.length - 1]!.x,
+              deduped[0]!.z - deduped[deduped.length - 1]!.z,
+            ) <= 0.01
+          )
+            deduped.pop();
+          if (deduped.length < 3) {
+            aborted = true;
+            break;
+          }
+          trimmedPoints.push(deduped);
+          trimChanged.push(
+            Math.abs(bestArea - ringArea) > 0.05 || best.length !== ring.length,
+          );
+        }
+        if (!aborted && trimmedPoints.length === facetsPoints.length) {
+          for (let j = 0; j < facetsPoints.length; j++) {
+            if (trimChanged[j]) {
+              facetsPoints[j] = trimmedPoints[j]!;
+              facetPlanes[j] = fitPlane(facetsPoints[j]!);
+            }
+          }
+        }
+      }
+    } catch {
+      // Keep the shipped tiling whole.
+    }
   }
 
   // Re-level every vertex on its facet's fitted plane at its (snapped)
