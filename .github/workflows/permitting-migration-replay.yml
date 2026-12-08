@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 112) throw new Error(`Expected 112 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 113) throw new Error(`Expected 113 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/112: ${item.tag}`);
+            console.log(`Applying ${item.index}/113: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/112: ${item.tag}`);
+            console.log(`Applying ${item.index}/113: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 112 migrations and Permitting schema/security
+      - name: Verify all 113 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 112 THEN
+            IF applied_count <> 113 THEN
               RAISE EXCEPTION 'Expected 111 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 112 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 113 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 112 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 113 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -716,6 +716,61 @@ jobs:
             RAISE NOTICE 'Verified neighbor marketing (0111): campaign + email event tables, company policies, no anon grants, skipped attempts keep campaigns approved.';
           END
           $verify_neighbor$;
+          SQL
+
+      - name: Verify user preferences own-row table (0112)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_prefs$
+          BEGIN
+            IF to_regclass('public.crm_user_preferences') IS NULL THEN
+              RAISE EXCEPTION 'crm_user_preferences table missing (0112)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_class
+              WHERE relname = 'crm_user_preferences'
+                AND relrowsecurity AND relforcerowsecurity
+            ) THEN
+              RAISE EXCEPTION 'crm_user_preferences must have RLS enabled and forced (0112)';
+            END IF;
+            IF (SELECT count(*) FROM pg_policies
+                WHERE schemaname = 'public' AND tablename = 'crm_user_preferences'
+                  AND policyname IN (
+                    'Users read their own preferences',
+                    'Users create their own preferences',
+                    'Users update their own preferences'
+                  )) <> 3 THEN
+              RAISE EXCEPTION 'crm_user_preferences own-row policies missing (0112)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_user_preferences'
+                AND (coalesce(qual, '') || ' ' || coalesce(with_check, '')) NOT LIKE '%auth.uid()%'
+            ) THEN
+              RAISE EXCEPTION 'crm_user_preferences policy not pinned to auth.uid() (0112)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name = 'crm_user_preferences'
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on crm_user_preferences (0112)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM information_schema.check_constraints
+              WHERE constraint_schema = 'public'
+                AND constraint_name LIKE 'crm_user_preferences%'
+                AND check_clause LIKE '%ui_language%'
+            ) THEN
+              RAISE EXCEPTION 'crm_user_preferences ui_language check missing (0112)';
+            END IF;
+
+            RAISE NOTICE 'Verified user preferences (0112): own-row table, RLS enabled + forced, three auth.uid() policies, no anon grants, ui_language check present.';
+          END
+          $verify_prefs$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline

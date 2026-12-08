@@ -15,6 +15,7 @@ import {
   type MeasurementActivityEntry,
 } from "@/lib/measurement-activity";
 import { formatMeasurementAddress } from "@/lib/roof-address-display";
+import { fillUiText } from "@/lib/ui-language";
 import { useCrm } from "./CrmContext";
 
 function ActivityRow({
@@ -24,6 +25,7 @@ function ActivityRow({
   entry: MeasurementActivityEntry;
   onOpen: (id: string) => void;
 }) {
+  const { t } = useCrm();
   const displayAddress = formatMeasurementAddress(entry.address);
   if (entry.status === "running") {
     return (
@@ -34,14 +36,14 @@ function ActivityRow({
         </p>
         <p className="mt-1 pl-6 text-[11px] text-muted-foreground">
           {entry.percent !== null
-            ? `Measuring automatically · ${entry.percent}%`
-            : (entry.detail ?? "Measuring automatically…")}
+            ? fillUiText(t("maMeasuring"), { percent: entry.percent })
+            : (entry.detail ?? t("maMeasuringFallback"))}
         </p>
         {entry.percent !== null && (
           <Progress
             value={entry.percent}
             className="ml-6 mt-1.5"
-            aria-label={`Measurement progress for ${displayAddress}`}
+            aria-label={fillUiText(t("maProgressFor"), { address: displayAddress })}
           />
         )}
         {entry.percent !== null && entry.detail && (
@@ -60,10 +62,10 @@ function ActivityRow({
     );
   const headline =
     entry.status === "ready"
-      ? "Roof report ready"
+      ? t("maReady")
       : entry.status === "failed"
-        ? "Measurement failed"
-        : "Needs attention";
+        ? t("maFailed")
+        : t("maAttention");
   return (
     <Button
       variant="ghost"
@@ -94,7 +96,7 @@ function ActivityRow({
  * Notification when the CRM tab isn't the visible one.
  */
 export function MeasurementActivityButton() {
-  const { openRoofMeasurements } = useCrm();
+  const { openRoofMeasurements, t } = useCrm();
   const entries = useSyncExternalStore(
     subscribeMeasurementActivity,
     getMeasurementActivitySnapshot,
@@ -137,9 +139,9 @@ export function MeasurementActivityButton() {
           variant="ghost"
           size="icon"
           className="relative"
-          title="Roof measurements"
+          title={t("maTitle")}
           aria-label={
-            runningCount > 0 ? `Roof measurements — ${runningCount} running` : "Roof measurements"
+            runningCount > 0 ? fillUiText(t("maRunning"), { count: runningCount }) : t("maTitle")
           }
         >
           <Ruler className="size-4" />
@@ -154,11 +156,9 @@ export function MeasurementActivityButton() {
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-2">
-        <p className="px-2 pb-1 pt-1 text-xs font-semibold text-foreground">Roof measurements</p>
+        <p className="px-2 pb-1 pt-1 text-xs font-semibold text-foreground">{t("maTitle")}</p>
         {entries.length === 0 ? (
-          <p className="px-2 py-3 text-xs text-muted-foreground">
-            No measurements running. Reports that finish in the background will appear here.
-          </p>
+          <p className="px-2 py-3 text-xs text-muted-foreground">{t("maEmpty")}</p>
         ) : (
           <div className="max-h-80 overflow-y-auto">
             {entries.map((entry) => (
@@ -168,29 +168,20 @@ export function MeasurementActivityButton() {
         )}
         <div className="mt-1 border-t border-border px-2 pb-1 pt-2.5">
           <label className="flex items-center justify-between gap-3 text-xs text-foreground">
-            <span>Notify me when a measurement is ready</span>
+            <span>{t("maNotify")}</span>
             <Switch
               checked={notifyOn}
               onCheckedChange={(checked) => void toggleBrowserNotify(checked)}
-              aria-label="Notify me when a measurement is ready"
+              aria-label={t("maNotify")}
               disabled={!browserNotificationsSupported()}
             />
           </label>
           {!browserNotificationsSupported() ? (
-            <p className="mt-1.5 text-[11px] text-muted-foreground">
-              This browser does not support notifications; finished reports still appear here and as
-              an in-app message.
-            </p>
+            <p className="mt-1.5 text-[11px] text-muted-foreground">{t("maNotifyUnsupported")}</p>
           ) : notifyBlocked ? (
-            <p className="mt-1.5 text-[11px] text-muted-foreground">
-              The browser did not allow notifications. You can allow them in the browser's site
-              settings; finished reports still appear here and as an in-app message.
-            </p>
+            <p className="mt-1.5 text-[11px] text-muted-foreground">{t("maNotifyBlocked")}</p>
           ) : (
-            <p className="mt-1.5 text-[11px] text-muted-foreground">
-              Browser notifications arrive when this tab is in the background; in-app messages cover
-              the rest.
-            </p>
+            <p className="mt-1.5 text-[11px] text-muted-foreground">{t("maNotifyHint")}</p>
           )}
         </div>
       </PopoverContent>

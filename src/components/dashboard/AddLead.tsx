@@ -22,6 +22,7 @@ import {
 } from "@/lib/lead-schema";
 import { SERVICE_OPTIONS } from "@/lib/site";
 import { Choice, Field } from "./CrmControls";
+import { useUiLanguage } from "./CrmContext";
 import type { Lead } from "./data";
 
 const NO_SERVICE = "__no_service__";
@@ -38,6 +39,7 @@ const blank = {
 };
 
 export function AddLeadButton({ onOpen }: { onOpen: (lead: Lead) => void }) {
+  const { t } = useUiLanguage();
   const qc = useQueryClient();
   const create = useServerFn(createManualLead);
   const [open, setOpen] = useState(false);
@@ -95,7 +97,7 @@ export function AddLeadButton({ onOpen }: { onOpen: (lead: Lead) => void }) {
           setOpen(true);
         }}
       >
-        <Plus /> Add lead
+        <Plus /> {t("addLead")}
       </Button>
       <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto">

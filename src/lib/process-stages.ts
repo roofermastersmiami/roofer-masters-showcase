@@ -1,6 +1,7 @@
 import { stageOf } from "./crm-foundation";
 import { money } from "./crm-schema";
 import { formatAddressesInText, formatMeasurementAddress } from "./roof-address-display";
+import type { UiLanguage } from "./ui-language";
 
 /**
  * The nine stages of the Roofer Masters process, top to bottom, as shown on
@@ -48,6 +49,16 @@ export const AUTOMATION_LABELS: Record<AutomationStatus, string> = {
   partly: "Partly automated",
   manual: "Manual for now",
 };
+
+export const AUTOMATION_LABELS_ES: Record<AutomationStatus, string> = {
+  automated: "Automático",
+  partly: "Parcialmente automático",
+  manual: "Manual por ahora",
+};
+
+export function automationLabel(status: AutomationStatus, language: UiLanguage): string {
+  return language === "es" ? AUTOMATION_LABELS_ES[status] : AUTOMATION_LABELS[status];
+}
 
 export type ProcessStageId =
   | "lead"
@@ -155,6 +166,69 @@ export const PROCESS_STAGE_DEFS: ProcessStageDef[] = [
   },
 ];
 
+/** Spanish stage copy (WS5): the same honest descriptions in Spanish.
+ * The automation status per stage is language-independent — only the
+ * words change. */
+export const PROCESS_STAGE_DEFS_ES: Record<
+  ProcessStageId,
+  { name: string; whatHappens: string; sectionLabel: string }
+> = {
+  lead: {
+    name: "Llega un cliente potencial",
+    whatHappens:
+      "Un cliente nuevo llega desde el sitio web, Yelp o una recomendación, o usted lo agrega a mano. Aparece enseguida en el tablero de clientes potenciales: nadie tiene que escribirlo.",
+    sectionLabel: "Tablero de clientes potenciales",
+  },
+  measurement: {
+    name: "Medición del techo",
+    whatHappens:
+      "Usted ingresa la dirección y confirma el pin. El sistema mide el techo con LiDAR aéreo, dibuja el esquema y genera el informe y el PDF por su cuenta.",
+    sectionLabel: "Mediciones",
+  },
+  estimate: {
+    name: "Estimado",
+    whatHappens:
+      "La medición alimenta sus precios: las cantidades, el desperdicio y los materiales se calculan desde el dibujo y se convierten en un estimado para su revisión.",
+    sectionLabel: "Estimados",
+  },
+  proposal: {
+    name: "Propuesta",
+    whatHappens:
+      "El estimado se convierte en una propuesta con el sistema de techo del cliente: metal, tejas asfálticas, teja, TPO o techo plano. Usted la envía y puede ver cuándo el cliente la firma en línea.",
+    sectionLabel: "Propuestas",
+  },
+  job: {
+    name: "Trabajo",
+    whatHappens:
+      "Una vez firmada la propuesta, se convierte en un trabajo con el precio, la propiedad y la lista de verificación ya completados desde la propuesta, listo para programar.",
+    sectionLabel: "Tablero de trabajos",
+  },
+  permitting: {
+    name: "Permisos",
+    whatHappens:
+      "El paquete de permisos se prepara y se sigue aquí: solicitud, listas de verificación de la jurisdicción, documentos e inspecciones. El envío al portal de la ciudad todavía lo hace una persona.",
+    sectionLabel: "Permisos",
+  },
+  production: {
+    name: "Producción",
+    whatHappens:
+      "Aquí vive el trabajo del equipo: el estado del trabajo, la lista de verificación y las fotos, actualizados a mano a medida que avanza el techo.",
+    sectionLabel: "Tablero de trabajos",
+  },
+  invoice: {
+    name: "Factura y pago",
+    whatHappens:
+      "Las facturas se crean con los números del trabajo y la propuesta. Los clientes pueden pagar en línea y esos pagos se registran solos contra la factura.",
+    sectionLabel: "Facturas",
+  },
+  followup: {
+    name: "Seguimiento",
+    whatHappens:
+      "Las tareas de seguimiento se crean por usted a medida que avanza el trabajo: seguimientos de estimados, recorridos finales y solicitudes de reseñas, para que ningún cliente se quede olvidado. Enviarlas todavía depende de usted.",
+    sectionLabel: "Seguimientos",
+  },
+};
+
 /** Minimal structural shapes — the dashboard queries already return these. */
 export type ProcessLead = {
   id: string;
@@ -237,10 +311,13 @@ function byNewest<T>(rows: T[], at: (row: T) => string): T[] {
   return [...rows].sort((a, b) => Date.parse(at(b)) - Date.parse(at(a)));
 }
 
-function shortDate(iso: string): string {
+function shortDate(iso: string, language: UiLanguage): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return d.toLocaleDateString(language === "es" ? "es" : "en-US", {
+    month: "short",
+    day: "numeric",
+  });
 }
 
 const ORDER_STATUS_LABELS: Record<string, string> = {
@@ -248,6 +325,13 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   received: "Report ready",
   reviewed: "Reviewed",
   cancelled: "Cancelled",
+};
+
+const ORDER_STATUS_LABELS_ES: Record<string, string> = {
+  requested: "Midiendo automáticamente",
+  received: "Informe listo",
+  reviewed: "Revisado",
+  cancelled: "Cancelado",
 };
 
 const PERMIT_STATUS_LABELS: Record<string, string> = {
@@ -260,10 +344,26 @@ const PERMIT_STATUS_LABELS: Record<string, string> = {
   cancelled: "Cancelled",
 };
 
+const PERMIT_STATUS_LABELS_ES: Record<string, string> = {
+  draft: "Borrador",
+  ready_to_submit: "Listo para enviar",
+  submitted: "Enviado",
+  issued: "Emitido",
+  rejected: "Rechazado",
+  expired: "Vencido",
+  cancelled: "Cancelado",
+};
+
 /** Permit applications that still need work before the permit is in hand. */
 const ACTIVE_PERMIT_STATUSES = ["draft", "ready_to_submit", "submitted"];
 
-export function buildProcessStages(data: ProcessData): ProcessStageView[] {
+export function buildProcessStages(
+  data: ProcessData,
+  language: UiLanguage = "en",
+): ProcessStageView[] {
+  const es = language === "es";
+  const orderStatusLabels = es ? ORDER_STATUS_LABELS_ES : ORDER_STATUS_LABELS;
+  const permitStatusLabels = es ? PERMIT_STATUS_LABELS_ES : PERMIT_STATUS_LABELS;
   const signedProposalIds = new Set(
     data.shares.filter((s) => s.signed_at).map((s) => s.proposal_id),
   );
@@ -282,7 +382,13 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
       });
       return {
         count: waiting.length,
-        countLabel: waiting.length === 1 ? "new lead waiting" : "new leads waiting",
+        countLabel: es
+          ? waiting.length === 1
+            ? "cliente potencial nuevo en espera"
+            : "clientes potenciales nuevos en espera"
+          : waiting.length === 1
+            ? "new lead waiting"
+            : "new leads waiting",
         recent: byNewest(data.leads, (l) => l.created_at)
           .slice(0, RECENT_LIMIT)
           // Address-first leads are named with the stored address itself,
@@ -291,7 +397,11 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
           // did the same for the report cards and the activity feed).
           .map((l) => ({
             label: formatAddressesInText(l.name),
-            detail: l.address ? formatMeasurementAddress(l.address) : "No address yet",
+            detail: l.address
+              ? formatMeasurementAddress(l.address)
+              : es
+                ? "Aún sin dirección"
+                : "No address yet",
           })),
       };
     })(),
@@ -299,20 +409,32 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
       const measuring = data.orders.filter((o) => o.status === "requested");
       return {
         count: measuring.length,
-        countLabel: measuring.length === 1 ? "roof being measured" : "roofs being measured",
+        countLabel: es
+          ? measuring.length === 1
+            ? "techo en medición"
+            : "techos en medición"
+          : measuring.length === 1
+            ? "roof being measured"
+            : "roofs being measured",
         recent: byNewest(data.orders, (o) => o.created_at)
           .slice(0, RECENT_LIMIT)
           .map((o) => ({
             // Order addresses are stored in the geocoder's long form;
             // show the same short form as every other surface.
             label: formatMeasurementAddress(o.address),
-            detail: ORDER_STATUS_LABELS[o.status] ?? o.status,
+            detail: orderStatusLabels[o.status] ?? o.status,
           })),
       };
     })(),
     estimate: {
       count: data.estimates.length,
-      countLabel: data.estimates.length === 1 ? "saved estimate" : "saved estimates",
+      countLabel: es
+        ? data.estimates.length === 1
+          ? "estimado guardado"
+          : "estimados guardados"
+        : data.estimates.length === 1
+          ? "saved estimate"
+          : "saved estimates",
       recent: byNewest(data.estimates, (e) => e.created_at)
         .slice(0, RECENT_LIMIT)
         .map((e) => ({ label: e.title, detail: money(e.total_cents) })),
@@ -322,17 +444,26 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
       const unsigned = live.filter((p) => !signedProposalIds.has(p.id));
       return {
         count: unsigned.length,
-        countLabel:
-          unsigned.length === 1 ? "proposal awaiting signature" : "proposals awaiting signature",
+        countLabel: es
+          ? unsigned.length === 1
+            ? "propuesta en espera de firma"
+            : "propuestas en espera de firma"
+          : unsigned.length === 1
+            ? "proposal awaiting signature"
+            : "proposals awaiting signature",
         recent: byNewest(live, (p) => p.updated_at)
           .slice(0, RECENT_LIMIT)
           .map((p) => ({
             label: p.title,
             detail: signedProposalIds.has(p.id)
-              ? "Signed"
+              ? es
+                ? "Firmada"
+                : "Signed"
               : p.amount != null
-                ? `${money(Math.round(p.amount * 100))} · Not signed yet`
-                : "Not signed yet",
+                ? `${money(Math.round(p.amount * 100))} · ${es ? "Aún sin firmar" : "Not signed yet"}`
+                : es
+                  ? "Aún sin firmar"
+                  : "Not signed yet",
           })),
       };
     })(),
@@ -340,16 +471,24 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
       const scheduled = data.jobs.filter((j) => j.status === "scheduled");
       return {
         count: scheduled.length,
-        countLabel: scheduled.length === 1 ? "job scheduled" : "jobs scheduled",
+        countLabel: es
+          ? scheduled.length === 1
+            ? "trabajo programado"
+            : "trabajos programados"
+          : scheduled.length === 1
+            ? "job scheduled"
+            : "jobs scheduled",
         recent: byNewest(scheduled, (j) => j.created_at)
           .slice(0, RECENT_LIMIT)
           .map((j) => ({
             label: j.title,
             detail: j.inspection_at
-              ? `Inspection ${shortDate(j.inspection_at)}`
+              ? `${es ? "Inspección" : "Inspection"} ${shortDate(j.inspection_at, language)}`
               : j.start_date
-                ? `Starts ${shortDate(j.start_date)}`
-                : "Scheduled",
+                ? `${es ? "Comienza" : "Starts"} ${shortDate(j.start_date, language)}`
+                : es
+                  ? "Programado"
+                  : "Scheduled",
           })),
       };
     })(),
@@ -359,12 +498,18 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
       );
       return {
         count: active.length,
-        countLabel: active.length === 1 ? "permit in progress" : "permits in progress",
+        countLabel: es
+          ? active.length === 1
+            ? "permiso en trámite"
+            : "permisos en trámite"
+          : active.length === 1
+            ? "permit in progress"
+            : "permits in progress",
         recent: byNewest(data.permits, (p) => p.updated_at)
           .slice(0, RECENT_LIMIT)
           .map((p) => ({
             label: `${p.jurisdiction_name} — ${p.permit_type}`,
-            detail: PERMIT_STATUS_LABELS[p.application_status] ?? p.application_status,
+            detail: permitStatusLabels[p.application_status] ?? p.application_status,
           })),
       };
     })(),
@@ -372,12 +517,19 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
       const working = data.jobs.filter((j) => j.status === "in_progress" || j.status === "on_hold");
       return {
         count: working.filter((j) => j.status === "in_progress").length,
-        countLabel: "jobs on the roof now",
+        countLabel: es ? "trabajos en el techo ahora" : "jobs on the roof now",
         recent: byNewest(working, (j) => j.created_at)
           .slice(0, RECENT_LIMIT)
           .map((j) => ({
             label: j.title,
-            detail: j.status === "on_hold" ? "On hold" : "In progress",
+            detail:
+              j.status === "on_hold"
+                ? es
+                  ? "En pausa"
+                  : "On hold"
+                : es
+                  ? "En curso"
+                  : "In progress",
           })),
       };
     })(),
@@ -387,13 +539,18 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
       );
       return {
         count: owed.length,
-        countLabel:
-          owed.length === 1 ? "invoice waiting to be paid" : "invoices waiting to be paid",
+        countLabel: es
+          ? owed.length === 1
+            ? "factura en espera de pago"
+            : "facturas en espera de pago"
+          : owed.length === 1
+            ? "invoice waiting to be paid"
+            : "invoices waiting to be paid",
         recent: byNewest(owed, (i) => i.created_at)
           .slice(0, RECENT_LIMIT)
           .map((i) => ({
             label: `#${i.number} · ${i.customer_name}`,
-            detail: `${money(i.total_cents - i.paid_cents)} outstanding`,
+            detail: `${money(i.total_cents - i.paid_cents)} ${es ? "pendiente" : "outstanding"}`,
           })),
       };
     })(),
@@ -402,16 +559,27 @@ export function buildProcessStages(data: ProcessData): ProcessStageView[] {
       const next = [...open].sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
       return {
         count: open.length,
-        countLabel: open.length === 1 ? "open follow-up" : "open follow-ups",
+        countLabel: es
+          ? open.length === 1
+            ? "seguimiento abierto"
+            : "seguimientos abiertos"
+          : open.length === 1
+            ? "open follow-up"
+            : "open follow-ups",
         recent: next.slice(0, RECENT_LIMIT).map((t) => ({
           label: t.title,
           detail:
             Date.parse(t.due_at) < Date.now()
-              ? `Overdue · ${shortDate(t.due_at)}`
-              : `Due ${shortDate(t.due_at)}`,
+              ? `${es ? "Vencido" : "Overdue"} · ${shortDate(t.due_at, language)}`
+              : `${es ? "Vence" : "Due"} ${shortDate(t.due_at, language)}`,
         })),
       };
     })(),
   };
-  return PROCESS_STAGE_DEFS.map((def) => ({ ...def, ...views[def.id] }));
+  return PROCESS_STAGE_DEFS.map((def) => {
+    const view = views[def.id];
+    if (!es) return { ...def, ...view };
+    const translated = PROCESS_STAGE_DEFS_ES[def.id];
+    return { ...def, ...translated, ...view };
+  });
 }

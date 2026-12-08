@@ -9,19 +9,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  LEAD_SOURCES,
-  LEAD_SOURCE_LABELS,
-  LEAD_STATUSES,
-  LEAD_STATUS_LABELS,
-} from "@/lib/lead-schema";
+import { LEAD_SOURCES, LEAD_STATUSES } from "@/lib/lead-schema";
+import { leadSourceLabel, leadStatusLabel } from "@/lib/ui-language";
 import { formatWhen, type Lead } from "./data";
+import { useUiLanguage } from "./CrmContext";
 import { AddLeadButton } from "./AddLead";
 import { SourceBadge, StatusBadge } from "./StatusBadge";
 import { SwipeToDelete } from "./SwipeToDelete";
 import { DeleteLeadDialog } from "./DeleteRecord";
 
 export function LeadsTable({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead) => void }) {
+  const { language } = useUiLanguage();
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("all");
   const [source, setSource] = useState("all");
@@ -64,7 +62,7 @@ export function LeadsTable({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead)
             <SelectItem value="all">All stages</SelectItem>
             {LEAD_STATUSES.map((s) => (
               <SelectItem key={s} value={s}>
-                {LEAD_STATUS_LABELS[s]}
+                {leadStatusLabel(s, language)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -77,7 +75,7 @@ export function LeadsTable({ leads, onOpen }: { leads: Lead[]; onOpen: (l: Lead)
             <SelectItem value="all">All form types</SelectItem>
             {LEAD_SOURCES.map((s) => (
               <SelectItem key={s} value={s}>
-                {LEAD_SOURCE_LABELS[s]}
+                {leadSourceLabel(s, language)}
               </SelectItem>
             ))}
           </SelectContent>
