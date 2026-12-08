@@ -527,13 +527,16 @@ export function RoofMeasurementsTab({
         if (!trialStatus.data) return null;
         const state = deriveTrialState(trialStatus.data.subscription);
         if (state.phase !== "active" && state.phase !== "expired") return null;
-        const meter = trialMeasurementMeter(trialStatus.data.measurementsUsed);
+        const meter = trialMeasurementMeter(
+          trialStatus.data.measurementsUsed,
+          trialStatus.data.subscription.planId,
+        );
         return (
           <p role="status" className="mb-5 text-sm font-medium text-foreground">
             {state.phase === "expired"
               ? "Your free trial has ended — new measurements are paused until you pick a plan. Reports you already have stay right here."
               : meter.exhausted
-                ? `Trial measurements: all ${meter.limit} used. Subscribe — Pro includes 15 measurements a month — or pay per measurement at $15 each to keep measuring.`
+                ? `Trial measurements: all ${meter.limit} used. Subscribe — Pro includes 8 measurements a month — or pay per measurement at $15 each to keep measuring.`
                 : `Trial measurements: ${meter.used} of ${meter.limit} used · ${meter.remaining} left.`}
           </p>
         );

@@ -16,8 +16,8 @@ import { REFRESH_RETRY_INTERVAL_MS } from "./report-refresh";
 import {
   deriveTrialState,
   TRIAL_ENDED_MESSAGE,
-  TRIAL_MEASUREMENT_LIMIT,
-  TRIAL_MEASUREMENT_LIMIT_MESSAGE,
+  trialMeasurementLimitForPlan,
+  trialMeasurementLimitMessage,
   type CompanySubscription,
 } from "./subscription";
 
@@ -67,8 +67,8 @@ export const createRoofOrder = createServerFn({ method: "POST" })
           .eq("company_id", membership.company_id)
           .gte("created_at", subRow.created_at);
         if (countError) throw new Error("Could not check your trial measurement balance");
-        if ((count ?? 0) >= TRIAL_MEASUREMENT_LIMIT) {
-          throw new Error(TRIAL_MEASUREMENT_LIMIT_MESSAGE);
+        if ((count ?? 0) >= trialMeasurementLimitForPlan(subscription.planId)) {
+          throw new Error(trialMeasurementLimitMessage(subscription.planId));
         }
       }
     }
@@ -85,7 +85,7 @@ export const createRoofOrder = createServerFn({ method: "POST" })
       // RPC; translate their stable message prefixes into the same
       // honest copy the pre-check uses.
       if (error.message.includes("trial_measurement_limit")) {
-        throw new Error(TRIAL_MEASUREMENT_LIMIT_MESSAGE);
+        throw new Error(trialMeasurementLimitMessage(subRow?.plan_id));
       }
       if (error.message.includes("trial_expired")) {
         throw new Error(TRIAL_ENDED_MESSAGE);

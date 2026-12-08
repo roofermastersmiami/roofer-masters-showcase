@@ -14,6 +14,9 @@ import {
   ONBOARDING_STEPS,
   PLAN_CATALOG,
   planDefinition,
+  STARTER_TRIAL_MEASUREMENT_LIMIT,
+  trialMeasurementLimitForPlan,
+  trialMeasurementLimitMessage,
   trialMeasurementMeter,
   TRIAL_ENDED_MESSAGE,
   TRIAL_MEASUREMENT_LIMIT,
@@ -98,7 +101,7 @@ describe("plan catalog — the packaging both surfaces render", () => {
       expect(plan.workspacesLabel.length).toBeGreaterThan(0);
       expect(plan.includes.length).toBeGreaterThanOrEqual(4);
     }
-    expect(planDefinition("starter")?.seatsLabel).toContain("3");
+    expect(planDefinition("starter")?.seatsLabel).toContain("2");
     expect(planDefinition("pro")?.seatsLabel).toContain("10");
     expect(planDefinition("scale")?.seatsLabel).toMatch(/unlimited/i);
     expect(planDefinition("scale")?.workspacesLabel).toMatch(/multiple/i);
@@ -106,13 +109,13 @@ describe("plan catalog — the packaging both surfaces render", () => {
 
   it("sets the measurement allowances and the one flat overage", () => {
     expect(MEASUREMENT_OVERAGE_CENTS).toBe(1500);
-    expect(planDefinition("starter")?.includedMeasurementsPerMonth).toBe(5);
-    expect(planDefinition("pro")?.includedMeasurementsPerMonth).toBe(15);
+    expect(planDefinition("starter")?.includedMeasurementsPerMonth).toBe(3);
+    expect(planDefinition("pro")?.includedMeasurementsPerMonth).toBe(8);
     expect(planDefinition("scale")?.includedMeasurementsPerMonth).toBeNull();
     expect(formatMeasurementAllowance(planDefinition("starter")!)).toBe(
-      "5 measurements a month included — $15 per measurement after that",
+      "3 measurements a month included — $15 per measurement after that",
     );
-    expect(formatMeasurementAllowance(planDefinition("pro")!)).toContain("15 measurements");
+    expect(formatMeasurementAllowance(planDefinition("pro")!)).toContain("8 measurements");
     expect(formatMeasurementAllowance(planDefinition("scale")!)).toMatch(/unlimited/i);
   });
 
@@ -126,6 +129,31 @@ describe("plan catalog — the packaging both surfaces render", () => {
     expect(planDefinition("pro")!.includes[0]).toContain("Everything in Starter");
     expect(planDefinition("pro")!.notIncluded.some((item) => /unlimited/i.test(item))).toBe(true);
     expect(planDefinition("scale")!.notIncluded).toEqual([]);
+  });
+
+  it("gates PDF studio, supplier price watch and neighbor marketing to Scale (Dec 8 2026)", () => {
+    const scaleOnly = [/pdf studio/i, /supplier price watch/i, /neighbor marketing/i];
+    for (const planId of ["starter", "pro"] as const) {
+      const plan = planDefinition(planId)!;
+      for (const feature of scaleOnly) {
+        // Not in the included list at any lower tier…
+        expect(plan.includes.some((item) => feature.test(item))).toBe(false);
+        // …and named together as one Scale upgrade reason.
+        expect(
+          plan.notIncluded.some(
+            (item) =>
+              /pdf studio/i.test(item) &&
+              /supplier price watch/i.test(item) &&
+              /neighbor marketing/i.test(item) &&
+              /\(Scale\)/.test(item),
+          ),
+        ).toBe(true);
+      }
+    }
+    const scale = planDefinition("scale")!;
+    for (const feature of scaleOnly) {
+      expect(scale.includes.some((item) => feature.test(item))).toBe(true);
+    }
   });
 
   it("keeps the copy inside the standing rules", () => {
@@ -150,11 +178,21 @@ describe("plan catalog — the packaging both surfaces render", () => {
   });
 });
 
-describe("trial state and the 3-measurement trial cap", () => {
+describe("trial state and the plan-aware trial measurement cap", () => {
   const now = new Date("2026-12-20T12:00:00.000Z");
 
   it("fixes the trial measurement limit at 3 (Fredy's number)", () => {
     expect(TRIAL_MEASUREMENT_LIMIT).toBe(3);
+  });
+
+  it("caps a Starter trial at a single measurement; every other plan keeps 3", () => {
+    expect(STARTER_TRIAL_MEASUREMENT_LIMIT).toBe(1);
+    expect(trialMeasurementLimitForPlan("starter")).toBe(1);
+    expect(trialMeasurementLimitForPlan("pro")).toBe(3);
+    expect(trialMeasurementLimitForPlan("scale")).toBe(3);
+    expect(trialMeasurementLimitForPlan("bogus")).toBe(3);
+    expect(trialMeasurementLimitForPlan(null)).toBe(3);
+    expect(trialMeasurementLimitForPlan(undefined)).toBe(3);
   });
 
   it("derives no trial for missing or on-plan subscriptions", () => {
@@ -192,15 +230,52 @@ describe("trial state and the 3-measurement trial cap", () => {
     expect(trialMeasurementMeter(7).exhausted).toBe(true);
   });
 
+  it("meters a Starter trial against its cap of 1", () => {
+    expect(trialMeasurementMeter(0, "starter")).toEqual({
+      used: 0,
+      limit: 1,
+      remaining: 1,
+      exhausted: false,
+    });
+    expect(trialMeasurementMeter(1, "starter")).toEqual({
+      used: 1,
+      limit: 1,
+      remaining: 0,
+      exhausted: true,
+    });
+    expect(trialMeasurementMeter(1, "pro")).toEqual({
+      used: 1,
+      limit: 3,
+      remaining: 2,
+      exhausted: false,
+    });
+    expect(trialMeasurementMeter(1, null)).toEqual({
+      used: 1,
+      limit: 3,
+      remaining: 2,
+      exhausted: false,
+    });
+  });
+
   it("presents Fredy's two doors at the cap, with billing-off honesty", () => {
     expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("all 3 roof measurements");
     // Door one: subscribe — Pro's packaged allowance.
-    expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("Pro includes 15 measurements every month");
+    expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("Pro includes 8 measurements every month");
     // Door two: pay per measurement at the packaged overage rate.
     expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("$15 each");
     // Neither door pretends a purchase can happen while billing is off.
     expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("not being charged");
     expect(TRIAL_MEASUREMENT_LIMIT_MESSAGE).toContain("open when billing turns on");
+  });
+
+  it("words the Starter-trial cap message for a single measurement", () => {
+    const message = trialMeasurementLimitMessage("starter");
+    expect(message).toContain("all 1 roof measurement in your free trial");
+    expect(message).not.toContain("1 roof measurements");
+    expect(message).toContain("Pro includes 8 measurements every month");
+    // The default message is the Pro-trial message, byte for byte.
+    expect(trialMeasurementLimitMessage("pro")).toBe(TRIAL_MEASUREMENT_LIMIT_MESSAGE);
+    expect(trialMeasurementLimitMessage()).toBe(TRIAL_MEASUREMENT_LIMIT_MESSAGE);
   });
 
   it("promises an ended trial keeps every record and pauses only new work", () => {
@@ -225,6 +300,47 @@ describe("trial state and the 3-measurement trial cap", () => {
     const summary = describeSubscription(sub(), proPlan, now);
     expect(summary.headline).toContain("free trial");
     expect(summary.detail).toContain("includes 3 roof measurements in total");
+  });
+
+  it("describes a running Starter trial with its single-measurement allowance", () => {
+    const starterPlan: SubscriptionPlan = {
+      id: "starter",
+      name: "Starter",
+      monthlyPriceCents: 7900,
+      blurb: "",
+    };
+    const summary = describeSubscription(sub({ planId: "starter" }), starterPlan, now);
+    expect(summary.headline).toContain("Starter plan");
+    expect(summary.headline).toContain("free trial");
+    expect(summary.detail).toContain("includes 1 roof measurement in total");
+    expect(summary.detail).not.toContain("1 roof measurements");
+  });
+
+  it("shows the platform owner as Scale owner-comp — never as a free trial", () => {
+    const scalePlan: SubscriptionPlan = {
+      id: "scale",
+      name: "Scale",
+      monthlyPriceCents: 24900,
+      blurb: "",
+    };
+    // The owner's record is the open-ended 0100 backfill (trialing, no
+    // end date) with plan_id flipped to Scale by migration 0119.
+    const ownerSub = sub({ planId: "scale", trialEndsAt: null });
+    const summary = describeSubscription(ownerSub, scalePlan, now, { platformOwner: true });
+    expect(summary.headline).toBe("Scale plan · $249/mo — Owner plan");
+    expect(summary.detail).toContain("owner comp");
+    expect(summary.detail).toContain("no trial running");
+    expect(summary.detail).toContain("not being charged");
+    expect(summary.charging).toBe(false);
+    // Without the platform-owner flag, the same open-ended record keeps
+    // the long-standing summary — other companies are byte-identical.
+    const plain = describeSubscription(ownerSub, scalePlan, now);
+    expect(plain.headline).toBe("Scale plan · $249/mo — free trial");
+    expect(plain.detail).toContain("includes 3 roof measurements in total");
+    // And the flag changes nothing for a company inside a dated trial.
+    const dated = describeSubscription(sub(), proPlan, now, { platformOwner: true });
+    expect(dated.headline).toContain("free trial");
+    expect(dated.headline).not.toContain("Owner plan");
   });
 });
 

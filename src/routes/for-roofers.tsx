@@ -487,7 +487,7 @@ const COMPARISON: { label: string; roofr: string; ours: string }[] = [
   {
     label: "Measurements included",
     roofr: "None — every report costs extra",
-    ours: "5/mo on Starter · 15/mo on Pro · unlimited on Scale",
+    ours: "3/mo on Starter · 8/mo on Pro · unlimited on Scale",
   },
   {
     label: "Extra measurements",
@@ -813,7 +813,7 @@ function ForRoofersPage() {
       <section id="pricing" className="mx-auto max-w-7xl scroll-mt-24 px-4 py-20 sm:px-6 md:py-28">
         <Reveal>
           <SectionHeading eyebrow="Pricing" title="One price. Honest allowances." align="center">
-            Every plan carries a monthly measurement allowance — 5 on Starter, 15 on Pro, unlimited
+            Every plan carries a monthly measurement allowance — 3 on Starter, 8 on Pro, unlimited
             on Scale. Past the allowance, extra measurements are $15 each, and only ever on Starter
             and Pro.
           </SectionHeading>

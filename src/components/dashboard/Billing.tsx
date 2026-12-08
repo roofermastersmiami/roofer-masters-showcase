@@ -9,10 +9,10 @@ import {
   formatPlanPrice,
   planDefinition,
   trialMeasurementMeter,
-  TRIAL_MEASUREMENT_LIMIT,
   type CompanySubscription,
   type SubscriptionPlan,
 } from "@/lib/subscription";
+import { PLATFORM_COMPANY_SLUG } from "@/lib/suggestions";
 import { PlanChecklist } from "@/components/PlanChecklist";
 import { SectionHeading } from "./CrmControls";
 import { PaymentSettings } from "./PaymentSettings";
@@ -73,6 +73,12 @@ export function Billing() {
         })),
       );
       if (!resolved.ok) return null;
+      const { data: companyRow, error: companyError } = await supabase
+        .from("crm_companies")
+        .select("slug")
+        .eq("id", resolved.companyId)
+        .maybeSingle();
+      if (companyError) throw companyError;
       const [{ data: sub, error: subError }, { data: plans, error: plansError }] =
         await Promise.all([
           db
@@ -109,6 +115,7 @@ export function Billing() {
       }
       return {
         subscription: subscriptionRow,
+        companySlug: (companyRow?.slug as string | null) ?? null,
         measurementsUsed,
         plans: ((plans ?? []) as PlanRow[]).map((row) => ({
           id: row.id,
@@ -134,9 +141,13 @@ export function Billing() {
   const plans = billing.data?.plans ?? [];
   const currentPlan = plans.find((plan) => plan.id === subscription?.planId) ?? null;
   const currentDefinition = planDefinition(subscription?.planId);
-  const summary = describeSubscription(subscription, currentPlan);
+  const platformOwner = billing.data?.companySlug === PLATFORM_COMPANY_SLUG;
+  const summary = describeSubscription(subscription, currentPlan, new Date(), { platformOwner });
   const trialState = deriveTrialState(subscription);
-  const trialMeter = trialMeasurementMeter(billing.data?.measurementsUsed ?? 0);
+  const trialMeter = trialMeasurementMeter(
+    billing.data?.measurementsUsed ?? 0,
+    subscription?.planId,
+  );
 
   return (
     <div>
@@ -186,7 +197,7 @@ export function Billing() {
             <div className="mt-4 max-w-2xl rounded-2xl border border-border bg-card p-5">
               <p className="text-sm text-muted-foreground">Trial measurements</p>
               <p className="mt-1 text-2xl font-bold">
-                {trialMeter.used} of {TRIAL_MEASUREMENT_LIMIT} used
+                {trialMeter.used} of {trialMeter.limit} used
               </p>
               {trialState.phase === "active" ? (
                 <p className="mt-2 text-sm text-muted-foreground">
@@ -195,7 +206,7 @@ export function Billing() {
                   {trialState.daysLeft} {trialState.daysLeft === 1 ? "day" : "days"} left in your
                   trial. Refreshing a report you already have never uses one up. When the trial
                   measurements run out — or the trial ends — subscribing keeps you measuring: Pro
-                  includes 15 measurements every month, and extra measurements are $15 each.
+                  includes 8 measurements every month, and extra measurements are $15 each.
                 </p>
               ) : (
                 <p className="mt-2 text-sm text-muted-foreground">
