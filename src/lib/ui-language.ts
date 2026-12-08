@@ -12,13 +12,13 @@ import {
 } from "./lead-schema";
 
 /**
- * CRM interface language (Options program WS5, migration 0112).
+ * CRM interface language (Options program WS5, migration 0114).
  *
  * The whole CRM chrome renders in English (the default — byte-for-byte
  * the interface the product has always shown) or Spanish, chosen by
  * the signed-in user from the always-available header toggle. The
  * choice is PER-USER: it persists on the account in
- * crm_user_preferences (own-row RLS, migration 0112), mirrored in this
+ * crm_user_preferences (own-row RLS, migration 0114), mirrored in this
  * browser's localStorage so the shell paints in the right language
  * immediately, and it can be flipped back and forth instantly, as
  * often as the user likes — the initial choice never locks anything.
@@ -49,7 +49,7 @@ export const UI_LANGUAGES = ["en", "es"] as const;
 export type UiLanguage = (typeof UI_LANGUAGES)[number];
 
 /** Anything that is not exactly "es" is English — users with no
- * preference row (or a row read while migration 0112 is not yet
+ * preference row (or a row read while migration 0114 is not yet
  * applied) get the historic default. */
 export function parseUiLanguage(value: unknown): UiLanguage {
   return value === "es" ? "es" : "en";

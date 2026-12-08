@@ -101,6 +101,130 @@ export function describeSubscription(
 }
 
 // ---------------------------------------------------------------------------
+// Plan catalog — the single source of truth for what each plan contains.
+//
+// Packaging model (Fredy, Dec 7 2026): small / medium / large. Every plan
+// carries a monthly measurement allowance; past the allowance, extra
+// measurements are a flat $15 each on Starter and Pro. Scale is the magnet
+// tier — everything, with unlimited measurements. Permitting is a Pro-and-up
+// feature, never part of Starter.
+//
+// These definitions are what both plan surfaces render — the public pricing
+// cards and the in-CRM Plan & billing page — so the two can never drift.
+// Names and prices mirror the crm_subscription_plans seed in migration 0100
+// (a test pins them together). The gates and allowances are the plans'
+// defined entitlements: while BILLING_LIVE is false nothing is charged and
+// nothing is blocked — they take effect when billing turns on.
+// ---------------------------------------------------------------------------
+
+/** Flat price of one measurement past a plan's monthly allowance. */
+export const MEASUREMENT_OVERAGE_CENTS = 1500;
+
+export interface PlanDefinition {
+  id: string;
+  name: string;
+  monthlyPriceCents: number;
+  /** Who the plan is for — one line, shown under the price on both surfaces. */
+  audience: string;
+  /** Seat entitlement as displayed, e.g. "Up to 3 team seats". */
+  seatsLabel: string;
+  /** Workspace entitlement as displayed, e.g. "1 workspace". */
+  workspacesLabel: string;
+  /** Measurements included per month; null means unlimited (Scale). */
+  includedMeasurementsPerMonth: number | null;
+  /** What the plan includes. Upper tiers open with an "Everything in …" line. */
+  includes: readonly string[];
+  /** Headline items the plan does not include — the visible upgrade reasons. */
+  notIncluded: readonly string[];
+}
+
+export const PLAN_CATALOG: readonly PlanDefinition[] = [
+  {
+    id: "starter",
+    name: "Starter",
+    monthlyPriceCents: 7900,
+    audience: "For a solo roofer: the core CRM to run your jobs end to end.",
+    seatsLabel: "Up to 3 team seats",
+    workspacesLabel: "1 workspace",
+    includedMeasurementsPerMonth: 5,
+    includes: [
+      "Leads board, calendar, customers & jobs",
+      "Automatic roof measurements from any address, cross-checked against Google",
+      "Proposals your customer signs right in the browser",
+      "Invoices with online card payments",
+      "Proposals & invoices in English or Spanish",
+      "Materials & pricing catalog powering your estimates",
+    ],
+    notIncluded: [
+      "Permitting — 34 jurisdictions, packets filled from the job (Pro)",
+      "Draw-schedule invoicing, $5 bank payments & Tap to Pay (Pro)",
+      "Homeowner portal, storm mode & neighbor marketing (Pro)",
+    ],
+  },
+  {
+    id: "pro",
+    name: "Pro",
+    monthlyPriceCents: 14900,
+    audience: "For a growing company: the full machine for one company.",
+    seatsLabel: "Up to 10 team seats",
+    workspacesLabel: "1 workspace",
+    includedMeasurementsPerMonth: 15,
+    includes: [
+      "Everything in Starter, plus:",
+      "Permitting for 34 jurisdictions — packets filled from the job, permit radar included",
+      "Priority measurement queue",
+      "Draw-schedule invoicing — deposit, materials, dry-in, final — with automatic reminders & receipts",
+      "Bank payments (ACH) at $5 flat through your own GoCardless account",
+      "Tap to Pay on iPhone & Android — record in-person card payments",
+      "Homeowner portal — customers follow progress, photos, documents & payments",
+      "Crew day sheet for every crew's day",
+      "One-tap review requests when a job wraps up",
+      "Storm mode — check-ins & canvassing where the storm hit",
+      "Neighbor marketing — one-tap campaigns to the street you just roofed",
+      "Supplier price watch — flags material price moves",
+      "PDF studio — edit, fill & sign PDFs",
+    ],
+    notIncluded: [
+      "Unlimited measurements (Scale)",
+      "Multiple workspaces & unlimited seats (Scale)",
+    ],
+  },
+  {
+    id: "scale",
+    name: "Scale",
+    monthlyPriceCents: 24900,
+    audience: "For multi-crew operations: everything the CRM does, with no measurement ceiling.",
+    seatsLabel: "Unlimited team seats",
+    workspacesLabel: "Multiple workspaces",
+    includedMeasurementsPerMonth: null,
+    includes: [
+      "Everything in Pro, plus:",
+      "Unlimited roof measurements — no allowance, no per-measurement charge",
+      "Multiple workspaces — separate crews or brands under one account",
+      "Unlimited team seats",
+      "Nightly data export of your whole book of business",
+    ],
+    notIncluded: [],
+  },
+];
+
+export function planDefinition(planId: string | null | undefined): PlanDefinition | null {
+  if (!planId) return null;
+  return PLAN_CATALOG.find((plan) => plan.id === planId) ?? null;
+}
+
+/** The measurement allowance line shown on plan cards, e.g. for Starter:
+ * "5 measurements a month included — $15 per measurement after that". */
+export function formatMeasurementAllowance(plan: PlanDefinition): string {
+  if (plan.includedMeasurementsPerMonth === null) {
+    return "Unlimited measurements — no allowance, no per-measurement charge";
+  }
+  const count = plan.includedMeasurementsPerMonth;
+  const overage = `$${(MEASUREMENT_OVERAGE_CENTS / 100).toFixed(0)}`;
+  return `${count} measurement${count === 1 ? "" : "s"} a month included — ${overage} per measurement after that`;
+}
+
+// ---------------------------------------------------------------------------
 // Guided first-run checklist (CRM onboarding). Step keys mirror the CHECK
 // constraint on crm_company_onboarding_steps in migration 0100.
 // ---------------------------------------------------------------------------

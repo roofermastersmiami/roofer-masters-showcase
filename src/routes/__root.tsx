@@ -15,6 +15,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { Toaster } from "@/components/ui/sonner";
 import { SiteHeader } from "@/components/site/SiteHeader";
 import { SiteFooter } from "@/components/site/SiteFooter";
+import { ProductHeader } from "@/components/site/ProductHeader";
+import { ProductFooter } from "@/components/site/ProductFooter";
 import { MobileActionBar } from "@/components/site/MobileActionBar";
 import { ChatWidget } from "@/components/site/ChatWidget";
 import { IntroLoader } from "@/components/site/IntroLoader";
@@ -131,7 +133,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       },
       { rel: "icon", type: "image/png", href: "/favicon.png" },
       { rel: "manifest", href: "/manifest.webmanifest" },
-      { rel: "apple-touch-icon", sizes: "180x180", href: "/apple-touch-icon-v2.png" },
+      { rel: "apple-touch-icon", sizes: "180x180", href: "/apple-touch-icon-v3.png" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
@@ -168,15 +170,24 @@ const APP_ONLY = [
   "/proposal/",
   "/invoice/",
   "/client-portal/",
+  "/sign/",
   "/api/",
   "/lovable/",
 ];
+
+// Software-buyer pages wear their own minimal product frame (ProductHeader /
+// ProductFooter) — never the consumer website's header, footer, chat widget
+// or mobile call bar. The CRM is sold to roofing companies; the homeowner
+// site's services menu and job-showcase furniture do not belong here.
+const PRODUCT_FRAME = ["/for-roofers"];
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const appOnly = APP_ONLY.some((p) => pathname.startsWith(p));
+  const productFrame =
+    !appOnly && PRODUCT_FRAME.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 
   useEffect(() => {
     registerServiceWorker();
@@ -199,6 +210,14 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       {appOnly ? (
         <Outlet />
+      ) : productFrame ? (
+        <>
+          <ProductHeader />
+          <main>
+            <Outlet />
+          </main>
+          <ProductFooter />
+        </>
       ) : (
         <>
           <IntroLoader />

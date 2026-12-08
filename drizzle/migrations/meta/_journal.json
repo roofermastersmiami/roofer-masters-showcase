@@ -789,8 +789,15 @@
     {
       "idx": 112,
       "version": "7",
+      "when": 1797710400022,
+      "tag": "0113_stripe_connect",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
       "when": 1797796800021,
-      "tag": "0112_user_preferences",
+      "tag": "0114_user_preferences",
       "breakpoints": true
     }
   ]

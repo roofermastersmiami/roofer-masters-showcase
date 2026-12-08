@@ -1,4 +1,7 @@
-import logo3d from "@/assets/logo-3d.webp";
+// Fredy's canonical logo (flat-navy full lockup on white, 1170x780,
+// 3:2 aspect). The embedLogo slot is 185x118pt and scaleToFit keeps
+// the whole artwork inside it, so the wider 3:2 art fits by height.
+import logoCanonical from "@/assets/logo-canonical.jpg";
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFPage } from "pdf-lib";
 import polygonClipping from "polygon-clipping";
 import {
@@ -595,7 +598,7 @@ export async function roofDrawingPdf(
     }
     if (typeof document === "undefined" || typeof createImageBitmap !== "function") return false;
     try {
-      const response = await fetch(logo3d);
+      const response = await fetch(logoCanonical);
       const bitmap = await createImageBitmap(await response.blob());
       const canvas = document.createElement("canvas");
       canvas.width = bitmap.width;

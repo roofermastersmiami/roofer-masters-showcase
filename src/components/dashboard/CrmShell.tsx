@@ -110,7 +110,7 @@ const openSectionSchema = {
   additionalProperties: false,
 };
 const readAnnotations = { readOnlyHint: true };
-// crm_user_preferences arrives with migration 0112; the generated
+// crm_user_preferences arrives with migration 0114; the generated
 // Supabase types pick it up when types are regenerated after the
 // migration is applied. Until then these reads/writes go through the
 // same scoped untyped handle Billing uses for its 0100 tables.
@@ -181,7 +181,7 @@ export function CrmShell({
     .map((g) => ({ ...g, items: g.items.filter((i) => canOpen(roles, i.id)) }))
     .filter((g) => g.items.length);
   // Interface language (WS5): this browser's stored choice paints
-  // first; the account copy in crm_user_preferences (0112) is read in
+  // first; the account copy in crm_user_preferences (0114) is read in
   // the branding load below and wins unless the user has already
   // flipped the toggle in this session. Flipping the toggle updates
   // the render, the browser mirror and the account copy together —
@@ -334,7 +334,7 @@ export function CrmShell({
         } = await supabase.auth.getUser();
         if (cancelled) return;
         if (user) {
-          // The account's interface-language preference (0112). A
+          // The account's interface-language preference (0114). A
           // missing table (migration not yet applied to this backend)
           // or a missing row simply leaves the browser's choice in
           // place — English when there is none. A choice the user

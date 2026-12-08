@@ -23,15 +23,17 @@ import measureAerial from "@/assets/crm-measure-aerial.webp";
 import measureSketch from "@/assets/crm-measure-sketch.webp";
 import { SectionHeading } from "@/components/site/PageHero";
 import { Reveal } from "@/components/site/Reveal";
+import { PlanChecklist } from "@/components/PlanChecklist";
 import { Button } from "@/components/ui/button";
 import { pageMeta } from "@/lib/seo";
+import { PLAN_CATALOG } from "@/lib/subscription";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/for-roofers")({
   head: () => ({
     meta: pageMeta(
       "CRM for Roofing Companies | Automatic Measurements, Proposals & Permits",
-      "The Roofer Masters CRM: automatic roof measurements from an address, proposals in English or Spanish, permitting for 34 jurisdictions, draw-schedule invoicing and $5 bank payments. Plans from $79/mo — measurements included, no per-report fees.",
+      "The Roofer Masters CRM: automatic roof measurements from an address, proposals in English or Spanish, permitting for 34 jurisdictions, draw-schedule invoicing and $5 bank payments. Plans from $79/mo — a monthly measurement allowance on every plan, unlimited on Scale.",
     ),
   }),
   component: ForRoofersPage,
@@ -482,34 +484,26 @@ const TIME_SAVED: { task: string; byHand: string; withCrm: string }[] = [
 
 const COMPARISON: { label: string; roofr: string; ours: string }[] = [
   { label: "Monthly plans", roofr: "$109–$349/mo", ours: "$79–$249/mo" },
-  { label: "Measurement reports", roofr: "Extra fee per report", ours: "Included in every plan" },
-  { label: "Per-report fees", roofr: "Yes — the meter runs on every roof", ours: "None. Ever." },
+  {
+    label: "Measurements included",
+    roofr: "None — every report costs extra",
+    ours: "5/mo on Starter · 15/mo on Pro · unlimited on Scale",
+  },
+  {
+    label: "Extra measurements",
+    roofr: "A per-report fee on every roof, from the first one",
+    ours: "$15 each past your allowance — and never on Scale",
+  },
 ];
 
-const PLANS = [
-  {
-    name: "Starter",
-    amount: 79,
-    blurb: "For a solo roofer: the full CRM, roof measurements included, one workspace.",
-    featured: false,
-    badge: null as string | null,
-  },
-  {
-    name: "Pro",
-    amount: 149,
-    blurb:
-      "For a growing company: team seats, proposals, permitting and priority measurement queue.",
-    featured: true,
-    badge: "New accounts start here — 30-day trial",
-  },
-  {
-    name: "Scale",
-    amount: 249,
-    blurb: "For multi-crew operations: everything in Pro, more seats and multiple workspaces.",
-    featured: false,
-    badge: null as string | null,
-  },
-];
+// Plan contents live in PLAN_CATALOG (src/lib/subscription.ts) — the same
+// definitions the in-CRM Plan & billing page renders, so the two surfaces
+// can never drift. Only the presentation flags live here.
+const PLAN_PRESENTATION: Record<string, { featured: boolean; badge: string | null }> = {
+  starter: { featured: false, badge: null },
+  pro: { featured: true, badge: "New accounts start here — 30-day trial" },
+  scale: { featured: false, badge: null },
+};
 
 function ForRoofersPage() {
   const reduced = usePrefersReducedMotion();
@@ -595,49 +589,6 @@ function ForRoofersPage() {
           >
             Every new account starts with a 30-day Pro trial.
           </p>
-        </div>
-      </section>
-
-      {/* Cinema band — real jobs, moving. Two clips shot on Roofer Masters
-          roofs, playing silently while on screen. */}
-      <section className="bg-navy pb-20 text-navy-foreground md:pb-28">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6">
-          <Reveal>
-            <p className="text-center text-sm font-semibold uppercase tracking-[0.2em] text-navy-foreground/60">
-              Shot on real Roofer Masters jobs
-            </p>
-          </Reveal>
-          <div className="mx-auto mt-10 grid max-w-3xl gap-5 sm:grid-cols-2">
-            <Reveal className="overflow-hidden rounded-[2rem] shadow-elegant ring-1 ring-navy-foreground/15">
-              <figure>
-                <MotionVideo
-                  src="/videos/reel-wash.mp4"
-                  poster="/videos/reel-wash-poster.webp"
-                  label="Final wash on a new standing-seam roof"
-                  className="aspect-[9/16] w-full object-cover"
-                />
-                <figcaption className="bg-navy-foreground/5 px-5 py-4 text-sm font-semibold text-navy-foreground/85">
-                  Final wash on a new standing-seam roof
-                </figcaption>
-              </figure>
-            </Reveal>
-            <Reveal
-              delay={140}
-              className="overflow-hidden rounded-[2rem] shadow-elegant ring-1 ring-navy-foreground/15"
-            >
-              <figure>
-                <MotionVideo
-                  src="/videos/reel-tearoff.mp4"
-                  poster="/videos/reel-tearoff-poster.webp"
-                  label="Tear-off day: old shingles coming up"
-                  className="aspect-[9/16] w-full object-cover"
-                />
-                <figcaption className="bg-navy-foreground/5 px-5 py-4 text-sm font-semibold text-navy-foreground/85">
-                  Tear-off day: old shingles coming up
-                </figcaption>
-              </figure>
-            </Reveal>
-          </div>
         </div>
       </section>
 
@@ -810,9 +761,15 @@ function ForRoofersPage() {
       <section className="bg-gradient-navy py-20 text-navy-foreground md:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
           <Reveal>
-            <SectionHeading light align="center" eyebrow="The comparison" title="No meter running">
-              Roofr charges for the subscription and then again for every measurement report. This
-              CRM was built so the meter never runs.
+            <SectionHeading
+              light
+              align="center"
+              eyebrow="The comparison"
+              title="Bundled, not metered"
+            >
+              Roofr charges for the subscription and then again for every measurement report, from
+              the very first roof. Here, every plan starts with a bundle of measurements each month
+              — and the top plan doesn't count at all.
             </SectionHeading>
           </Reveal>
           <div className="mx-auto mt-12 grid max-w-4xl gap-5 md:grid-cols-2">
@@ -855,52 +812,56 @@ function ForRoofersPage() {
       {/* Pricing */}
       <section id="pricing" className="mx-auto max-w-7xl scroll-mt-24 px-4 py-20 sm:px-6 md:py-28">
         <Reveal>
-          <SectionHeading
-            eyebrow="Pricing"
-            title="One price. Measurements included."
-            align="center"
-          >
-            Every plan includes roof measurements — no per-report fees, ever.
+          <SectionHeading eyebrow="Pricing" title="One price. Honest allowances." align="center">
+            Every plan carries a monthly measurement allowance — 5 on Starter, 15 on Pro, unlimited
+            on Scale. Past the allowance, extra measurements are $15 each, and only ever on Starter
+            and Pro.
           </SectionHeading>
         </Reveal>
         <div className="mt-12 grid items-stretch gap-5 lg:grid-cols-3">
-          {PLANS.map((plan, i) => (
-            <Reveal
-              key={plan.name}
-              delay={i * 90}
-              className={
-                plan.featured
-                  ? "relative flex flex-col rounded-3xl border-2 border-primary bg-card p-8 shadow-elegant"
-                  : "relative flex flex-col rounded-3xl border border-border bg-card p-8 shadow-card"
-              }
-            >
-              {plan.badge && (
-                <span className="absolute -top-3.5 left-8 rounded-full bg-gradient-primary px-3 py-1 text-xs font-bold text-primary-foreground shadow-elegant">
-                  {plan.badge}
-                </span>
-              )}
-              <h3 className="text-xl font-extrabold text-foreground">{plan.name}</h3>
-              <p className="mt-3 text-5xl font-black text-foreground">
-                <CountUp value={plan.amount} format={formatDollars} />
-                <span className="text-lg font-bold text-muted-foreground">/mo</span>
-              </p>
-              <p className="mt-4 flex-1 leading-relaxed text-muted-foreground">{plan.blurb}</p>
-              <Button
-                asChild
-                variant={plan.featured ? "hero" : "outline"}
-                size="lg"
-                className="mt-7 h-12 rounded-xl"
+          {PLAN_CATALOG.map((plan, i) => {
+            const presentation = PLAN_PRESENTATION[plan.id] ?? { featured: false, badge: null };
+            return (
+              <Reveal
+                key={plan.id}
+                delay={i * 90}
+                className={
+                  presentation.featured
+                    ? "relative flex flex-col rounded-3xl border-2 border-primary bg-card p-8 shadow-elegant"
+                    : "relative flex flex-col rounded-3xl border border-border bg-card p-8 shadow-card"
+                }
               >
-                <Link to="/auth">
-                  Create your account <ArrowRight />
-                </Link>
-              </Button>
-            </Reveal>
-          ))}
+                {presentation.badge && (
+                  <span className="absolute -top-3.5 left-8 rounded-full bg-gradient-primary px-3 py-1 text-xs font-bold text-primary-foreground shadow-elegant">
+                    {presentation.badge}
+                  </span>
+                )}
+                <h3 className="text-xl font-extrabold text-foreground">{plan.name}</h3>
+                <p className="mt-3 text-5xl font-black text-foreground">
+                  <CountUp value={plan.monthlyPriceCents / 100} format={formatDollars} />
+                  <span className="text-lg font-bold text-muted-foreground">/mo</span>
+                </p>
+                <p className="mt-4 leading-relaxed text-muted-foreground">{plan.audience}</p>
+                <div className="mt-5 flex-1">
+                  <PlanChecklist plan={plan} />
+                </div>
+                <Button
+                  asChild
+                  variant={presentation.featured ? "hero" : "outline"}
+                  size="lg"
+                  className="mt-7 h-12 rounded-xl"
+                >
+                  <Link to="/auth">
+                    Create your account <ArrowRight />
+                  </Link>
+                </Button>
+              </Reveal>
+            );
+          })}
         </div>
         <p className="mt-8 text-center text-sm text-muted-foreground">
-          New accounts start on a 30-day Pro trial. Measurements are included in every plan — no
-          per-report fees, ever.
+          New accounts start on a 30-day Pro trial. Allowances reset every month — Scale never
+          counts at all.
         </p>
       </section>
 

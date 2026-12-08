@@ -4,10 +4,13 @@ import { resolveCompanyContext } from "@/lib/company-context";
 import {
   BILLING_NOT_LIVE_NOTICE,
   describeSubscription,
+  formatMeasurementAllowance,
   formatPlanPrice,
+  planDefinition,
   type CompanySubscription,
   type SubscriptionPlan,
 } from "@/lib/subscription";
+import { PlanChecklist } from "@/components/PlanChecklist";
 import { SectionHeading } from "./CrmControls";
 import { PaymentSettings } from "./PaymentSettings";
 
@@ -106,6 +109,7 @@ export function Billing() {
     : null;
   const plans = billing.data?.plans ?? [];
   const currentPlan = plans.find((plan) => plan.id === subscription?.planId) ?? null;
+  const currentDefinition = planDefinition(subscription?.planId);
   const summary = describeSubscription(subscription, currentPlan);
 
   return (
@@ -131,6 +135,14 @@ export function Billing() {
             <p className="text-sm text-muted-foreground">Your plan</p>
             <p className="mt-1 text-2xl font-bold">{summary.headline}</p>
             <p className="mt-2 text-sm text-muted-foreground">{summary.detail}</p>
+            {currentDefinition && (
+              <p className="mt-3 text-sm text-foreground">
+                {formatMeasurementAllowance(currentDefinition)} · {currentDefinition.seatsLabel} ·{" "}
+                {currentDefinition.workspacesLabel}. Allowances and overage pricing are your plan's
+                terms — they take effect when billing turns on, so nothing is capped or charged
+                today.
+              </p>
+            )}
             {subscription?.status === "active" && subscription.currentPeriodEnd && (
               <p className="mt-2 text-sm text-muted-foreground">
                 Current period ends{" "}
@@ -145,26 +157,38 @@ export function Billing() {
           </div>
 
           <h3 className="mb-3 mt-8 text-lg font-semibold">Plans</h3>
-          <div className="grid max-w-4xl gap-3 md:grid-cols-3">
-            {plans.map((plan) => (
-              <div
-                key={plan.id}
-                className={`rounded-2xl border p-4 ${
-                  plan.id === subscription?.planId
-                    ? "border-primary bg-card"
-                    : "border-border bg-card"
-                }`}
-              >
-                <p className="font-semibold">{plan.name}</p>
-                <p className="mt-1 text-xl font-bold">{formatPlanPrice(plan.monthlyPriceCents)}</p>
-                <p className="mt-2 text-sm text-muted-foreground">{plan.blurb}</p>
-                {plan.id === subscription?.planId && (
-                  <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-primary">
-                    Your plan
+          <div className="grid max-w-6xl items-start gap-3 md:grid-cols-3">
+            {plans.map((plan) => {
+              const definition = planDefinition(plan.id);
+              return (
+                <div
+                  key={plan.id}
+                  className={`rounded-2xl border p-4 ${
+                    plan.id === subscription?.planId
+                      ? "border-primary bg-card"
+                      : "border-border bg-card"
+                  }`}
+                >
+                  <p className="font-semibold">{plan.name}</p>
+                  <p className="mt-1 text-xl font-bold">
+                    {formatPlanPrice(plan.monthlyPriceCents)}
                   </p>
-                )}
-              </div>
-            ))}
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {definition ? definition.audience : plan.blurb}
+                  </p>
+                  {definition && (
+                    <div className="mt-4">
+                      <PlanChecklist plan={definition} />
+                    </div>
+                  )}
+                  {plan.id === subscription?.planId && (
+                    <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-primary">
+                      Your plan
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
           <p className="mt-4 max-w-2xl text-sm text-muted-foreground">
             Plan changes open when billing turns on. You'll always pick and confirm a plan before

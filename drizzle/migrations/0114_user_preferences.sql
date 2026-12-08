@@ -1,4 +1,4 @@
--- User Preferences (migration 0112): per-user CRM preferences,
+-- User Preferences (migration 0114): per-user CRM preferences,
 -- starting with the interface language for the bilingual UI
 -- (Options program WS5).
 --
@@ -65,4 +65,4 @@ DROP POLICY IF EXISTS "Users update their own preferences"
   WITH CHECK (user_id = auth.uid());
 
 COMMENT ON TABLE public.crm_user_preferences IS
-  'Per-user CRM preferences (migration 0112): one row per auth user holding their own interface choices — ui_language en/es for the bilingual UI. Own-row RLS only (user_id = auth.uid()); independent of the per-document language (0098) and of all company data.';
+  'Per-user CRM preferences (migration 0114): one row per auth user holding their own interface choices — ui_language en/es for the bilingual UI. Own-row RLS only (user_id = auth.uid()); independent of the per-document language (0098) and of all company data.';

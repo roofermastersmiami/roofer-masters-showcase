@@ -186,8 +186,14 @@ export function railBlocker(
   if (availableRails(settings, connections).includes(rail)) return null;
   switch (rail) {
     case "card":
+      // The card rail runs on the PLATFORM's Stripe gateway (see
+      // provider.server.ts stripeGatewayConfigured) — there is no
+      // per-company Stripe connection behind it today, so the copy
+      // must never tell an owner to go connect something. (Per-
+      // company Stripe Connect accounts are the planned successor;
+      // see STRIPE_CONNECT_STATES below.)
       return settings.cardEnabled
-        ? "Card payments aren't connected yet."
+        ? "Card payments run through the platform's Stripe gateway, which isn't switched on yet — there is nothing for you to connect."
         : "Card payments are switched off.";
     case "ach":
       if (settings.achProvider === null)
@@ -198,6 +204,238 @@ export function railBlocker(
       if (!PAYMENT_PROVIDER_CATALOG[settings.cardProvider].supportsTapToPay)
         return "Tap to pay runs on the card provider, which doesn't support it.";
       if (!settings.tapToPayEnabled) return "Tap to pay is switched off.";
-      return "Card payments aren't connected yet, so tap to pay can't run.";
+      return "Card payments aren't running yet — they use the platform's Stripe gateway — so tap to pay can't run.";
   }
+}
+
+/**
+ * Connecting a company's OWN GoCardless account (the bank rail).
+ *
+ * GoCardless's own-account model (their support docs and go-live
+ * checklist, checked Dec 7, 2026): the company creates its own
+ * GoCardless account, then creates an ACCESS TOKEN inside it —
+ * dashboard → Developers → API settings → Create → Access token,
+ * read-write scope — and pastes that token into the software that
+ * should act on the account. Tokens are per-environment (a live
+ * token starts `live_`, a sandbox token `sandbox_`), are shown
+ * exactly once, and no platform/partner registration stands between
+ * the company and this step: the token IS the connection, which is
+ * why migration 0102 stores it server-side and keys the rail's
+ * availability off its existence. GoCardless also runs an OAuth
+ * partner program; this layer deliberately uses the token model the
+ * credential store was designed for, not a partner flow the
+ * platform has not registered for.
+ */
+export const GOCARDLESS_CONNECT = {
+  /** Where a company creates its GoCardless account. */
+  signUpUrl: "https://manage.gocardless.com/sign-up",
+  /** Where a company that already has one signs in. */
+  dashboardUrl: "https://manage.gocardless.com",
+  /** The sandbox (test) dashboard, for test tokens. */
+  sandboxDashboardUrl: "https://manage-sandbox.gocardless.com",
+} as const;
+
+export type GoCardlessTokenParse = { ok: true; token: string } | { ok: false; error: string };
+
+/**
+ * Validate a pasted GoCardless access token before it is stored.
+ * The checks are the ones that catch real paste failures: empty,
+ * stray whitespace from a sloppy copy, and — the classic — a token
+ * from the wrong environment (GoCardless prefixes make that
+ * detectable: `live_` vs `sandbox_`). The token itself is a secret:
+ * callers must never log it or send it back to a browser.
+ */
+export function parseGoCardlessAccessToken(
+  raw: string,
+  environment: PaymentEnvironment,
+): GoCardlessTokenParse {
+  const token = raw.trim();
+  if (!token) return { ok: false, error: "Paste your GoCardless access token first." };
+  if (/\s/.test(token))
+    return {
+      ok: false,
+      error:
+        "That doesn't look like a single token — it contains spaces. Copy the whole token from GoCardless and paste it again.",
+    };
+  if (token.length > 4096)
+    return { ok: false, error: "That is far longer than a GoCardless access token." };
+  const prefix = environment === "live" ? "live_" : "sandbox_";
+  const otherPrefix = environment === "live" ? "sandbox_" : "live_";
+  if (token.startsWith(otherPrefix))
+    return {
+      ok: false,
+      error:
+        environment === "live"
+          ? "That's a sandbox (test) token — it starts with 'sandbox_'. For real payments, create the token in your live GoCardless account; live tokens start with 'live_'."
+          : "That's a live token — it starts with 'live_'. For testing, create the token in your sandbox GoCardless account; sandbox tokens start with 'sandbox_'.",
+    };
+  if (!token.startsWith(prefix))
+    return {
+      ok: false,
+      error: `A ${environment} GoCardless access token starts with '${prefix}'. Check you copied the access token itself (in GoCardless: Developers → API settings → Create → Access token).`,
+    };
+  return { ok: true, token };
+}
+
+/**
+ * Stripe Connect — per-company Stripe accounts (Fredy's direction,
+ * Dec 7, 2026: roofers connect THEIR Stripe accounts through the
+ * CRM, the way other platforms' clients do, with the platform
+ * taking an application fee). Settled choices (Fredy delegated,
+ * same day): EXPRESS accounts — Stripe carries onboarding, identity
+ * verification, compliance and payouts, the fastest path for a
+ * roofer to get connected — and DESTINATION charges on the existing
+ * Checkout Sessions adapter (`payment_intent_data.transfer_data.
+ * destination` + `application_fee_amount`), so the platform stays
+ * the merchant of record on the session while the money settles to
+ * the company's account. Onboarding is Stripe-hosted via Account
+ * Links (return/refresh routes under /stripe-connect); status is
+ * kept current by `account.updated` events on the Connect webhook
+ * endpoint and by an on-demand refresh in settings. Records live in
+ * crm_company_stripe_accounts (migration 0113).
+ *
+ * The platform fee is platform-level configuration in basis points
+ * (default 0 — Fredy sets his rate when he activates Connect; the
+ * mechanism ships ready and a rate change needs no code change).
+ * Until the platform's own Stripe account has Connect activated by
+ * Fredy in the Stripe dashboard, the server cannot complete an
+ * onboarding link — the UI states say exactly that instead of
+ * pretending ("platform_gateway" below covers both "gateway keys
+ * missing" and "Connect not yet activated": the connect actions
+ * surface Stripe's own error if the platform isn't ready).
+ */
+export const STRIPE_CONNECT_STATES = [
+  "platform_gateway",
+  "not_connected",
+  "onboarding",
+  "pending_verification",
+  "connected",
+  "restricted",
+] as const;
+export type StripeConnectState = (typeof STRIPE_CONNECT_STATES)[number];
+
+/** One company's connected-account record for one environment. */
+export interface StripeConnectRecord {
+  stripeAccountId: string;
+  accountType: "express";
+  chargesEnabled: boolean;
+  payoutsEnabled: boolean;
+  detailsSubmitted: boolean;
+  /** Stripe requirement keys still outstanding (requirements.currently_due). */
+  requirementsDue: string[];
+  /** Stripe's requirements.disabled_reason, when the account is disabled. */
+  disabledReason: string | null;
+}
+
+/**
+ * The state machine the settings page renders. Pure: derived from
+ * the stored record plus whether the platform gateway for the
+ * environment is configured at all. A company only ever reaches
+ * "connected" when Stripe itself reports charges_enabled — the CRM
+ * never promotes a state on its own.
+ */
+export function deriveStripeConnectState(
+  record: StripeConnectRecord | null,
+  platformConfigured: boolean,
+): StripeConnectState {
+  if (!platformConfigured) return "platform_gateway";
+  if (!record) return "not_connected";
+  if (record.chargesEnabled) return "connected";
+  if (!record.detailsSubmitted) return "onboarding";
+  if (record.disabledReason || record.requirementsDue.length > 0) return "restricted";
+  return "pending_verification";
+}
+
+/**
+ * The application fee for one charge, in cents: the platform fee
+ * (basis points of the charge amount), floored, never negative and
+ * never more than the charge itself. Invalid rates (NaN, negative,
+ * over 100%) read as 0 — no fee — rather than breaking a payment.
+ */
+export function applicationFeeCents(amountCents: number, feeBps: number): number {
+  if (!Number.isFinite(feeBps) || feeBps <= 0 || feeBps > 10_000) return 0;
+  if (!Number.isFinite(amountCents) || amountCents <= 0) return 0;
+  return Math.min(amountCents, Math.floor((amountCents * feeBps) / 10_000));
+}
+
+/** "150" bps -> "1.5%"; "100" -> "1%"; "25" -> "0.25%". */
+export function formatFeePercent(feeBps: number): string {
+  const percent = feeBps / 100;
+  return `${Number.isInteger(percent) ? percent : percent.toFixed(2).replace(/0$/, "")}%`;
+}
+
+/**
+ * The destination-charge parameters for an invoice checkout, or
+ * null when the charge stays a plain platform-gateway charge (no
+ * record, or the connected account can't take charges yet — a
+ * company mid-onboarding keeps today's platform behavior exactly).
+ * A zero platform fee omits application_fee_amount entirely rather
+ * than sending 0.
+ */
+export function destinationChargeParams(
+  record: StripeConnectRecord | null,
+  amountCents: number,
+  feeBps: number,
+): { transferDestination: string; applicationFeeAmount?: number } | null {
+  if (!record || !record.chargesEnabled) return null;
+  const fee = applicationFeeCents(amountCents, feeBps);
+  return {
+    transferDestination: record.stripeAccountId,
+    ...(fee > 0 ? { applicationFeeAmount: fee } : {}),
+  };
+}
+
+const STRIPE_REQUIREMENT_LABELS: Record<string, string> = {
+  external_account: "A bank account or debit card for payouts",
+  "individual.first_name": "Your legal first name",
+  "individual.last_name": "Your legal last name",
+  "individual.dob.day": "Your date of birth",
+  "individual.dob.month": "Your date of birth",
+  "individual.dob.year": "Your date of birth",
+  "individual.ssn_last_4": "The last 4 digits of your Social Security number",
+  "individual.id_number": "Your Social Security number",
+  "individual.phone": "Your phone number",
+  "individual.email": "Your email address",
+  "individual.verification.document": "A photo of your government ID",
+  "individual.verification.additional_document": "Another identity document",
+  "business_profile.url": "Your business website",
+  "business_profile.mcc": "Your business category",
+  "business_profile.product_description": "A short description of what your business does",
+  "business_profile.support_phone": "A support phone number",
+  "company.name": "Your legal business name",
+  "company.tax_id": "Your business tax ID (EIN)",
+  "company.phone": "Your business phone number",
+  "company.verification.document": "A business document (for example, your EIN letter)",
+  "company.owners_provided": "The list of business owners",
+  "company.executives_provided": "The list of business executives",
+  "company.representative": "A representative for the business",
+  "tos_acceptance.date": "Accepting Stripe's terms of service",
+  "tos_acceptance.ip": "Accepting Stripe's terms of service",
+  "settings.payouts.schedule.interval": "A payout schedule",
+};
+
+export const STRIPE_REQUIREMENT_FALLBACK_LABEL =
+  "Something else on Stripe's list — the setup page shows exactly what";
+
+/**
+ * Plain-language label for one Stripe requirement key, for the
+ * settings page's "what Stripe still needs" list. Address fields
+ * collapse to one line per side (home vs business); unknown keys
+ * get the honest fallback instead of a raw field name.
+ */
+export function stripeRequirementLabel(requirement: string): string {
+  const exact = STRIPE_REQUIREMENT_LABELS[requirement];
+  if (exact) return exact;
+  if (requirement.startsWith("individual.address")) return "Your home address";
+  if (requirement.startsWith("company.address")) return "Your business address";
+  if (requirement.startsWith("individual.verification")) return "Identity verification";
+  if (requirement.startsWith("company.verification")) return "Business verification documents";
+  if (requirement.startsWith("person_")) return "Information about a business owner";
+  if (requirement.startsWith("capabilities.")) return "A capability Stripe needs to switch on";
+  return STRIPE_REQUIREMENT_FALLBACK_LABEL;
+}
+
+/** De-duplicated plain-language labels for a requirements list. */
+export function stripeRequirementLabels(requirements: string[]): string[] {
+  return [...new Set(requirements.map(stripeRequirementLabel))];
 }

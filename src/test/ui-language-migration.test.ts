@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const migration = readFileSync(
-  resolve(process.cwd(), "drizzle/migrations/0112_user_preferences.sql"),
+  resolve(process.cwd(), "drizzle/migrations/0114_user_preferences.sql"),
   "utf8",
 );
 const journal = JSON.parse(
@@ -14,21 +14,21 @@ const replayWorkflow = readFileSync(
   "utf8",
 );
 
-describe("user preferences migration 0112", () => {
-  it("registers migration 0112 after 0111 and bumps the replay counts to 113", () => {
-    const entry = journal.entries.find((item: { idx: number }) => item.idx === 112);
-    const previous = journal.entries.find((item: { idx: number }) => item.idx === 111);
-    expect(entry).toMatchObject({ idx: 112, tag: "0112_user_preferences" });
-    expect(previous).toMatchObject({ idx: 111, tag: "0111_neighbor_marketing" });
+describe("user preferences migration 0114", () => {
+  it("registers migration 0114 after 0113 and bumps the replay counts to 114", () => {
+    const entry = journal.entries.find((item: { idx: number }) => item.idx === 113);
+    const previous = journal.entries.find((item: { idx: number }) => item.idx === 112);
+    expect(entry).toMatchObject({ idx: 113, tag: "0114_user_preferences" });
+    expect(previous).toMatchObject({ idx: 112, tag: "0113_stripe_connect" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(113);
-    expect(replayWorkflow).toContain("journal.entries.length !== 113");
-    expect(replayWorkflow).toContain("Expected 113 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 113");
+    expect(journal.entries).toHaveLength(114);
+    expect(replayWorkflow).toContain("journal.entries.length !== 114");
+    expect(replayWorkflow).toContain("Expected 114 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 114");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 113",
+      "max(sequence_no) FROM public.migration_replay_history) <> 114",
     );
-    expect(replayWorkflow).toContain("Verify user preferences own-row table (0112)");
+    expect(replayWorkflow).toContain("Verify user preferences own-row table (0114)");
   });
 
   it("creates one preferences row per user with the language shape", () => {
