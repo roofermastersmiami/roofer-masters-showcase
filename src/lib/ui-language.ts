@@ -42,7 +42,7 @@ import {
  * Coverage is phased and reported honestly (see the WS5 PR): this
  * table covers the CRM shell (navigation, header, notifications),
  * the shared status/source/stage vocabularies, the dashboard
- * overview and the leads pipeline. Screens not yet covered keep
+ * overview, the leads pipeline and the suggestions board (0116). Screens not yet covered keep
  * rendering their English strings until their phase lands.
  */
 export const UI_LANGUAGES = ["en", "es"] as const;
@@ -104,6 +104,7 @@ const en = {
   navMyJobs: "My assigned jobs",
   navTeam: "Team & access",
   navBilling: "Plan & billing",
+  navSuggestions: "Suggestions",
   navChat: "Customer messages",
   navSubmissions: "Website submissions",
   navInstant: "Pricing & materials",
@@ -302,6 +303,50 @@ const en = {
   procLoadFailed: "Could not load",
   procEmpty: "Nothing here right now.",
   procOpen: "Open {label}",
+  // Suggestions board (Suggestions.tsx, migration 0115). Suggestion
+  // titles/bodies are user text and are never translated; only this
+  // chrome goes through the table.
+  suggIntro:
+    "Tell the Roofer Masters team what to build next. Post what your company needs, and vote on what other roofing companies posted — the suggestions with the most votes are what we build first. When we act on one, its status shows here for everyone to see.",
+  suggReviewerBannerTitle: "Platform review view.",
+  suggReviewerBanner:
+    "You see every company's suggestions sorted by votes. Set a status on any of them — Planned, Built or Not planned — so roofers can see what's coming. Changing a status only updates this board; nobody is emailed.",
+  suggFormTitle: "Suggest something",
+  suggTitlePlaceholder: "What should we build?",
+  suggTitleAria: "Suggestion title",
+  suggKindAria: "Suggestion kind",
+  suggDetailsPlaceholder: "Details — what would it do, and how would it help your company?",
+  suggDetailsAria: "Suggestion details",
+  suggPost: "Post suggestion",
+  suggPosting: "Posting…",
+  suggPostedToast: "Suggestion posted — it's on the board for every company to vote on.",
+  suggStatusUpdatedToast: "Status updated on the board.",
+  suggShow: "Show",
+  suggStatusFilter: "Status",
+  suggFilterAll: "Everything",
+  suggFilterAnyStatus: "Any status",
+  suggLoading: "Loading the board…",
+  suggLoadFailed: "The suggestions board could not load. Refresh to try again.",
+  suggEmptyFiltered: "Nothing matches those filters yet.",
+  suggEmptyBoard:
+    "No suggestions yet — be the first to tell us what to build. The most-voted ideas are what we work on next.",
+  suggVoteOne: "vote",
+  suggVoteMany: "votes",
+  suggYourSuggestion: "Your suggestion",
+  suggOwnBadgeTitle: "Your suggestion — posting it is your vote",
+  suggVoteAria: "Vote for “{title}”",
+  suggUnvoteAria: "Remove your vote from “{title}”",
+  suggVoteTitle: "Vote for this",
+  suggUnvoteTitle: "Click to take your vote back",
+  suggStatusLabel: "Status",
+  suggStatusAria: "Status for “{title}”",
+  suggKindFeature: "Feature request",
+  suggKindQuestion: "Question",
+  suggKindOther: "Other",
+  suggStatusNew: "New",
+  suggStatusPlanned: "Planned",
+  suggStatusBuilt: "Built",
+  suggStatusNotPlanned: "Not planned",
 } as const;
 
 export type UiStringKey = keyof typeof en;
@@ -333,6 +378,7 @@ const es: Record<UiStringKey, string> = {
   navMyJobs: "Mis trabajos asignados",
   navTeam: "Equipo y acceso",
   navBilling: "Plan y facturación",
+  navSuggestions: "Sugerencias",
   navChat: "Mensajes de clientes",
   navSubmissions: "Envíos del sitio web",
   navInstant: "Precios y materiales",
@@ -527,6 +573,48 @@ const es: Record<UiStringKey, string> = {
   procLoadFailed: "No se pudo cargar",
   procEmpty: "No hay nada aquí ahora mismo.",
   procOpen: "Abrir {label}",
+  suggIntro:
+    "Dile al equipo de Roofer Masters qué construir a continuación. Publica lo que tu empresa necesita y vota por lo que publicaron otras empresas de techos: las sugerencias con más votos son las que construimos primero. Cuando actuamos sobre una, su estado se muestra aquí para que todos lo vean.",
+  suggReviewerBannerTitle: "Vista de revisión de la plataforma.",
+  suggReviewerBanner:
+    "Ves las sugerencias de todas las empresas ordenadas por votos. Asigna un estado a cualquiera de ellas — Planeado, Construido o No planeado — para que los techadores vean lo que viene. Cambiar un estado solo actualiza este tablero; no se envía ningún correo a nadie.",
+  suggFormTitle: "Sugiere algo",
+  suggTitlePlaceholder: "¿Qué deberíamos construir?",
+  suggTitleAria: "Título de la sugerencia",
+  suggKindAria: "Tipo de sugerencia",
+  suggDetailsPlaceholder: "Detalles: qué haría y cómo ayudaría a tu empresa.",
+  suggDetailsAria: "Detalles de la sugerencia",
+  suggPost: "Publicar sugerencia",
+  suggPosting: "Publicando…",
+  suggPostedToast: "Sugerencia publicada: ya está en el tablero para que todas las empresas voten.",
+  suggStatusUpdatedToast: "Estado actualizado en el tablero.",
+  suggShow: "Mostrar",
+  suggStatusFilter: "Estado",
+  suggFilterAll: "Todo",
+  suggFilterAnyStatus: "Cualquier estado",
+  suggLoading: "Cargando el tablero…",
+  suggLoadFailed:
+    "El tablero de sugerencias no se pudo cargar. Actualiza la página para intentarlo de nuevo.",
+  suggEmptyFiltered: "Nada coincide con esos filtros todavía.",
+  suggEmptyBoard:
+    "Todavía no hay sugerencias: sé el primero en decirnos qué construir. Las ideas con más votos son en las que trabajamos primero.",
+  suggVoteOne: "voto",
+  suggVoteMany: "votos",
+  suggYourSuggestion: "Tu sugerencia",
+  suggOwnBadgeTitle: "Tu sugerencia: publicarla es tu voto",
+  suggVoteAria: "Votar por «{title}»",
+  suggUnvoteAria: "Quitar tu voto de «{title}»",
+  suggVoteTitle: "Vota por esto",
+  suggUnvoteTitle: "Haz clic para quitar tu voto",
+  suggStatusLabel: "Estado",
+  suggStatusAria: "Estado de «{title}»",
+  suggKindFeature: "Solicitud de función",
+  suggKindQuestion: "Pregunta",
+  suggKindOther: "Otro",
+  suggStatusNew: "Nuevo",
+  suggStatusPlanned: "Planeado",
+  suggStatusBuilt: "Construido",
+  suggStatusNotPlanned: "No planeado",
 };
 
 export const UI_STRINGS: Record<UiLanguage, Record<UiStringKey, string>> = { en, es };

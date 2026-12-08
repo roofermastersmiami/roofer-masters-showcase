@@ -283,7 +283,7 @@ export const getSharedProposal = createServerFn({ method: "GET" })
     } catch {
       language = null;
     }
-    // The company's financing display line (WS7, migration 0116) rides
+    // The company's financing display line (WS7, migration 0117) rides
     // in the same kind of tolerant read: until the migration is applied
     // — or until the company configures BOTH its lender name and its
     // own terms text — the slot stays inert and the page renders

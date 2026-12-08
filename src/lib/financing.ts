@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * Financing display slot (Options program WS7, migration 0116).
+ * Financing display slot (Options program WS7, migration 0117).
  *
  * A company may name ITS OWN lender and write the terms it offers, in
  * its own words. When — and only when — both are configured, proposal

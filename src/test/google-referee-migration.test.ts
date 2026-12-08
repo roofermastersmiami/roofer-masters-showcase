@@ -15,18 +15,18 @@ const replayWorkflow = readFileSync(
 );
 
 describe("google referee migration 0099", () => {
-  it("registers migration 0099 after 0098 and bumps the replay counts to 116", () => {
+  it("registers migration 0099 after 0098 and bumps the replay counts to 117", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 99);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 98);
     expect(entry).toMatchObject({ idx: 99, tag: "0099_google_referee" });
     expect(previous).toMatchObject({ idx: 98, tag: "0098_spanish_documents" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(116);
-    expect(replayWorkflow).toContain("journal.entries.length !== 116");
-    expect(replayWorkflow).toContain("Expected 116 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 116");
+    expect(journal.entries).toHaveLength(117);
+    expect(replayWorkflow).toContain("journal.entries.length !== 117");
+    expect(replayWorkflow).toContain("Expected 117 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 117");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 116",
+      "max(sequence_no) FROM public.migration_replay_history) <> 117",
     );
   });
 

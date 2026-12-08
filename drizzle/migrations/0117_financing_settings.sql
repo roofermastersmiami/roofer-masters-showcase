@@ -1,4 +1,4 @@
--- Company Financing Settings (migration 0116): the financing display
+-- Company Financing Settings (migration 0117): the financing display
 -- slot (Options program WS7). One row per company holding the lender
 -- name and terms text THE COMPANY wrote for its own lender — shown
 -- verbatim on that company's proposals, and only there.
@@ -47,4 +47,4 @@ CREATE TRIGGER crm_company_financing_settings_updated_at
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 COMMENT ON TABLE public.crm_company_financing_settings IS
-  'Per-company financing display settings (migration 0116): the lender name and terms text the company itself wrote, shown verbatim on its proposals when both are set. Display copy only — no lender integration, no credentials.';
+  'Per-company financing display settings (migration 0117): the lender name and terms text the company itself wrote, shown verbatim on its proposals when both are set. Display copy only — no lender integration, no credentials.';

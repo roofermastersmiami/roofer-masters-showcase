@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const migration = readFileSync(
-  resolve(process.cwd(), "drizzle/migrations/0116_financing_settings.sql"),
+  resolve(process.cwd(), "drizzle/migrations/0117_financing_settings.sql"),
   "utf8",
 );
 const journal = JSON.parse(
@@ -14,21 +14,21 @@ const replayWorkflow = readFileSync(
   "utf8",
 );
 
-describe("financing settings migration 0116", () => {
-  it("registers migration 0116 after 0115 and bumps the replay counts to 116", () => {
-    const entry = journal.entries.find((item) => item.idx === 115);
-    const previous = journal.entries.find((item) => item.idx === 114);
-    expect(entry).toMatchObject({ idx: 115, tag: "0116_financing_settings" });
-    expect(previous).toMatchObject({ idx: 114, tag: "0115_trial_limits" });
+describe("financing settings migration 0117", () => {
+  it("registers migration 0117 after 0116 and bumps the replay counts to 117", () => {
+    const entry = journal.entries.find((item) => item.idx === 116);
+    const previous = journal.entries.find((item) => item.idx === 115);
+    expect(entry).toMatchObject({ idx: 116, tag: "0117_financing_settings" });
+    expect(previous).toMatchObject({ idx: 115, tag: "0116_product_suggestions" });
     expect(entry!.when).toBeGreaterThan(previous!.when);
-    expect(journal.entries).toHaveLength(116);
-    expect(replayWorkflow).toContain("journal.entries.length !== 116");
-    expect(replayWorkflow).toContain("Expected 116 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 116");
+    expect(journal.entries).toHaveLength(117);
+    expect(replayWorkflow).toContain("journal.entries.length !== 117");
+    expect(replayWorkflow).toContain("Expected 117 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 117");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 116",
+      "max(sequence_no) FROM public.migration_replay_history) <> 117",
     );
-    expect(replayWorkflow).toContain("Verify company financing settings (0116)");
+    expect(replayWorkflow).toContain("Verify company financing settings (0117)");
   });
 
   it("creates one settings row per company with the two display fields", () => {

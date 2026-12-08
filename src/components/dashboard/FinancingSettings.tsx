@@ -10,7 +10,7 @@ import { getMyFinancingSettings, updateMyFinancingSettings } from "@/lib/financi
 import { FINANCING_LENDER_NAME_MAX, FINANCING_TERMS_MAX } from "@/lib/financing";
 
 /**
- * "Financing" — the display slot (WS7, migration 0116). The company
+ * "Financing" — the display slot (WS7, migration 0117). The company
  * names its own lender and writes the terms it offers, in its own
  * words; proposals then carry one line with exactly that text. There
  * is no lender integration behind this and the CRM never computes or
