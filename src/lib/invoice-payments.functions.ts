@@ -104,15 +104,29 @@ export const cancelInvoiceCheckout = createServerFn({ method: "POST" })
       if (!checkout.session_id) return { error: "Checkout is being prepared; please wait" };
       const env = z.enum(["sandbox", "live"]).parse(checkout.environment);
       const stripe = createStripeClient(env);
-      const session = await stripe.checkout.sessions.retrieve(checkout.session_id);
+      // A direct-charge session lives on the company's connected
+      // account; the read and the expire must address that account.
+      const { loadStripeConnectRecord } = await import("./payments/provider.server");
+      const connectRecord = await loadStripeConnectRecord(invoice.company_id, env);
+      const accountOptions = connectRecord
+        ? { stripeAccount: connectRecord.stripeAccountId }
+        : undefined;
+      const session = await stripe.checkout.sessions.retrieve(
+        checkout.session_id,
+        undefined,
+        accountOptions,
+      );
       if (session.payment_status === "paid") {
         const { reconcileInvoiceSession } = await import("./invoice-payments.server");
-        await reconcileInvoiceSession(checkout.session_id, env);
+        await reconcileInvoiceSession(checkout.session_id, env, {
+          stripeAccount: connectRecord?.stripeAccountId,
+        });
         return { ok: true };
       }
       if (session.status === "complete")
         return { error: "Payment is processing and cannot be canceled yet" };
-      if (session.status === "open") await stripe.checkout.sessions.expire(checkout.session_id);
+      if (session.status === "open")
+        await stripe.checkout.sessions.expire(checkout.session_id, undefined, accountOptions);
       const { data: expired, error } = await supabaseAdmin
         .from("invoice_checkouts")
         .update({ status: "expired" })

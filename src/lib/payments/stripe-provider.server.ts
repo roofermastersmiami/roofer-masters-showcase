@@ -10,14 +10,17 @@
 // behavior the CRM has run in production. Stripe Connect (migration
 // 0113) adds exactly one branch: when the invoice's company has a
 // connected account Stripe reports as charges-enabled, the session
-// is created as a destination charge to that account with the
-// platform application fee applied (src/lib/payments/provider.ts
-// owns the decision; the fee is platform configuration, default
-// 0). Companies without an active connected account get the
-// platform-gateway session exactly as before. Refunds of a
-// destination charge reverse the transfer so the money comes back
-// from the connected account it settled to.
+// is created as a DIRECT charge on that account (the company is the
+// merchant of record; the platform application fee rides along when
+// one is set — src/lib/payments/provider.ts owns the decision; the
+// fee is platform configuration, default 0). Companies without an
+// active connected account get the platform-gateway session exactly
+// as before. Refunds follow the charge: a direct charge is refunded
+// on the connected account with the application fee refunded
+// proportionally; a legacy destination charge (taken before the
+// direct-charge switch) still reverses its transfer.
 import { z } from "zod";
+import type Stripe from "stripe";
 import { PAYMENT_PROVIDER_CATALOG, type PaymentEnvironment } from "./provider";
 import type {
   CreateInvoiceCheckoutInput,
@@ -42,6 +45,35 @@ export interface StripeInvoicePaymentProvider extends InvoicePaymentProvider {
   ): Promise<InPersonPaymentStatus | { error: string }>;
 }
 
+/**
+ * Read a checkout session back, wherever it lives. A session
+ * created as a direct charge sits on the company's connected
+ * account and only answers there; a platform session only answers
+ * on the platform account. The caller usually knows which from the
+ * company's stored record, but a session can predate the record
+ * (created minutes before the company connected, or before the
+ * direct-charge switch), so a connected-account miss falls back to
+ * the platform read instead of failing the customer's payment.
+ */
+async function retrieveCheckoutSession(
+  stripe: Stripe,
+  sessionId: string,
+  stripeAccount?: string,
+): Promise<{ session: Stripe.Checkout.Session; onConnectedAccount: boolean }> {
+  if (stripeAccount) {
+    try {
+      const session = await stripe.checkout.sessions.retrieve(sessionId, undefined, {
+        stripeAccount,
+      });
+      return { session, onConnectedAccount: true };
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code !== "resource_missing") throw error;
+    }
+  }
+  const session = await stripe.checkout.sessions.retrieve(sessionId);
+  return { session, onConnectedAccount: false };
+}
+
 export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
   descriptor: PAYMENT_PROVIDER_CATALOG.stripe,
 
@@ -63,6 +95,15 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
       if (!invoice || !invoice.company_id || invoice.environment !== data.environment)
         return { error: "This invoice is unavailable in this payment environment." };
       const stripe = createStripeClient(data.environment);
+      // The company's connected-account record decides where this
+      // invoice's card money lives: a charges-enabled connected
+      // account takes DIRECT charges on its own account; everyone
+      // else charges on the platform gateway. Loaded once here —
+      // the pending-session read below and the new session both
+      // need it. Decided by the pure layer, never by caller input:
+      // the company comes from the invoice row.
+      const { loadStripeConnectRecord, platformFeeBps } = await import("./provider.server");
+      const connectRecord = await loadStripeConnectRecord(invoice.company_id, data.environment);
       const { data: pending, error: pendingError } = await supabaseAdmin
         .from("invoice_checkouts")
         .select("id,session_id")
@@ -74,7 +115,11 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
       if (pending) {
         if (!pending.session_id)
           return { error: "Checkout is being prepared. Please try again shortly." };
-        const session = await stripe.checkout.sessions.retrieve(pending.session_id);
+        const { session } = await retrieveCheckoutSession(
+          stripe,
+          pending.session_id,
+          connectRecord?.stripeAccountId,
+        );
         if (session.status === "open") {
           if (!session.client_secret)
             throw new Error("Stripe checkout is missing its client secret");
@@ -131,30 +176,34 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
       }
       const reserved = parsedReservation.data;
       try {
-        const prices = await stripe.prices.list({
-          lookup_keys: ["roofing_invoice_base"],
-          limit: 1,
-        });
-        const price = prices.data[0];
-        if (!price) throw new Error("Roofing payment product is not configured");
-        const productId = typeof price.product === "string" ? price.product : price.product.id;
         const origin = input.origin;
         const description = `Roofer Masters invoice RM-${invoice.number} — ${invoice.title}`;
-        // Stripe Connect routing: a company whose own Stripe
-        // account is connected and charges-enabled receives this
-        // payment as a destination charge (settling to its account,
-        // minus the platform application fee when one is set);
-        // everyone else keeps the platform-gateway charge exactly
-        // as before. Decided by the pure layer, never by caller
-        // input — the company comes from the invoice row.
-        const { loadStripeConnectRecord, platformFeeBps } = await import("./provider.server");
-        const { destinationChargeParams } = await import("./provider");
-        const connectRecord = await loadStripeConnectRecord(invoice.company_id, data.environment);
-        const destination = destinationChargeParams(
-          connectRecord,
-          reserved.amount,
-          platformFeeBps(),
-        );
+        // Stripe Connect routing (direct charges): a company whose
+        // own Stripe account is connected and charges-enabled takes
+        // this payment ON its own account — the session is created
+        // with the Stripe-Account header, the company is the
+        // merchant of record, and the platform application fee
+        // rides along when one is set. Everyone else keeps the
+        // platform-gateway charge exactly as before. The product
+        // differs by side: the platform session references the
+        // platform's product, while a connected account has no such
+        // product — its session carries the product inline
+        // (product_data), which Stripe creates on that account.
+        const { directChargeParams } = await import("./provider");
+        const direct = directChargeParams(connectRecord, reserved.amount, platformFeeBps());
+        let productId = "";
+        if (!direct) {
+          const prices = await stripe.prices.list({
+            lookup_keys: ["roofing_invoice_base"],
+            limit: 1,
+          });
+          const price = prices.data[0];
+          if (!price) throw new Error("Roofing payment product is not configured");
+          productId = typeof price.product === "string" ? price.product : price.product.id;
+        }
+        const sessionAccountOptions = direct
+          ? { stripeAccount: direct.stripeAccountId }
+          : undefined;
         const session = await stripe.checkout.sessions.create(
           {
             mode: "payment",
@@ -162,12 +211,19 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
             payment_method_types: ["card"],
             line_items: [
               {
-                price_data: {
-                  currency: "usd",
-                  product: productId,
-                  unit_amount: reserved.amount,
-                  tax_behavior: "inclusive",
-                },
+                price_data: direct
+                  ? {
+                      currency: "usd",
+                      product_data: { name: "Invoice payment", description },
+                      unit_amount: reserved.amount,
+                      tax_behavior: "inclusive" as const,
+                    }
+                  : {
+                      currency: "usd",
+                      product: productId,
+                      unit_amount: reserved.amount,
+                      tax_behavior: "inclusive" as const,
+                    },
                 quantity: 1,
               },
             ],
@@ -176,27 +232,35 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
             return_url: `${origin}/invoice/${data.token}?session_id={CHECKOUT_SESSION_ID}`,
             payment_intent_data: {
               description,
-              ...(destination
-                ? {
-                    transfer_data: { destination: destination.transferDestination },
-                    ...(destination.applicationFeeAmount !== undefined
-                      ? { application_fee_amount: destination.applicationFeeAmount }
-                      : {}),
-                  }
+              ...(direct?.applicationFeeAmount !== undefined
+                ? { application_fee_amount: direct.applicationFeeAmount }
                 : {}),
+              // The intent carries the invoice association so
+              // payment events on the connected account (where no
+              // session event may be subscribed) can be recorded
+              // against the right checkout — the Connect webhook
+              // keys on exactly this metadata.
+              metadata: {
+                invoiceId: invoice.id,
+                checkoutId: reserved.id,
+                environment: data.environment,
+              },
             },
             metadata: {
               invoiceId: invoice.id,
               checkoutId: reserved.id,
               environment: data.environment,
-              ...(destination ? { stripeConnectAccount: destination.transferDestination } : {}),
+              ...(direct ? { stripeConnectAccount: direct.stripeAccountId } : {}),
             },
             expires_at: Math.floor(Date.now() / 1000) + 1800,
           },
-          { idempotencyKey: `invoice-checkout-${reserved.id}` },
+          {
+            idempotencyKey: `invoice-checkout-${reserved.id}`,
+            ...(sessionAccountOptions ?? {}),
+          },
         );
         if (!session.client_secret) {
-          await stripe.checkout.sessions.expire(session.id);
+          await stripe.checkout.sessions.expire(session.id, undefined, sessionAccountOptions);
           throw new Error("Stripe checkout did not return a client secret");
         }
         const { data: registered, error } = await supabaseAdmin
@@ -208,7 +272,7 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
           .select("id")
           .maybeSingle();
         if (error || !registered) {
-          await stripe.checkout.sessions.expire(session.id);
+          await stripe.checkout.sessions.expire(session.id, undefined, sessionAccountOptions);
           throw new Error(
             error
               ? "Could not register checkout; please try again"
@@ -243,25 +307,49 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
     const { createStripeClient, getStripeErrorMessage } = await import("../stripe.server");
     try {
       const stripe = createStripeClient(input.environment);
+      // The refund is created wherever the original charge lives.
+      // A direct charge (Stripe Connect) lives on the company's
+      // connected account — resolved from the payment's company —
+      // and is refunded there, with the application fee refunded
+      // proportionally when one was taken. A charge taken before
+      // the company connected (or before the direct-charge switch)
+      // lives on the platform account; the session lookup tries
+      // the connected account first and falls back, so both
+      // histories refund correctly.
+      let stripeAccount: string | undefined;
+      if (input.companyId) {
+        const { loadStripeConnectRecord } = await import("./provider.server");
+        const record = await loadStripeConnectRecord(input.companyId, input.environment);
+        stripeAccount = record?.stripeAccountId;
+      }
       // Our payment rows carry the checkout session id; the refund
       // itself is created against the session's PaymentIntent.
-      const session = await stripe.checkout.sessions.retrieve(input.providerSessionId);
+      const { session, onConnectedAccount } = await retrieveCheckoutSession(
+        stripe,
+        input.providerSessionId,
+        stripeAccount,
+      );
       const paymentIntent =
         typeof session.payment_intent === "string"
           ? session.payment_intent
           : session.payment_intent?.id;
       if (!paymentIntent) return { error: "This payment has no card payment to refund." };
-      // A destination charge (Stripe Connect) settled into the
-      // company's own account: reversing the transfer pulls the
-      // refund back from that account instead of leaving the
-      // platform holding the difference. Platform-gateway charges
-      // have no transfer to reverse.
-      const intent = await stripe.paymentIntents.retrieve(paymentIntent);
-      const wasDestinationCharge = Boolean(intent.transfer_data?.destination);
+      const accountOptions = onConnectedAccount && stripeAccount ? { stripeAccount } : undefined;
+      const intent = await stripe.paymentIntents.retrieve(paymentIntent, undefined, accountOptions);
+      // A legacy destination charge settled through the platform
+      // into the company's account: reversing the transfer pulls
+      // the refund back from that account instead of leaving the
+      // platform holding the difference. Direct charges have no
+      // transfer — the refund on the connected account IS the
+      // money moving back.
+      const wasDestinationCharge =
+        !onConnectedAccount && Boolean(intent.transfer_data?.destination);
+      const feeWasTaken = onConnectedAccount && (intent.application_fee_amount ?? 0) > 0;
       const refund = await stripe.refunds.create(
         {
           payment_intent: paymentIntent,
           amount: input.amountCents,
+          ...(feeWasTaken ? { refund_application_fee: true } : {}),
           ...(wasDestinationCharge ? { reverse_transfer: true } : {}),
           metadata: { invoicePaymentId: input.paymentId },
         },
@@ -269,6 +357,7 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
           // Retrying the same logical refund (same payment, same
           // resulting refunded total) replays instead of doubling.
           idempotencyKey: `invoice-refund-${input.paymentId}-${input.totalRefundedAfterCents}`,
+          ...(accountOptions ?? {}),
         },
       );
       const status =

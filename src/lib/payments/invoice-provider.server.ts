@@ -33,6 +33,12 @@ export interface RefundInvoicePaymentInput {
    * payment (PaymentIntent) from it. */
   providerSessionId: string;
   environment: PaymentEnvironment;
+  /** The company the payment's invoice belongs to, when the caller
+   * has it: providers that settle per-company (Stripe Connect
+   * direct charges) resolve the company's connected account from
+   * it, because the session, charge and refund all live on that
+   * account. Platform-level flows leave it unset. */
+  companyId?: string;
   /** Our invoice_payments row id (provider metadata + idempotency). */
   paymentId: string;
   amountCents: number;

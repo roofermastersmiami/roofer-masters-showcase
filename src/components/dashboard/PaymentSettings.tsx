@@ -57,8 +57,9 @@ import {
  * - Stripe Connect (the section inside the card card): the
  *   company's OWN Stripe account, connected through Stripe-hosted
  *   Express onboarding. Card payments for a connected company run
- *   as destination charges to its account (platform application
- *   fee configured platform-side, default 0). Every state the
+ *   as direct charges on its account — the company is the merchant
+ *   of record and the money settles straight to it (platform
+ *   application fee configured platform-side, default 0). Every state the
  *   account can be in — not connected, mid-setup, verifying,
  *   connected, Stripe needs more — renders with its real next
  *   step; the buttons mint real Stripe links server-side or they

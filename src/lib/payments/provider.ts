@@ -187,11 +187,12 @@ export function railBlocker(
   switch (rail) {
     case "card":
       // The card rail runs on the PLATFORM's Stripe gateway (see
-      // provider.server.ts stripeGatewayConfigured) — there is no
-      // per-company Stripe connection behind it today, so the copy
-      // must never tell an owner to go connect something. (Per-
-      // company Stripe Connect accounts are the planned successor;
-      // see STRIPE_CONNECT_STATES below.)
+      // provider.server.ts stripeGatewayConfigured) — the gateway
+      // is what makes the rail available at all, so the copy must
+      // never tell an owner to go connect something to switch it
+      // on. (Per-company Stripe Connect accounts — see
+      // STRIPE_CONNECT_STATES below — change where a connected
+      // company's card money settles, not whether the rail runs.)
       return settings.cardEnabled
         ? "Card payments run through the platform's Stripe gateway, which isn't switched on yet — there is nothing for you to connect."
         : "Card payments are switched off.";
@@ -296,15 +297,30 @@ export function parseGoCardlessAccessToken(
  * taking an application fee). Settled choices (Fredy delegated,
  * same day): EXPRESS accounts — Stripe carries onboarding, identity
  * verification, compliance and payouts, the fastest path for a
- * roofer to get connected — and DESTINATION charges on the existing
- * Checkout Sessions adapter (`payment_intent_data.transfer_data.
- * destination` + `application_fee_amount`), so the platform stays
- * the merchant of record on the session while the money settles to
- * the company's account. Onboarding is Stripe-hosted via Account
+ * roofer to get connected. Onboarding is Stripe-hosted via Account
  * Links (return/refresh routes under /stripe-connect); status is
  * kept current by `account.updated` events on the Connect webhook
  * endpoint and by an on-demand refresh in settings. Records live in
  * crm_company_stripe_accounts (migration 0113).
+ *
+ * Charge model — DIRECT charges (decided Dec 8, 2026, when Fredy
+ * confirmed the platform's elections in the Stripe dashboard:
+ * sellers collect payments directly, Stripe is responsible for
+ * losses, Stripe collects processing fees from sellers). An invoice
+ * checkout for a connected company is created ON the company's own
+ * account (the Checkout Session is created with the Stripe-Account
+ * header) with `application_fee_amount` as the platform's cut: the
+ * company is the merchant of record, the money settles straight to
+ * its account, its own Stripe fees come out of its own charges, and
+ * payment events fire on the connected account — they arrive at the
+ * Connect webhook endpoint, which records them through the same
+ * settlement paths the platform webhook uses. The build originally
+ * shipped DESTINATION charges (platform charge +
+ * `payment_intent_data.transfer_data.destination`); the switch to
+ * direct charges reconciles the code to the platform's recorded
+ * elections. Payments taken before the switch keep their shape —
+ * refunds still detect a legacy destination charge and reverse its
+ * transfer.
  *
  * The platform fee is platform-level configuration in basis points
  * (default 0 — Fredy sets his rate when he activates Connect; the
@@ -377,22 +393,24 @@ export function formatFeePercent(feeBps: number): string {
 }
 
 /**
- * The destination-charge parameters for an invoice checkout, or
- * null when the charge stays a plain platform-gateway charge (no
+ * The direct-charge parameters for an invoice checkout, or null
+ * when the charge stays a plain platform-gateway charge (no
  * record, or the connected account can't take charges yet — a
  * company mid-onboarding keeps today's platform behavior exactly).
  * A zero platform fee omits application_fee_amount entirely rather
- * than sending 0.
+ * than sending 0. The adapter creates the Checkout Session with
+ * this account as the Stripe-Account header, so the charge lives
+ * on the company's account from the start — there is no transfer.
  */
-export function destinationChargeParams(
+export function directChargeParams(
   record: StripeConnectRecord | null,
   amountCents: number,
   feeBps: number,
-): { transferDestination: string; applicationFeeAmount?: number } | null {
+): { stripeAccountId: string; applicationFeeAmount?: number } | null {
   if (!record || !record.chargesEnabled) return null;
   const fee = applicationFeeCents(amountCents, feeBps);
   return {
-    transferDestination: record.stripeAccountId,
+    stripeAccountId: record.stripeAccountId,
     ...(fee > 0 ? { applicationFeeAmount: fee } : {}),
   };
 }

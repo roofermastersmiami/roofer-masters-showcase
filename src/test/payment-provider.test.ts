@@ -5,7 +5,7 @@ import {
   availableRails,
   defaultCompanyPaymentSettings,
   deriveStripeConnectState,
-  destinationChargeParams,
+  directChargeParams,
   formatFeePercent,
   GOCARDLESS_CONNECT,
   parseCompanyPaymentSettings,
@@ -228,16 +228,21 @@ describe("Stripe Connect", () => {
     expect(formatFeePercent(275)).toBe("2.75%");
   });
 
-  it("routes destination charges only to charges-enabled accounts", () => {
-    expect(destinationChargeParams(null, 100_000, 100)).toBeNull();
-    expect(destinationChargeParams(record(), 100_000, 100)).toBeNull();
-    expect(destinationChargeParams(record({ chargesEnabled: true }), 100_000, 0)).toEqual({
-      transferDestination: "acct_123",
+  it("routes direct charges only to charges-enabled accounts, on their own account", () => {
+    expect(directChargeParams(null, 100_000, 100)).toBeNull();
+    expect(directChargeParams(record(), 100_000, 100)).toBeNull();
+    expect(directChargeParams(record({ chargesEnabled: true }), 100_000, 0)).toEqual({
+      stripeAccountId: "acct_123",
     });
-    expect(destinationChargeParams(record({ chargesEnabled: true }), 100_000, 250)).toEqual({
-      transferDestination: "acct_123",
+    expect(directChargeParams(record({ chargesEnabled: true }), 100_000, 250)).toEqual({
+      stripeAccountId: "acct_123",
       applicationFeeAmount: 2_500,
     });
+    // A direct charge is identified by the account it is created
+    // on — never by a transfer destination.
+    const params = directChargeParams(record({ chargesEnabled: true }), 100_000, 250);
+    expect(params).not.toHaveProperty("transferDestination");
+    expect(params).not.toHaveProperty("transfer_data");
   });
 
   it("labels Stripe requirements in plain language, de-duplicated", () => {
