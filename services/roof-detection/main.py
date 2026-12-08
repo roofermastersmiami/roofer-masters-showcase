@@ -9775,12 +9775,422 @@ def _curved_region_true_area_sqft(
     return float(step * step * float(factors.sum()) * _SQFT_PER_SQM)
 
 
+def _lab_cone_unwrap(
+    regions: list[Any],
+    index: int,
+    surf: dict[str, Any],
+    rim: float,
+    a0: float,
+    a1: float,
+    outline: Polygon,
+    grid: _DsmGrid,
+    planes: list[tuple[float, float, float]],
+    curved_indices: set[int],
+) -> list[Any]:
+    """Unwrap the territory around a cone's fitted disc, at the
+    labelling stage (Phase 5i).
+
+    The band redraw in _lab_apply_cone_rims fixes the rim itself,
+    but territory farther out can still be parked with the wrong
+    owner: a neighbour's fragment that wraps the disc (it shares
+    its longest border with the cone precisely because it rings
+    it) is later handed to the cone wholesale by multipart
+    resolution's surface-blind longest-border rule, so the drawn
+    cone swallows the hip ring and no hip lines can exist around
+    the turret; and vetoing that handover instead leaves the
+    wrapping facet's region containing the cone as an island,
+    which the surgery's face recovery cannot cut out. The repair
+    has to happen here, before resolution and surgery: every
+    region part that reaches into the rim band is opened up, the
+    cone takes exactly its fitted disc (within the claim's
+    angular span), and the outside-disc territory is reassigned
+    cell by cell to the planar facet whose surface best explains
+    the measured height (residual competition on the DSM grid —
+    the same evidence the labelling itself competes on). Each
+    ring facet then meets the cone along a rim arc and its
+    planar neighbours along borders the surgery can straighten
+    into the radiating plane-intersection lines (the hips)."""
+    from shapely.geometry import Point as _Point
+    from shapely.geometry import box as _box
+    from shapely.ops import unary_union
+    from shapely.prepared import prep
+
+    cx, cy = surf["centre"]
+    centre = _Point(cx, cy)
+    disc = centre.buffer(rim, resolution=16)
+    band_outer = centre.buffer(rim + _LAB_CURVED_RIM_BAND_M, resolution=16)
+    touch_min = 0.5 * grid.cell * grid.cell
+    zone_parts: list[Any] = []
+    for region in regions:
+        if region is None or region.is_empty:
+            continue
+        for part in _polygon_parts(region):
+            if part.intersection(band_outer).area > touch_min:
+                zone_parts.append(part)
+    if not zone_parts:
+        return regions
+    zone = unary_union(zone_parts).intersection(outline)
+    zone_out = zone.difference(disc)
+    if zone.is_empty or zone_out.is_empty:
+        return regions
+    # Competitors: the planar facets present at the ring — not
+    # only the zone's current owners. A facet whose territory
+    # abuts the zone (the ring's outer neighbours, whose parts
+    # start just past the band) explains many of the zone's
+    # cells and must be allowed to win them; restricting the
+    # contest to current owners would hand those cells to
+    # whichever extrapolation is least wrong among the owners.
+    competitors = [
+        k
+        for k, region in enumerate(regions)
+        if k != index
+        and k < len(planes)
+        and k not in curved_indices
+        and region is not None
+        and not region.is_empty
+        and region.distance(zone_out) <= 1.0
+    ]
+    if not competitors:
+        return regions
+    # The cone takes its fitted disc within the claim's angular
+    # span (the band redraw's own restriction), from every
+    # region alike — not only from zone members — so the cone's
+    # tiling region is the disc itself, exactly: no bulge past
+    # the rim, no disc sector stranded in a neighbour. Disc
+    # territory outside the span keeps its current owner.
+    span = a1 - a0
+    if span < 2.0 * math.pi - 0.05:
+        steps = max(2, int(math.ceil(span / math.radians(5.0))))
+        fan = [(cx, cy)] + [
+            (
+                cx + rim * math.cos(a0 + span * k / steps),
+                cy + rim * math.sin(a0 + span * k / steps),
+            )
+            for k in range(steps + 1)
+        ]
+        cone_take = disc.intersection(Polygon(fan)).intersection(outline)
+    else:
+        cone_take = disc.intersection(outline)
+
+    def in_span(x: float, y: float) -> bool:
+        if span >= 2.0 * math.pi - 0.05:
+            return True
+        rel = (math.atan2(y - cy, x - cx) - a0) % (2.0 * math.pi)
+        return rel <= span + 1e-9
+
+    # Cell competition over the zone's bounding box.
+    xs_g, ys_g = grid.centres()
+    minx, miny, maxx, maxy = zone.bounds
+    gx0 = max(int(math.floor((minx - grid.x0) / grid.cell)), 0)
+    gx1 = min(int(math.ceil((maxx - grid.x0) / grid.cell)), grid.nx - 1)
+    gy0 = max(int(math.floor((miny - grid.y0) / grid.cell)), 0)
+    gy1 = min(int(math.ceil((maxy - grid.y0) / grid.cell)), grid.ny - 1)
+    if gx1 < gx0 or gy1 < gy0:
+        return regions
+    sub_x = xs_g[gy0 : gy1 + 1, gx0 : gx1 + 1]
+    sub_y = ys_g[gy0 : gy1 + 1, gx0 : gx1 + 1]
+    sub_z = grid.z[gy0 : gy1 + 1, gx0 : gx1 + 1]
+    prepared_zone = prep(zone)
+    prepared_disc = prep(disc)
+    prepared_regions = [
+        prep(regions[k])
+        if regions[k] is not None and not regions[k].is_empty
+        else None
+        for k in range(len(regions))
+    ]
+    owner = np.full(sub_x.shape, -1, dtype=int)
+    win = np.full(sub_x.shape, -1, dtype=int)
+    rim_win = np.zeros(sub_x.shape, dtype=bool)
+    for gy in range(sub_x.shape[0]):
+        for gx in range(sub_x.shape[1]):
+            x = float(sub_x[gy, gx])
+            y = float(sub_y[gy, gx])
+            pt = _Point(x, y)
+            if not prepared_zone.contains(pt):
+                continue
+            for k in range(len(regions)):
+                if prepared_regions[k] is not None and prepared_regions[
+                    k
+                ].contains(pt):
+                    owner[gy, gx] = k
+                    break
+            if prepared_disc.contains(pt) and in_span(x, y):
+                # Cone cell: covered by cone_take geometry below.
+                win[gy, gx] = -2
+                continue
+            z = float(sub_z[gy, gx])
+            if not np.isfinite(z):
+                win[gy, gx] = owner[gy, gx]
+                continue
+            # Cells inside the rim band carry a second
+            # condition: within the band the redrawn rim is
+            # the geometry that matters, so territory may
+            # only change hands to a surface that actually
+            # meets the cone at the cell's angle (the
+            # curved-surface tolerance the arbitration itself
+            # applies to curved adjacencies). A facet whose
+            # plane passes far from the cone at this angle
+            # cannot take band territory — and where no
+            # surface joins the cone at all (a saddle the
+            # turret rises from), the incumbent keeps the
+            # cell: its region stays as the intermediary
+            # between the cone and the facets beyond.
+            r_cell = math.hypot(x - cx, y - cy)
+            in_band = r_cell - rim <= _LAB_CURVED_RIM_BAND_M
+            joinable: set[int] | None = None
+            if in_band and r_cell > 1e-9:
+                rim_win[gy, gx] = True
+                ux, uy = (x - cx) / r_cell, (y - cy) / r_cell
+                rx, ry = cx + rim * ux, cy + rim * uy
+                cone_z = float(_curved_surface_z(surf, rx, ry))
+                joinable = {
+                    k
+                    for k in competitors
+                    if abs(
+                        planes[k][0] * rx + planes[k][1] * ry + planes[k][2]
+                        - cone_z
+                    )
+                    <= _INVENTED_CURVED_SURFACE_TOL_M
+                }
+                if not joinable:
+                    win[gy, gx] = owner[gy, gx]
+                    continue
+            best_k, best_r = -1, math.inf
+            for k in competitors:
+                if joinable is not None and k not in joinable:
+                    continue
+                a, b, c = planes[k]
+                r = abs(a * x + b * y + c - z)
+                if r < best_r:
+                    best_k, best_r = k, r
+            win[gy, gx] = best_k
+    if not (win >= 0).any():
+        return regions
+    # Majority smoothing (two 3x3 passes over zone cells only):
+    # residual argmin speckles where two planes near-tie must not
+    # shatter a facet's zone territory into fragments multipart
+    # resolution would re-park by longest border. Rim cells are
+    # exempt: their verdicts come from the rim rules above, not
+    # from the residual argmin, and a one-cell rim strip must
+    # not be smoothed away into the facet behind it.
+    for _ in range(2):
+        nxt = win.copy()
+        for gy in range(win.shape[0]):
+            for gx in range(win.shape[1]):
+                if win[gy, gx] < 0 or rim_win[gy, gx]:
+                    continue
+                counts: dict[int, int] = {}
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        yy, xx = gy + dy, gx + dx
+                        if (
+                            0 <= yy < win.shape[0]
+                            and 0 <= xx < win.shape[1]
+                            and win[yy, xx] >= 0
+                        ):
+                            counts[win[yy, xx]] = counts.get(win[yy, xx], 0) + 1
+                if counts:
+                    nxt[gy, gx] = max(
+                        counts.items(), key=lambda kv: (kv[1], kv[0] == win[gy, gx])
+                    )[0]
+        win = nxt
+    # Reassign, keeping the tiling exact: every region leaves
+    # the zone; the cone takes cone_take (its disc, in span);
+    # planar facets take their won cells clipped to the zone;
+    # and any zone sliver no take covers (cell squares vs the
+    # zone's curved edges) goes to the region sharing its
+    # longest border — the codebase's remainder rule. Outputs
+    # are reduced to their polygonal parts: a difference can
+    # otherwise hand back a GeometryCollection with lineal
+    # slivers the surgery does not expect.
+    def poly_only(geometry: Any) -> Any:
+        parts = _polygon_parts(geometry)
+        if not parts:
+            return Polygon()
+        if len(parts) == 1:
+            return parts[0]
+        return unary_union(parts)
+
+    adjusted = [
+        poly_only(region.difference(zone).difference(cone_take))
+        if region is not None and not region.is_empty
+        else region
+        for region in regions
+    ]
+    covered: list[Any] = []
+    if not cone_take.is_empty:
+        covered.append(cone_take)
+        if adjusted[index] is None or adjusted[index].is_empty:
+            adjusted[index] = poly_only(cone_take)
+        else:
+            adjusted[index] = poly_only(
+                unary_union([adjusted[index], cone_take])
+            )
+    for k in sorted({int(v) for v in np.unique(win) if v >= 0}):
+        ys_c, xs_c = np.where(win == k)
+        if len(ys_c) == 0:
+            continue
+        squares = [
+            _box(
+                grid.x0 + (gx0 + int(gx)) * grid.cell,
+                grid.y0 + (gy0 + int(gy)) * grid.cell,
+                grid.x0 + (gx0 + int(gx) + 1) * grid.cell,
+                grid.y0 + (gy0 + int(gy) + 1) * grid.cell,
+            )
+            for gy, gx in zip(ys_c, xs_c)
+        ]
+        take = unary_union(squares).intersection(zone)
+        if not cone_take.is_empty:
+            # A boundary cell's square can cross the rim into
+            # the disc: that ground is the cone's, exactly.
+            take = take.difference(cone_take)
+        if take.is_empty:
+            continue
+        covered.append(take)
+        if adjusted[k] is None or adjusted[k].is_empty:
+            adjusted[k] = poly_only(take)
+        else:
+            adjusted[k] = poly_only(unary_union([adjusted[k], take]))
+    if covered:
+        leftover = zone.difference(unary_union(covered))
+        for piece in _polygon_parts(leftover):
+            # A leftover sliver is a geometry mismatch between
+            # cell squares and the zone's curved edges, not new
+            # territory: it follows the remainder rule (longest
+            # shared border with the adjusted regions, original
+            # ownership breaking ties) — with one exception: a
+            # rim sliver (below) never goes to the cone or back
+            # to a displaced owner.
+            rim_sliver = piece.boundary.intersection(
+                disc.boundary
+            ).length > 1e-9 or (
+                not cone_take.is_empty
+                and piece.boundary.intersection(cone_take.boundary).length
+                > 1e-9
+            )
+            if rim_sliver:
+                # A rim sliver is the crescent between the disc
+                # and the first row of won cells: it belongs to
+                # whichever facet won the rim row at the
+                # sliver's own angle — the row it sits against —
+                # never to the cone (that would grow the cone
+                # past its rim) and never to a facet the
+                # competition kept off the rim. A crescent can
+                # run along several rim cells, so it is split
+                # by the cells' angular wedges (the fan from
+                # the cone centre through each rim cell) and
+                # each piece follows its own cell's verdict.
+                from shapely.geometry import MultiPoint as _MultiPoint
+
+                remaining = piece
+                ys_c, xs_c = np.where(rim_win & (win >= 0))
+                for gy, gx in zip(ys_c, xs_c):
+                    k = int(win[gy, gx])
+                    if k == index:
+                        continue
+                    x_lo = grid.x0 + (gx0 + int(gx)) * grid.cell
+                    y_lo = grid.y0 + (gy0 + int(gy)) * grid.cell
+                    wedge = _MultiPoint(
+                        [
+                            (cx, cy),
+                            (x_lo, y_lo),
+                            (x_lo + grid.cell, y_lo),
+                            (x_lo, y_lo + grid.cell),
+                            (x_lo + grid.cell, y_lo + grid.cell),
+                        ]
+                    ).convex_hull
+                    sub = remaining.intersection(wedge)
+                    if sub.is_empty or sub.area <= 1e-9:
+                        continue
+                    adjusted[k] = poly_only(
+                        unary_union([adjusted[k], sub])
+                        if adjusted[k] is not None
+                        and not adjusted[k].is_empty
+                        else sub
+                    )
+                    remaining = remaining.difference(sub)
+                    if remaining.is_empty:
+                        break
+                if remaining.is_empty:
+                    continue
+                # Wedge-uncovered remainder: angles where the
+                # grid leaves no rim cell against the disc
+                # (the rim passes between grid rows). The
+                # incumbent keeps it — this is the saddle
+                # strip no surface joins, and the facet that
+                # held it before the redraw stays as the
+                # intermediary there. Piece by piece: the
+                # remainder can hold several disjoint arcs
+                # with different incumbents.
+                assigned_all = True
+                for rem_piece in _polygon_parts(remaining):
+                    best_k, best_key = -1, None
+                    for k, region in enumerate(adjusted):
+                        if (
+                            region is None
+                            or region.is_empty
+                            or k == index
+                        ):
+                            continue
+                        orig = regions[k]
+                        owned = (
+                            orig.intersection(rem_piece).area
+                            if orig is not None and not orig.is_empty
+                            else 0.0
+                        )
+                        rbound = region.boundary
+                        shared = (
+                            0.0
+                            if rbound is None or rbound.is_empty
+                            else rbound.intersection(
+                                rem_piece.boundary
+                            ).length
+                        )
+                        key = (owned, shared, -region.distance(rem_piece))
+                        if best_key is None or key > best_key:
+                            best_k, best_key = k, key
+                    if best_k < 0:
+                        assigned_all = False
+                        continue
+                    adjusted[best_k] = poly_only(
+                        unary_union([adjusted[best_k], rem_piece])
+                    )
+                if assigned_all:
+                    continue
+                piece = remaining
+            best_k, best_key = -1, None
+            for k, region in enumerate(adjusted):
+                if region is None or region.is_empty:
+                    continue
+                orig = regions[k]
+                owned = (
+                    orig.intersection(piece).area
+                    if orig is not None and not orig.is_empty
+                    else 0.0
+                )
+                rbound = region.boundary
+                if rbound is None or rbound.is_empty:
+                    shared = 0.0
+                else:
+                    shared = rbound.intersection(piece.boundary).length
+                key = (shared, owned, -region.distance(piece))
+                if best_key is None or key > best_key:
+                    best_k, best_key = k, key
+            if best_k < 0:
+                continue
+            adjusted[best_k] = poly_only(
+                unary_union([adjusted[best_k], piece])
+            )
+    return [poly_only(region) if region is not None else region for region in adjusted]
+
+
 def _lab_apply_cone_rims(
     regions: list[Any],
     discovered: list[dict[str, Any]],
     n_fitted: int,
     outline: Polygon,
     grid: _DsmGrid,
+    planes: list[tuple[float, float, float]] | None = None,
 ) -> list[Any]:
     """Redraw each accepted cone facet's rim onto its fitted
     circle, on the tiling itself (so every neighbour moves
@@ -9893,6 +10303,27 @@ def _lab_apply_cone_rims(
             else:
                 adjusted[best_k] = unary_union([adjusted[best_k], piece])
         regions = adjusted
+        # Phase 5i: unwrap the territory around the disc, so no
+        # neighbour's fragment rings the cone into multipart
+        # resolution (see _lab_cone_unwrap).
+        if planes is not None:
+            curved_indices = {
+                n_fitted + dj
+                for dj, other in enumerate(discovered)
+                if other.get("curved")
+            }
+            regions = _lab_cone_unwrap(
+                regions,
+                index,
+                surf,
+                rim,
+                a0,
+                a1,
+                outline,
+                grid,
+                planes,
+                curved_indices,
+            )
     return regions
 
 
@@ -10489,14 +10920,19 @@ def _dsm_labelling_tiling(
             for i, region in zip(g, sub):
                 raw_regions[i] = region
     regions_ext = raw_regions + disc_regions
+    planes_ext = list(plane_models) + [d["plane"] for d in discovered]
     # Phase 5d: redraw accepted cones' rims onto their fitted
     # circles, on the tiling (neighbours move complementarily).
     regions_ext = _lab_apply_cone_rims(
-        regions_ext, discovered, len(fitted_polygons), outline, grid
+        regions_ext,
+        discovered,
+        len(fitted_polygons),
+        outline,
+        grid,
+        planes_ext,
     )
     for desc in discovered:
         desc.pop("_claim_rc", None)
-    planes_ext = list(plane_models) + [d["plane"] for d in discovered]
     pitches_ext = list(pitches) + [
         d["pitch_degrees"] for d in discovered
     ]

@@ -160,6 +160,84 @@ def test_cone_section_detected_and_measured_to_true_area():
     assert on_circle >= 8
 
 
+def test_cone_rim_band_partition_has_no_island():
+    # The rim-band redraw at the labelling stage must leave a
+    # partition in which the cone is integrated, never an
+    # island: on Miramar 3062 a surface-blind fragment
+    # assignment once left a planar facet's polygon WRAPPING
+    # the turret disc (the cone region sitting in that facet's
+    # hole, the true neighbours kept off the rim), which the
+    # surgery's face recovery cannot honour. Scene: the same
+    # turret standing on the SEAM between the two fitted
+    # planes, so both planes are true rim neighbours.
+    # Invariants: the regions tile the outline exactly and are
+    # pairwise disjoint; the cone's region is its fitted disc;
+    # the cone meets several neighbours along its rim (never
+    # sealed inside one facet); and no planar region owns the
+    # whole annulus around the disc (the wrap signature).
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+
+    centre = (10.0, 6.0)
+
+    def plane_at(x, y):
+        r = math.hypot(x - centre[0], y - centre[1])
+        if r <= CONE_RADIUS:
+            return CONE_APEX_Z - CONE_SLOPE * r
+        return _z(PLANE_LEFT, x, y) if x <= 10 else _z(PLANE_RIGHT, x, y)
+
+    result, _areas_in = _tiling(_pool(plane_at))
+    assert result is not None
+    curved = [
+        (di, d)
+        for di, d in enumerate(result["discovered"])
+        if d.get("curved")
+    ]
+    assert len(curved) == 1
+    di, desc = curved[0]
+    surf = desc["curved"]
+    index = 2 + di
+    regions = [r for r in result["regions"] if r is not None]
+    cone = result["regions"][index]
+    cx, cy = surf["centre"]
+    assert (cx, cy) == pytest.approx(centre, abs=0.6)
+    rim = surf["rim_radius_m"]
+    disc = Point(cx, cy).buffer(rim, resolution=64)
+    annulus = Point(cx, cy).buffer(
+        rim + main._LAB_CURVED_RIM_BAND_M, resolution=64
+    ).difference(disc).intersection(OUTLINE)
+
+    union = unary_union(regions)
+    total = sum(r.area for r in regions)
+    assert total == pytest.approx(union.area, rel=1e-6)
+    assert union.area == pytest.approx(OUTLINE.area, rel=1e-6)
+
+    # The cone's region is its fitted disc (the unclaimed
+    # sector aside): it covers the disc and does not swell
+    # past the rim into the neighbours' territory.
+    assert cone.intersection(disc).area >= 0.8 * disc.intersection(
+        OUTLINE
+    ).area
+    assert cone.difference(disc).area <= 0.25 * disc.area
+
+    # Anti-island: the cone meets several neighbours along
+    # its rim (the radiating hips of the drawing), it is not
+    # sealed inside a single facet's territory.
+    neighbours = 0
+    shared_total = 0.0
+    for k, region in enumerate(result["regions"]):
+        if k == index or region is None or region.is_empty:
+            continue
+        shared = cone.boundary.intersection(region.boundary).length
+        if shared > 0.05:
+            neighbours += 1
+            shared_total += shared
+        if annulus.area > 0:
+            assert region.intersection(annulus).area < 0.9 * annulus.area
+    assert neighbours >= 2
+    assert shared_total > 1.0
+
+
 def test_gabled_roof_is_never_curved():
     pool = _pool(
         lambda x, y: _z(PLANE_LEFT, x, y) if x <= 10 else _z(PLANE_RIGHT, x, y)
