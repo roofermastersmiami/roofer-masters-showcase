@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProcessOverview } from "@/components/dashboard/ProcessOverview";
 import { CrmContext, type CrmState } from "@/components/dashboard/CrmContext";
+import { uiText } from "@/lib/ui-language";
 
 const rowsByTable: Record<string, unknown[]> = {
   roof_report_orders: [
@@ -82,6 +83,8 @@ const go = vi.fn();
 function renderOverview() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const crm: CrmState = {
+    language: "en",
+    t: (key) => uiText("en", key),
     leads: [
       {
         id: "l1",

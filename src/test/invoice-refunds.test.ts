@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   refundableRemainingCents,
   refundedCents,
@@ -6,6 +6,9 @@ import {
 } from "@/lib/invoice-refunds";
 
 const refundCalls: unknown[] = [];
+/** What the fake PaymentIntent carries: a destination when the
+ * original charge was a Stripe Connect destination charge. */
+const intentState = vi.hoisted(() => ({ transferDestination: null as string | null }));
 vi.mock("@/lib/stripe.server", () => ({
   createStripeClient: () => ({
     checkout: {
@@ -15,6 +18,14 @@ vi.mock("@/lib/stripe.server", () => ({
           payment_intent: "pi_test_123",
         }),
       },
+    },
+    paymentIntents: {
+      retrieve: async (id: string) => ({
+        id,
+        transfer_data: intentState.transferDestination
+          ? { destination: intentState.transferDestination }
+          : null,
+      }),
     },
     refunds: {
       create: async (params: unknown, options: unknown) => {
@@ -48,10 +59,13 @@ describe("refund arithmetic", () => {
 });
 
 describe("Stripe provider refund (phase 4)", () => {
+  beforeEach(() => {
+    refundCalls.length = 0;
+    intentState.transferDestination = null;
+  });
+
   it("refunds against the session's PaymentIntent with a stable idempotency key", async () => {
-    const { stripeInvoicePaymentProvider } = await import(
-      "@/lib/payments/stripe-provider.server"
-    );
+    const { stripeInvoicePaymentProvider } = await import("@/lib/payments/stripe-provider.server");
     const result = await stripeInvoicePaymentProvider.refundInvoicePayment({
       providerSessionId: "cs_test_123",
       environment: "sandbox",
@@ -71,6 +85,24 @@ describe("Stripe provider refund (phase 4)", () => {
       options: {
         idempotencyKey: "invoice-refund-22222222-2222-4222-8222-222222222222-25000",
       },
+    });
+  });
+
+  it("reverses the transfer when the original charge was a Connect destination charge", async () => {
+    intentState.transferDestination = "acct_connected_123";
+    const { stripeInvoicePaymentProvider } = await import("@/lib/payments/stripe-provider.server");
+    const result = await stripeInvoicePaymentProvider.refundInvoicePayment({
+      providerSessionId: "cs_test_123",
+      environment: "sandbox",
+      paymentId: "22222222-2222-4222-8222-222222222222",
+      amountCents: 250_00,
+      reason: "Customer request",
+      totalRefundedAfterCents: 250_00,
+    });
+    expect(result).toEqual({ providerRefundId: "re_test_123", status: "pending" });
+    expect(refundCalls).toHaveLength(1);
+    expect(refundCalls[0]).toMatchObject({
+      params: { payment_intent: "pi_test_123", reverse_transfer: true },
     });
   });
 });

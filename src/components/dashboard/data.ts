@@ -60,6 +60,26 @@ export const messagesQuery = (leadId: string) =>
     refetchInterval: 10_000,
   });
 
+/**
+ * The latest website-chat messages across conversations, feeding the
+ * needs-reply indicator (sidebar badge + inbox rows) via
+ * `chatLeadsAwaitingReply` in `@/lib/chat-attention`. Only the three
+ * columns the attention check needs are read.
+ */
+export const chatAttentionQuery = queryOptions({
+  queryKey: ["chat-attention"],
+  queryFn: async (): Promise<{ lead_id: string; sender: string; created_at: string }[]> => {
+    const { data, error } = await supabase
+      .from("lead_messages")
+      .select("lead_id, sender, created_at")
+      .order("created_at", { ascending: false })
+      .limit(1000);
+    if (error) throw error;
+    return data ?? [];
+  },
+  refetchInterval: 30_000,
+});
+
 export function useUpdateLead() {
   const qc = useQueryClient();
   return useMutation({

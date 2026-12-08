@@ -14,11 +14,12 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  AUTOMATION_LABELS,
+  automationLabel,
   buildProcessStages,
   type AutomationStatus,
   type ProcessStageId,
 } from "@/lib/process-stages";
+import { fillUiText } from "@/lib/ui-language";
 import {
   allSharesQuery,
   estimatesQuery,
@@ -60,7 +61,7 @@ const stateOf = (query: { isPending: boolean; isError: boolean }): SourceState =
  * Read-only — the cards only navigate to the section that owns the stage.
  */
 export function ProcessOverview() {
-  const { leads, go } = useCrm();
+  const { leads, go, t, language } = useCrm();
   const orders = useQuery(roofOrdersQuery),
     estimates = useQuery(estimatesQuery),
     proposals = useQuery(proposalsQuery),
@@ -70,17 +71,20 @@ export function ProcessOverview() {
     invoices = useQuery(invoicesQuery),
     tasks = useQuery(tasksQuery);
 
-  const stages = buildProcessStages({
-    leads,
-    orders: orders.data ?? [],
-    estimates: estimates.data ?? [],
-    proposals: proposals.data ?? [],
-    shares: shares.data ?? [],
-    jobs: jobs.data ?? [],
-    permits: permits.data ?? [],
-    invoices: invoices.data ?? [],
-    tasks: tasks.data ?? [],
-  });
+  const stages = buildProcessStages(
+    {
+      leads,
+      orders: orders.data ?? [],
+      estimates: estimates.data ?? [],
+      proposals: proposals.data ?? [],
+      shares: shares.data ?? [],
+      jobs: jobs.data ?? [],
+      permits: permits.data ?? [],
+      invoices: invoices.data ?? [],
+      tasks: tasks.data ?? [],
+    },
+    language,
+  );
 
   const sourceState: Record<ProcessStageId, SourceState> = {
     lead: "ready",
@@ -100,19 +104,13 @@ export function ProcessOverview() {
   };
 
   return (
-    <section aria-label="How the process works" className="mb-8">
+    <section aria-label={t("procAria")} className="mb-8">
       <div className="mb-5">
         <p className="mb-2 text-xs font-semibold uppercase text-muted-foreground">
-          The process, top to bottom
+          {t("procEyebrow")}
         </p>
-        <h2 className="text-2xl font-bold text-foreground">
-          How a job flows through your business
-        </h2>
-        <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
-          Every customer moves through these nine steps, from the first call to the final follow-up.
-          Each step says what the automation does there, how automated it honestly is today, and
-          what is sitting in it right now.
-        </p>
+        <h2 className="text-2xl font-bold text-foreground">{t("procTitle")}</h2>
+        <p className="mt-2 max-w-3xl text-sm text-muted-foreground">{t("procIntro")}</p>
       </div>
       <ol className="space-y-4">
         {stages.map((stage, index) => {
@@ -141,7 +139,7 @@ export function ProcessOverview() {
                       <span
                         className={`mt-1 inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${AUTOMATION_STYLES[stage.automation]}`}
                       >
-                        {AUTOMATION_LABELS[stage.automation]}
+                        {automationLabel(stage.automation, language)}
                       </span>
                     </div>
                   </div>
@@ -150,7 +148,7 @@ export function ProcessOverview() {
                       {state === "ready" ? stage.count : state === "loading" ? "…" : "—"}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {state === "error" ? "Could not load" : stage.countLabel}
+                      {state === "error" ? t("procLoadFailed") : stage.countLabel}
                     </p>
                   </div>
                 </div>
@@ -176,12 +174,13 @@ export function ProcessOverview() {
                     </ul>
                   ) : (
                     <p className="mt-4 border-t border-border pt-3 text-sm text-muted-foreground">
-                      Nothing here right now.
+                      {t("procEmpty")}
                     </p>
                   ))}
                 <div className="mt-4">
                   <Button variant="outline" size="sm" onClick={() => go(stage.section)}>
-                    Open {stage.sectionLabel} <ArrowRight className="ml-1 size-4" />
+                    {fillUiText(t("procOpen"), { label: stage.sectionLabel })}{" "}
+                    <ArrowRight className="ml-1 size-4" />
                   </Button>
                 </div>
               </article>

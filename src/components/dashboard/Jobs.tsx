@@ -23,7 +23,9 @@ import { ensureCustomerForLead } from "@/lib/customers.functions";
 import { ChangeOrders } from "./ChangeOrders";
 import { JobsBoard } from "./JobsBoard";
 import { ReviewRequest } from "./ReviewRequest";
+import { NeighborMarketing } from "./NeighborMarketing";
 import { MaterialOrder } from "./MaterialOrder";
+import { HomeownerPortalShare } from "./HomeownerPortalShare";
 import { jobsQuery, allSharesQuery, type Job } from "./operations-data";
 import { propertiesQuery } from "./foundation-data";
 import { jobDisplayAddress } from "@/lib/job-address";
@@ -521,6 +523,7 @@ function JobDetail({
           </div>
         </section>
         <ReviewRequest job={job} lead={leads.find((l) => l.id === job.lead_id)} />
+        <NeighborMarketing job={job} leads={leads} />
         <section className="border-t border-border pt-5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-bold">Progress photos</h3>
@@ -630,6 +633,7 @@ function JobDetail({
           )}
         </section>
         <MaterialOrder jobId={job.id} title={job.title} saved={job.material_order} />
+        <HomeownerPortalShare jobId={job.id} />
         {money && (
           <ChangeOrders
             jobId={job.id}

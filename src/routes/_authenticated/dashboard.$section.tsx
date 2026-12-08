@@ -33,6 +33,7 @@ const SECTION_TITLES: Record<string, string> = {
   instant: "Pricing & materials",
   team: "Team & access",
   billing: "Plan & billing",
+  suggestions: "Suggestions",
   "my-jobs": "My assigned jobs",
 };
 

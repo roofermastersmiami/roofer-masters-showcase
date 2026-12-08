@@ -141,10 +141,7 @@ function Home() {
       {/* SERVICES */}
       <section className="mx-auto max-w-7xl px-4 py-20 sm:px-6 md:py-28">
         <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-          <SectionHeading
-            eyebrow="What we do"
-            title="Roofing services for every South Florida home"
-          >
+          <SectionHeading eyebrow="What we do" title="Roof services for every South Florida home">
             From metal roof installation in Homestead to roof replacement across Miami-Dade and
             Broward, one local crew handles it all.
           </SectionHeading>
@@ -221,6 +218,24 @@ function Home() {
               />
             </Reveal>
           </div>
+          <Reveal className="mt-8">
+            <figure>
+              <video
+                src="/videos/drone-flyover.mp4"
+                poster="/videos/flyover-poster.webp"
+                autoPlay
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                aria-label="Drone flyover of a white standing-seam metal roof being installed"
+                className="aspect-video w-full rounded-3xl object-cover shadow-elegant"
+              />
+              <figcaption className="mt-3 text-center text-sm font-semibold text-navy-foreground/80">
+                Drone flyover · a white standing-seam roof going on, panel by panel
+              </figcaption>
+            </figure>
+          </Reveal>
           <div className="mt-10 text-center">
             <Button asChild variant="light" size="xl">
               <Link to="/gallery">

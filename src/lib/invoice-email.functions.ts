@@ -42,7 +42,8 @@ export const sendInvoiceByEmail = createServerFn({ method: "POST" })
       reference: `manual-${crypto.randomUUID()}`,
       origin: new URL(getRequest().url).origin,
     });
-    if (result.outcome === "not-configured") return { sent: false as const, reason: "not-configured" as const };
+    if (result.outcome === "not-configured")
+      return { sent: false as const, reason: "not-configured" as const };
     if (result.outcome === "sent") return { sent: true as const, to: invoice.customer_email };
     if (result.outcome === "failed") throw new Error(`Email could not be sent: ${result.detail}`);
     throw new Error("Invoice could not be sent");

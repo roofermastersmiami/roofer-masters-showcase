@@ -3,7 +3,6 @@ import {
   CRM_BRAND_ACCENT,
   CRM_THEME_CLASSNAMES,
   appearanceFromChoice,
-  brandingSyncNotice,
   hasAccentOverride,
   isCrmSidebarAppearance,
   resolveAppearance,
@@ -31,6 +30,7 @@ import {
   Clock,
   TrendingUp,
   MessageSquare,
+  Lightbulb,
   Settings,
   Inbox,
   Menu,
@@ -45,6 +45,7 @@ import {
   LogOut,
   ChevronRight,
   Palette,
+  Languages,
   ImagePlus,
   LoaderCircle,
 } from "lucide-react";
@@ -70,11 +71,13 @@ import { LeadSheet } from "./LeadSheet";
 import { InstallAppButton } from "./InstallAppButton";
 import { MeasurementActivityButton } from "./MeasurementActivity";
 import { useMeasurementRunner } from "./use-measurement-runner";
+import { TrialBanner } from "./TrialBanner";
 import { setMeasurementReadyAction } from "@/lib/measurement-activity";
 import { PullToRefresh } from "./PullToRefresh";
 import { refreshCrmData } from "@/lib/manual-refresh";
 import { checkForAppUpdateNow } from "@/lib/app-update";
-import { leadsQuery, formatWhen } from "./data";
+import { chatAttentionQuery, leadsQuery, formatWhen } from "./data";
+import { countChatsAwaitingReply } from "@/lib/chat-attention";
 import { formatMeasurementAddress } from "@/lib/roof-address-display";
 import { tasksQuery } from "./operations-data";
 import { customersQuery, propertiesQuery } from "./foundation-data";
@@ -82,6 +85,15 @@ import { cn } from "@/lib/utils";
 import { useWebMCP } from "use-webmcp-tool";
 import { runWebMCPTool } from "@/lib/webmcp-telemetry";
 import { requireVisibleSection } from "@/lib/webmcp-navigation";
+import {
+  fillUiText,
+  parseUiLanguage,
+  readStoredUiLanguage,
+  storeUiLanguage,
+  uiText,
+  type UiLanguage,
+  type UiStringKey,
+} from "@/lib/ui-language";
 const readWorkspaceSchema = {
   type: "object" as const,
   properties: {},
@@ -100,51 +112,61 @@ const openSectionSchema = {
   additionalProperties: false,
 };
 const readAnnotations = { readOnlyHint: true };
-const groups = [
+// crm_user_preferences arrives with migration 0114; the generated
+// Supabase types pick it up when types are regenerated after the
+// migration is applied. Until then these reads/writes go through the
+// same scoped untyped handle Billing uses for its 0100 tables.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const db = supabase as any;
+const groups: {
+  labelKey: UiStringKey;
+  items: { id: string; labelKey: UiStringKey; icon: typeof LayoutDashboard }[];
+}[] = [
   {
-    label: "Workspace",
+    labelKey: "navGroupWorkspace",
     items: [
-      { id: "", label: "Dashboard", icon: LayoutDashboard },
-      { id: "pipeline", label: "Leads", icon: KanbanSquare },
-      { id: "customers", label: "Customers", icon: Users },
+      { id: "", labelKey: "navDashboard", icon: LayoutDashboard },
+      { id: "pipeline", labelKey: "navLeads", icon: KanbanSquare },
+      { id: "customers", labelKey: "navCustomers", icon: Users },
     ],
   },
   {
-    label: "Sales & production",
+    labelKey: "navGroupSales",
     items: [
-      { id: "roof-reports", label: "Roof reports", icon: FileText },
-      { id: "measurements", label: "Roof measurements", icon: MapPin },
-      { id: "permitting", label: "Permitting", icon: ClipboardCheck },
-      { id: "estimates", label: "Quick estimator", icon: Calculator },
-      { id: "detailed-estimator", label: "Detailed estimator", icon: Calculator },
-      { id: "prices", label: "Material & labor prices", icon: Settings },
-      { id: "proposals", label: "Estimates & proposals", icon: FileText },
-      { id: "pdf-tools", label: "PDF studio", icon: FileText },
-      { id: "jobs", label: "Projects & production", icon: HardHat },
-      { id: "day-sheet", label: "Crew day sheet", icon: ClipboardList },
-      { id: "followups", label: "Tasks & follow-ups", icon: Clock },
-      { id: "appointments", label: "Appointment calendar", icon: CalendarDays },
+      { id: "roof-reports", labelKey: "navRoofReports", icon: FileText },
+      { id: "measurements", labelKey: "navMeasurements", icon: MapPin },
+      { id: "permitting", labelKey: "navPermitting", icon: ClipboardCheck },
+      { id: "estimates", labelKey: "navQuickEstimator", icon: Calculator },
+      { id: "detailed-estimator", labelKey: "navDetailedEstimator", icon: Calculator },
+      { id: "prices", labelKey: "navPrices", icon: Settings },
+      { id: "proposals", labelKey: "navProposals", icon: FileText },
+      { id: "pdf-tools", labelKey: "navPdfStudio", icon: FileText },
+      { id: "jobs", labelKey: "navJobs", icon: HardHat },
+      { id: "day-sheet", labelKey: "navDaySheet", icon: ClipboardList },
+      { id: "followups", labelKey: "navFollowups", icon: Clock },
+      { id: "appointments", labelKey: "navAppointments", icon: CalendarDays },
     ],
   },
   {
-    label: "Finance",
+    labelKey: "navGroupFinance",
     items: [
-      { id: "invoices", label: "Invoices & payments", icon: Receipt },
-      { id: "sales", label: "Sales reporting", icon: TrendingUp },
-      { id: "expenses", label: "Expenses & receipts", icon: Receipt },
-      { id: "financials", label: "Financial analytics", icon: TrendingUp },
+      { id: "invoices", labelKey: "navInvoices", icon: Receipt },
+      { id: "sales", labelKey: "navSales", icon: TrendingUp },
+      { id: "expenses", labelKey: "navExpenses", icon: Receipt },
+      { id: "financials", labelKey: "navFinancials", icon: TrendingUp },
     ],
   },
   {
-    label: "Business",
+    labelKey: "navGroupBusiness",
     items: [
-      { id: "my-jobs", label: "My assigned jobs", icon: HardHat },
-      { id: "team", label: "Team & access", icon: Users },
-      { id: "billing", label: "Plan & billing", icon: CreditCard },
-      { id: "chat", label: "Customer messages", icon: MessageSquare },
-      { id: "submissions", label: "Website submissions", icon: Inbox },
-      { id: "instant", label: "Pricing & materials", icon: Calculator },
-      { id: "content", label: "Website settings", icon: Settings },
+      { id: "my-jobs", labelKey: "navMyJobs", icon: HardHat },
+      { id: "team", labelKey: "navTeam", icon: Users },
+      { id: "billing", labelKey: "navBilling", icon: CreditCard },
+      { id: "suggestions", labelKey: "navSuggestions", icon: Lightbulb },
+      { id: "chat", labelKey: "navChat", icon: MessageSquare },
+      { id: "submissions", labelKey: "navSubmissions", icon: Inbox },
+      { id: "instant", labelKey: "navInstant", icon: Calculator },
+      { id: "content", labelKey: "navContent", icon: Settings },
     ],
   },
 ];
@@ -161,7 +183,41 @@ export function CrmShell({
   const visibleGroups = groups
     .map((g) => ({ ...g, items: g.items.filter((i) => canOpen(roles, i.id)) }))
     .filter((g) => g.items.length);
+  // Interface language (WS5): this browser's stored choice paints
+  // first; the account copy in crm_user_preferences (0114) is read in
+  // the branding load below and wins unless the user has already
+  // flipped the toggle in this session. Flipping the toggle updates
+  // the render, the browser mirror and the account copy together —
+  // either direction, as often as the user likes.
+  const [language, setLanguage] = useState<UiLanguage>("en");
+  const languageTouchedRef = useRef(false);
+  const t = (key: UiStringKey) => uiText(language, key);
+  const changeLanguage = (next: UiLanguage) => {
+    languageTouchedRef.current = true;
+    setLanguage(next);
+    storeUiLanguage(next);
+    void (async () => {
+      try {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!user) return;
+        const { error: saveError } = await db
+          .from("crm_user_preferences")
+          .upsert(
+            { user_id: user.id, ui_language: next, updated_at: new Date().toISOString() },
+            { onConflict: "user_id" },
+          );
+        if (saveError)
+          console.error("[CRM preferences] Interface language save failed.", saveError);
+      } catch (error) {
+        console.error("[CRM preferences] Interface language save failed.", error);
+      }
+    })();
+  };
   const { data: leads = [], isPending, error } = useQuery(leadsQuery);
+  const chatAttention = useQuery(chatAttentionQuery);
+  const chatsAwaitingReply = countChatsAwaitingReply(leads, chatAttention.data ?? []);
   const tasks = useQuery(tasksQuery);
   const customers = useQuery(customersQuery);
   const properties = useQuery(propertiesQuery);
@@ -221,7 +277,7 @@ export function CrmShell({
       await refreshCrmData(queryClient);
       const update = await checkForAppUpdateNow();
       if (update !== "reloading" && update !== "deferred-dialog" && update !== "deferred-cooldown")
-        toast.success("Refreshed — everything is up to date.");
+        toast.success(t("refreshedToast"));
     } finally {
       setRefreshing(false);
     }
@@ -239,9 +295,16 @@ export function CrmShell({
   }, [queryClient]);
   useEffect(() => {
     let cancelled = false;
+    // The language in effect while this load runs: the browser mirror
+    // first, then the account preference once it has been read. The
+    // `t` closure belongs to the first render, so load-time messages
+    // are composed through this local instead.
+    let loadLanguage: UiLanguage = "en";
     const loadBranding = async () => {
       try {
         setDark(localStorage.getItem("crm-theme") === "dark");
+        loadLanguage = readStoredUiLanguage();
+        setLanguage(loadLanguage);
         const savedLogoSize = Number(localStorage.getItem("crm-logo-size"));
         if (Number.isFinite(savedLogoSize) && savedLogoSize >= 48 && savedLogoSize <= 220)
           setLogoSize(savedLogoSize);
@@ -274,6 +337,26 @@ export function CrmShell({
         } = await supabase.auth.getUser();
         if (cancelled) return;
         if (user) {
+          // The account's interface-language preference (0114). A
+          // missing table (migration not yet applied to this backend)
+          // or a missing row simply leaves the browser's choice in
+          // place — English when there is none. A choice the user
+          // already made in this session is never overwritten.
+          try {
+            const { data: preference } = await db
+              .from("crm_user_preferences")
+              .select("ui_language")
+              .eq("user_id", user.id)
+              .maybeSingle();
+            if (!cancelled && preference && !languageTouchedRef.current) {
+              const saved = parseUiLanguage(preference.ui_language);
+              loadLanguage = saved;
+              setLanguage(saved);
+              storeUiLanguage(saved);
+            }
+          } catch {
+            // The preference is an enhancement; the shell loads either way.
+          }
           brandingStage = "company memberships";
           const { data: memberships, error: membershipError } = await supabase
             .from("crm_company_memberships")
@@ -316,8 +399,7 @@ export function CrmShell({
                 .createSignedUrl(data.logo_path, 60 * 60);
               if (signedUrlError) {
                 console.error("[CRM branding] Company logo could not be opened.", signedUrlError);
-                if (!cancelled)
-                  setBrandingError("Your company logo could not be loaded. Reload to try again.");
+                if (!cancelled) setBrandingError(uiText(loadLanguage, "logoLoadFailed"));
               } else if (!cancelled) setLogoUrl(signedLogo.signedUrl);
             } else {
               setLogoUrl("");
@@ -449,11 +531,11 @@ export function CrmShell({
   async function uploadCompanyLogo(file: File) {
     setBrandingError("");
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-      setBrandingError("Choose a PNG, JPG, or WebP image.");
+      setBrandingError(t("logoFileTypeError"));
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
-      setBrandingError("Company logos must be 2 MB or smaller.");
+      setBrandingError(t("logoSizeError"));
       return;
     }
     setLogoUploading(true);
@@ -462,11 +544,11 @@ export function CrmShell({
         data: { user },
         error: authError,
       } = await supabase.auth.getUser();
-      if (authError || !user) throw authError ?? new Error("Sign in to upload a company logo.");
+      if (authError || !user) throw authError ?? new Error(t("logoSignInRequired"));
       const extension =
         file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
       const companyId = brandingCompanyId;
-      if (!companyId) throw new Error("Company workspace is still loading. Refresh and try again.");
+      if (!companyId) throw new Error(t("logoWorkspaceLoading"));
       const path = `${companyId}/company-logo.${extension}`;
       const { error: uploadError } = await supabase.storage
         .from("crm-company-branding")
@@ -481,12 +563,9 @@ export function CrmShell({
       // The signed address changes on every upload, so a replaced logo shows at once.
       setLogoUrl(signedLogo.signedUrl);
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "The company logo could not be uploaded.";
+      const message = error instanceof Error ? error.message : t("logoUploadFailed");
       setBrandingError(
-        /bucket not found|bucket does not exist/i.test(message)
-          ? "Company logo storage is not configured yet. The CRM administrator must create the private 'crm-company-branding' bucket before logos can be uploaded. No public bucket is used."
-          : message,
+        /bucket not found|bucket does not exist/i.test(message) ? t("logoStorageMissing") : message,
       );
     } finally {
       setLogoUploading(false);
@@ -530,7 +609,7 @@ export function CrmShell({
       runWebMCPTool(
         "read_crm_navigation",
         () =>
-          `Current section: ${section || "dashboard"}. Available sections: ${visibleGroups.flatMap((g) => g.items.map((i) => `${i.id || "(empty string)"}: ${i.label}`)).join("; ")}`,
+          `Current section: ${section || "dashboard"}. Available sections: ${visibleGroups.flatMap((g) => g.items.map((i) => `${i.id || "(empty string)"}: ${t(i.labelKey)}`)).join("; ")}`,
       ),
   });
   useWebMCP({
@@ -561,7 +640,7 @@ export function CrmShell({
           key: `lead-${lead.id}`,
           kind: "lead" as const,
           title: lead.name,
-          detail: lead.email || lead.phone || lead.address || "Customer record",
+          detail: lead.email || lead.phone || lead.address || t("customerRecordFallback"),
           lead,
         }))
     : [];
@@ -578,7 +657,7 @@ export function CrmShell({
           key: `property-${property.id}`,
           kind: "property" as const,
           title: formatMeasurementAddress(property.address),
-          detail: `${customers.data?.find((item) => item.id === property.customer_id)?.name ?? "Customer"} · Open roof measurements`,
+          detail: `${customers.data?.find((item) => item.id === property.customer_id)?.name ?? t("customerFallback")} · ${t("searchOpenMeasurements")}`,
           property,
         }))
     : [];
@@ -604,6 +683,15 @@ export function CrmShell({
   const sidebarActive = sidebarIsLight
     ? "bg-accent text-accent-foreground"
     : "bg-white/15 text-white";
+  // The branding sync notice, worded by status in the active
+  // language (the English entries are the exact strings
+  // brandingSyncNotice in crm-theme.ts has always produced).
+  const brandingNotice =
+    brandingSync === "load-failed"
+      ? t("brandingLoadFailed")
+      : brandingSync === "save-failed"
+        ? t("brandingSaveFailed")
+        : null;
   function navigation(compact: boolean) {
     return (
       <div className="flex h-full flex-col">
@@ -621,8 +709,8 @@ export function CrmShell({
                 "h-auto max-w-full justify-start rounded-none bg-transparent p-0 hover:bg-transparent",
                 sidebarHover,
               )}
-              title={logoUrl ? "Change company logo" : "Add your company logo"}
-              aria-label={logoUrl ? "Change company logo" : "Add company logo"}
+              title={logoUrl ? t("changeLogo") : t("addLogoTitle")}
+              aria-label={logoUrl ? t("changeCompanyLogo") : t("addCompanyLogo")}
               disabled={logoUploading || !["owner", "admin"].includes(brandingRole ?? "")}
               onClick={() => logoInputRef.current?.click()}
             >
@@ -631,7 +719,7 @@ export function CrmShell({
               ) : logoUrl ? (
                 <img
                   src={logoUrl}
-                  alt="Company logo"
+                  alt={t("companyLogoAlt")}
                   style={{
                     width: compact ? Math.min(logoSize, 48) : logoSize,
                     height: compact ? Math.min(logoSize, 48) : logoSize,
@@ -653,8 +741,8 @@ export function CrmShell({
                   max={220}
                   step={4}
                   value={logoSize}
-                  aria-label="Adjust company logo size"
-                  title={`Logo size: ${logoSize}px`}
+                  aria-label={t("adjustLogoSize")}
+                  title={fillUiText(t("logoSizeTitle"), { size: logoSize })}
                   className="h-3 w-full cursor-ew-resize accent-white"
                   onChange={(event) => {
                     const nextSize = Number(event.currentTarget.value);
@@ -670,9 +758,9 @@ export function CrmShell({
             )}
           </div>
         </div>
-        <nav aria-label="CRM navigation" className="min-h-0 flex-1 overflow-y-auto px-3 py-5">
+        <nav aria-label={t("crmNavigation")} className="min-h-0 flex-1 overflow-y-auto px-3 py-5">
           {visibleGroups.map((g) => (
-            <div key={g.label} className="mb-6">
+            <div key={g.labelKey} className="mb-6">
               {!compact && (
                 <p
                   className={cn(
@@ -680,7 +768,7 @@ export function CrmShell({
                     sidebarIsLight ? "text-muted-foreground" : "text-white/55",
                   )}
                 >
-                  {g.label}
+                  {t(g.labelKey)}
                 </p>
               )}
               <div className="grid gap-1">
@@ -689,7 +777,7 @@ export function CrmShell({
                     key={item.id}
                     variant="ghost"
                     asChild
-                    title={item.label}
+                    title={t(item.labelKey)}
                     className={cn(
                       "h-10 justify-start rounded-md",
                       `${sidebarMutedText} ${sidebarHover}`,
@@ -704,11 +792,26 @@ export function CrmShell({
                         ? { to: "/dashboard/$section" as const, params: { section: item.id } }
                         : { to: "/dashboard" as const })}
                       onClick={() => setMobile(false)}
-                      aria-label={item.label}
+                      aria-label={t(item.labelKey)}
                       aria-current={section === item.id ? "page" : undefined}
                     >
                       <item.icon className="size-[18px] shrink-0" />
-                      {!compact && <span className="truncate text-[13px]">{item.label}</span>}
+                      {!compact && <span className="truncate text-[13px]">{t(item.labelKey)}</span>}
+                      {item.id === "chat" && chatsAwaitingReply > 0 && (
+                        <span
+                          role="status"
+                          aria-label={fillUiText(
+                            t(chatsAwaitingReply === 1 ? "chatsWaitingOne" : "chatsWaitingMany"),
+                            { count: chatsAwaitingReply },
+                          )}
+                          className={cn(
+                            "shrink-0 rounded-full bg-destructive font-bold leading-none text-destructive-foreground",
+                            compact ? "size-2 p-0" : "ml-auto px-1.5 py-0.5 text-[10px]",
+                          )}
+                        >
+                          {!compact && chatsAwaitingReply}
+                        </span>
+                      )}
                     </Link>
                   </Button>
                 ))}
@@ -726,11 +829,11 @@ export function CrmShell({
             variant="ghost"
             className={cn("w-full justify-start", sidebarMutedText, sidebarHover)}
             asChild
-            title="View website"
+            title={t("viewWebsite")}
           >
             <Link to="/">
               <ExternalLink className="size-4" />
-              {!compact && "View website"}
+              {!compact && t("viewWebsite")}
             </Link>
           </Button>
           <InstallAppButton
@@ -744,7 +847,7 @@ export function CrmShell({
                 sidebarIsLight ? "text-muted-foreground" : "text-white/50",
               )}
             >
-              Company workspace
+              {t("companyWorkspace")}
             </p>
           )}
         </div>
@@ -755,6 +858,8 @@ export function CrmShell({
     <CrmContext.Provider
       value={{
         leads,
+        language,
+        t,
         roofReportRequest,
         clearRoofReportRequest: () => setRoofReportRequest(null),
         selectedRoofReportId,
@@ -797,7 +902,7 @@ export function CrmShell({
             <Button
               variant="ghost"
               size="icon"
-              aria-label="Open CRM menu"
+              aria-label={t("openMenu")}
               className="lg:hidden"
               onClick={() => setMobile(true)}
             >
@@ -807,8 +912,8 @@ export function CrmShell({
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-                title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                aria-label={collapsed ? t("expandSidebar") : t("collapseSidebar")}
+                title={collapsed ? t("expandSidebar") : t("collapseSidebar")}
                 className="hidden lg:flex"
                 onClick={() => setCollapsed(!collapsed)}
               >
@@ -818,24 +923,26 @@ export function CrmShell({
             <Button
               variant="ghost"
               size="icon"
-              aria-label={sidebarVisible ? "Hide sidebar" : "Show sidebar"}
-              title={sidebarVisible ? "Hide sidebar" : "Show sidebar"}
+              aria-label={sidebarVisible ? t("hideSidebar") : t("showSidebar")}
+              title={sidebarVisible ? t("hideSidebar") : t("showSidebar")}
               className="hidden lg:flex"
               onClick={() => setSidebarVisible((visible) => !visible)}
             >
               {sidebarVisible ? <PanelLeftClose /> : <PanelLeftOpen />}
             </Button>
             <div className="hidden items-center gap-2 text-xs text-muted-foreground xl:flex">
-              <span>Workspace</span>
+              <span>{t("workspaceCrumb")}</span>
               <ChevronRight className="size-3" />
-              <span className="text-foreground">{current?.label ?? "Dashboard"}</span>
+              <span className="text-foreground">
+                {current ? t(current.labelKey) : t("navDashboard")}
+              </span>
             </div>
             <div className="relative ml-auto w-full max-w-xs">
               <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
               <Input
                 className="h-9 border-0 bg-muted pl-9 text-base sm:text-xs"
-                aria-label="Search CRM customers"
-                placeholder="Search customers…"
+                aria-label={t("searchAria")}
+                placeholder={t("searchPlaceholder")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -869,21 +976,19 @@ export function CrmShell({
                     </Button>
                   ))}
                   {!results.length && (
-                    <p className="p-3 text-xs text-muted-foreground">
-                      No matching customers or properties.
-                    </p>
+                    <p className="p-3 text-xs text-muted-foreground">{t("searchNoMatches")}</p>
                   )}
                 </div>
               )}
             </div>
             <label
               className="hidden shrink-0 items-center gap-1 rounded-md border border-border bg-background px-1.5 sm:gap-1.5 sm:px-2 md:flex"
-              title="Choose one of 35 CRM themes"
+              title={t("appearanceTitle")}
             >
               <Palette className="size-4 text-muted-foreground" />
-              <span className="sr-only">CRM appearance</span>
+              <span className="sr-only">{t("appearanceAria")}</span>
               <select
-                aria-label="CRM appearance"
+                aria-label={t("appearanceAria")}
                 value={themeChoice}
                 onChange={(event) => {
                   const next = appearanceFromChoice(event.target.value, accent, isCrmAccentId);
@@ -895,7 +1000,7 @@ export function CrmShell({
                 }}
                 className="h-8 max-w-28 bg-transparent text-[11px] outline-none sm:max-w-40 sm:text-xs"
               >
-                <option value="theme:default">Default — Roofer Masters</option>
+                <option value="theme:default">{t("defaultTheme")}</option>
                 <option value="theme:executive-berry">Executive Berry</option>
                 <option value="theme:modern-enterprise">Modern Enterprise</option>
                 <option value="theme:canyon-corporate">Canyon Corporate</option>
@@ -920,11 +1025,11 @@ export function CrmShell({
             </label>
             <label
               className="hidden items-center gap-1.5 rounded-md border border-border bg-background px-2 xl:flex"
-              title="Choose sidebar appearance"
+              title={t("sidebarTitle")}
             >
-              <span className="text-[11px] text-muted-foreground">Sidebar</span>
+              <span className="text-[11px] text-muted-foreground">{t("sidebarLabel")}</span>
               <select
-                aria-label="Sidebar appearance"
+                aria-label={t("sidebarAria")}
                 value={sidebarAppearance}
                 onChange={(event) => {
                   if (!isCrmSidebarAppearance(event.target.value)) return;
@@ -933,12 +1038,28 @@ export function CrmShell({
                 }}
                 className="h-8 max-w-20 bg-transparent text-xs outline-none"
               >
-                <option value="navy">Navy</option>
-                <option value="light">Light</option>
-                <option value="accent">Accent</option>
-                <option value="charcoal">Charcoal</option>
-                <option value="gradient">Midnight gradient</option>
-                <option value="steel">Steel</option>
+                <option value="navy">{t("sidebarNavy")}</option>
+                <option value="light">{t("sidebarLight")}</option>
+                <option value="accent">{t("sidebarAccent")}</option>
+                <option value="charcoal">{t("sidebarCharcoal")}</option>
+                <option value="gradient">{t("sidebarGradient")}</option>
+                <option value="steel">{t("sidebarSteel")}</option>
+              </select>
+            </label>
+            <label
+              className="hidden shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 md:flex"
+              title={t("languageTitle")}
+            >
+              <Languages className="size-4 text-muted-foreground" />
+              <span className="sr-only">{t("languageLabel")}</span>
+              <select
+                aria-label={t("languageLabel")}
+                value={language}
+                onChange={(event) => changeLanguage(parseUiLanguage(event.target.value))}
+                className="h-8 bg-transparent text-xs outline-none"
+              >
+                <option value="en">English</option>
+                <option value="es">Español</option>
               </select>
             </label>
             <input
@@ -946,7 +1067,7 @@ export function CrmShell({
               type="file"
               accept="image/png,image/jpeg,image/webp"
               className="sr-only"
-              aria-label="Upload company logo"
+              aria-label={t("uploadLogoAria")}
               disabled={!["owner", "admin"].includes(brandingRole ?? "")}
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
@@ -958,8 +1079,8 @@ export function CrmShell({
               variant="ghost"
               size="icon"
               className="size-11"
-              title="Refresh"
-              aria-label="Refresh"
+              title={t("refresh")}
+              aria-label={t("refresh")}
               disabled={refreshing}
               onClick={() => void runManualRefresh()}
             >
@@ -968,8 +1089,8 @@ export function CrmShell({
             <Button
               variant="ghost"
               size="icon"
-              title={dark ? "Light mode" : "Dark mode"}
-              aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+              title={dark ? t("lightMode") : t("darkMode")}
+              aria-label={dark ? t("switchToLight") : t("switchToDark")}
               onClick={() => {
                 setDark(!dark);
                 try {
@@ -986,8 +1107,8 @@ export function CrmShell({
               variant="ghost"
               size="icon"
               className="relative"
-              title="Notifications"
-              aria-label="Notifications"
+              title={t("notifications")}
+              aria-label={t("notifications")}
               onClick={() => setNotifications(true)}
             >
               <Bell className="size-4" />
@@ -998,19 +1119,19 @@ export function CrmShell({
             <Button
               variant="outline"
               size="icon"
-              title={`Sign out ${email}`}
-              aria-label="Sign out"
+              title={fillUiText(t("signOutTitle"), { email })}
+              aria-label={t("signOut")}
               onClick={onSignOut}
             >
               <LogOut className="size-4" />
             </Button>
           </header>
-          {brandingSyncNotice(brandingSync) && (
+          {brandingNotice && (
             <p
               role="alert"
               className="border-b border-border bg-muted px-4 py-2 text-xs font-semibold text-destructive"
             >
-              {brandingSyncNotice(brandingSync)}
+              {brandingNotice}
             </p>
           )}
           {brandingError && (
@@ -1021,14 +1142,15 @@ export function CrmShell({
               {brandingError}
             </p>
           )}
+          <TrialBanner />
           <main className="mx-auto max-w-[1600px] p-4 sm:p-7 lg:p-9">
             <PullToRefresh onRefresh={runManualRefresh}>
               {error ? (
                 <p role="alert" className="text-destructive">
-                  Customer records could not load. Refresh to try again.
+                  {t("recordsLoadFailed")}
                 </p>
               ) : isPending ? (
-                <p className="py-20 text-center text-muted-foreground">Loading your workspace…</p>
+                <p className="py-20 text-center text-muted-foreground">{t("loadingWorkspace")}</p>
               ) : (
                 children
               )}
@@ -1039,8 +1161,8 @@ export function CrmShell({
       <Sheet open={mobile} onOpenChange={setMobile}>
         <SheetContent side="left" className={cn("w-72 border-0 p-0", sidebarSurface)}>
           <SheetHeader className="sr-only">
-            <SheetTitle>Company navigation</SheetTitle>
-            <SheetDescription>Business workspace</SheetDescription>
+            <SheetTitle>{t("companyNavigation")}</SheetTitle>
+            <SheetDescription>{t("businessWorkspace")}</SheetDescription>
           </SheetHeader>
           {navigation(false)}
         </SheetContent>
@@ -1048,11 +1170,11 @@ export function CrmShell({
       <Dialog open={notifications} onOpenChange={setNotifications}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Notification center</DialogTitle>
-            <DialogDescription>Upcoming and overdue follow-ups</DialogDescription>
+            <DialogTitle>{t("notificationCenter")}</DialogTitle>
+            <DialogDescription>{t("notificationsDescription")}</DialogDescription>
           </DialogHeader>
           {tasks.error ? (
-            <p className="text-destructive">Notifications could not load.</p>
+            <p className="text-destructive">{t("notificationsLoadFailed")}</p>
           ) : due.length ? (
             due.map((t) => (
               <Button
@@ -1069,9 +1191,7 @@ export function CrmShell({
               </Button>
             ))
           ) : (
-            <p className="py-5 text-sm text-muted-foreground">
-              No follow-ups due in the next 24 hours.
-            </p>
+            <p className="py-5 text-sm text-muted-foreground">{t("notificationsEmpty")}</p>
           )}
         </DialogContent>
       </Dialog>

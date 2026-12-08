@@ -17,6 +17,7 @@ import {
 import { useAutoFinishReports } from "@/components/dashboard/use-auto-finish";
 import { MeasurementActivityButton } from "@/components/dashboard/MeasurementActivity";
 import { CrmContext, type CrmState } from "@/components/dashboard/CrmContext";
+import { uiText } from "@/lib/ui-language";
 import type { RoofReportOrderRow } from "@/lib/auto-finish";
 import { attachRoofOrderPdf } from "@/lib/roof-orders.functions";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
@@ -354,6 +355,8 @@ describe("measurement activity popover", () => {
   function crmValue(openRoofMeasurements: (id: string | null) => void): CrmState {
     return {
       leads: [],
+      language: "en",
+      t: (key) => uiText("en", key),
       onOpen: () => undefined,
       openProposals: () => undefined,
       proposalLeadId: null,

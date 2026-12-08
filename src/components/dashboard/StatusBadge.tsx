@@ -1,10 +1,7 @@
-import {
-  LEAD_SOURCE_LABELS,
-  LEAD_STATUS_LABELS,
-  type LeadSource,
-  type LeadStatus,
-} from "@/lib/lead-schema";
+import type { LeadSource, LeadStatus } from "@/lib/lead-schema";
+import { leadSourceLabel, leadStatusLabel } from "@/lib/ui-language";
 import { cn } from "@/lib/utils";
+import { useUiLanguage } from "./CrmContext";
 
 export const STATUS_STYLES: Record<LeadStatus, string> = {
   new: "bg-primary text-primary-foreground",
@@ -15,6 +12,7 @@ export const STATUS_STYLES: Record<LeadStatus, string> = {
 };
 
 export function StatusBadge({ status, className }: { status: LeadStatus; className?: string }) {
+  const { language } = useUiLanguage();
   return (
     <span
       className={cn(
@@ -23,15 +21,16 @@ export function StatusBadge({ status, className }: { status: LeadStatus; classNa
         className,
       )}
     >
-      {LEAD_STATUS_LABELS[status]}
+      {leadStatusLabel(status, language)}
     </span>
   );
 }
 
 export function SourceBadge({ source }: { source: LeadSource }) {
+  const { language } = useUiLanguage();
   return (
     <span className="inline-flex items-center rounded-full border border-border px-2.5 py-0.5 text-xs font-semibold text-muted-foreground">
-      {LEAD_SOURCE_LABELS[source]}
+      {leadSourceLabel(source, language)}
     </span>
   );
 }

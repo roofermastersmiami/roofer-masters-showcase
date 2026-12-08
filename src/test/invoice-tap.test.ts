@@ -15,9 +15,7 @@ vi.mock("@/lib/stripe.server", () => ({
 
 describe("Stripe provider in-person payment read (phase 5)", () => {
   it("returns Stripe's own status and received amount for allocation", async () => {
-    const { stripeInvoicePaymentProvider } = await import(
-      "@/lib/payments/stripe-provider.server"
-    );
+    const { stripeInvoicePaymentProvider } = await import("@/lib/payments/stripe-provider.server");
     await expect(
       stripeInvoicePaymentProvider.retrieveInPersonPayment("pi_test_tap", "sandbox"),
     ).resolves.toEqual({ status: "succeeded", amountReceivedCents: 450_00, currency: "usd" });

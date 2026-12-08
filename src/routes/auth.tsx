@@ -124,7 +124,7 @@ function AuthPage() {
               "Automatic roof measurements from any address",
               "Proposals, permits and invoices in one workspace",
               "Draw-schedule invoicing and $5 bank payments",
-              "No per-report fees — measurements are included",
+              "Measurement allowances on every plan — unlimited on Scale",
             ].map((item) => (
               <li key={item} className="flex items-start gap-2.5 text-sm text-navy-foreground/85">
                 <Check className="mt-0.5 size-4 shrink-0 text-primary-glow" />
@@ -270,15 +270,9 @@ function AuthPage() {
               )}
             </div>
           </div>
-          <a
-            href="/"
-            className="mt-6 block text-center text-sm text-muted-foreground hover:text-foreground"
-          >
-            ← Back to website
-          </a>
           <Link
             to="/for-roofers"
-            className="mt-3 block text-center text-sm font-semibold text-primary hover:underline"
+            className="mt-6 block text-center text-sm font-semibold text-primary hover:underline"
           >
             New here? See what the CRM does →
           </Link>

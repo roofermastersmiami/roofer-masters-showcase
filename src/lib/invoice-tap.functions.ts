@@ -42,7 +42,8 @@ export const recordTapToPayPayment = createServerFn({ method: "POST" })
       .maybeSingle();
     if (membershipError) throw new Error("Could not verify accounting permissions");
     if (!membership) throw new Error("You do not have access to this company's invoices");
-    if (invoice.status !== "issued") throw new Error("Issue the invoice before recording a payment");
+    if (invoice.status !== "issued")
+      throw new Error("Issue the invoice before recording a payment");
 
     const environment = z.enum(["sandbox", "live"]).parse(invoice.environment);
     const { resolveCompanyPaymentOptions } = await import("./payments/provider.server");
@@ -59,6 +60,7 @@ export const recordTapToPayPayment = createServerFn({ method: "POST" })
     const intent = await stripeInvoicePaymentProvider.retrieveInPersonPayment(
       data.payment_intent_id,
       environment,
+      { companyId: invoice.company_id },
     );
     if ("error" in intent) throw new Error(intent.error);
     if (intent.status !== "succeeded")

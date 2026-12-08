@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 109) throw new Error(`Expected 109 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 117) throw new Error(`Expected 117 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/109: ${item.tag}`);
+            console.log(`Applying ${item.index}/117: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/109: ${item.tag}`);
+            console.log(`Applying ${item.index}/117: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 109 migrations and Permitting schema/security
+      - name: Verify all 117 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 109 THEN
-              RAISE EXCEPTION 'Expected 109 applied migrations, found %', applied_count;
+            IF applied_count <> 117 THEN
+              RAISE EXCEPTION 'Expected 111 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 109 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 117 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 109 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 117 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -490,6 +490,629 @@ jobs:
             RAISE NOTICE 'Verified proposal signing (0108): schema, company policy, void-on-edit trigger, and cross-proposal isolation.';
           END
           $verify_signing$;
+          SQL
+
+      - name: Verify homeowner portal schema and per-job isolation (0109)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_portal$
+          DECLARE
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            job_a uuid;
+            job_b uuid;
+            link_a uuid;
+            token_a uuid;
+          BEGIN
+            IF to_regclass('public.homeowner_portal_links') IS NULL THEN
+              RAISE EXCEPTION 'homeowner_portal_links table missing (0109)';
+            END IF;
+            IF to_regclass('public.homeowner_portal_views') IS NULL THEN
+              RAISE EXCEPTION 'homeowner_portal_views table missing (0109)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'homeowner_portal_links'
+                AND policyname = 'Company members manage homeowner portal links'
+            ) THEN
+              RAISE EXCEPTION 'homeowner_portal_links company policy missing (0109)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'homeowner_portal_views'
+                AND policyname = 'Company members read homeowner portal views'
+            ) THEN
+              RAISE EXCEPTION 'homeowner_portal_views company policy missing (0109)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name IN ('homeowner_portal_links', 'homeowner_portal_views')
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on homeowner portal tables (0109)';
+            END IF;
+
+            -- Two jobs for the fixture company; one portal link for job A.
+            INSERT INTO public.roof_jobs (title, company_id)
+            VALUES ('Portal Replay Job A', fixture_company) RETURNING id INTO job_a;
+            INSERT INTO public.roof_jobs (title, company_id)
+            VALUES ('Portal Replay Job B', fixture_company) RETURNING id INTO job_b;
+            INSERT INTO public.homeowner_portal_links (job_id, company_id)
+            VALUES (job_a, fixture_company) RETURNING id, token INTO link_a, token_a;
+
+            -- The token resolves to exactly job A of the fixture company —
+            -- never job B, never another company's job.
+            IF (SELECT count(*) FROM public.homeowner_portal_links WHERE token = token_a) <> 1 THEN
+              RAISE EXCEPTION 'Portal token does not resolve to exactly one link (0109)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM public.homeowner_portal_links l
+              JOIN public.roof_jobs j ON j.id = l.job_id AND j.company_id = l.company_id
+              WHERE l.id = link_a AND j.id = job_a
+            ) THEN
+              RAISE EXCEPTION 'Portal link scope does not match its job and company (0109)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.homeowner_portal_links WHERE token = token_a AND job_id = job_b
+            ) THEN
+              RAISE EXCEPTION 'Portal token leaked to job B (0109 isolation failure)';
+            END IF;
+
+            RAISE NOTICE 'Verified homeowner portal (0109): schema, company policies, no anon grants, and per-job token isolation.';
+          END
+          $verify_portal$;
+          SQL
+
+      - name: Verify storm mode email event log (0110)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_storm_mode$
+          DECLARE
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            cust uuid;
+            storm uuid;
+            followup uuid;
+          BEGIN
+            IF to_regclass('public.crm_storm_email_events') IS NULL THEN
+              RAISE EXCEPTION 'crm_storm_email_events table missing (0110)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_storm_email_events'
+                AND policyname = 'Company members read storm email events'
+            ) THEN
+              RAISE EXCEPTION 'crm_storm_email_events company policy missing (0110)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name = 'crm_storm_email_events'
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on crm_storm_email_events (0110)';
+            END IF;
+
+            -- One flagged customer for the fixture company, one bulk
+            -- attempt recorded as skipped (email not configured).
+            INSERT INTO public.crm_customers (name, company_id)
+            VALUES ('Storm Mode Replay Customer', fixture_company) RETURNING id INTO cust;
+            INSERT INTO public.crm_storm_events (company_id, name, storm_date, zips)
+            VALUES (fixture_company, 'Replay Storm', DATE '2026-10-09', ARRAY['33177'])
+            RETURNING id INTO storm;
+            INSERT INTO public.crm_storm_followups (company_id, storm_event_id, customer_id, status)
+            VALUES (fixture_company, storm, cust, 'pending') RETURNING id INTO followup;
+            INSERT INTO public.crm_storm_email_events
+              (company_id, storm_event_id, followup_id, recipient, status, detail)
+            VALUES (fixture_company, storm, followup, 'replay@example.com', 'skipped',
+                    'Email is not configured on the server');
+
+            -- The skipped attempt is logged against exactly this
+            -- follow-up and company, and the follow-up stays pending —
+            -- a skipped attempt never claims a delivery.
+            IF (SELECT count(*) FROM public.crm_storm_email_events
+                WHERE followup_id = followup AND status = 'skipped') <> 1 THEN
+              RAISE EXCEPTION 'Storm email event not recorded for its follow-up (0110)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM public.crm_storm_followups
+              WHERE id = followup AND status = 'pending'
+            ) THEN
+              RAISE EXCEPTION 'Skipped storm attempt must leave the follow-up pending (0110)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.crm_storm_email_events
+              WHERE followup_id = followup AND company_id <> fixture_company
+            ) THEN
+              RAISE EXCEPTION 'Storm email event leaked across companies (0110)';
+            END IF;
+
+            RAISE NOTICE 'Verified storm mode (0110): email event log, company policy, no anon grants, skipped attempts keep follow-ups pending.';
+          END
+          $verify_storm_mode$;
+          SQL
+
+      - name: Verify neighbor marketing campaigns and email events (0111)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_neighbor$
+          DECLARE
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            cust uuid;
+            job uuid;
+            campaign uuid;
+          BEGIN
+            IF to_regclass('public.crm_neighbor_campaigns') IS NULL THEN
+              RAISE EXCEPTION 'crm_neighbor_campaigns table missing (0111)';
+            END IF;
+            IF to_regclass('public.crm_neighbor_email_events') IS NULL THEN
+              RAISE EXCEPTION 'crm_neighbor_email_events table missing (0111)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_neighbor_campaigns'
+                AND policyname = 'Company members read neighbor campaigns'
+            ) THEN
+              RAISE EXCEPTION 'crm_neighbor_campaigns company policy missing (0111)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_neighbor_email_events'
+                AND policyname = 'Company members read neighbor email events'
+            ) THEN
+              RAISE EXCEPTION 'crm_neighbor_email_events company policy missing (0111)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name IN ('crm_neighbor_campaigns', 'crm_neighbor_email_events')
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on neighbor marketing tables (0111)';
+            END IF;
+
+            -- One completed job for the fixture company, one approved
+            -- campaign for it, one attempt recorded as skipped (email
+            -- not configured).
+            INSERT INTO public.crm_customers (name, company_id)
+            VALUES ('Neighbor Replay Customer', fixture_company) RETURNING id INTO cust;
+            INSERT INTO public.roof_jobs (title, company_id, status)
+            VALUES ('Neighbor Replay Job', fixture_company, 'completed') RETURNING id INTO job;
+            INSERT INTO public.crm_neighbor_campaigns
+              (company_id, job_id, street, city, status, approved_at, recipient_count)
+            VALUES (fixture_company, job, 'SW 139th Ct', 'Miami', 'approved', now(), 1)
+            RETURNING id INTO campaign;
+            INSERT INTO public.crm_neighbor_email_events
+              (company_id, campaign_id, customer_id, recipient, status, detail)
+            VALUES (fixture_company, campaign, cust, 'replay@example.com', 'skipped',
+                    'Email is not configured on the server');
+
+            -- The skipped attempt is logged against exactly this
+            -- campaign and company, and the campaign stays approved —
+            -- a skipped attempt never claims a delivery or completes
+            -- the campaign.
+            IF (SELECT count(*) FROM public.crm_neighbor_email_events
+                WHERE campaign_id = campaign AND status = 'skipped') <> 1 THEN
+              RAISE EXCEPTION 'Neighbor email event not recorded for its campaign (0111)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM public.crm_neighbor_campaigns
+              WHERE id = campaign AND status = 'approved'
+            ) THEN
+              RAISE EXCEPTION 'Skipped neighbor attempt must leave the campaign approved (0111)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.crm_neighbor_email_events
+              WHERE campaign_id = campaign AND company_id <> fixture_company
+            ) THEN
+              RAISE EXCEPTION 'Neighbor email event leaked across companies (0111)';
+            END IF;
+
+            RAISE NOTICE 'Verified neighbor marketing (0111): campaign + email event tables, company policies, no anon grants, skipped attempts keep campaigns approved.';
+          END
+          $verify_neighbor$;
+          SQL
+
+      - name: Verify stripe connect accounts (0113)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_stripe_connect$
+          DECLARE
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+          BEGIN
+            IF to_regclass('public.crm_company_stripe_accounts') IS NULL THEN
+              RAISE EXCEPTION 'crm_company_stripe_accounts table missing (0113)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_company_stripe_accounts'
+                AND policyname = 'Company members read stripe connect accounts'
+            ) THEN
+              RAISE EXCEPTION 'crm_company_stripe_accounts company policy missing (0113)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name = 'crm_company_stripe_accounts'
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on crm_company_stripe_accounts (0113)';
+            END IF;
+
+            -- One connected record for the fixture company (service-role
+            -- write, as the server functions perform it).
+            INSERT INTO public.crm_company_stripe_accounts
+              (company_id, environment, stripe_account_id, charges_enabled,
+               payouts_enabled, details_submitted)
+            VALUES (fixture_company, 'live', 'acct_replay0113', true, true, true);
+
+            IF (SELECT count(*) FROM public.crm_company_stripe_accounts
+                WHERE company_id = fixture_company AND environment = 'live'
+                  AND stripe_account_id = 'acct_replay0113' AND charges_enabled) <> 1 THEN
+              RAISE EXCEPTION 'Stripe connect record not stored for its company (0113)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.crm_company_stripe_accounts
+              WHERE stripe_account_id = 'acct_replay0113' AND company_id <> fixture_company
+            ) THEN
+              RAISE EXCEPTION 'Stripe connect record leaked across companies (0113)';
+            END IF;
+
+            RAISE NOTICE 'Verified stripe connect (0113): account records, company policy, no anon grants, one account bound to one company.';
+          END
+          $verify_stripe_connect$;
+          SQL
+
+      - name: Verify user preferences own-row table (0114)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_prefs$
+          BEGIN
+            IF to_regclass('public.crm_user_preferences') IS NULL THEN
+              RAISE EXCEPTION 'crm_user_preferences table missing (0114)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_class
+              WHERE relname = 'crm_user_preferences'
+              AND relrowsecurity AND relforcerowsecurity
+            ) THEN
+              RAISE EXCEPTION 'crm_user_preferences must have RLS enabled and forced (0114)';
+            END IF;
+            IF (SELECT count(*) FROM pg_policies
+                WHERE schemaname = 'public' AND tablename = 'crm_user_preferences'
+                  AND policyname IN (
+                    'Users read their own preferences',
+                    'Users create their own preferences',
+                    'Users update their own preferences'
+                  )) <> 3 THEN
+              RAISE EXCEPTION 'crm_user_preferences own-row policies missing (0114)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_user_preferences'
+                AND (coalesce(qual, '') || ' ' || coalesce(with_check, '')) NOT LIKE '%auth.uid()%'
+            ) THEN
+              RAISE EXCEPTION 'crm_user_preferences policy not pinned to auth.uid() (0114)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name = 'crm_user_preferences'
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on crm_user_preferences (0114)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM information_schema.check_constraints
+              WHERE constraint_schema = 'public'
+                AND constraint_name LIKE 'crm_user_preferences%'
+                AND check_clause LIKE '%ui_language%'
+            ) THEN
+              RAISE EXCEPTION 'crm_user_preferences ui_language check missing (0114)';
+            END IF;
+
+            RAISE NOTICE 'Verified user preferences (0114): own-row table, RLS enabled + forced, three auth.uid() policies, no anon grants, ui_language check present.';
+          END
+          $verify_prefs$;
+          SQL
+
+      - name: Verify trial limits — 3-measurement cap and trial-end pause (0115)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          -- Two fresh self-serve signups: real dated Pro trials, exactly
+          -- the state create_crm_company_with_setup (0100) creates.
+          INSERT INTO auth.users (
+            id, aud, role, email, encrypted_password, email_confirmed_at,
+            raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+          ) VALUES
+            ('00000000-0000-4000-8000-000000000301', 'authenticated', 'authenticated',
+             'trial-replay-one@example.invalid', '', now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now()),
+            ('00000000-0000-4000-8000-000000000302', 'authenticated', 'authenticated',
+             'trial-replay-two@example.invalid', '', now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now());
+
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000301', false);
+          SELECT public.create_crm_company_with_setup(
+            'Trial Replay One Roofing', '305-555-0130', 'Miami-Dade'
+          ) AS trial_company_a;
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000302', false);
+          SELECT public.create_crm_company_with_setup(
+            'Trial Replay Two Roofing', '305-555-0131', 'Broward'
+          ) AS trial_company_b;
+
+          DO $verify_trial$
+          DECLARE
+            company_a uuid;
+            company_b uuid;
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            cust uuid;
+            prop uuid;
+            blocked_message text;
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'crm_trial_insert_block') THEN
+              RAISE EXCEPTION 'crm_trial_insert_block function missing (0115)';
+            END IF;
+            IF (SELECT count(*) FROM pg_trigger
+                WHERE tgname = 'crm_trial_guard_measurement' AND NOT tgisinternal) <> 1 THEN
+              RAISE EXCEPTION 'measurement guard trigger missing (0115)';
+            END IF;
+            IF (SELECT count(*) FROM pg_trigger
+                WHERE tgname = 'crm_trial_guard_new_work' AND NOT tgisinternal) <> 6 THEN
+              RAISE EXCEPTION 'new-work guard triggers missing (0115)';
+            END IF;
+
+            SELECT id INTO company_a FROM public.crm_companies
+            WHERE name = 'Trial Replay One Roofing';
+            SELECT id INTO company_b FROM public.crm_companies
+            WHERE name = 'Trial Replay Two Roofing';
+
+            -- The cap, through the real creation RPC: the first three
+            -- measurements succeed (performed below in the outer block,
+            -- since the RPC reads auth.uid()); here we assert the
+            -- guard function itself agrees at each count.
+            IF public.crm_trial_insert_block(company_a, true) IS NOT NULL THEN
+              RAISE EXCEPTION 'Fresh trial company must start unblocked (0115)';
+            END IF;
+
+            -- Expire company A's trial: everything new pauses.
+            UPDATE public.crm_company_subscriptions
+            SET trial_ends_at = now() - interval '1 day'
+            WHERE company_id = company_a;
+            IF public.crm_trial_insert_block(company_a, true) <> 'trial_expired' THEN
+              RAISE EXCEPTION 'Expired trial must block measurements (0115)';
+            END IF;
+            IF public.crm_trial_insert_block(company_a, false) <> 'trial_expired' THEN
+              RAISE EXCEPTION 'Expired trial must block new work (0115)';
+            END IF;
+            BEGIN
+              INSERT INTO public.roof_jobs (title, company_id)
+              VALUES ('Trial Replay Blocked Job', company_a);
+              RAISE EXCEPTION 'Expired-trial job insert was not blocked (0115)';
+            EXCEPTION WHEN OTHERS THEN
+              blocked_message := SQLERRM;
+              IF blocked_message NOT LIKE 'trial_expired%' THEN
+                RAISE EXCEPTION 'Job insert blocked with the wrong error: % (0115)', blocked_message;
+              END IF;
+            END;
+            BEGIN
+              INSERT INTO public.crm_customers (name, company_id)
+              VALUES ('Trial Replay Blocked Customer', company_a);
+              RAISE EXCEPTION 'Expired-trial customer insert was not blocked (0115)';
+            EXCEPTION WHEN OTHERS THEN
+              blocked_message := SQLERRM;
+              IF blocked_message NOT LIKE 'trial_expired%' THEN
+                RAISE EXCEPTION 'Customer insert blocked with the wrong error: % (0115)', blocked_message;
+              END IF;
+            END;
+
+            -- Company B picks a plan: even with its trial end in the
+            -- past, an active subscription is never gated.
+            UPDATE public.crm_company_subscriptions
+            SET status = 'active', trial_ends_at = now() - interval '1 day'
+            WHERE company_id = company_b;
+            IF public.crm_trial_insert_block(company_b, true) IS NOT NULL THEN
+              RAISE EXCEPTION 'Active-plan company must never be trial-gated (0115)';
+            END IF;
+
+            -- The grandfathered fixture company (0100 backfill state:
+            -- trialing, trial_ends_at NULL) keeps measuring freely.
+            IF public.crm_trial_insert_block(fixture_company, true) IS NOT NULL THEN
+              RAISE EXCEPTION 'Open-ended (NULL trial end) company must never be gated (0115)';
+            END IF;
+            INSERT INTO public.crm_customers (name, company_id)
+            VALUES ('Trial Replay Fixture Customer', fixture_company) RETURNING id INTO cust;
+            INSERT INTO public.crm_properties (company_id, customer_id, label, address, notes)
+            VALUES (fixture_company, cust, 'Roof report property', '100 Trial Replay Way', '')
+            RETURNING id INTO prop;
+            INSERT INTO public.roof_report_orders (company_id, customer_id, property_id, address, title, provider, notes)
+            VALUES (fixture_company, cust, prop, '100 Trial Replay Way', 'Trial Replay Fixture', 'manual', '');
+
+            RAISE NOTICE 'Verified trial gates (0115): guard function + 7 triggers, expired trials pause new work, active plans and open-ended companies are never gated.';
+          END
+          $verify_trial$;
+
+          -- The cap end-to-end through the real RPC, as company A's
+          -- owner, with the trial window restored to the future: three
+          -- measurements land, the fourth is refused by name.
+          UPDATE public.crm_company_subscriptions
+          SET trial_ends_at = now() + interval '30 days'
+          WHERE company_id = (SELECT id FROM public.crm_companies WHERE name = 'Trial Replay One Roofing');
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000301', false);
+          SELECT public.create_roof_report_request(
+            '1001 Trial Cap Avenue, Miami, FL', 'Trial Cap One', 'manual', '', '', '');
+          SELECT public.create_roof_report_request(
+            '1002 Trial Cap Avenue, Miami, FL', 'Trial Cap Two', 'manual', '', '', '');
+          SELECT public.create_roof_report_request(
+            '1003 Trial Cap Avenue, Miami, FL', 'Trial Cap Three', 'manual', '', '', '');
+          DO $verify_cap$
+          DECLARE
+            company_a uuid;
+            blocked_message text;
+          BEGIN
+            SELECT id INTO company_a FROM public.crm_companies
+            WHERE name = 'Trial Replay One Roofing';
+            IF (SELECT count(*) FROM public.roof_report_orders WHERE company_id = company_a) <> 3 THEN
+              RAISE EXCEPTION 'Trial company must hold exactly 3 measurements at the cap (0115)';
+            END IF;
+            IF public.crm_trial_insert_block(company_a, true) <> 'trial_measurement_limit' THEN
+              RAISE EXCEPTION 'Guard must report the measurement limit at 3 (0115)';
+            END IF;
+            BEGIN
+              PERFORM public.create_roof_report_request(
+                '1004 Trial Cap Avenue, Miami, FL', 'Trial Cap Four', 'manual', '', '', '');
+              RAISE EXCEPTION 'The 4th trial measurement was not blocked (0115)';
+            EXCEPTION WHEN OTHERS THEN
+              blocked_message := SQLERRM;
+              IF blocked_message NOT LIKE 'trial_measurement_limit%' THEN
+                RAISE EXCEPTION '4th measurement blocked with the wrong error: % (0115)', blocked_message;
+              END IF;
+            END;
+            IF (SELECT count(*) FROM public.roof_report_orders WHERE company_id = company_a) <> 3 THEN
+              RAISE EXCEPTION 'A blocked measurement must leave no order behind (0115)';
+            END IF;
+            RAISE NOTICE 'Verified trial cap (0115): 3 measurements succeed through the RPC, the 4th is refused and leaves nothing behind.';
+          END
+          $verify_cap$;
+          SQL
+
+      - name: Verify product suggestions board (0116)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_suggestions$
+          DECLARE
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            fixture_user uuid := '00000000-0000-4000-8000-000000000042';
+            suggestion uuid;
+            duplicate_blocked boolean := false;
+          BEGIN
+            IF to_regclass('public.crm_suggestions') IS NULL THEN
+              RAISE EXCEPTION 'crm_suggestions table missing (0116)';
+            END IF;
+            IF to_regclass('public.crm_suggestion_votes') IS NULL THEN
+              RAISE EXCEPTION 'crm_suggestion_votes table missing (0116)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_suggestions'
+                AND policyname = 'CRM members read product suggestions'
+            ) THEN
+              RAISE EXCEPTION 'crm_suggestions board policy missing (0116)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_suggestion_votes'
+                AND policyname = 'Users read their own suggestion votes'
+            ) THEN
+              RAISE EXCEPTION 'crm_suggestion_votes own-row policy missing (0116)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name IN ('crm_suggestions', 'crm_suggestion_votes')
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on the suggestions tables (0116)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name IN ('crm_suggestions', 'crm_suggestion_votes')
+                AND grantee = 'authenticated'
+                AND privilege_type <> 'SELECT'
+            ) THEN
+              RAISE EXCEPTION 'authenticated has write grants on the suggestions tables (0116)';
+            END IF;
+
+            -- One suggestion + one vote for the fixture company (service-role
+            -- writes, as the server functions perform them).
+            INSERT INTO public.crm_suggestions (company_id, author_user_id, title, body, kind)
+            VALUES (fixture_company, fixture_user, 'Replay fixture suggestion', 'Body', 'feature')
+            RETURNING id INTO suggestion;
+            INSERT INTO public.crm_suggestion_votes (suggestion_id, company_id, user_id)
+            VALUES (suggestion, fixture_company, fixture_user);
+
+            -- The one-vote-per-user cap holds at the database itself.
+            BEGIN
+              INSERT INTO public.crm_suggestion_votes (suggestion_id, company_id, user_id)
+              VALUES (suggestion, fixture_company, fixture_user);
+            EXCEPTION WHEN unique_violation THEN
+              duplicate_blocked := true;
+            END;
+            IF NOT duplicate_blocked THEN
+              RAISE EXCEPTION 'Duplicate vote was not blocked (0116)';
+            END IF;
+            IF (SELECT count(*) FROM public.crm_suggestion_votes
+                WHERE suggestion_id = suggestion) <> 1 THEN
+              RAISE EXCEPTION 'Vote not stored exactly once for its suggestion (0116)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.crm_suggestions
+              WHERE id = suggestion AND company_id <> fixture_company
+            ) THEN
+              RAISE EXCEPTION 'Suggestion leaked across companies (0116)';
+            END IF;
+
+            RAISE NOTICE 'Verified product suggestions (0116): board + vote tables, member-read and own-vote policies, no anon or authenticated write grants, one vote per user enforced.';
+          END
+          $verify_suggestions$;
+          SQL
+
+      - name: Verify company financing settings (0117)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_financing$
+          BEGIN
+            IF to_regclass('public.crm_company_financing_settings') IS NULL THEN
+              RAISE EXCEPTION 'crm_company_financing_settings table missing (0117)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_class
+              WHERE relname = 'crm_company_financing_settings'
+                AND relrowsecurity AND relforcerowsecurity
+            ) THEN
+              RAISE EXCEPTION 'crm_company_financing_settings must have RLS enabled and forced (0117)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_company_financing_settings'
+                AND policyname = 'Company members read their financing settings'
+            ) THEN
+              RAISE EXCEPTION 'crm_company_financing_settings member policy missing (0117)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name = 'crm_company_financing_settings'
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on crm_company_financing_settings (0117)';
+            END IF;
+            IF (SELECT count(*) FROM information_schema.check_constraints
+                WHERE constraint_schema = 'public'
+                  AND constraint_name LIKE 'crm_company_financing_settings%'
+                  AND (check_clause LIKE '%lender_name%' OR check_clause LIKE '%terms_text%')) <> 2 THEN
+              RAISE EXCEPTION 'crm_company_financing_settings length checks missing (0117)';
+            END IF;
+
+            RAISE NOTICE 'Verified financing settings (0117): company table, RLS enabled + forced, member read policy, no anon grants, lender/terms length checks present.';
+          END
+          $verify_financing$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline
