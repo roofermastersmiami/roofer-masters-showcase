@@ -60,6 +60,8 @@ CREATE POLICY "Users create their own preferences"
   WITH CHECK (user_id = auth.uid());
 
 DROP POLICY IF EXISTS "Users update their own preferences"
+  ON public.crm_user_preferences;
+CREATE POLICY "Users update their own preferences"
   ON public.crm_user_preferences FOR UPDATE TO authenticated
   USING (user_id = auth.uid())
   WITH CHECK (user_id = auth.uid());

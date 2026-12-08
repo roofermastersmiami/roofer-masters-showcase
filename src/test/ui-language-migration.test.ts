@@ -53,7 +53,7 @@ describe("user preferences migration 0114", () => {
       /FOR INSERT TO authenticated\s+WITH CHECK \(user_id = auth\.uid\(\)\)/,
     );
     expect(migration).toMatch(
-      /FOR UPDATE TO authenticated\s+USING \(user_id = auth\.uid\(\)\)\s+WITH CHECK \(user_id = auth\.uid\(\)\)/,
+      /CREATE POLICY "Users update their own preferences"\s+ON public\.crm_user_preferences FOR UPDATE TO authenticated\s+USING \(user_id = auth\.uid\(\)\)\s+WITH CHECK \(user_id = auth\.uid\(\)\)/,
     );
     expect(migration).toMatch(/tenant-audit: reviewed/);
   });
