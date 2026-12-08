@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  ArrowLeft,
   Box,
   Compass,
   Eraser,
@@ -166,6 +167,8 @@ export function SketchEditor({
   onCancel,
   samples,
   sampleTitle,
+  sampleStudio = false,
+  onOpenSampleStudio,
 }: {
   drawing: RoofDrawing;
   onDone: (next: RoofDrawing, changed: boolean) => void;
@@ -185,13 +188,31 @@ export function SketchEditor({
   };
   /** Report title printed on sample PDF downloads. */
   sampleTitle?: string;
+  /**
+   * Dedicated Draw sample screen: this mount IS the sample tool —
+   * its own full-screen drawing view with a studio header (Back +
+   * title) instead of the sketch editor's toolbar, locked to the
+   * sample mode. Fredy, 2026-12-08: clicking "Draw sample" in the
+   * editor "doesn't take me to another tab. It stays in the same
+   * one, so it's not working." The inline mode toggle only swapped
+   * a side panel, which read as a dead button; the sample tool now
+   * opens as a screen of its own. onCancel is the studio's Back.
+   */
+  sampleStudio?: boolean;
+  /**
+   * When the workspace supplies this, the toolbar's "Draw sample"
+   * button navigates: the workspace closes this editor and mounts
+   * the dedicated sample screen. Absent (mounts with no workspace
+   * behind them), the button keeps the original inline mode toggle.
+   */
+  onOpenSampleStudio?: () => void;
 }) {
   const geoRef = initialDrawing.geo_reference ?? null;
   const [drawing, setDrawing] = useState<RoofDrawing>(initialDrawing);
   const [past, setPast] = useState<RoofDrawing[]>([]);
   const [future, setFuture] = useState<RoofDrawing[]>([]);
   const [changed, setChanged] = useState(false);
-  const [mode, setMode] = useState<SketchMode>("edges");
+  const [mode, setMode] = useState<SketchMode>(sampleStudio ? "sample" : "edges");
   const [view, setView] = useState<"sketch" | "3d">("sketch");
   const [fitKey, setFitKey] = useState(0);
   const [selectedPlaneId, setSelectedPlaneId] = useState(initialDrawing.planes[0]?.id ?? "");
@@ -248,6 +269,18 @@ export function SketchEditor({
     startLocalScale: number;
   } | null>(null);
   const viewingSample = samples?.items.find((item) => item.id === viewingSampleId) ?? null;
+  /* The Draw sample studio opens on a CLEAN canvas: the aerial
+     only, with none of the measured sketch drawn, and an empty
+     draft — every entry starts a fresh sample (Fredy, 2026-12-08:
+     the old sample mode "doesn't remove the previous work that is
+     there. It just stays there so it's kind of confusing knowing
+     what I have to do"). The measured sketch remains available in
+     the studio as an opt-in reference layer, off by default; the
+     plain editor always shows it. Saved samples are never
+     pre-loaded onto the canvas either — they live in the list and
+     render only when explicitly viewed. */
+  const [sketchReferenceOn, setSketchReferenceOn] = useState(false);
+  const showSystemSketch = !sampleStudio || sketchReferenceOn;
 
   function newStrokeId(): string {
     return globalThis.crypto?.randomUUID?.() ?? `stroke-${Date.now()}-${Math.random()}`;
@@ -1597,202 +1630,281 @@ export function SketchEditor({
     <div
       className="fixed inset-0 z-50 flex flex-col bg-background"
       role="dialog"
-      aria-label="Edit roof sketch"
+      aria-label={sampleStudio ? "Draw sample" : "Edit roof sketch"}
     >
-      {/* ---------- toolbar (reference layout) ---------- */}
-      <div className="flex flex-wrap items-center gap-1.5 bg-primary px-3 py-2 text-primary-foreground">
-        <Button
-          size="sm"
-          variant="ghost"
-          className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          onClick={() => setHelpOpen(true)}
-        >
-          <Info /> Help
-        </Button>
-        <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
-        <Button
-          size="icon"
-          variant="ghost"
-          className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          aria-label="Zoom out"
-          onClick={() => zoomBy(-1)}
-          disabled={view === "3d"}
-        >
-          <Minus />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          aria-label="Zoom in"
-          onClick={() => zoomBy(1)}
-          disabled={view === "3d"}
-        >
-          <Plus />
-        </Button>
-        <span className="min-w-12 text-center text-xs font-medium">
-          {view === "3d" ? "3D" : geoRef ? `z${geoZoom}` : `${Math.round(scale * 10) / 10} px/ft`}
-        </span>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          aria-label="Undo"
-          title="Undo (⌘Z)"
-          onClick={undo}
-          disabled={!past.length}
-        >
-          <Undo2 />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          aria-label="Redo"
-          title="Redo (⌘⇧Z)"
-          onClick={redo}
-          disabled={!future.length}
-        >
-          <Redo2 />
-        </Button>
-        <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
-        <Button
-          size="sm"
-          variant={rotateMode && view === "sketch" ? "secondary" : "ghost"}
-          className={
-            rotateMode && view === "sketch"
-              ? ""
-              : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          }
-          onClick={() => {
-            setRotateMode((on) => !on);
-            setView("sketch");
-          }}
-          aria-pressed={rotateMode && view === "sketch"}
-          disabled={view === "3d"}
-        >
-          <RotateCw /> Rotate
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          aria-label="Rotate view 15° counter-clockwise"
-          onClick={() => stepViewRotation(PLAN_ROTATION_STEP_DEG)}
-          disabled={view === "3d"}
-        >
-          <RotateCcw />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          aria-label="Rotate view 15° clockwise"
-          onClick={() => stepViewRotation(-PLAN_ROTATION_STEP_DEG)}
-          disabled={view === "3d"}
-        >
-          <RotateCw />
-        </Button>
-        {viewRotationDeg !== 0 && (
-          <span className="min-w-10 text-center text-xs font-medium">
-            {Math.round(viewRotationDeg)}°
-          </span>
-        )}
-        <Button
-          size="icon"
-          variant="ghost"
-          className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          aria-label="Reset view rotation"
-          onClick={() => setViewRotationDeg(0)}
-          disabled={view === "3d" || viewRotationDeg === 0}
-        >
-          <Compass />
-        </Button>
-        <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
-        {MODE_BUTTONS.map(({ mode: buttonMode, label, icon: Icon }) => (
-          <Button
-            key={buttonMode}
-            size="sm"
-            variant={mode === buttonMode && view === "sketch" ? "secondary" : "ghost"}
-            className={
-              mode === buttonMode && view === "sketch"
-                ? ""
-                : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-            }
-            onClick={() => {
-              setMode(buttonMode);
-              setView("sketch");
-              setSnapIndicator(null);
-            }}
-            aria-pressed={mode === buttonMode && view === "sketch"}
-          >
-            <Icon /> {label}
-          </Button>
-        ))}
-        {samples && (
-          <Button
-            size="sm"
-            variant={mode === "sample" && view === "sketch" ? "secondary" : "ghost"}
-            className={
-              mode === "sample" && view === "sketch"
-                ? ""
-                : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-            }
-            onClick={() => {
-              setMode("sample");
-              setView("sketch");
-              setSnapIndicator(null);
-            }}
-            aria-pressed={mode === "sample" && view === "sketch"}
-          >
-            <PencilLine /> Draw sample
-          </Button>
-        )}
-        <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
-        <Button
-          size="sm"
-          variant={view === "sketch" ? "secondary" : "ghost"}
-          className={
-            view === "sketch"
-              ? ""
-              : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          }
-          onClick={() => setView("sketch")}
-          aria-pressed={view === "sketch"}
-        >
-          <PenTool /> Sketch
-        </Button>
-        <Button
-          size="sm"
-          variant={view === "3d" ? "secondary" : "ghost"}
-          className={
-            view === "3d"
-              ? ""
-              : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-          }
-          onClick={() => {
-            setView("3d");
-            setRotateMode(false);
-            setFitKey((key) => key + 1);
-          }}
-          aria-pressed={view === "3d"}
-        >
-          <Box /> 3D
-        </Button>
-        <div className="ml-auto flex items-center gap-2">
+      {sampleStudio ? (
+        /* ---------- Draw sample studio header ----------
+           The dedicated sample screen carries its own chrome: a
+           Back that returns to the measurement workspace, the
+           screen's name, and the zoom controls drawing needs.
+           None of the sketch editor's mode / view / save controls
+           exist here — samples save through their own panel, and
+           leaving never touches the measured drawing. */
+        <div className="flex flex-wrap items-center gap-1.5 bg-primary px-3 py-2 text-primary-foreground">
           <Button
             size="sm"
             variant="ghost"
             className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
             onClick={onCancel}
           >
-            Cancel
+            <ArrowLeft /> Back
           </Button>
-          <Button size="sm" variant="secondary" onClick={handleDone}>
-            Done
-          </Button>
+          <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
+          <span className="text-sm font-bold">Draw sample</span>
+          {sampleTitle && (
+            <span className="min-w-0 truncate text-xs text-primary-foreground/80">
+              {sampleTitle}
+            </span>
+          )}
+          <div className="ml-auto flex items-center gap-1.5">
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              aria-label="Zoom out"
+              onClick={() => zoomBy(-1)}
+            >
+              <Minus />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              aria-label="Zoom in"
+              onClick={() => zoomBy(1)}
+            >
+              <Plus />
+            </Button>
+            <span className="min-w-12 text-center text-xs font-medium">
+              {geoRef ? `z${geoZoom}` : `${Math.round(scale * 10) / 10} px/ft`}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              onClick={() => setHelpOpen(true)}
+            >
+              <Info /> Help
+            </Button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <>
+          {/* ---------- toolbar (reference layout) ---------- */}
+          <div className="flex flex-wrap items-center gap-1.5 bg-primary px-3 py-2 text-primary-foreground">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              onClick={() => setHelpOpen(true)}
+            >
+              <Info /> Help
+            </Button>
+            <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              aria-label="Zoom out"
+              onClick={() => zoomBy(-1)}
+              disabled={view === "3d"}
+            >
+              <Minus />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              aria-label="Zoom in"
+              onClick={() => zoomBy(1)}
+              disabled={view === "3d"}
+            >
+              <Plus />
+            </Button>
+            <span className="min-w-12 text-center text-xs font-medium">
+              {view === "3d"
+                ? "3D"
+                : geoRef
+                  ? `z${geoZoom}`
+                  : `${Math.round(scale * 10) / 10} px/ft`}
+            </span>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              aria-label="Undo"
+              title="Undo (⌘Z)"
+              onClick={undo}
+              disabled={!past.length}
+            >
+              <Undo2 />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              aria-label="Redo"
+              title="Redo (⌘⇧Z)"
+              onClick={redo}
+              disabled={!future.length}
+            >
+              <Redo2 />
+            </Button>
+            <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
+            <Button
+              size="sm"
+              variant={rotateMode && view === "sketch" ? "secondary" : "ghost"}
+              className={
+                rotateMode && view === "sketch"
+                  ? ""
+                  : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              }
+              onClick={() => {
+                setRotateMode((on) => !on);
+                setView("sketch");
+              }}
+              aria-pressed={rotateMode && view === "sketch"}
+              disabled={view === "3d"}
+            >
+              <RotateCw /> Rotate
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              aria-label="Rotate view 15° counter-clockwise"
+              onClick={() => stepViewRotation(PLAN_ROTATION_STEP_DEG)}
+              disabled={view === "3d"}
+            >
+              <RotateCcw />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              aria-label="Rotate view 15° clockwise"
+              onClick={() => stepViewRotation(-PLAN_ROTATION_STEP_DEG)}
+              disabled={view === "3d"}
+            >
+              <RotateCw />
+            </Button>
+            {viewRotationDeg !== 0 && (
+              <span className="min-w-10 text-center text-xs font-medium">
+                {Math.round(viewRotationDeg)}°
+              </span>
+            )}
+            <Button
+              size="icon"
+              variant="ghost"
+              className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              aria-label="Reset view rotation"
+              onClick={() => setViewRotationDeg(0)}
+              disabled={view === "3d" || viewRotationDeg === 0}
+            >
+              <Compass />
+            </Button>
+            <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
+            {MODE_BUTTONS.map(({ mode: buttonMode, label, icon: Icon }) => (
+              <Button
+                key={buttonMode}
+                size="sm"
+                variant={mode === buttonMode && view === "sketch" ? "secondary" : "ghost"}
+                className={
+                  mode === buttonMode && view === "sketch"
+                    ? ""
+                    : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+                }
+                onClick={() => {
+                  setMode(buttonMode);
+                  setView("sketch");
+                  setSnapIndicator(null);
+                }}
+                aria-pressed={mode === buttonMode && view === "sketch"}
+              >
+                <Icon /> {label}
+              </Button>
+            ))}
+            {samples && (
+              <Button
+                size="sm"
+                variant={mode === "sample" && view === "sketch" ? "secondary" : "ghost"}
+                className={
+                  mode === "sample" && view === "sketch"
+                    ? ""
+                    : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+                }
+                onClick={() => {
+                  // With a workspace behind this editor, Draw sample
+                  // NAVIGATES to the dedicated sample screen (the
+                  // workspace closes this editor and mounts the
+                  // studio). The inline mode toggle below is only the
+                  // fallback for mounts with no workspace to navigate.
+                  if (onOpenSampleStudio) {
+                    onOpenSampleStudio();
+                    return;
+                  }
+                  setMode("sample");
+                  setView("sketch");
+                  setSnapIndicator(null);
+                }}
+                aria-pressed={mode === "sample" && view === "sketch"}
+              >
+                <PencilLine /> Draw sample
+              </Button>
+            )}
+            <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
+            <Button
+              size="sm"
+              variant={view === "sketch" ? "secondary" : "ghost"}
+              className={
+                view === "sketch"
+                  ? ""
+                  : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              }
+              onClick={() => setView("sketch")}
+              aria-pressed={view === "sketch"}
+            >
+              <PenTool /> Sketch
+            </Button>
+            <Button
+              size="sm"
+              variant={view === "3d" ? "secondary" : "ghost"}
+              className={
+                view === "3d"
+                  ? ""
+                  : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+              }
+              onClick={() => {
+                setView("3d");
+                setRotateMode(false);
+                setFitKey((key) => key + 1);
+              }}
+              aria-pressed={view === "3d"}
+            >
+              <Box /> 3D
+            </Button>
+            <div className="ml-auto flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+                onClick={onCancel}
+              >
+                Cancel
+              </Button>
+              <Button size="sm" variant="secondary" onClick={handleDone}>
+                Done
+              </Button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {sampleStudio && (
+        <p className="border-b border-border bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
+          Pick a line type, then draw on the roof. Save when done.
+        </p>
+      )}
 
       {/* Below lg (phones, portrait tablets) the panel stacks under the
           canvas instead of squeezing it into a sliver beside a fixed
@@ -1881,435 +1993,444 @@ export function SketchEditor({
                     strokeWidth="1"
                   />
                 ))}
-                {/* Paint order matters: facet fills first, then every
+                {showSystemSketch && (
+                  <>
+                    {/* Paint order matters: facet fills first, then every
                   edge and vertex above them. A later facet's fill used to
                   paint over (and, in Edges mode, hit-test over) the edges
                   of the facets drawn before it, so shared edges could not
                   be clicked and the Edge Actions looked dead. */}
-                {drawing.planes.map((plane, planeIndex) => {
-                  const projected = plane.points.map((point) => project(point));
-                  const polygonPoints = projected.map((p) => `${p.px},${p.py}`).join(" ");
-                  const centroid = planeCentroid(plane);
-                  const centroidPx = project(centroid);
-                  const info = planePitchArea(plane);
-                  return (
-                    <g key={plane.id}>
-                      <polygon
-                        points={polygonPoints}
-                        fill={ROOF_FACE_COLORS[planeIndex % ROOF_FACE_COLORS.length]}
-                        fillOpacity={plane.id === selectedPlaneId ? 0.3 : 0.16}
-                        stroke="none"
-                        pointerEvents={mode === "facets" ? "auto" : "none"}
-                        onPointerDown={(event) => {
-                          if (mode !== "facets") return;
-                          event.stopPropagation();
-                          // The fill covers the facet body, so a press
-                          // near a corner lands here, not on the canvas:
-                          // give the corner's touch target first claim.
-                          if (startHandleDragNear(event)) return;
-                          setSelectedPlaneId(plane.id);
-                        }}
-                        style={{ cursor: mode === "facets" ? "pointer" : undefined }}
-                      />
-                      {mode === "facets" && (
-                        <text
-                          x={centroidPx.px}
-                          y={centroidPx.py}
-                          textAnchor="middle"
-                          fontSize="12"
-                          fontWeight="700"
-                          fill="#ffffff"
-                          stroke="rgba(0,0,0,0.7)"
-                          strokeWidth="3"
-                          paintOrder="stroke"
-                          pointerEvents="none"
-                        >
-                          {plane.name}
-                          {info
-                            ? ` · ${info.pitch.toFixed(1)}/12 · ${Math.round(info.area)} sf`
-                            : ""}
-                        </text>
-                      )}
-                    </g>
-                  );
-                })}
-                {drawing.planes.map((plane) => {
-                  const projected = plane.points.map((point) => project(point));
-                  return (
-                    <g key={plane.id}>
-                      {plane.points.map((point, edgeIndex) => {
-                        const a = projected[edgeIndex]!;
-                        const b = projected[(edgeIndex + 1) % projected.length]!;
-                        const type = plane.edges[edgeIndex] ?? "other";
-                        const style = SKETCH_EDGE_STYLES[type];
-                        const isSelected =
-                          selectedEdge !== null &&
-                          selectedEdge.planeId === plane.id &&
-                          selectedEdge.edgeIndex === edgeIndex;
-                        const mid = { px: (a.px + b.px) / 2, py: (a.py + b.py) / 2 };
-                        return (
-                          <g key={edgeIndex}>
-                            <line
-                              x1={a.px}
-                              y1={a.py}
-                              x2={b.px}
-                              y2={b.py}
-                              stroke="transparent"
-                              strokeWidth="24"
-                              onPointerDown={(event) => {
-                                if (mode !== "edges") return;
-                                event.stopPropagation();
-                                setSelectedPlaneId(plane.id);
-                                setSelectedEdge({ planeId: plane.id, edgeIndex });
-                                setSelectedLineId(null);
-                              }}
-                              style={{ cursor: mode === "edges" ? "pointer" : undefined }}
-                            />
-                            {isSelected && (
-                              <line
-                                x1={a.px}
-                                y1={a.py}
-                                x2={b.px}
-                                y2={b.py}
-                                stroke="#ffffff"
-                                strokeWidth="7"
-                                strokeLinecap="round"
-                                pointerEvents="none"
-                              />
-                            )}
-                            <line
-                              x1={a.px}
-                              y1={a.py}
-                              x2={b.px}
-                              y2={b.py}
-                              stroke={style.color}
-                              strokeWidth={isSelected ? 4 : 3}
-                              strokeLinecap="round"
+                    {drawing.planes.map((plane, planeIndex) => {
+                      const projected = plane.points.map((point) => project(point));
+                      const polygonPoints = projected.map((p) => `${p.px},${p.py}`).join(" ");
+                      const centroid = planeCentroid(plane);
+                      const centroidPx = project(centroid);
+                      const info = planePitchArea(plane);
+                      return (
+                        <g key={plane.id}>
+                          <polygon
+                            points={polygonPoints}
+                            fill={ROOF_FACE_COLORS[planeIndex % ROOF_FACE_COLORS.length]}
+                            fillOpacity={plane.id === selectedPlaneId ? 0.3 : 0.16}
+                            stroke="none"
+                            pointerEvents={mode === "facets" ? "auto" : "none"}
+                            onPointerDown={(event) => {
+                              if (mode !== "facets") return;
+                              event.stopPropagation();
+                              // The fill covers the facet body, so a press
+                              // near a corner lands here, not on the canvas:
+                              // give the corner's touch target first claim.
+                              if (startHandleDragNear(event)) return;
+                              setSelectedPlaneId(plane.id);
+                            }}
+                            style={{ cursor: mode === "facets" ? "pointer" : undefined }}
+                          />
+                          {mode === "facets" && (
+                            <text
+                              x={centroidPx.px}
+                              y={centroidPx.py}
+                              textAnchor="middle"
+                              fontSize="12"
+                              fontWeight="700"
+                              fill="#ffffff"
+                              stroke="rgba(0,0,0,0.7)"
+                              strokeWidth="3"
+                              paintOrder="stroke"
                               pointerEvents="none"
-                            />
-                            {showLengths && (
-                              <text
-                                x={mid.px}
-                                y={mid.py - 4}
-                                textAnchor="middle"
-                                fontSize="11"
-                                fontWeight="700"
-                                fill="#ffffff"
-                                stroke="rgba(0,0,0,0.7)"
-                                strokeWidth="3"
-                                paintOrder="stroke"
-                                pointerEvents="none"
-                              >
-                                {formatEdgeLength(
-                                  edgeLengthFt(
-                                    point,
-                                    plane.points[(edgeIndex + 1) % plane.points.length]!,
-                                  ),
+                            >
+                              {plane.name}
+                              {info
+                                ? ` · ${info.pitch.toFixed(1)}/12 · ${Math.round(info.area)} sf`
+                                : ""}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+                    {drawing.planes.map((plane) => {
+                      const projected = plane.points.map((point) => project(point));
+                      return (
+                        <g key={plane.id}>
+                          {plane.points.map((point, edgeIndex) => {
+                            const a = projected[edgeIndex]!;
+                            const b = projected[(edgeIndex + 1) % projected.length]!;
+                            const type = plane.edges[edgeIndex] ?? "other";
+                            const style = SKETCH_EDGE_STYLES[type];
+                            const isSelected =
+                              selectedEdge !== null &&
+                              selectedEdge.planeId === plane.id &&
+                              selectedEdge.edgeIndex === edgeIndex;
+                            const mid = { px: (a.px + b.px) / 2, py: (a.py + b.py) / 2 };
+                            return (
+                              <g key={edgeIndex}>
+                                <line
+                                  x1={a.px}
+                                  y1={a.py}
+                                  x2={b.px}
+                                  y2={b.py}
+                                  stroke="transparent"
+                                  strokeWidth="24"
+                                  onPointerDown={(event) => {
+                                    if (mode !== "edges") return;
+                                    event.stopPropagation();
+                                    setSelectedPlaneId(plane.id);
+                                    setSelectedEdge({ planeId: plane.id, edgeIndex });
+                                    setSelectedLineId(null);
+                                  }}
+                                  style={{ cursor: mode === "edges" ? "pointer" : undefined }}
+                                />
+                                {isSelected && (
+                                  <line
+                                    x1={a.px}
+                                    y1={a.py}
+                                    x2={b.px}
+                                    y2={b.py}
+                                    stroke="#ffffff"
+                                    strokeWidth="7"
+                                    strokeLinecap="round"
+                                    pointerEvents="none"
+                                  />
                                 )}
-                              </text>
-                            )}
-                            {showLabels && (
-                              <text
-                                x={mid.px}
-                                y={mid.py + 12}
-                                textAnchor="middle"
-                                fontSize="8.5"
-                                fontWeight="600"
-                                fill={style.color}
-                                stroke="rgba(0,0,0,0.7)"
-                                strokeWidth="3"
-                                paintOrder="stroke"
-                                pointerEvents="none"
-                                style={{ textTransform: "uppercase" }}
-                              >
-                                {style.label}
-                              </text>
-                            )}
-                            {mode === "draw" && plane.id === selectedPlaneId && (
+                                <line
+                                  x1={a.px}
+                                  y1={a.py}
+                                  x2={b.px}
+                                  y2={b.py}
+                                  stroke={style.color}
+                                  strokeWidth={isSelected ? 4 : 3}
+                                  strokeLinecap="round"
+                                  pointerEvents="none"
+                                />
+                                {showLengths && (
+                                  <text
+                                    x={mid.px}
+                                    y={mid.py - 4}
+                                    textAnchor="middle"
+                                    fontSize="11"
+                                    fontWeight="700"
+                                    fill="#ffffff"
+                                    stroke="rgba(0,0,0,0.7)"
+                                    strokeWidth="3"
+                                    paintOrder="stroke"
+                                    pointerEvents="none"
+                                  >
+                                    {formatEdgeLength(
+                                      edgeLengthFt(
+                                        point,
+                                        plane.points[(edgeIndex + 1) % plane.points.length]!,
+                                      ),
+                                    )}
+                                  </text>
+                                )}
+                                {showLabels && (
+                                  <text
+                                    x={mid.px}
+                                    y={mid.py + 12}
+                                    textAnchor="middle"
+                                    fontSize="8.5"
+                                    fontWeight="600"
+                                    fill={style.color}
+                                    stroke="rgba(0,0,0,0.7)"
+                                    strokeWidth="3"
+                                    paintOrder="stroke"
+                                    pointerEvents="none"
+                                    style={{ textTransform: "uppercase" }}
+                                  >
+                                    {style.label}
+                                  </text>
+                                )}
+                                {mode === "draw" && plane.id === selectedPlaneId && (
+                                  <circle
+                                    cx={mid.px}
+                                    cy={mid.py}
+                                    r={hoverHandleKey === `mid:${plane.id}:${edgeIndex}` ? 8 : 6}
+                                    fill="#ffffff"
+                                    stroke="#111827"
+                                    strokeWidth="1.5"
+                                    onPointerEnter={() =>
+                                      setHoverHandleKey(`mid:${plane.id}:${edgeIndex}`)
+                                    }
+                                    onPointerLeave={() =>
+                                      setHoverHandleKey((current) =>
+                                        current === `mid:${plane.id}:${edgeIndex}` ? null : current,
+                                      )
+                                    }
+                                    onPointerDown={(event) => {
+                                      event.stopPropagation();
+                                      insertMidpointCorner(plane.id, edgeIndex);
+                                      svgRef.current?.setPointerCapture(event.pointerId);
+                                    }}
+                                    style={{ cursor: "copy" }}
+                                  >
+                                    <title>Insert corner on this edge</title>
+                                  </circle>
+                                )}
+                              </g>
+                            );
+                          })}
+                          {projected.map((position, vertexIndex) => {
+                            const handleKey = `v:${plane.id}:${vertexIndex}`;
+                            const isActive = activeHandleKey === handleKey;
+                            const isHot = !isActive && hoverHandleKey === handleKey;
+                            const onVertexPointerDown = (event: ReactPointerEvent) => {
+                              if (mode === "pins" || mode === "sample") return;
+                              event.stopPropagation();
+                              setSelectedPlaneId(plane.id);
+                              setActiveHandleKey(handleKey);
+                              dragRef.current = { kind: "vertex", planeId: plane.id, vertexIndex };
+                              svgRef.current?.setPointerCapture(event.pointerId);
+                            };
+                            return (
                               <circle
-                                cx={mid.px}
-                                cy={mid.py}
-                                r={hoverHandleKey === `mid:${plane.id}:${edgeIndex}` ? 8 : 6}
-                                fill="#ffffff"
-                                stroke="#111827"
-                                strokeWidth="1.5"
-                                onPointerEnter={() =>
-                                  setHoverHandleKey(`mid:${plane.id}:${edgeIndex}`)
-                                }
+                                key={vertexIndex}
+                                cx={position.px}
+                                cy={position.py}
+                                r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
+                                fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
+                                stroke="#ffffff"
+                                strokeWidth={isActive ? 3 : 2}
+                                onPointerEnter={() => setHoverHandleKey(handleKey)}
                                 onPointerLeave={() =>
                                   setHoverHandleKey((current) =>
-                                    current === `mid:${plane.id}:${edgeIndex}` ? null : current,
+                                    current === handleKey ? null : current,
                                   )
                                 }
-                                onPointerDown={(event) => {
-                                  event.stopPropagation();
-                                  insertMidpointCorner(plane.id, edgeIndex);
-                                  svgRef.current?.setPointerCapture(event.pointerId);
-                                }}
-                                style={{ cursor: "copy" }}
-                              >
-                                <title>Insert corner on this edge</title>
-                              </circle>
-                            )}
-                          </g>
-                        );
-                      })}
-                      {projected.map((position, vertexIndex) => {
-                        const handleKey = `v:${plane.id}:${vertexIndex}`;
-                        const isActive = activeHandleKey === handleKey;
-                        const isHot = !isActive && hoverHandleKey === handleKey;
-                        const onVertexPointerDown = (event: ReactPointerEvent) => {
-                          if (mode === "pins" || mode === "sample") return;
-                          event.stopPropagation();
-                          setSelectedPlaneId(plane.id);
-                          setActiveHandleKey(handleKey);
-                          dragRef.current = { kind: "vertex", planeId: plane.id, vertexIndex };
-                          svgRef.current?.setPointerCapture(event.pointerId);
-                        };
-                        return (
-                          <circle
-                            key={vertexIndex}
-                            cx={position.px}
-                            cy={position.py}
-                            r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
-                            fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
-                            stroke="#ffffff"
-                            strokeWidth={isActive ? 3 : 2}
-                            onPointerEnter={() => setHoverHandleKey(handleKey)}
-                            onPointerLeave={() =>
-                              setHoverHandleKey((current) =>
-                                current === handleKey ? null : current,
-                              )
-                            }
-                            onPointerDown={onVertexPointerDown}
-                            style={{ cursor: "move" }}
-                          />
-                        );
-                      })}
-                    </g>
-                  );
-                })}
-                {/* Standalone 2-point lines (drawing.sketch_lines):
+                                onPointerDown={onVertexPointerDown}
+                                style={{ cursor: "move" }}
+                              />
+                            );
+                          })}
+                        </g>
+                      );
+                    })}
+                    {/* Standalone 2-point lines (drawing.sketch_lines):
                   drawn in Draw mode with two clicks and labelled
                   there, then selected, re-typed and dragged here in
                   Edges mode like any facet edge. Green ends drag one
                   end; dragging the line body (the wide invisible hit
                   line) moves the whole line without changing its
                   length or direction. */}
-                {sketchLines(drawing).map((line) => {
-                  const a = project(line.a);
-                  const b = project(line.b);
-                  const style = SKETCH_EDGE_STYLES[line.type];
-                  const isSelected = line.id === selectedLineId;
-                  const mid = { px: (a.px + b.px) / 2, py: (a.py + b.py) / 2 };
-                  return (
-                    <g key={line.id}>
-                      <line
-                        x1={a.px}
-                        y1={a.py}
-                        x2={b.px}
-                        y2={b.py}
-                        stroke="transparent"
-                        strokeWidth="24"
-                        onPointerDown={(event) => {
-                          if (mode !== "edges") return;
-                          event.stopPropagation();
-                          setSelectedLineId(line.id);
-                          setSelectedEdge(null);
-                          setActiveHandleKey(`ls:${line.id}`);
-                          const { px, py } = pointerPosition(event);
-                          const plan = unproject(px, py, 0);
-                          dragRef.current = {
-                            kind: "line-segment",
-                            lineId: line.id,
-                            lastX: plan.x,
-                            lastZ: plan.z,
-                          };
-                          svgRef.current?.setPointerCapture(event.pointerId);
-                        }}
-                        style={{ cursor: mode === "edges" ? "move" : undefined }}
-                      />
-                      {isSelected && (
-                        <line
-                          x1={a.px}
-                          y1={a.py}
-                          x2={b.px}
-                          y2={b.py}
-                          stroke="#ffffff"
-                          strokeWidth="7"
-                          strokeLinecap="round"
-                          pointerEvents="none"
-                        />
-                      )}
-                      <line
-                        x1={a.px}
-                        y1={a.py}
-                        x2={b.px}
-                        y2={b.py}
-                        stroke={style.color}
-                        strokeWidth={isSelected ? 4 : 3}
-                        strokeLinecap="round"
-                        pointerEvents="none"
-                      />
-                      {showLengths && (
-                        <text
-                          x={mid.px}
-                          y={mid.py - 4}
-                          textAnchor="middle"
-                          fontSize="11"
-                          fontWeight="700"
-                          fill="#ffffff"
-                          stroke="rgba(0,0,0,0.7)"
-                          strokeWidth="3"
-                          paintOrder="stroke"
-                          pointerEvents="none"
-                        >
-                          {formatEdgeLength(sketchLineLengthFt(line))}
-                        </text>
-                      )}
-                      {showLabels && (
-                        <text
-                          x={mid.px}
-                          y={mid.py + 12}
-                          textAnchor="middle"
-                          fontSize="8.5"
-                          fontWeight="600"
-                          fill={style.color}
-                          stroke="rgba(0,0,0,0.7)"
-                          strokeWidth="3"
-                          paintOrder="stroke"
-                          pointerEvents="none"
-                          style={{ textTransform: "uppercase" }}
-                        >
-                          {style.label}
-                        </text>
-                      )}
-                      {(["a", "b"] as const).map((which) => {
-                        const position = which === "a" ? a : b;
-                        const handleKey = `le:${line.id}:${which}`;
-                        const isActive = activeHandleKey === handleKey;
-                        const isHot = !isActive && hoverHandleKey === handleKey;
-                        const startEndDrag = (event: ReactPointerEvent) => {
-                          if (mode === "pins" || mode === "sample") return;
-                          event.stopPropagation();
-                          setSelectedLineId(line.id);
-                          setSelectedEdge(null);
-                          setActiveHandleKey(handleKey);
-                          dragRef.current = { kind: "line-endpoint", lineId: line.id, which };
-                          svgRef.current?.setPointerCapture(event.pointerId);
-                        };
-                        return (
-                          <circle
-                            key={which}
-                            cx={position.px}
-                            cy={position.py}
-                            r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
-                            fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
-                            stroke="#ffffff"
-                            strokeWidth={isActive ? 3 : 2}
-                            onPointerEnter={() => setHoverHandleKey(handleKey)}
-                            onPointerLeave={() =>
-                              setHoverHandleKey((current) =>
-                                current === handleKey ? null : current,
-                              )
-                            }
-                            onPointerDown={startEndDrag}
-                            style={{ cursor: "move" }}
-                          >
-                            <title>Drag to move this end of the line</title>
-                          </circle>
-                        );
-                      })}
-                    </g>
-                  );
-                })}
-                {draftPoints.length > 0 && (
-                  <g>
-                    <polyline
-                      points={draftPoints
-                        .map((point) => {
-                          const p = project(point);
-                          return `${p.px},${p.py}`;
-                        })
-                        .join(" ")}
-                      fill="none"
-                      stroke="#FACC15"
-                      strokeWidth="2.5"
-                      strokeDasharray="6 4"
-                      pointerEvents="none"
-                    />
-                    {draftPoints.map((point, index) => {
-                      const p = project(point);
+                    {sketchLines(drawing).map((line) => {
+                      const a = project(line.a);
+                      const b = project(line.b);
+                      const style = SKETCH_EDGE_STYLES[line.type];
+                      const isSelected = line.id === selectedLineId;
+                      const mid = { px: (a.px + b.px) / 2, py: (a.py + b.py) / 2 };
                       return (
-                        <circle
-                          key={index}
-                          cx={p.px}
-                          cy={p.py}
-                          r={index === 0 && draftPoints.length >= 3 ? 9 : 5.5}
-                          fill={index === 0 && draftPoints.length >= 3 ? "#FACC15" : "#22C55E"}
-                          stroke="#ffffff"
-                          strokeWidth="2"
-                          pointerEvents="none"
-                        />
+                        <g key={line.id}>
+                          <line
+                            x1={a.px}
+                            y1={a.py}
+                            x2={b.px}
+                            y2={b.py}
+                            stroke="transparent"
+                            strokeWidth="24"
+                            onPointerDown={(event) => {
+                              if (mode !== "edges") return;
+                              event.stopPropagation();
+                              setSelectedLineId(line.id);
+                              setSelectedEdge(null);
+                              setActiveHandleKey(`ls:${line.id}`);
+                              const { px, py } = pointerPosition(event);
+                              const plan = unproject(px, py, 0);
+                              dragRef.current = {
+                                kind: "line-segment",
+                                lineId: line.id,
+                                lastX: plan.x,
+                                lastZ: plan.z,
+                              };
+                              svgRef.current?.setPointerCapture(event.pointerId);
+                            }}
+                            style={{ cursor: mode === "edges" ? "move" : undefined }}
+                          />
+                          {isSelected && (
+                            <line
+                              x1={a.px}
+                              y1={a.py}
+                              x2={b.px}
+                              y2={b.py}
+                              stroke="#ffffff"
+                              strokeWidth="7"
+                              strokeLinecap="round"
+                              pointerEvents="none"
+                            />
+                          )}
+                          <line
+                            x1={a.px}
+                            y1={a.py}
+                            x2={b.px}
+                            y2={b.py}
+                            stroke={style.color}
+                            strokeWidth={isSelected ? 4 : 3}
+                            strokeLinecap="round"
+                            pointerEvents="none"
+                          />
+                          {showLengths && (
+                            <text
+                              x={mid.px}
+                              y={mid.py - 4}
+                              textAnchor="middle"
+                              fontSize="11"
+                              fontWeight="700"
+                              fill="#ffffff"
+                              stroke="rgba(0,0,0,0.7)"
+                              strokeWidth="3"
+                              paintOrder="stroke"
+                              pointerEvents="none"
+                            >
+                              {formatEdgeLength(sketchLineLengthFt(line))}
+                            </text>
+                          )}
+                          {showLabels && (
+                            <text
+                              x={mid.px}
+                              y={mid.py + 12}
+                              textAnchor="middle"
+                              fontSize="8.5"
+                              fontWeight="600"
+                              fill={style.color}
+                              stroke="rgba(0,0,0,0.7)"
+                              strokeWidth="3"
+                              paintOrder="stroke"
+                              pointerEvents="none"
+                              style={{ textTransform: "uppercase" }}
+                            >
+                              {style.label}
+                            </text>
+                          )}
+                          {(["a", "b"] as const).map((which) => {
+                            const position = which === "a" ? a : b;
+                            const handleKey = `le:${line.id}:${which}`;
+                            const isActive = activeHandleKey === handleKey;
+                            const isHot = !isActive && hoverHandleKey === handleKey;
+                            const startEndDrag = (event: ReactPointerEvent) => {
+                              if (mode === "pins" || mode === "sample") return;
+                              event.stopPropagation();
+                              setSelectedLineId(line.id);
+                              setSelectedEdge(null);
+                              setActiveHandleKey(handleKey);
+                              dragRef.current = { kind: "line-endpoint", lineId: line.id, which };
+                              svgRef.current?.setPointerCapture(event.pointerId);
+                            };
+                            return (
+                              <circle
+                                key={which}
+                                cx={position.px}
+                                cy={position.py}
+                                r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
+                                fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
+                                stroke="#ffffff"
+                                strokeWidth={isActive ? 3 : 2}
+                                onPointerEnter={() => setHoverHandleKey(handleKey)}
+                                onPointerLeave={() =>
+                                  setHoverHandleKey((current) =>
+                                    current === handleKey ? null : current,
+                                  )
+                                }
+                                onPointerDown={startEndDrag}
+                                style={{ cursor: "move" }}
+                              >
+                                <title>Drag to move this end of the line</title>
+                              </circle>
+                            );
+                          })}
+                        </g>
                       );
                     })}
-                  </g>
-                )}
-                {/* Snap preview: solid ring = the point will land
+                    {draftPoints.length > 0 && (
+                      <g>
+                        <polyline
+                          points={draftPoints
+                            .map((point) => {
+                              const p = project(point);
+                              return `${p.px},${p.py}`;
+                            })
+                            .join(" ")}
+                          fill="none"
+                          stroke="#FACC15"
+                          strokeWidth="2.5"
+                          strokeDasharray="6 4"
+                          pointerEvents="none"
+                        />
+                        {draftPoints.map((point, index) => {
+                          const p = project(point);
+                          return (
+                            <circle
+                              key={index}
+                              cx={p.px}
+                              cy={p.py}
+                              r={index === 0 && draftPoints.length >= 3 ? 9 : 5.5}
+                              fill={index === 0 && draftPoints.length >= 3 ? "#FACC15" : "#22C55E"}
+                              stroke="#ffffff"
+                              strokeWidth="2"
+                              pointerEvents="none"
+                            />
+                          );
+                        })}
+                      </g>
+                    )}
+                    {/* Snap preview: solid ring = the point will land
                   exactly on an existing corner; dashed ring = it
                   will land on an existing edge. */}
-                {snapIndicator && (
-                  <g pointerEvents="none">
-                    <circle
-                      cx={snapIndicator.px}
-                      cy={snapIndicator.py}
-                      r={snapIndicator.kind === "point" ? 10 : 9}
-                      fill="none"
-                      stroke="#FACC15"
-                      strokeWidth="2.5"
-                      strokeDasharray={snapIndicator.kind === "edge" ? "3 3" : undefined}
-                    />
-                    {snapIndicator.kind === "point" && (
-                      <circle cx={snapIndicator.px} cy={snapIndicator.py} r={2.5} fill="#FACC15" />
+                    {snapIndicator && (
+                      <g pointerEvents="none">
+                        <circle
+                          cx={snapIndicator.px}
+                          cy={snapIndicator.py}
+                          r={snapIndicator.kind === "point" ? 10 : 9}
+                          fill="none"
+                          stroke="#FACC15"
+                          strokeWidth="2.5"
+                          strokeDasharray={snapIndicator.kind === "edge" ? "3 3" : undefined}
+                        />
+                        {snapIndicator.kind === "point" && (
+                          <circle
+                            cx={snapIndicator.px}
+                            cy={snapIndicator.py}
+                            r={2.5}
+                            fill="#FACC15"
+                          />
+                        )}
+                      </g>
                     )}
-                  </g>
+                    {drawing.penetrations.map((pin) => {
+                      const position = project(pin);
+                      const isSelected = pin.id === selectedPinId;
+                      return (
+                        <g
+                          key={pin.id}
+                          transform={`translate(${position.px},${position.py})`}
+                          onPointerDown={(event) => {
+                            if (mode !== "pins") return;
+                            event.stopPropagation();
+                            startPinDrag(pin.id, event.pointerId);
+                          }}
+                          style={{ cursor: mode === "pins" ? "move" : undefined }}
+                          pointerEvents={mode === "pins" ? "auto" : "none"}
+                        >
+                          {/* Touch target around the pin marker. */}
+                          <circle r={20} fill="transparent" />
+                          <circle
+                            r={isSelected ? 13 : 11}
+                            fill={PENETRATION_COLORS[pin.kind]}
+                            stroke="#ffffff"
+                            strokeWidth={isSelected ? 3 : 2}
+                          />
+                          <text
+                            textAnchor="middle"
+                            dy="3.5"
+                            fontSize="10"
+                            fontWeight="800"
+                            fill="#ffffff"
+                            pointerEvents="none"
+                          >
+                            {PENETRATION_LABELS[pin.kind].charAt(0)}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </>
                 )}
-                {drawing.penetrations.map((pin) => {
-                  const position = project(pin);
-                  const isSelected = pin.id === selectedPinId;
-                  return (
-                    <g
-                      key={pin.id}
-                      transform={`translate(${position.px},${position.py})`}
-                      onPointerDown={(event) => {
-                        if (mode !== "pins") return;
-                        event.stopPropagation();
-                        startPinDrag(pin.id, event.pointerId);
-                      }}
-                      style={{ cursor: mode === "pins" ? "move" : undefined }}
-                      pointerEvents={mode === "pins" ? "auto" : "none"}
-                    >
-                      {/* Touch target around the pin marker. */}
-                      <circle r={20} fill="transparent" />
-                      <circle
-                        r={isSelected ? 13 : 11}
-                        fill={PENETRATION_COLORS[pin.kind]}
-                        stroke="#ffffff"
-                        strokeWidth={isSelected ? 3 : 2}
-                      />
-                      <text
-                        textAnchor="middle"
-                        dy="3.5"
-                        fontSize="10"
-                        fontWeight="800"
-                        fill="#ffffff"
-                        pointerEvents="none"
-                      >
-                        {PENETRATION_LABELS[pin.kind].charAt(0)}
-                      </text>
-                    </g>
-                  );
-                })}
                 {/* Draw-sample strokes: a SAVED sample being viewed
                   renders under the draft strokes, dimmer, in every
                   mode; the in-progress sample (draft + the stroke
@@ -2940,6 +3061,17 @@ export function SketchEditor({
                 Samples are your own sketches saved with this measurement. They never change the
                 measured drawing — draw freely.
               </p>
+              {sampleStudio && (
+                <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs font-medium">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4"
+                    checked={sketchReferenceOn}
+                    onChange={(event) => setSketchReferenceOn(event.target.checked)}
+                  />
+                  Show system sketch as reference
+                </label>
+              )}
               <div className="mt-3 flex gap-1">
                 <Button
                   size="sm"
