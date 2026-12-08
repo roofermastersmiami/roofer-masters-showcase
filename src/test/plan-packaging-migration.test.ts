@@ -16,18 +16,18 @@ const replayWorkflow = readFileSync(
 const subscriptionLib = readFileSync(resolve(process.cwd(), "src/lib/subscription.ts"), "utf8");
 
 describe("plan packaging updates migration 0119", () => {
-  it("registers migration 0119 after 0118 and bumps the replay counts to 119", () => {
+  it("registers migration 0119 after 0118 and bumps the replay counts to 120", () => {
     const entry = journal.entries.find((item) => item.idx === 118);
     const previous = journal.entries.find((item) => item.idx === 117);
     expect(entry).toMatchObject({ idx: 118, tag: "0119_plan_packaging_updates" });
     expect(previous).toMatchObject({ idx: 117, tag: "0118_drawing_samples" });
     expect(entry!.when).toBeGreaterThan(previous!.when);
-    expect(journal.entries).toHaveLength(119);
-    expect(replayWorkflow).toContain("journal.entries.length !== 119");
-    expect(replayWorkflow).toContain("Expected 119 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 119");
+    expect(journal.entries).toHaveLength(120);
+    expect(replayWorkflow).toContain("journal.entries.length !== 120");
+    expect(replayWorkflow).toContain("Expected 120 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 120");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 119",
+      "max(sequence_no) FROM public.migration_replay_history) <> 120",
     );
     expect(replayWorkflow).toContain("Verify plan packaging updates (0119)");
   });

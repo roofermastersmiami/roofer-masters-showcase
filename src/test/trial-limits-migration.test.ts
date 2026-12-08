@@ -16,18 +16,18 @@ const replayWorkflow = readFileSync(
 const subscriptionLib = readFileSync(resolve(process.cwd(), "src/lib/subscription.ts"), "utf8");
 
 describe("trial limits migration 0115", () => {
-  it("registers migration 0115 after 0114 and bumps the replay counts to 119", () => {
+  it("registers migration 0115 after 0114 and bumps the replay counts to 120", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 114);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 113);
     expect(entry).toMatchObject({ idx: 114, tag: "0115_trial_limits" });
     expect(previous).toMatchObject({ idx: 113, tag: "0114_user_preferences" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(119);
-    expect(replayWorkflow).toContain("journal.entries.length !== 119");
-    expect(replayWorkflow).toContain("Expected 119 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 119");
+    expect(journal.entries).toHaveLength(120);
+    expect(replayWorkflow).toContain("journal.entries.length !== 120");
+    expect(replayWorkflow).toContain("Expected 120 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 120");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 119",
+      "max(sequence_no) FROM public.migration_replay_history) <> 120",
     );
     expect(replayWorkflow).toContain(
       "Verify trial limits — 3-measurement cap and trial-end pause (0115)",

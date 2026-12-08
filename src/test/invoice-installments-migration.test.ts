@@ -15,16 +15,16 @@ const replayWorkflow = readFileSync(
 );
 
 describe("invoice draw schedules migration 0103", () => {
-  it("registers migration 0103 after 0102 and bumps the replay counts to 119", () => {
+  it("registers migration 0103 after 0102 and bumps the replay counts to 120", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 103);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 102);
     expect(entry).toMatchObject({ idx: 103, tag: "0103_invoice_draw_schedules" });
     expect(previous).toMatchObject({ idx: 102, tag: "0102_payment_provider_layer" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(119);
-    expect(replayWorkflow).toContain("journal.entries.length !== 119");
-    expect(replayWorkflow).toContain("Expected 119 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 119");
+    expect(journal.entries).toHaveLength(120);
+    expect(replayWorkflow).toContain("journal.entries.length !== 120");
+    expect(replayWorkflow).toContain("Expected 120 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 120");
   });
 
   it("creates the installments table company-scoped with member reads only", () => {

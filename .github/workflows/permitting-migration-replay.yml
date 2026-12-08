@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 119) throw new Error(`Expected 119 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 120) throw new Error(`Expected 120 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/119: ${item.tag}`);
+            console.log(`Applying ${item.index}/120: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/119: ${item.tag}`);
+            console.log(`Applying ${item.index}/120: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 119 migrations and Permitting schema/security
+      - name: Verify all 120 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 119 THEN
-              RAISE EXCEPTION 'Expected 119 applied migrations, found %', applied_count;
+            IF applied_count <> 120 THEN
+              RAISE EXCEPTION 'Expected 120 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 119 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 120 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 119 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 120 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -1336,6 +1336,220 @@ jobs:
             RAISE NOTICE 'Verified Pro trial cap (0119): 3 measurements succeed through the RPC, the 4th is refused and leaves nothing behind.';
           END
           $verify_pro_cap$;
+          SQL
+
+      - name: Verify site content write lockdown and lead message isolation (0120)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          -- Chat fixtures (written as the migration runner, above RLS):
+          -- one lead + message for the fixture company (owner: fixture
+          -- user ...42) and one for the 0119 step's Starter company
+          -- (owner: user ...303). Both owners also hold the legacy global
+          -- 'admin' user_role from the signup RPC — the exact state that
+          -- made the legacy policies dangerous before 0120.
+          INSERT INTO public.leads (id, name, company_id)
+          VALUES ('00000000-0000-4000-8000-00000000a101', 'Lockdown Replay Customer A',
+                  '00000000-0000-4000-8000-000000000043');
+          INSERT INTO public.leads (id, name, company_id)
+          SELECT '00000000-0000-4000-8000-00000000a102', 'Lockdown Replay Customer B', id
+          FROM public.crm_companies WHERE name = 'Packaging Replay Starter Roofing';
+          INSERT INTO public.lead_messages (id, lead_id, company_id, sender, body)
+          VALUES ('00000000-0000-4000-8000-00000000b101',
+                  '00000000-0000-4000-8000-00000000a101',
+                  '00000000-0000-4000-8000-000000000043',
+                  'customer', 'Fixture company chat message');
+          INSERT INTO public.lead_messages (id, lead_id, company_id, sender, body)
+          SELECT '00000000-0000-4000-8000-00000000b102',
+                 '00000000-0000-4000-8000-00000000a102', id,
+                 'customer', 'Outsider company chat message'
+          FROM public.crm_companies WHERE name = 'Packaging Replay Starter Roofing';
+
+          DO $verify_lockdown_static$
+          BEGIN
+            -- site_content: legacy write policies gone, platform gate in.
+            IF EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'site_content'
+                AND policyname IN ('Owner can add site content', 'Owner can edit site content')
+            ) THEN
+              RAISE EXCEPTION 'Legacy site_content write policies still exist (0120)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'site_content'
+                AND policyname = 'Platform owner can add site content'
+            ) OR NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'site_content'
+                AND policyname = 'Platform owner can edit site content'
+            ) THEN
+              RAISE EXCEPTION 'Platform-owner site_content policies missing (0120)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'site_content'
+                AND policyname = 'Anyone can read site content'
+            ) THEN
+              RAISE EXCEPTION 'Public site_content read policy must stay (0120)';
+            END IF;
+            -- lead_messages: only the two 0065 company-scoped policies
+            -- may remain for client roles — no legacy global-role policy
+            -- of any generation (0000 owner policies, 0024 team policies).
+            IF EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'lead_messages'
+                AND policyname NOT IN ('Company office sales read lead messages',
+                                       'Company office sales reply to lead messages')
+            ) THEN
+              RAISE EXCEPTION 'A non-company-scoped lead_messages policy still exists (0120)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'lead_messages'
+                AND policyname = 'Company office sales read lead messages'
+            ) OR NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'lead_messages'
+                AND policyname = 'Company office sales reply to lead messages'
+            ) THEN
+              RAISE EXCEPTION 'Company-scoped lead_messages policies missing (0120)';
+            END IF;
+            -- anon never had lead_messages grants; that must not change.
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public' AND table_name = 'lead_messages'
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on lead_messages (0120)';
+            END IF;
+            RAISE NOTICE 'Verified policy inventory (0120): platform-gated site_content writes, public read intact, lead_messages company-scoped only.';
+          END
+          $verify_lockdown_static$;
+
+          -- Outsider: owner of a non-platform company who ALSO holds the
+          -- legacy global 'admin' role (user ...303, from the 0119 step).
+          SET ROLE authenticated;
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000303', false);
+          DO $verify_outsider$
+          DECLARE
+            affected integer;
+            seen integer;
+            insert_refused boolean := false;
+          BEGIN
+            BEGIN
+              INSERT INTO public.site_content (key, value)
+              VALUES ('lockdown_probe', 'rewritten by an outsider');
+            EXCEPTION WHEN insufficient_privilege THEN
+              insert_refused := true;
+            END;
+            IF NOT insert_refused THEN
+              RAISE EXCEPTION 'Non-platform owner INSERT into site_content was not refused (0120)';
+            END IF;
+
+            UPDATE public.site_content SET value = 'rewritten by an outsider'
+            WHERE key = 'hero_headline';
+            GET DIAGNOSTICS affected = ROW_COUNT;
+            IF affected <> 0 THEN
+              RAISE EXCEPTION 'Non-platform owner UPDATE of site_content touched % rows (0120)', affected;
+            END IF;
+
+            -- Another company's chat is invisible, unrepliable, and
+            -- undeletable through the client policies...
+            SELECT count(*) INTO seen FROM public.lead_messages
+            WHERE lead_id = '00000000-0000-4000-8000-00000000a101';
+            IF seen <> 0 THEN
+              RAISE EXCEPTION 'Non-platform owner can read another company''s chat messages (0120)';
+            END IF;
+            BEGIN
+              insert_refused := false;
+              INSERT INTO public.lead_messages (lead_id, company_id, sender, body)
+              VALUES ('00000000-0000-4000-8000-00000000a101',
+                      '00000000-0000-4000-8000-000000000043',
+                      'owner', 'fake owner reply');
+            EXCEPTION WHEN insufficient_privilege THEN
+              insert_refused := true;
+            END;
+            IF NOT insert_refused THEN
+              RAISE EXCEPTION 'Fake cross-company owner reply was not refused (0120)';
+            END IF;
+            DELETE FROM public.lead_messages
+            WHERE id = '00000000-0000-4000-8000-00000000b101';
+            GET DIAGNOSTICS affected = ROW_COUNT;
+            IF affected <> 0 THEN
+              RAISE EXCEPTION 'Cross-company chat message DELETE removed % rows (0120)', affected;
+            END IF;
+
+            -- ...while the outsider's OWN company chat still reads fine
+            -- through the 0065 company-scoped policy.
+            SELECT count(*) INTO seen FROM public.lead_messages
+            WHERE lead_id = '00000000-0000-4000-8000-00000000a102';
+            IF seen < 1 THEN
+              RAISE EXCEPTION 'Company owner cannot read their own chat messages (0120)';
+            END IF;
+
+            -- The plan catalog read Lovable flagged is the intended
+            -- design and must keep working for any signed-in user.
+            SELECT count(*) INTO seen FROM public.crm_subscription_plans;
+            IF seen < 1 THEN
+              RAISE EXCEPTION 'Signed-in plan catalog read broke (0120)';
+            END IF;
+            RAISE NOTICE 'Verified outsider refusals (0120): site_content writes denied, cross-company chat read/reply/delete denied, own chat + catalog reads intact.';
+          END
+          $verify_outsider$;
+
+          -- Owning company: the fixture company's owner still reads its
+          -- chat through the 0065 policy.
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000042', false);
+          DO $verify_fixture_owner$
+          DECLARE
+            seen integer;
+          BEGIN
+            SELECT count(*) INTO seen FROM public.lead_messages
+            WHERE lead_id = '00000000-0000-4000-8000-00000000a101';
+            IF seen < 1 THEN
+              RAISE EXCEPTION 'Owning company cannot read its own chat messages (0120)';
+            END IF;
+            RAISE NOTICE 'Verified owning-company chat read (0120): 0065 company-scoped access still works.';
+          END
+          $verify_fixture_owner$;
+
+          -- Platform owner: the 0119 step's 'roofer-masters' company
+          -- owner (user ...305) can still write the website copy.
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000305', false);
+          DO $verify_platform$
+          DECLARE
+            affected integer;
+          BEGIN
+            INSERT INTO public.site_content (key, value)
+            VALUES ('lockdown_probe', 'written by the platform owner');
+            UPDATE public.site_content SET value = 'edited by the platform owner'
+            WHERE key = 'lockdown_probe';
+            GET DIAGNOSTICS affected = ROW_COUNT;
+            IF affected <> 1 THEN
+              RAISE EXCEPTION 'Platform owner UPDATE of site_content touched % rows (0120)', affected;
+            END IF;
+            RAISE NOTICE 'Verified platform-owner site_content writes (0120): insert and update succeed for the roofer-masters company admin.';
+          END
+          $verify_platform$;
+
+          -- Anonymous visitors still read the public website copy.
+          SET ROLE anon;
+          DO $verify_anon$
+          DECLARE
+            seen integer;
+          BEGIN
+            SELECT count(*) INTO seen FROM public.site_content;
+            IF seen < 1 THEN
+              RAISE EXCEPTION 'Anonymous site_content read broke (0120)';
+            END IF;
+            RAISE NOTICE 'Verified anonymous site_content read (0120): public website copy still renders without a login.';
+          END
+          $verify_anon$;
+          RESET ROLE;
+
+          DELETE FROM public.site_content WHERE key = 'lockdown_probe';
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline
