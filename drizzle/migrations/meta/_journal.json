@@ -834,6 +834,13 @@
       "when": 1798056000023,
       "tag": "0119_plan_packaging_updates",
       "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1798056000024,
+      "tag": "0120_site_content_write_lockdown",
+      "breakpoints": true
     }
   ]
 }
