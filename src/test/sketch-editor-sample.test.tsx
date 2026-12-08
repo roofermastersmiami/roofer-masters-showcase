@@ -92,6 +92,23 @@ function renderWithSamples() {
   return { ...utils, onSave, onDelete };
 }
 
+function renderStudio() {
+  const onSave = vi.fn(async (_input: { name: string; strokes: SampleStroke[] }) => {});
+  const onDelete = vi.fn(async (_id: string) => {});
+  const onCancel = vi.fn();
+  const utils = render(
+    <SketchEditor
+      sampleStudio
+      drawing={drawing}
+      onDone={vi.fn()}
+      onCancel={onCancel}
+      sampleTitle="Test measurement"
+      samples={{ items: [savedSample], onSave, onDelete }}
+    />,
+  );
+  return { ...utils, onSave, onDelete, onCancel };
+}
+
 describe("SketchEditor Draw sample mode", () => {
   it("does not offer Draw sample when no samples wiring is provided", () => {
     render(<SketchEditor drawing={drawing} onDone={vi.fn()} onCancel={vi.fn()} />);
@@ -184,5 +201,104 @@ describe("SketchEditor Draw sample mode", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete sample Sample — earlier" }));
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith("sample-1"));
     confirmSpy.mockRestore();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fredy, 2026-12-08: "When I click Draw Sample, it doesn't take me to
+// another tab. It stays in the same one, so it's not working" — and,
+// on what he found there: "it doesn't remove the previous work that
+// is there. It just stays there so it's kind of confusing knowing
+// what I have to do."
+//
+// Draw sample is now a dedicated full-screen screen (the studio):
+// the editor's button navigates to it, and it opens on a clean
+// canvas — the aerial only, no measured sketch, no saved sample
+// pre-loaded — with the next action spelled out at the top.
+// ---------------------------------------------------------------------------
+
+describe("Draw sample navigation + studio screen", () => {
+  it("the editor's Draw sample button navigates via onOpenSampleStudio instead of flipping an inline mode", () => {
+    const onOpenSampleStudio = vi.fn();
+    render(
+      <SketchEditor
+        drawing={drawing}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+        sampleTitle="Test measurement"
+        samples={{ items: [savedSample], onSave: async () => {}, onDelete: async () => {} }}
+        onOpenSampleStudio={onOpenSampleStudio}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Draw sample" }));
+    expect(onOpenSampleStudio).toHaveBeenCalledTimes(1);
+    // The inline sample panel did NOT open in this screen: no class
+    // picker, no Auto trace — the editor is exactly as it was,
+    // because the studio is a different screen the workspace mounts.
+    expect(screen.queryByText("Draw Sample")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Auto trace" })).toBeNull();
+  });
+
+  it("studio opens on a clean canvas: no system-sketch strokes and no saved sample rendered until the user draws or enables the reference", () => {
+    const { container } = renderStudio();
+    // The studio is its own screen, with its own chrome.
+    expect(screen.getByRole("dialog", { name: "Draw sample" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edges" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "3D" })).toBeNull();
+    // The next action is spelled out at the top of the view, and
+    // the controls are labelled and present without any click.
+    expect(
+      screen.getByText("Pick a line type, then draw on the roof. Save when done."),
+    ).toBeTruthy();
+    for (const label of ["Ridge", "Hip", "Valley", "Eave", "Rake", "Step"]) {
+      expect(screen.getByRole("button", { name: label })).toBeTruthy();
+    }
+    expect(screen.getByRole("button", { name: "Auto trace" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save sample" })).toBeTruthy();
+
+    const svg = container.querySelector('svg[aria-label^="Roof sketch"]')!;
+    // Clean canvas: the fixture's two facets contribute NO fills,
+    // NO edge lines and NO vertex handles, and the saved sample in
+    // the list is not pre-loaded onto the canvas either.
+    expect(svg.querySelectorAll("polygon").length).toBe(0);
+    expect(svg.querySelectorAll("line").length).toBe(0);
+    expect(svg.querySelectorAll("circle").length).toBe(0);
+    expect(svg.querySelectorAll("polyline").length).toBe(0);
+
+    // The measured sketch is an opt-in reference, off by default.
+    const toggle = screen.getByRole("checkbox", {
+      name: /show system sketch as reference/i,
+    }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(svg.querySelectorAll("polygon").length).toBe(2);
+    expect(svg.querySelectorAll("line").length).toBeGreaterThan(0);
+    fireEvent.click(toggle);
+    expect(svg.querySelectorAll("polygon").length).toBe(0);
+    expect(svg.querySelectorAll("line").length).toBe(0);
+  });
+
+  it("studio draws and saves a sample, and Back leaves through onCancel", async () => {
+    const { container, onSave, onCancel } = renderStudio();
+    const svg = container.querySelector('svg[aria-label^="Roof sketch"]')!;
+    fireEvent.click(screen.getByRole("button", { name: "Straight line" }));
+    fireEvent.click(screen.getByRole("button", { name: "Valley" }));
+    pointer(svg, "pointerdown", 1, { clientX: 100, clientY: 100 });
+    pointer(svg, "pointermove", 1, { clientX: 300, clientY: 140 });
+    pointer(svg, "pointerup", 1, { clientX: 300, clientY: 140 });
+    expect(screen.getByText(/1 stroke · \d+ ft total/)).toBeTruthy();
+    // The user's own stroke is the only polyline on the clean canvas.
+    expect(svg.querySelectorAll("polyline").length).toBe(1);
+    expect(svg.querySelectorAll("polygon").length).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save sample" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0]![0].strokes).toHaveLength(1);
+    expect(onSave.mock.calls[0]![0].strokes[0]).toMatchObject({ type: "valley", tool: "segment" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });

@@ -5,6 +5,7 @@ import {
   Play,
   Pause,
   Pencil,
+  PencilLine,
   RotateCcw,
   RotateCw,
   Compass,
@@ -148,6 +149,13 @@ export function RoofMeasurements({
     // editor unasked.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // The Draw sample studio is a screen of its own, next to the
+  // sketch editor: Fredy (2026-12-08) tapped "Draw sample" inside
+  // the editor and, because it only flipped a mode in the same
+  // screen, read it as broken. The workspace now owns the studio's
+  // open state — the editor's button and the workspace header both
+  // navigate here, and the studio's Back returns here.
+  const [sampleStudioOpen, setSampleStudioOpen] = useState(false);
   // Hands-off flow: when the automated measurement applies a drawing
   // inside a report workspace, the revision save runs by itself and
   // the material list is built from the saved drawing — no Save
@@ -688,6 +696,50 @@ export function RoofMeasurements({
     if (engineFailure?.message) setSuppressedEngineMessage(engineFailure.message);
     setRetrySignal((value) => value + 1);
   }
+  // Draw-sample wiring shared by the sketch editor and the Draw
+  // sample studio (both mount SketchEditor): samples persist
+  // through these server functions into crm_drawing_samples and
+  // never touch the drawing revision flow. Only a saved report has
+  // samples; without one neither surface offers the tool.
+  const sampleProps = report
+    ? {
+        sampleTitle: title,
+        samples: {
+          items: samplesQuery.data ?? [],
+          onSave: async (input: {
+            name: string;
+            strokes: import("@/lib/drawing-samples").SampleStroke[];
+          }) => {
+            try {
+              await saveSampleFn({
+                data: {
+                  property_id: report.property_id,
+                  report_order_id: report.id,
+                  source_drawing_id: parent ?? undefined,
+                  name: input.name,
+                  strokes: input.strokes,
+                },
+              });
+              toast.success("Sample saved — it never changes the measured drawing");
+              await qc.invalidateQueries({ queryKey: ["drawing-samples", report.id] });
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : "Could not save the sample");
+              throw e;
+            }
+          },
+          onDelete: async (id: string) => {
+            try {
+              await deleteSampleFn({ data: { sample_id: id } });
+              toast.success("Sample deleted");
+              await qc.invalidateQueries({ queryKey: ["drawing-samples", report.id] });
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : "Could not delete the sample");
+              throw e;
+            }
+          },
+        },
+      }
+    : null;
   return (
     <div>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
@@ -698,13 +750,24 @@ export function RoofMeasurements({
           )}
         </div>
         {parent && (
-          <Button
-            variant="outline"
-            title="Edit sketch in the workspace"
-            onClick={() => setSketchEditorOpen(true)}
-          >
-            <Pencil /> Edit sketch
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              title="Edit sketch in the workspace"
+              onClick={() => setSketchEditorOpen(true)}
+            >
+              <Pencil /> Edit sketch
+            </Button>
+            {report && (
+              <Button
+                variant="outline"
+                title="Open the Draw sample screen for this measurement"
+                onClick={() => setSampleStudioOpen(true)}
+              >
+                <PencilLine /> Draw sample
+              </Button>
+            )}
+          </div>
         )}
       </div>
       <div className="min-w-0 border-b border-border">
@@ -1266,45 +1329,31 @@ export function RoofMeasurements({
           drawing={d}
           onCancel={() => setSketchEditorOpen(false)}
           onDone={(next, changed) => void handleSketchEditorDone(next, changed)}
-          {...(report
+          {...(sampleProps
             ? {
-                sampleTitle: title,
-                samples: {
-                  items: samplesQuery.data ?? [],
-                  onSave: async (input: {
-                    name: string;
-                    strokes: import("@/lib/drawing-samples").SampleStroke[];
-                  }) => {
-                    try {
-                      await saveSampleFn({
-                        data: {
-                          property_id: report.property_id,
-                          report_order_id: report.id,
-                          source_drawing_id: parent ?? undefined,
-                          name: input.name,
-                          strokes: input.strokes,
-                        },
-                      });
-                      toast.success("Sample saved — it never changes the measured drawing");
-                      await qc.invalidateQueries({ queryKey: ["drawing-samples", report.id] });
-                    } catch (e) {
-                      toast.error(e instanceof Error ? e.message : "Could not save the sample");
-                      throw e;
-                    }
-                  },
-                  onDelete: async (id: string) => {
-                    try {
-                      await deleteSampleFn({ data: { sample_id: id } });
-                      toast.success("Sample deleted");
-                      await qc.invalidateQueries({ queryKey: ["drawing-samples", report.id] });
-                    } catch (e) {
-                      toast.error(e instanceof Error ? e.message : "Could not delete the sample");
-                      throw e;
-                    }
-                  },
+                ...sampleProps,
+                // The editor's Draw sample button navigates to the
+                // dedicated studio screen instead of flipping an
+                // inline mode (Fredy, 2026-12-08: the toggle "stays
+                // in the same one, so it's not working").
+                onOpenSampleStudio: () => {
+                  setSketchEditorOpen(false);
+                  setSampleStudioOpen(true);
                 },
               }
             : {})}
+        />
+      )}
+      {sampleStudioOpen && sampleProps && (
+        <SketchEditor
+          sampleStudio
+          drawing={d}
+          onCancel={() => setSampleStudioOpen(false)}
+          // The studio's header has Back instead of Done and its
+          // mode can never edit the drawing, so onDone is never
+          // invoked from it; samples save through sampleProps.
+          onDone={() => setSampleStudioOpen(false)}
+          {...sampleProps}
         />
       )}
     </div>

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RoofMeasurements } from "@/components/dashboard/RoofMeasurements";
 import type { RoofOrder } from "@/components/dashboard/roof-orders-data";
@@ -275,5 +275,39 @@ describe("Edit sketch inside the measurement workspace", () => {
     // Editor closed; Fredy is back in the workspace.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Done" })).toBeNull());
     expect(screen.getByText("Roof plane measurements")).toBeTruthy();
+  });
+
+  // Fredy, 2026-12-08: "When I click Draw Sample, it doesn't take
+  // me to another tab. It stays in the same one, so it's not
+  // working." The editor's Draw sample button now leaves the editor
+  // for the dedicated Draw sample screen, and that screen's Back
+  // returns to the workspace — no sketch save on either leg.
+  it("Draw sample navigates out of the editor into the dedicated Draw sample screen; Back returns to the workspace", () => {
+    renderWorkspace({ startInSketchEditor: true });
+    const editor = screen.getByRole("dialog", { name: "Edit roof sketch" });
+    fireEvent.click(within(editor).getByRole("button", { name: "Draw sample" }));
+
+    // The editor screen is gone; the Draw sample screen is up.
+    expect(screen.queryByRole("dialog", { name: "Edit roof sketch" })).toBeNull();
+    const studio = screen.getByRole("dialog", { name: "Draw sample" });
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    expect(
+      within(studio).getByText("Pick a line type, then draw on the roof. Save when done."),
+    ).toBeTruthy();
+    // Its drawing controls are right there, labelled.
+    expect(within(studio).getByRole("button", { name: "Auto trace" })).toBeTruthy();
+    expect(within(studio).getByRole("button", { name: "Save sample" })).toBeTruthy();
+
+    fireEvent.click(within(studio).getByRole("button", { name: "Back" }));
+    expect(screen.queryByRole("dialog", { name: "Draw sample" })).toBeNull();
+    expect(screen.getByText("Roof plane measurements")).toBeTruthy();
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("the workspace header's Draw sample button opens the same dedicated screen directly", () => {
+    renderWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: "Draw sample" }));
+    expect(screen.getByRole("dialog", { name: "Draw sample" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Edit roof sketch" })).toBeNull();
   });
 });
