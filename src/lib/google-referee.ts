@@ -18,6 +18,18 @@ import type { AreaAgreementVote } from "./report-confidence";
  *   plus dominant-pitch agreement. Google's segment breakdown is
  *   the valuable part; its bare total mixes in low-slope scope the
  *   drawing may count differently (the 18100 patio cover).
+ * - SCOPE IS THE MAIN HOUSE (2026-12-07): the service now splits
+ *   detachable structures (patio covers, sheds) out of its
+ *   headline — `roof.area_sqft` is main-house only, the sections
+ *   ship separately with subtotals, and `combined_area_sqft`
+ *   keeps the all-in total. The referee's LiDAR side is therefore
+ *   the MAIN-HOUSE scope (drawingScopeSplits), and because Google
+ *   counts the sections as roof, the referee ALSO checks Google
+ *   against the combined total: agreement there, with the
+ *   main-house difference fully accounted for by the named
+ *   sections, backs the measurement with an explanation that says
+ *   so — it is not a discrepancy. Drawings with no sections field
+ *   predate the split and compare exactly as before.
  * - Agreement within ~3% on the pitched scope (with pitch agreeing)
  *   = Google backs the drawing: a supporting vote into the
  *   confidence badge through `extraVotes` (see report-confidence.ts).
@@ -115,6 +127,79 @@ export function drawingScopeSplit(drawing: RoofDrawing): RoofScopeSplit {
   return { ...split, totalSqft: measured.area, lowSlopeSqft: measured.area - split.pitchedSqft };
 }
 
+/** One detachable section as the referee needs it: the label and
+ * subtotal the report prices separately. */
+export type DetachableSectionInfo = {
+  label: string;
+  areaSqft: number;
+};
+
+export type DrawingScopeSplits = {
+  /** Main house only — the LiDAR side of the referee comparison
+   * since the service made the headline main-house-only. */
+  main: RoofScopeSplit;
+  /** Main house + detachable sections: everything the drawing
+   * measures, and the scope Google's all-in total describes. */
+  combined: RoofScopeSplit;
+  /** The sections split off, with the subtotals the report
+   * carries. Empty for single-scope (incl. legacy) drawings. */
+  sections: DetachableSectionInfo[];
+};
+
+/**
+ * Split a drawing's scope at the detachable-section line the
+ * service drew (Fredy's rule, 2026-12-07). The drawing's planes
+ * include the sections' facets — the sketch shows the whole
+ * roof — so the main-house scope is the measured planes MINUS the
+ * planes the payload tags as detachable. A drawing with no
+ * `detachable_sections` field predates the split (or has nothing
+ * to split): a single-scope report, main == combined, compared
+ * exactly as the referee always has.
+ */
+export function drawingScopeSplits(drawing: RoofDrawing): DrawingScopeSplits {
+  const combined = drawingScopeSplit(drawing);
+  const carried = drawing.detachable_sections ?? [];
+  if (!carried.length) return { main: combined, combined, sections: [] };
+  const sections = carried.map((section) => ({
+    label: section.label,
+    areaSqft: section.area_sqft,
+  }));
+  const measured = measureDrawing(drawing);
+  const sectionPlaneIds = new Set(
+    carried.flatMap((section) => section.facet_ids.map((id) => `lidar-${id}`)),
+  );
+  const mainPlanes = measured.planes.filter((plane) => !sectionPlaneIds.has(plane.id));
+  const matchedSectionArea = measured.planes
+    .filter((plane) => sectionPlaneIds.has(plane.id))
+    .reduce((sum, plane) => sum + plane.area, 0);
+  if (mainPlanes.length && matchedSectionArea > 0) {
+    const split = scopeFromParts(
+      mainPlanes.map((plane) => ({ pitchX12: plane.pitch, areaSqft: plane.area })),
+    );
+    const mainTotal = measured.area - matchedSectionArea;
+    return {
+      main: { ...split, totalSqft: mainTotal, lowSlopeSqft: mainTotal - split.pitchedSqft },
+      combined,
+      sections,
+    };
+  }
+  // The payload's facet ids matched no plane (an id drift between
+  // service and converter): fall back to the payload subtotals,
+  // subtracted from the low-slope scope — the service only splits
+  // near-flat sections, so that is the bucket they came from.
+  const sectionsTotal = sections.reduce((sum, section) => sum + section.areaSqft, 0);
+  const mainTotal = Math.max(0, combined.totalSqft - sectionsTotal);
+  return {
+    main: {
+      ...combined,
+      totalSqft: mainTotal,
+      lowSlopeSqft: Math.max(0, combined.lowSlopeSqft - sectionsTotal),
+    },
+    combined,
+    sections,
+  };
+}
+
 /** Google's scope split, from Building Insights segment stats. */
 export function googleScopeSplit(
   segments: { pitchX12: number; areaSqft: number }[],
@@ -130,14 +215,34 @@ export type RefereeAssessment = {
   explanation: string;
   /** The badge vote, or null when the referee abstains. */
   vote: AreaAgreementVote | null;
-  /** (drawing pitched − Google pitched) / Google pitched, %. */
+  /** (main-house pitched − Google pitched) / Google pitched, %. */
   pitchedDeltaPct: number | null;
-  /** (drawing total − Google total) / Google total, %. */
+  /** (main-house total − Google total) / Google total, %. */
   totalDeltaPct: number | null;
+  /** (combined total − Google total) / Google total, % — the
+   * like-for-like total once detachable sections are counted on
+   * both sides. Null when the drawing has no sections (combined
+   * == main house, so totalDeltaPct already says it). */
+  combinedTotalDeltaPct: number | null;
 };
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
 const whole = (value: number) => Math.round(value).toLocaleString("en-US");
+
+/** "the patio cover (261 sq ft)" — a section's payload label
+ * minus its "— detachable structure" tail, lower-cased for
+ * mid-sentence use, with the subtotal the report prices. */
+function describeSections(sections: readonly DetachableSectionInfo[]): string {
+  const parts = sections.map((section) => {
+    const base =
+      section.label.replace(/\s*[—–-]\s*detachable structure\s*$/i, "").trim() ||
+      section.label.trim();
+    const name = base.charAt(0).toLowerCase() + base.slice(1);
+    return `the ${name} (${whole(section.areaSqft)} sq ft)`;
+  });
+  if (parts.length <= 2) return parts.join(" and ");
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
 
 function imageryAgeYears(imageryDate: string, now: Date): number | null {
   const parsed = new Date(`${imageryDate}T00:00:00Z`);
@@ -150,8 +255,26 @@ function imageryAgeYears(imageryDate: string, now: Date): number | null {
  * the same scopes and imagery date always give the same verdict.
  */
 export function assessGoogleReferee(input: {
+  /** The MAIN-HOUSE scope split — the LiDAR side of the
+   * comparison. Since the service made its headline main-house
+   * only (2026-12-07), this is the total the quote carries, so it
+   * is the total the referee judges. */
   drawingScope: RoofScopeSplit;
   googleScope: RoofScopeSplit;
+  /** The drawing's COMBINED scope (main house + detachable
+   * sections), when it carries sections — the scope Google's
+   * all-in total actually describes, since Google counts patio
+   * covers as roof. Omit for single-scope drawings. */
+  combinedScope?: RoofScopeSplit | null;
+  /** The detachable sections the report prices separately, with
+   * their subtotals. Absent/empty = a single-scope report (every
+   * report measured before the service split sections off):
+   * compared exactly as the referee always has. */
+  detachableSections?: readonly DetachableSectionInfo[] | null;
+  /** The service flagged this roof's scope for review (a
+   * near-flat section stayed in the house on ambiguous evidence)
+   * — surfaced as context when the referee flags. */
+  scopeReview?: boolean;
   /** The detection service's headline total, when the drawing
    * carries one (context for the explanation; the vote itself is
    * always drawing-vs-Google). */
@@ -161,6 +284,22 @@ export function assessGoogleReferee(input: {
   now: Date;
 }): RefereeAssessment {
   const { drawingScope, googleScope, imageryDate, now } = input;
+  const sections = (input.detachableSections ?? []).filter(
+    (section) => Number.isFinite(section.areaSqft) && section.areaSqft > 0,
+  );
+  const sectionsTotal = sections.reduce((sum, section) => sum + section.areaSqft, 0);
+  const hasSections = sections.length > 0;
+  // The combined scope: the caller's measured split when given,
+  // else the main scope plus the section subtotals (the service
+  // splits only near-flat sections, so they land in low-slope).
+  const combinedScope: RoofScopeSplit = input.combinedScope ??
+    (hasSections
+      ? {
+          ...drawingScope,
+          totalSqft: drawingScope.totalSqft + sectionsTotal,
+          lowSlopeSqft: drawingScope.lowSlopeSqft + sectionsTotal,
+        }
+      : drawingScope);
 
   if (!imageryDate || imageryAgeYears(imageryDate, now) === null) {
     return {
@@ -170,6 +309,7 @@ export function assessGoogleReferee(input: {
       vote: null,
       pitchedDeltaPct: null,
       totalDeltaPct: null,
+      combinedTotalDeltaPct: null,
     };
   }
   const ageYears = imageryAgeYears(imageryDate, now)!;
@@ -180,6 +320,7 @@ export function assessGoogleReferee(input: {
       vote: null,
       pitchedDeltaPct: null,
       totalDeltaPct: null,
+      combinedTotalDeltaPct: null,
     };
   }
 
@@ -187,6 +328,10 @@ export function assessGoogleReferee(input: {
   const googleTotal = googleScope.totalSqft;
   const totalDeltaPct =
     googleTotal > 0 ? round1(((drawingTotal - googleTotal) / googleTotal) * 100) : null;
+  const combinedTotalDeltaPct =
+    hasSections && googleTotal > 0
+      ? round1(((combinedScope.totalSqft - googleTotal) / googleTotal) * 100)
+      : null;
 
   // The like-for-like basis: pitched scope when either side has a
   // pitched roof to compare; a wholly low-slope roof compares on
@@ -208,10 +353,17 @@ export function assessGoogleReferee(input: {
       REFEREE_PITCH_AGREEMENT_X12;
 
   const lowSlopeGap = googleScope.lowSlopeSqft - drawingScope.lowSlopeSqft;
+  // With sections split off, Google's low-slope excess over the
+  // main house is EXPECTED to be about the sections' subtotal —
+  // Google counts the cover as roof, the report prices it
+  // separately. Only the gap BEYOND the sections is a scope
+  // disagreement; without sections this is the raw gap, unchanged.
+  const unexplainedLowSlopeGap =
+    hasSections && lowSlopeGap > 0 ? lowSlopeGap - sectionsTotal : lowSlopeGap;
   const scopeGap =
-    Math.abs(lowSlopeGap) >= REFEREE_SCOPE_GAP_MIN_SQFT &&
+    Math.abs(unexplainedLowSlopeGap) >= REFEREE_SCOPE_GAP_MIN_SQFT &&
     drawingTotal > 0 &&
-    (Math.abs(lowSlopeGap) / drawingTotal) * 100 >= REFEREE_SCOPE_GAP_MIN_PCT;
+    (Math.abs(unexplainedLowSlopeGap) / drawingTotal) * 100 >= REFEREE_SCOPE_GAP_MIN_PCT;
 
   if (
     basisDeltaPct !== null &&
@@ -219,9 +371,14 @@ export function assessGoogleReferee(input: {
     pitchAgrees &&
     !scopeGap
   ) {
+    const explanation =
+      `Google's independent look at this roof lands within ${round1(Math.abs(basisDeltaPct))}% of the drawing on the ${hasPitched ? "pitched roof" : "roof"}, and its main pitch (about ${round1(googleScope.dominantPitchX12 ?? 0)}/12) matches — a second measurement backing this one.` +
+      (hasSections
+        ? ` Google's all-in total also counts ${describeSections(sections)}, which this report prices separately as ${sections.length === 1 ? "a detachable structure" : "detachable structures"}.`
+        : "");
     return {
       verdict: "backs",
-      explanation: `Google's independent look at this roof lands within ${round1(Math.abs(basisDeltaPct))}% of the drawing on the ${hasPitched ? "pitched roof" : "roof"}, and its main pitch (about ${round1(googleScope.dominantPitchX12 ?? 0)}/12) matches — a second measurement backing this one.`,
+      explanation,
       vote: {
         source: "Google referee",
         deltaPct: basisDeltaPct,
@@ -230,6 +387,43 @@ export function assessGoogleReferee(input: {
       },
       pitchedDeltaPct,
       totalDeltaPct,
+      combinedTotalDeltaPct,
+    };
+  }
+
+  // The combined-scope agreement: Google disagrees with the
+  // main-house total but lands on the FULL roof (main house +
+  // sections) within tolerance, pitch agreeing. That is not a
+  // discrepancy — it is the same roof counted on the scope Google
+  // always uses, with the difference fully accounted for by the
+  // sections this report prices separately. The referee backs the
+  // measurement and says exactly that, naming the sections; the
+  // vote is taken on the combined scope, the like-for-like basis
+  // for this agreement.
+  if (
+    hasSections &&
+    combinedTotalDeltaPct !== null &&
+    Math.abs(combinedTotalDeltaPct) <= REFEREE_BACKING_TOLERANCE_PCT &&
+    totalDeltaPct !== null &&
+    Math.abs(totalDeltaPct) > REFEREE_BACKING_TOLERANCE_PCT &&
+    pitchAgrees
+  ) {
+    const explanation =
+      `Google counts ${describeSections(sections)} as roof; this report prices ${sections.length === 1 ? "it" : "them"} separately as ${sections.length === 1 ? "a detachable structure" : "detachable structures"}. ` +
+      `Counting ${sections.length === 1 ? "it" : "them"} in, Google's independent total (${whole(googleTotal)} sq ft) lands within ${round1(Math.abs(combinedTotalDeltaPct))}% of the drawing's full ${whole(combinedScope.totalSqft)} sq ft, and its main pitch (about ${round1(googleScope.dominantPitchX12 ?? 0)}/12) matches — on a like-for-like scope, a second measurement backing this one.`;
+    return {
+      verdict: "backs",
+      explanation,
+      vote: {
+        source: "Google referee",
+        deltaPct: combinedTotalDeltaPct,
+        sourceAreaSqft: Math.round(googleTotal * 10) / 10,
+        drawingAreaSqft: Math.round(combinedScope.totalSqft * 10) / 10,
+        note: explanation,
+      },
+      pitchedDeltaPct,
+      totalDeltaPct,
+      combinedTotalDeltaPct,
     };
   }
 
@@ -240,12 +434,20 @@ export function assessGoogleReferee(input: {
   // actually has to resolve. Otherwise the pitched delta (or the
   // pitch read) carries the vote.
   const sentences: string[] = [];
+  let sectionContextGiven = false;
   if (scopeGap) {
-    sentences.push(
-      lowSlopeGap > 0
-        ? `Google counts about ${whole(lowSlopeGap)} sq ft more low-slope roof than the drawing (${whole(googleScope.lowSlopeSqft)} against ${whole(drawingScope.lowSlopeSqft)} sq ft) — a patio cover or flat section the two measurements count differently.`
-        : `The drawing counts about ${whole(-lowSlopeGap)} sq ft more low-slope roof than Google sees (${whole(drawingScope.lowSlopeSqft)} against ${whole(googleScope.lowSlopeSqft)} sq ft) — a patio cover or flat section the two measurements count differently.`,
-    );
+    if (hasSections && lowSlopeGap > 0) {
+      sentences.push(
+        `Even counting ${describeSections(sections)} — priced separately in this report — Google counts about ${whole(unexplainedLowSlopeGap)} sq ft more low-slope roof than the drawing (${whole(googleScope.lowSlopeSqft)} against ${whole(combinedScope.lowSlopeSqft)} sq ft), so the section split alone does not explain the difference.`,
+      );
+      sectionContextGiven = true;
+    } else {
+      sentences.push(
+        lowSlopeGap > 0
+          ? `Google counts about ${whole(lowSlopeGap)} sq ft more low-slope roof than the drawing (${whole(googleScope.lowSlopeSqft)} against ${whole(drawingScope.lowSlopeSqft)} sq ft) — a patio cover or flat section the two measurements count differently.`
+          : `The drawing counts about ${whole(-lowSlopeGap)} sq ft more low-slope roof than Google sees (${whole(drawingScope.lowSlopeSqft)} against ${whole(googleScope.lowSlopeSqft)} sq ft) — a patio cover or flat section the two measurements count differently.`,
+      );
+    }
   } else if (basisDeltaPct !== null && Math.abs(basisDeltaPct) > REFEREE_BACKING_TOLERANCE_PCT) {
     sentences.push(
       `Google's ${hasPitched ? "pitched-roof" : "roof"} total is ${whole(basisGoogleSqft)} sq ft against the drawing's ${whole(basisDrawingSqft)} sq ft — ${round1(Math.abs(basisDeltaPct))}% apart, past the ${REFEREE_BACKING_TOLERANCE_PCT}% a cross-check should land within.`,
@@ -262,6 +464,16 @@ export function assessGoogleReferee(input: {
   ) {
     sentences.push(
       `Google reads the main pitch at about ${round1(googleScope.dominantPitchX12)}/12; the drawing says ${round1(drawingScope.dominantPitchX12)}/12.`,
+    );
+  }
+  if (hasSections && !sectionContextGiven) {
+    sentences.push(
+      `Scope note: this report prices ${describeSections(sections)} separately as ${sections.length === 1 ? "a detachable structure" : "detachable structures"} (main-house total ${whole(drawingTotal)} sq ft; ${whole(combinedScope.totalSqft)} sq ft counting ${sections.length === 1 ? "it" : "them"} in), and Google's totals above include ${sections.length === 1 ? "it" : "them"}.`,
+    );
+  }
+  if (input.scopeReview) {
+    sentences.push(
+      "The detection service also flagged this roof for a scope review: a near-flat section stayed in the main house on mixed structural evidence, so part of this difference may be a section whose scope is still an open question.",
     );
   }
   sentences.push("Worth a human look before ordering from this measurement.");
@@ -282,6 +494,7 @@ export function assessGoogleReferee(input: {
         : null,
     pitchedDeltaPct,
     totalDeltaPct,
+    combinedTotalDeltaPct,
   };
 }
 
@@ -338,15 +551,31 @@ export function refereeExtraVotes(
   if (!row || !refereeCheckIsFresh(row, now)) return [];
   if (row.verdict !== "backs" && row.verdict !== "flag") return [];
   if (row.delta_pct === null) return [];
-  return [
-    {
-      source: "Google referee",
-      deltaPct: row.delta_pct,
-      sourceAreaSqft: row.vote_source_area_sqft ?? undefined,
-      drawingAreaSqft: row.vote_drawing_area_sqft ?? undefined,
-      ...(row.verdict === "flag" ? { note: row.explanation } : {}),
-    },
-  ];
+  // A backing vote taken on the COMBINED scope (Google agreed
+  // with the full roof once the detachable sections were counted
+  // in) carries a drawing area LARGER than the stored main-house
+  // total — the only backs vote whose numbers do not reconcile
+  // against the headline on their own, so it keeps its
+  // explanation as the note, like a flag does. Ordinary backing
+  // votes (pitched scope, at or below the main-house total) stay
+  // note-free, as before.
+  const combinedScopeVote =
+    row.verdict === "backs" &&
+    row.vote_drawing_area_sqft !== null &&
+    row.drawing_total_sqft !== null &&
+    row.vote_drawing_area_sqft > row.drawing_total_sqft + 0.05;
+  const vote: AreaAgreementVote = {
+    source: "Google referee",
+    deltaPct: row.delta_pct,
+    ...(row.vote_source_area_sqft != null
+      ? { sourceAreaSqft: row.vote_source_area_sqft }
+      : {}),
+    ...(row.vote_drawing_area_sqft != null
+      ? { drawingAreaSqft: row.vote_drawing_area_sqft }
+      : {}),
+    ...(row.verdict === "flag" || combinedScopeVote ? { note: row.explanation } : {}),
+  };
+  return [vote];
 }
 
 /**

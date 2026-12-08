@@ -53,6 +53,47 @@ A low-slope scope gap only counts as a scope story at ≥ 100 sq ft
 AND ≥ 3% of the drawing's total; smaller splits are segmentation
 noise (the benchmark's Francisco split differed by 20 sq ft).
 
+## Scope: the main house (2026-12-07)
+
+The detection service now splits detachable structures (patio
+covers, sheds, appended structures) out of its headline:
+`roof.area_sqft` is **main-house only**, the sections ship in
+`roof.detachable_sections` with their own subtotals, and
+`roof.combined_area_sqft` keeps the all-in total. The converter
+carries the sections onto the drawing (the section facets stay
+planes of the drawing — the sketch shows the whole roof), and
+the drawing's service-area check reconciles against the combined
+total, the like-for-like total for a drawing that carries every
+facet.
+
+The referee's LiDAR side is the **main-house scope**
+(`drawingScopeSplits` in `src/lib/google-referee.ts`). Google
+counts the sections as roof, so the referee also checks Google
+against the combined total:
+
+- Google agrees with the main house (pitched scope, as above) →
+  **backs**, noting the sections Google's total also counts.
+- Google disagrees with the main-house total but agrees with the
+  **combined** total within ~3% (pitch agreeing) → **backs** on
+  the combined scope, with an explanation naming the section(s)
+  and subtotal(s) ("Google counts the patio cover (261 sq ft) as
+  roof; this report prices it separately as a detachable
+  structure…"). The vote's drawing area is the combined total, so
+  the stored verdict keeps its explanation as the badge note —
+  the only backing vote whose numbers don't reconcile against
+  the headline alone.
+- Google agrees with neither → **flag**, as before, with the
+  section context (and any service `scope_review` flag) included
+  in the explanation. A low-slope gap is measured BEYOND the
+  sections' subtotals — the expected cover difference is not a
+  scope story.
+
+Drawings with no `detachable_sections` field predate the split
+(single-scope reports, including every stored report measured
+before it) and compare exactly as the referee always has. The
+stored row's `drawing_*` fields are the main-house split the
+verdict judged; no new Google data is stored.
+
 ## Free-tier discipline (hard rule)
 
 The Solar API sits on a free trial / free monthly allowance

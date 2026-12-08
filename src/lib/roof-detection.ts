@@ -99,10 +99,37 @@ const lidarSchema = z.object({
   duplicate_points_removed: z.number().int().nonnegative().optional(),
 });
 
+const detachableSectionSchema = z.object({
+  section_id: z.string().min(1),
+  label: z.string().min(1),
+  area_sqft: z.number().finite().positive(),
+  squares: z.number().finite().nonnegative(),
+  facet_ids: z.array(z.string().min(1)),
+  reason: z.string().nullable().optional(),
+});
+
 const roofSchema = z.object({
   facet_count: z.number().int().nonnegative(),
   area_sqft: z.number().finite().positive().nullable(),
   total_squares: z.number().finite().positive().nullable(),
+  // Detachable-sections payload (service, 2026-12-07): when the
+  // service splits a patio cover / shed / appended structure off
+  // the main house, `area_sqft` above is MAIN-HOUSE ONLY, the
+  // split sections ship here with their own subtotals, and
+  // `combined_area_sqft` keeps the all-sections total. All three
+  // fields are absent on payloads from before the split existed —
+  // those are single-scope payloads whose headline covers every
+  // facet. `scope_review` is {needed, items} or null: a near-flat
+  // section stayed in the house on ambiguous evidence.
+  combined_area_sqft: z.number().finite().positive().nullable().optional(),
+  detachable_sections: z.array(detachableSectionSchema).optional(),
+  scope_review: z
+    .object({
+      needed: z.boolean(),
+      items: z.array(z.object({ facet_id: z.string().min(1), reason: z.string() })),
+    })
+    .nullable()
+    .optional(),
   dominant_pitch_rise_per_12: z.number().finite().nonnegative().nullable(),
   facets: z.array(facetSchema),
   edge_lengths_lf: z
@@ -2250,6 +2277,26 @@ export function detectedFacetsToDrawing(
     ...(result.roof.edge_lengths_lf
       ? { service_edge_lengths_lf: result.roof.edge_lengths_lf }
       : {}),
+    // Detachable sections (2026-12-07 payloads): the sections'
+    // facets are converted as planes of this drawing like every
+    // other facet — the sketch shows the whole roof — so the
+    // split is carried as scope metadata, not as missing geometry.
+    // The Google referee uses it to compare Google's all-in total
+    // against the main house like-for-like.
+    ...(result.roof.detachable_sections?.length
+      ? { detachable_sections: result.roof.detachable_sections }
+      : {}),
+    ...(result.roof.combined_area_sqft
+      ? { service_combined_area_sqft: result.roof.combined_area_sqft }
+      : {}),
+    ...(result.roof.scope_review?.needed
+      ? {
+          service_scope_review: {
+            needed: true as const,
+            items: result.roof.scope_review.items,
+          },
+        }
+      : {}),
     notes:
       "Preliminary roof facets from public USGS 3DEP LiDAR. Edge types (ridge, hip, valley, eave, rake) are classified from facet geometry and are estimates. Verify all facet boundaries, pitch, edge types, and material system before use.",
     condition: "",
@@ -2284,7 +2331,16 @@ export function detectedFacetsToDrawing(
   // tolerance surfaces as a loud quality flag on the report
   // (auditRoofReport + the report's SERVICE TOTAL CHECK section)
   // instead of one number quietly replacing the other.
-  const serviceArea = result.roof.area_sqft;
+  // The converted drawing carries EVERY facet, detachable
+  // sections included, so the total it must reconcile against is
+  // the service's all-sections total. Since the detachable split,
+  // `area_sqft` is the main house alone; `combined_area_sqft`
+  // (present exactly when sections were split) is the like-for-
+  // like service total for this drawing. Pre-split payloads have
+  // no combined field and reconcile against the headline as
+  // before. The main-house headline itself is never substituted
+  // into the report by this check — it stays the quote total.
+  const serviceArea = result.roof.combined_area_sqft ?? result.roof.area_sqft;
   if (serviceArea) {
     let convertedArea: number | null = null;
     try {

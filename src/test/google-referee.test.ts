@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   assessGoogleReferee,
   drawingScopeSplit,
+  drawingScopeSplits,
   googleScopeSplit,
   refereeCardNote,
   refereeCheckIsFresh,
@@ -261,6 +262,304 @@ describe("assessGoogleReferee — the benchmark houses", () => {
   });
 });
 
+describe("drawingScopeSplits — the detachable-section line", () => {
+  const flat: RoofPlane = {
+    id: "lidar-facet-3",
+    name: "flat",
+    points: [
+      { x: 0, y: 10, z: 0 },
+      { x: 20, y: 10, z: 0 },
+      { x: 20, y: 10, z: 20 },
+      { x: 0, y: 10, z: 20 },
+    ],
+    edges: ["eave", "rake", "eave", "rake"],
+  };
+  const sloped: RoofPlane = {
+    id: "lidar-facet-1",
+    name: "sloped",
+    points: [
+      { x: 30, y: 10, z: 0 },
+      { x: 50, y: 10, z: 0 },
+      { x: 50, y: 15, z: 20 },
+      { x: 30, y: 15, z: 20 },
+    ],
+    edges: ["eave", "rake", "eave", "rake"],
+  };
+  const base = {
+    roof_type: "Shingle Roof" as const,
+    waste: 10,
+    condition: "good",
+    notes: "",
+    verified: false,
+    penetrations: [],
+    planes: [flat, sloped],
+  };
+
+  it("subtracts the section's planes from the main-house scope and keeps them in combined", () => {
+    const drawing: RoofDrawing = drawingSchema.parse({
+      ...base,
+      detachable_sections: [
+        {
+          section_id: "detachable-1",
+          label: "Patio cover — detachable structure",
+          area_sqft: 400,
+          squares: 4,
+          facet_ids: ["facet-3"],
+        },
+      ],
+      service_combined_area_sqft: 812.3,
+    });
+    const splits = drawingScopeSplits(drawing);
+    expect(splits.sections).toEqual([
+      { label: "Patio cover — detachable structure", areaSqft: 400 },
+    ]);
+    expect(splits.combined.totalSqft).toBeCloseTo(812.3, 0);
+    expect(splits.main.totalSqft).toBeCloseTo(412.3, 0);
+    expect(splits.main.lowSlopeSqft).toBeCloseTo(0, 0);
+    expect(splits.main.pitchedSqft).toBeCloseTo(412.3, 0);
+  });
+
+  it("treats a drawing with no sections field as single-scope (legacy reports)", () => {
+    const drawing: RoofDrawing = drawingSchema.parse({ ...base });
+    const splits = drawingScopeSplits(drawing);
+    expect(splits.sections).toEqual([]);
+    expect(splits.main).toEqual(splits.combined);
+  });
+
+  it("falls back to the payload subtotals when the facet ids match no plane", () => {
+    const drawing: RoofDrawing = drawingSchema.parse({
+      ...base,
+      detachable_sections: [
+        {
+          section_id: "detachable-1",
+          label: "Patio cover — detachable structure",
+          area_sqft: 400,
+          squares: 4,
+          facet_ids: ["facet-99"],
+        },
+      ],
+    });
+    const splits = drawingScopeSplits(drawing);
+    expect(splits.main.totalSqft).toBeCloseTo(412.3, 0);
+    expect(splits.main.lowSlopeSqft).toBeCloseTo(0, 0);
+  });
+});
+
+// The 2602 worked check, on the stored numbers: the Dec-7 service
+// payload (main 2,026.6 + patio cover 260.7 = 2,287.3 combined)
+// against the benchmark's Google read (2,269.3 total; pitched
+// 1,881.2 / low-slope 388.2 at the 2/12 line; dominant 4.15/12;
+// imagery 2023-05-05).
+const GOOGLE_2602 = {
+  totalSqft: 2269.4,
+  pitchedSqft: 1881.2,
+  lowSlopeSqft: 388.2,
+  dominantPitchX12: 4.15,
+};
+const SECTION_2602 = [{ label: "Patio cover — detachable structure", areaSqft: 260.7 }];
+
+describe("assessGoogleReferee — detachable sections (2602)", () => {
+  it("OLD scope: the all-in drawing flags on low-slope scope despite a +0.8% total", () => {
+    const result = assessGoogleReferee({
+      drawingScope: scope({
+        totalSqft: 2287.3,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 260.7,
+        dominantPitchX12: 3.87,
+      }),
+      googleScope: scope(GOOGLE_2602),
+      imageryDate: "2023-05-05",
+      now: NOW,
+    });
+    expect(result.verdict).toBe("flag");
+    expect(result.explanation).toContain("more low-slope roof");
+    expect(result.vote?.deltaPct).toBe(0.8);
+  });
+
+  it("NEW scope: Google agreeing with the combined total backs it, naming the section", () => {
+    const result = assessGoogleReferee({
+      drawingScope: scope({
+        totalSqft: 2026.6,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 0,
+        dominantPitchX12: 3.87,
+      }),
+      combinedScope: scope({
+        totalSqft: 2287.3,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 260.7,
+        dominantPitchX12: 3.87,
+      }),
+      detachableSections: SECTION_2602,
+      googleScope: scope(GOOGLE_2602),
+      imageryDate: "2023-05-05",
+      now: NOW,
+    });
+    expect(result.verdict).toBe("backs");
+    expect(result.explanation).toContain("patio cover (261 sq ft)");
+    expect(result.explanation).toContain("prices it separately as a detachable structure");
+    expect(result.explanation).not.toContain("Worth a human look");
+    expect(result.combinedTotalDeltaPct).toBe(0.8);
+    expect(result.totalDeltaPct).toBe(-10.7);
+    // The vote is the combined-scope agreement, with the
+    // explanation attached so the badge can reconcile its
+    // drawing area (2,287.3) against the main-house headline.
+    expect(result.vote?.deltaPct).toBe(0.8);
+    expect(result.vote?.sourceAreaSqft).toBe(2269.4);
+    expect(result.vote?.drawingAreaSqft).toBe(2287.3);
+    expect(result.vote?.note).toBe(result.explanation);
+  });
+
+  it("backs on the main house directly when Google's excess low-slope is just the section", () => {
+    const result = assessGoogleReferee({
+      drawingScope: scope({
+        totalSqft: 2056.6,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 30,
+        dominantPitchX12: 3.87,
+      }),
+      combinedScope: scope({
+        totalSqft: 2317.3,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 290.7,
+        dominantPitchX12: 3.87,
+      }),
+      detachableSections: SECTION_2602,
+      googleScope: scope({
+        totalSqft: 2290,
+        pitchedSqft: 2000,
+        lowSlopeSqft: 290,
+        dominantPitchX12: 3.9,
+      }),
+      imageryDate: "2023-05-05",
+      now: NOW,
+    });
+    expect(result.verdict).toBe("backs");
+    expect(result.vote?.deltaPct).toBe(1.3);
+    expect(result.explanation).toContain("patio cover (261 sq ft)");
+    expect(result.explanation).toContain("prices separately");
+  });
+
+  it("flags with the section context when Google agrees with neither scope", () => {
+    const result = assessGoogleReferee({
+      drawingScope: scope({
+        totalSqft: 2026.6,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 0,
+        dominantPitchX12: 3.87,
+      }),
+      combinedScope: scope({
+        totalSqft: 2287.3,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 260.7,
+        dominantPitchX12: 3.87,
+      }),
+      detachableSections: SECTION_2602,
+      googleScope: scope({
+        totalSqft: 2600,
+        pitchedSqft: 2400,
+        lowSlopeSqft: 200,
+        dominantPitchX12: 4.0,
+      }),
+      imageryDate: "2023-05-05",
+      now: NOW,
+    });
+    expect(result.verdict).toBe("flag");
+    expect(result.explanation).toContain("pitched-roof total");
+    expect(result.explanation).toContain("Scope note:");
+    expect(result.explanation).toContain("patio cover (261 sq ft)");
+    expect(result.explanation).toContain("main-house total 2,027 sq ft");
+    expect(result.combinedTotalDeltaPct).toBe(-12);
+  });
+
+  it("adds the scope-review context to a flag when the service raised it", () => {
+    const result = assessGoogleReferee({
+      drawingScope: scope({
+        totalSqft: 2026.6,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 0,
+        dominantPitchX12: 3.87,
+      }),
+      combinedScope: scope({
+        totalSqft: 2287.3,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 260.7,
+        dominantPitchX12: 3.87,
+      }),
+      detachableSections: SECTION_2602,
+      scopeReview: true,
+      googleScope: scope({
+        totalSqft: 2600,
+        pitchedSqft: 2400,
+        lowSlopeSqft: 200,
+        dominantPitchX12: 4.0,
+      }),
+      imageryDate: "2023-05-05",
+      now: NOW,
+    });
+    expect(result.verdict).toBe("flag");
+    expect(result.explanation).toContain("flagged this roof for a scope review");
+  });
+
+  it("still flags when Google's low-slope excess runs well past the sections", () => {
+    const result = assessGoogleReferee({
+      drawingScope: scope({
+        totalSqft: 2026.6,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 0,
+        dominantPitchX12: 3.87,
+      }),
+      combinedScope: scope({
+        totalSqft: 2287.3,
+        pitchedSqft: 2026.6,
+        lowSlopeSqft: 260.7,
+        dominantPitchX12: 3.87,
+      }),
+      detachableSections: SECTION_2602,
+      googleScope: scope({
+        totalSqft: 2900,
+        pitchedSqft: 2100,
+        lowSlopeSqft: 800,
+        dominantPitchX12: 3.9,
+      }),
+      imageryDate: "2023-05-05",
+      now: NOW,
+    });
+    expect(result.verdict).toBe("flag");
+    expect(result.explanation).toContain("does not explain the difference");
+    expect(result.explanation).toContain("539 sq ft more low-slope");
+    expect(result.vote?.deltaPct).toBe(-30.1);
+  });
+
+  it("West Park's stored Dec-7 run has no sections to name — the flag stands as before", () => {
+    // The stored drawing predates the sections payload (and the
+    // run's own variant drew no low-slope section at all), so the
+    // referee must NOT invent a detachable section: the honest
+    // low-slope scope flag is the verdict, unchanged.
+    const result = assessGoogleReferee({
+      drawingScope: scope({
+        totalSqft: 1514.1,
+        pitchedSqft: 1514.1,
+        lowSlopeSqft: 0,
+        dominantPitchX12: 2.4,
+      }),
+      googleScope: scope({
+        totalSqft: 1341.4,
+        pitchedSqft: 1178,
+        lowSlopeSqft: 163.4,
+        dominantPitchX12: 2.63,
+      }),
+      imageryDate: "2023-03-18",
+      now: NOW,
+    });
+    expect(result.verdict).toBe("flag");
+    expect(result.explanation).toContain("163 sq ft more low-slope roof");
+    expect(result.explanation).not.toContain("detachable");
+    expect(result.vote?.deltaPct).toBe(12.9);
+    expect(result.combinedTotalDeltaPct).toBeNull();
+  });
+});
+
 function verdictRow(overrides: Partial<GoogleRefereeCheckRow> = {}): GoogleRefereeCheckRow {
   return {
     id: "99999999-9999-4999-8999-999999999999",
@@ -301,6 +600,26 @@ describe("stored verdicts feeding the badge", () => {
       drawingAreaSqft: 2164.9,
     });
     expect(votes[0]?.note).toBeUndefined();
+  });
+
+  it("a combined-scope backing verdict (2602) keeps its explanation as the note", () => {
+    // The vote's drawing area is the COMBINED total (2,287.3) —
+    // larger than the stored main-house total (2,026.6) — so the
+    // badge needs the explanation to reconcile the two numbers.
+    const votes = refereeExtraVotes(
+      verdictRow({
+        verdict: "backs",
+        delta_pct: 0.8,
+        total_delta_pct: -10.7,
+        drawing_total_sqft: 2026.6,
+        vote_source_area_sqft: 2269.4,
+        vote_drawing_area_sqft: 2287.3,
+        explanation: "Google counts the patio cover (261 sq ft) as roof…",
+      }),
+      NOW,
+    );
+    expect(votes).toHaveLength(1);
+    expect(votes[0]?.note).toBe("Google counts the patio cover (261 sq ft) as roof…");
   });
 
   it("a fresh flag verdict contributes its vote with the explanation as the note", () => {
