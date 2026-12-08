@@ -12667,6 +12667,379 @@ def _labelled_drawing_attempt(
 
 
 # ---------------------------------------------------------------------------
+# Drawing quality (confidence inputs, Dec 2026): the totals cross-checks
+# (service total check, Google referee) can all agree while the DRAWING
+# itself is visibly flawed — seams sitting off the line where their two
+# planes meet, a facet whose own plane does not describe the points
+# inside its drawn polygon, an outline that wobbles around the real
+# roof edge. Fredy's rule (2026-12-07): a confidence badge that says
+# HIGH over such a drawing is worse than no badge, so the payload now
+# carries the drawing-quality evidence the badge gates on. Everything
+# below is measured on the EXACT rings that ship (post-conditioning,
+# post-repair), with the Phase 5i audit method (see
+# ~/workspace/roof-measurement-validation/results-miramar-audit-20261206):
+# seam chains scored against their pair's plane-intersection line,
+# facet residuals against the points inside the eroded drawn polygon,
+# eave offsets from the point-supported surface extent. Scoring only —
+# nothing here changes a facet, a total, or a line.
+_DRAWING_QUALITY_SEAM_GATE_M = 0.30  # Fredy's seam gate (Phase 5i audits)
+_DRAWING_QUALITY_FACET_RESIDUAL_GATE_M = 0.30  # a plane missing its own
+# polygon's points by more than this at the median does not explain them
+_DRAWING_QUALITY_FACET_EROSION_M = 0.30
+_DRAWING_QUALITY_MIN_FACET_POINTS = 10
+_DRAWING_QUALITY_EAVE_PLANE_TOL_M = 0.35
+
+
+def _drawing_quality(
+    facets: list[dict[str, Any]],
+    to_local: Transformer,
+    points: np.ndarray | None,
+    facets_fitted: int,
+    step_from_index: int | None = None,
+) -> dict[str, Any] | None:
+    """Drawing-quality evidence for one shipped drawing, or None when
+    there is nothing to measure. Never raises: a quality failure must
+    not void a measurement (the gutters discipline) — the consumer
+    reads a missing block as "drawing not quality-checked"."""
+    try:
+        return _drawing_quality_measured(
+            facets, to_local, points, facets_fitted, step_from_index
+        )
+    except Exception:  # noqa: BLE001 — quality never voids a measurement
+        return None
+
+
+def _drawing_quality_measured(
+    facets: list[dict[str, Any]],
+    to_local: Transformer,
+    points: np.ndarray | None,
+    facets_fitted: int,
+    step_from_index: int | None = None,
+) -> dict[str, Any] | None:
+    from collections import Counter
+
+    from shapely.ops import unary_union
+
+    if not facets:
+        return None
+    polygons: list[Polygon] = []
+    planes: list[tuple[float, float, float]] = []
+    pitches: list[float] = []
+    malformed = 0
+    for facet in facets:
+        ring = [
+            to_local.transform(lon, lat)
+            for lat, lon, _e in facet["boundary_latlon"][:-1]
+        ]
+        poly = Polygon(ring) if len(ring) >= 3 else Polygon()
+        if poly.is_empty or not poly.is_valid or poly.area <= 0:
+            malformed += 1
+            poly = Polygon()
+        polygons.append(poly)
+        a, b, c = facet["plane_model"]["z_equals_ax_plus_by_plus_c"]
+        planes.append((float(a), float(b), float(c)))
+        pitches.append(float(facet["pitch_degrees"]))
+    valid = [poly for poly in polygons if not poly.is_empty]
+    if not valid:
+        return None
+    outline = unary_union(valid)
+    if outline.geom_type == "MultiPolygon":
+        outline = max(outline.geoms, key=lambda geom: geom.area)
+
+    # Per-segment payload classes, keyed like the Phase 5i audit keys
+    # them, for the label-consistency share and the worst seam's class.
+    seg_classes: dict[tuple, list[str]] = {}
+    local_rings: list[list[tuple[float, float]]] = []
+    for facet, poly in zip(facets, polygons):
+        ring = [
+            to_local.transform(lon, lat)
+            for lat, lon, _e in facet["boundary_latlon"][:-1]
+        ]
+        local_rings.append(ring)
+        classes = facet.get("edge_classes") or []
+        # edge_classes[k] classes the segment from ring vertex k to
+        # k+1; the ring here is open (closure stripped), so the last
+        # segment wraps back to vertex 0.
+        for t in range(min(len(ring), len(classes))):
+            p, q = ring[t], ring[(t + 1) % len(ring)]
+            key = tuple(sorted((
+                (round(p[0], 2), round(p[1], 2)),
+                (round(q[0], 2), round(q[1], 2)),
+            )))
+            seg_classes.setdefault(key, []).append(classes[t])
+    shared = {k: v for k, v in seg_classes.items() if len(v) >= 2}
+    if shared:
+        disagree_len = 0.0
+        other_len = 0.0
+        total_len = 0.0
+        for (p, q), votes in shared.items():
+            seg_len = math.hypot(q[0] - p[0], q[1] - p[1])
+            total_len += seg_len
+            if len(set(votes)) > 1:
+                disagree_len += seg_len
+            elif votes[0] == "other":
+                other_len += seg_len
+        label_disagreement = round(disagree_len / total_len, 4) if total_len else None
+        label_other = round(other_len / total_len, 4) if total_len else None
+    else:
+        label_disagreement = None
+        label_other = None
+
+    def pair_payload_class(i: int, j: int) -> str | None:
+        keys_i = {}
+        ring_i = local_rings[i]
+        for t in range(len(ring_i)):
+            p, q = ring_i[t], ring_i[(t + 1) % len(ring_i)]
+            keys_i[tuple(sorted((
+                (round(p[0], 2), round(p[1], 2)),
+                (round(q[0], 2), round(q[1], 2)),
+            )))] = t
+        votes: Counter = Counter()
+        facet_j = facets[j]
+        classes_j = facet_j.get("edge_classes") or []
+        ring_j = local_rings[j]
+        for t in range(min(len(ring_j), len(classes_j))):
+            p, q = ring_j[t], ring_j[(t + 1) % len(ring_j)]
+            key = tuple(sorted((
+                (round(p[0], 2), round(p[1], 2)),
+                (round(q[0], 2), round(q[1], 2)),
+            )))
+            if key in keys_i:
+                votes[classes_j[t]] += 1
+        return votes.most_common(1)[0][0] if votes else None
+
+    # Seam chains + perimeter chains from the shipped rings' own
+    # boundary graph (the audit's graph, the service's own builder).
+    graph = _boundary_chains(polygons, outline)
+    seam_mean_worst: float | None = None
+    seam_max_worst: float | None = None
+    seam_worst_pair: list[int] | None = None
+    seam_chains = 0
+    seam_over_gate = 0
+    step_chains = 0
+    unscored_chains = 0
+    wiggle_max: float | None = None
+    eave_offsets: list[float] = []
+    tree = None
+    if points is not None and len(points):
+        from scipy.spatial import cKDTree
+
+        tree = cKDTree(points[:, :2])
+    for chain in graph["chains"]:
+        verts = [tuple(v) for v in chain["verts"]]
+        line_str = LineString(verts)
+        if line_str.length < _GRAPH_MIN_SEAM_M:
+            continue
+        pair = chain["pair"]
+        if -1 in pair:
+            # Perimeter: eave chains carry the outline-alignment
+            # evidence (the point-supported surface extent vs the
+            # drawn line, Phase 5i stage-2 method).
+            if tree is None or points is None:
+                continue
+            owner = next((p for p in pair if p != -1), -1)
+            if owner < 0:
+                # An outline stretch no facet touches (the tiling
+                # does not cover the whole outline): no facet plane
+                # to judge its alignment against.
+                continue
+            a, b, _c = planes[owner]
+            votes: Counter = Counter()
+            nseg = max(2, int(line_str.length / 0.4))
+            for s in range(nseg):
+                p0 = np.array(line_str.interpolate(s / nseg, normalized=True).coords[0])
+                p1 = np.array(line_str.interpolate((s + 1) / nseg, normalized=True).coords[0])
+                u = p1 - p0
+                un = float(np.linalg.norm(u))
+                if un < 1e-9:
+                    continue
+                u = u / un
+                n = np.array([-u[1], u[0]])
+                mid = (p0 + p1) / 2.0
+                cent = np.array(polygons[owner].centroid.coords[0])
+                if np.dot(mid + 0.05 * n - cent, n) < np.dot(mid - cent, n):
+                    n = -n
+                votes[_perimeter_edge_class(a, b, u[0], u[1], n[0], n[1])] += 1
+            if not votes or votes.most_common(1)[0][0] != "eave":
+                continue
+            step = 0.25
+            nsteps = max(2, int(line_str.length / step))
+            for s in range(nsteps + 1):
+                t = s / nsteps
+                p = np.array(line_str.interpolate(t, normalized=True).coords[0])
+                p_prev = np.array(
+                    line_str.interpolate(max(0.0, t - 0.02), normalized=True).coords[0]
+                )
+                p_next = np.array(
+                    line_str.interpolate(min(1.0, t + 0.02), normalized=True).coords[0]
+                )
+                tvec = p_next - p_prev
+                tn = float(np.linalg.norm(tvec))
+                if tn < 1e-9:
+                    continue
+                tvec = tvec / tn
+                n = np.array([-tvec[1], tvec[0]])
+                cent = np.array(polygons[owner].centroid.coords[0])
+                if np.dot(p + 0.05 * n - cent, n) < np.dot(p - cent, n):
+                    n = -n
+                best: float | None = None
+                for ci in tree.query_ball_point(p, 1.0):
+                    q = points[ci]
+                    rel = q[:2] - p
+                    if abs(float(rel @ tvec)) > 0.6:
+                        continue
+                    if abs(q[2] - (a * q[0] + b * q[1] + planes[owner][2])) > (
+                        _DRAWING_QUALITY_EAVE_PLANE_TOL_M
+                    ):
+                        continue
+                    off = float(rel @ n)
+                    if best is None or off > best:
+                        best = off
+                if best is not None:
+                    eave_offsets.append(best)
+            continue
+        if len(pair) != 2:
+            continue
+        i, j = sorted(pair)
+        if facets[i].get("curved") or facets[j].get("curved"):
+            # A curved facet's border is an arc by design, and its
+            # plane is a tangent pseudo-plane: neither the seam-line
+            # ruler nor the straightness ruler applies to it.
+            unscored_chains += 1
+            continue
+        if _pair_step_signature(polygons[i], planes[i], polygons[j], planes[j]):
+            # A step border is drawn on the tiling border by design;
+            # the two planes never meet along it, so there is no
+            # intersection line to score it against.
+            step_chains += 1
+            continue
+        # Straightness is class-agnostic (a drawn border should be
+        # one straight line whatever its class); curved borders are
+        # already excluded above.
+        if len(verts) > 2:
+            chord = LineString([verts[0], verts[-1]])
+            wiggle = max(chord.distance(Point(v)) for v in verts[1:-1])
+        else:
+            wiggle = 0.0
+        if wiggle_max is None or wiggle > wiggle_max:
+            wiggle_max = float(wiggle)
+        pair_class = _classify_pair_local_chord(
+            polygons[i], planes[i], pitches[i],
+            polygons[j], planes[j], pitches[j],
+            allow_step=(
+                step_from_index is not None
+                and (i >= step_from_index or j >= step_from_index)
+            ),
+        )
+        if pair_class not in ("ridge", "hip", "valley"):
+            # The Phase 5i ruler only scores ridge/hip/valley seams:
+            # a pitch-change (or unclassifiable) border is a tiling
+            # border between sections whose planes are not expected
+            # to meet along it — the facet-residual and totals
+            # signals are its check, not the intersection line.
+            unscored_chains += 1
+            continue
+        line = _plane_intersection_line(planes[i], planes[j])
+        if line is None:
+            unscored_chains += 1
+            continue
+        la, lb, lc = line
+        norm = math.hypot(la, lb)
+        n_samples = max(2, int(line_str.length / 0.1) + 1)
+        devs = []
+        for s in range(n_samples):
+            x, y = line_str.interpolate(s / (n_samples - 1), normalized=True).coords[0]
+            devs.append(abs(la * x + lb * y + lc) / norm)
+        mean_dev = float(np.mean(devs))
+        max_dev = float(np.max(devs))
+        seam_chains += 1
+        if mean_dev > _DRAWING_QUALITY_SEAM_GATE_M:
+            seam_over_gate += 1
+        if seam_mean_worst is None or mean_dev > seam_mean_worst:
+            seam_mean_worst = mean_dev
+            seam_worst_pair = [i + 1, j + 1]
+        if seam_max_worst is None or max_dev > seam_max_worst:
+            seam_max_worst = max_dev
+        # (Straightness was scored above, before the class gate.)
+
+    # Facet residuals: does each facet's plane explain the points
+    # inside its own drawn polygon (eroded, so border points owned
+    # by a neighbour cannot convict it)? Curved facets are skipped —
+    # their surface is not a plane, so a plane residual is not a
+    # verdict on them.
+    facet_residuals: list[float | None] = []
+    unexplained = 0
+    worst_residual: float | None = None
+    worst_facet: int | None = None
+    for k, facet in enumerate(facets):
+        residual: float | None = None
+        if (
+            points is not None
+            and len(points)
+            and not facet.get("curved")
+            and not polygons[k].is_empty
+        ):
+            core = polygons[k].buffer(-_DRAWING_QUALITY_FACET_EROSION_M)
+            if core.is_empty:
+                core = polygons[k]
+            inside = contains_xy(core, points[:, 0], points[:, 1])
+            if int(inside.sum()) >= _DRAWING_QUALITY_MIN_FACET_POINTS:
+                a, b, c = planes[k]
+                res = np.abs(
+                    points[inside, 2]
+                    - (a * points[inside, 0] + b * points[inside, 1] + c)
+                )
+                residual = float(np.median(res))
+        facet_residuals.append(
+            round(residual, 3) if residual is not None else None
+        )
+        if residual is not None:
+            if residual > _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M:
+                unexplained += 1
+            if worst_residual is None or residual > worst_residual:
+                worst_residual = residual
+                worst_facet = k + 1
+
+    offsets = np.array(eave_offsets) if eave_offsets else None
+    return {
+        "facets_fitted": int(facets_fitted),
+        "facets_drawn": len(facets),
+        "facets_malformed": int(malformed),
+        "seam_chains": int(seam_chains),
+        "seam_step_chains": int(step_chains),
+        "seam_unscored_chains": int(unscored_chains),
+        "seam_mean_worst_m": (
+            round(seam_mean_worst, 3) if seam_mean_worst is not None else None
+        ),
+        "seam_max_worst_m": (
+            round(seam_max_worst, 3) if seam_max_worst is not None else None
+        ),
+        "seam_chains_over_gate": int(seam_over_gate),
+        "seam_worst_pair": seam_worst_pair,
+        "seam_worst_class": (
+            pair_payload_class(seam_worst_pair[0] - 1, seam_worst_pair[1] - 1)
+            if seam_worst_pair
+            else None
+        ),
+        "wiggle_max_m": round(wiggle_max, 3) if wiggle_max is not None else None,
+        "facet_residual_worst_m": (
+            round(worst_residual, 3) if worst_residual is not None else None
+        ),
+        "facet_residual_worst_facet": worst_facet,
+        "facet_residuals_m": facet_residuals,
+        "facets_unexplained": int(unexplained),
+        "outline_offset_median_m": (
+            round(float(np.median(offsets)), 3) if offsets is not None else None
+        ),
+        "outline_offset_p90_abs_m": (
+            round(float(np.percentile(np.abs(offsets), 90)), 3)
+            if offsets is not None
+            else None
+        ),
+        "outline_samples": int(len(eave_offsets)),
+        "label_disagreement_share": label_disagreement,
+        "label_other_share": label_other,
+    }
 # Drawing registration: placing the emitted drawing on the aerial imagery.
 #
 # Diagnosis (2026-12-07, results-registration/ in the validation folder):
@@ -12946,7 +13319,7 @@ def _facets_from_local_points(
     footprint_provider: str | None = None,
     registration: bool = False,
     registration_out: dict[str, Any] | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, float] | None, bool, dict[str, Any] | None]:
+) -> tuple[list[dict[str, Any]], dict[str, float] | None, bool, dict[str, Any] | None, dict[str, Any] | None]:
     """Fit roof planes to deduplicated local-metric points and express each
     facet boundary back in lat/lon with modeled elevations. Ring points
     (already in local coordinates) never enter fitting; they only evidence
@@ -13204,7 +13577,16 @@ def _facets_from_local_points(
     # heights are the structural evidence, so this runs last. The
     # headline downstream sums main-house facets only.
     _tag_detachable_sections(all_facets)
-    return all_facets, edge_lengths, drawing_ready, gutters
+    # Drawing quality, measured on the exact rings that ship (after
+    # conditioning, converter repair and the emitted-totals pass):
+    # the confidence badge's drawing-side evidence. Scoring only —
+    # it reads the finished facets and the point pool and changes
+    # nothing. None when it cannot be measured.
+    drawing_quality = _drawing_quality(
+        all_facets, to_local, unique_points, len(raw_facets),
+        step_from_index=n_fitted_facets,
+    )
+    return all_facets, edge_lengths, drawing_ready, gutters, drawing_quality
 
 
 def _serialize_facet_boundaries(
@@ -13758,7 +14140,7 @@ def _read_lidar_facets(
         else np.empty((0, 3))
     )
     registration_info: dict[str, Any] = {}
-    all_facets, edge_lengths, drawing_ready, gutters = _facets_from_local_points(
+    all_facets, edge_lengths, drawing_ready, gutters, drawing_quality = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
         registration=True, registration_out=registration_info,
@@ -13768,6 +14150,7 @@ def _read_lidar_facets(
         "edge_lengths_lf": edge_lengths,
         "gutters": gutters,
         "drawing_ready": drawing_ready,
+        "drawing_quality": drawing_quality,
         "registration": registration_info,
         "footprint_provider": footprint_provider,
         "roof_outline_footprint": footprint_provider in ROOF_OUTLINE_PROVIDERS,
@@ -14238,7 +14621,7 @@ def _tnm_points_local(
         else np.empty((0, 3))
     )
     registration_info: dict[str, Any] = {}
-    all_facets, edge_lengths, drawing_ready, gutters = _facets_from_local_points(
+    all_facets, edge_lengths, drawing_ready, gutters, drawing_quality = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
         registration=True, registration_out=registration_info,
@@ -14247,6 +14630,7 @@ def _tnm_points_local(
         "edge_lengths_lf": edge_lengths,
         "gutters": gutters,
         "drawing_ready": drawing_ready,
+        "drawing_quality": drawing_quality,
         "registration": registration_info,
         "footprint_provider": footprint_provider,
         "roof_outline_footprint": footprint_provider in ROOF_OUTLINE_PROVIDERS,
@@ -14871,7 +15255,7 @@ async def _measure_footprint(
 
 def _structure_roof_payload(
     facets: list[dict[str, Any]], lidar_meta: dict[str, Any], edge_lengths_lf: Any,
-    gutters: Any = None,
+    gutters: Any = None, drawing_quality: Any = None,
 ) -> dict[str, Any]:
     """The `roof` object for one structure, shaped exactly like the
     top-level response's roof object. The headline (area_sqft /
@@ -14900,6 +15284,7 @@ def _structure_roof_payload(
         "edge_lengths_lf": edge_lengths_lf if facets else None,
         "gutters": gutters if facets else None,
         "drawing_ready": bool(lidar_meta.get("drawing_ready")) if facets else False,
+        "drawing_quality": drawing_quality if facets else None,
         "label_check": (
             _label_check_for_payload(
                 facets, edge_lengths_lf, round(area, 1), sections
@@ -14971,6 +15356,8 @@ async def _run_analysis(
     facets, lidar_meta, edge_lengths_lf, gutters = await _measure_footprint(
         footprint, footprint_provider, report
     )
+    drawing_quality = lidar_meta.pop("drawing_quality", None)
+    lidar_area = sum(facet["area_sqft"] for facet in facets)
     # Headline = main house only (scope decision 2026-12-07);
     # detachable sections ship in roof.detachable_sections.
     main_facets = _main_house_facets(facets)
@@ -15019,6 +15406,7 @@ async def _run_analysis(
             "edge_lengths_lf": edge_lengths_lf if facets else None,
             "gutters": gutters if facets else None,
             "drawing_ready": bool(lidar_meta.get("drawing_ready")) if facets else False,
+            "drawing_quality": drawing_quality if facets else None,
             "label_check": (
                 _label_check_for_payload(
                     facets, edge_lengths_lf, round(lidar_area, 1), sections
@@ -15086,6 +15474,7 @@ async def _run_analysis(
             s_facets, s_lidar_meta, s_edges, s_gutters = await _measure_footprint(
                 structure_polygon, structure_meta.get("provider"), report
             )
+            s_drawing_quality = s_lidar_meta.pop("drawing_quality", None)
             audit_entry = audit_by_candidate.get(structure_meta.get("candidate_id")) or {}
             structures.append(
                 {
@@ -15107,7 +15496,9 @@ async def _run_analysis(
                         "source": "Microsoft Planetary Computer / USGS 3DEP COPC",
                         **s_lidar_meta,
                     },
-                    "roof": _structure_roof_payload(s_facets, s_lidar_meta, s_edges, s_gutters),
+                    "roof": _structure_roof_payload(
+                        s_facets, s_lidar_meta, s_edges, s_gutters, s_drawing_quality
+                    ),
                 }
             )
         result["structures"] = structures

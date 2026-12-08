@@ -160,6 +160,38 @@ export const sketchLineSchema = z.object({
 });
 export type SketchLine = z.infer<typeof sketchLineSchema>;
 
+/** The detection service's drawing-quality block (see the
+ * `drawing_quality` field on the base drawing schema). All
+ * distances are metres, measured on the shipped rings; null means
+ * that signal could not be measured for this drawing (e.g. a
+ * single-facet roof has no seams to score). */
+export const drawingQualitySchema = z.object({
+  facets_fitted: z.number().int().nonnegative(),
+  facets_drawn: z.number().int().nonnegative(),
+  facets_malformed: z.number().int().nonnegative(),
+  seam_chains: z.number().int().nonnegative(),
+  seam_step_chains: z.number().int().nonnegative(),
+  seam_unscored_chains: z.number().int().nonnegative(),
+  seam_mean_worst_m: z.number().finite().nonnegative().nullable(),
+  seam_max_worst_m: z.number().finite().nonnegative().nullable(),
+  seam_chains_over_gate: z.number().int().nonnegative(),
+  seam_worst_pair: z
+    .tuple([z.number().int().positive(), z.number().int().positive()])
+    .nullable(),
+  seam_worst_class: z.string().max(40).nullable(),
+  wiggle_max_m: z.number().finite().nonnegative().nullable(),
+  facet_residual_worst_m: z.number().finite().nonnegative().nullable(),
+  facet_residual_worst_facet: z.number().int().positive().nullable(),
+  facet_residuals_m: z.array(z.number().finite().nonnegative().nullable()).max(64),
+  facets_unexplained: z.number().int().nonnegative(),
+  outline_offset_median_m: z.number().finite().nullable(),
+  outline_offset_p90_abs_m: z.number().finite().nonnegative().nullable(),
+  outline_samples: z.number().int().nonnegative(),
+  label_disagreement_share: z.number().finite().min(0).max(1).nullable(),
+  label_other_share: z.number().finite().min(0).max(1).nullable(),
+});
+export type DrawingQuality = z.infer<typeof drawingQualitySchema>;
+
 const baseDrawingSchema = z.object({
   planes: z.array(planeSchema).min(1).max(100),
   /** Standalone 2-point lines drawn in Edit Sketch (a ridge, hip,
@@ -234,6 +266,18 @@ const baseDrawingSchema = z.object({
       within_tolerance: z.boolean(),
     })
     .optional(),
+  /** Drawing-quality evidence measured by the detection service on
+   * the exact rings it shipped (Phase 5i audit method, emitted as
+   * the payload's `drawing_quality` block): seam-chain deviations
+   * from the adjoining planes' intersection lines, per-facet plane
+   * residuals against the points inside each drawn polygon, eave
+   * outline offsets, and seam-label consistency. The confidence
+   * badge (src/lib/report-confidence.ts) gates on these — totals
+   * agreement alone can no longer earn "High confidence" over a
+   * flawed drawing. Absent on drawings converted before the block
+   * existed and on hand-made drawings. Scoring only: nothing here
+   * changes a measurement. */
+  drawing_quality: drawingQualitySchema.optional(),
   /** Provenance stamp for the automatic-refresh sweep (see
    * src/lib/report-refresh.ts): which drawing-pipeline version
    * produced this geometry and how the revision came to be. Written

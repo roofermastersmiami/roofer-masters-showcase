@@ -61,13 +61,13 @@ def _run(monkeypatch, shift_info):
     to_local, from_local = _transformers()
     polygon = _footprint_polygon(to_local)
     points = _gable_points()
-    base_facets, base_edges, base_ready, _ = svc._facets_from_local_points(
+    base_facets, base_edges, base_ready, _, _ = svc._facets_from_local_points(
         points, polygon, to_local, from_local
     )
     assert base_facets, "synthetic gable must produce facets"
     monkeypatch.setattr(svc, "_estimate_registration_shift", lambda polys, fl: shift_info)
     out: dict = {}
-    facets, edges, ready, _ = svc._facets_from_local_points(
+    facets, edges, ready, _, _ = svc._facets_from_local_points(
         points, polygon, to_local, from_local,
         registration=True, registration_out=out,
     )

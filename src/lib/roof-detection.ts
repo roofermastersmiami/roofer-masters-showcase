@@ -1,6 +1,7 @@
 import { z } from "zod";
 import polygonClipping from "polygon-clipping";
 import {
+  drawingQualitySchema,
   measureDrawing,
   planeInfo,
   type EdgeType,
@@ -125,6 +126,11 @@ const roofSchema = z.object({
   // for legacy hull responses and introduces micro-defects into
   // already exact tilings.
   drawing_ready: z.boolean().optional(),
+  // Drawing-quality evidence measured on the shipped rings (see
+  // services/roof-detection _drawing_quality): the confidence
+  // badge's drawing-side gates. Absent on payloads from before the
+  // block existed; null when the service could not measure it.
+  drawing_quality: drawingQualitySchema.nullable().optional(),
 });
 
 /** One building on the analysed property: the main house or a
@@ -2260,6 +2266,12 @@ export function detectedFacetsToDrawing(
       origin: "auto_measurement" as const,
       drawing_ready: drawingReady,
     },
+    // The service's drawing-quality evidence, carried verbatim:
+    // the confidence badge gates on the drawing itself, not just
+    // on totals agreement (see src/lib/report-confidence.ts).
+    ...(result.roof.drawing_quality
+      ? { drawing_quality: result.roof.drawing_quality }
+      : {}),
     geo_reference: {
       addressLatitude: originLat,
       addressLongitude: originLon,
