@@ -22,11 +22,11 @@ describe("nightly data export migration 0095", () => {
     expect(previous).toMatchObject({ idx: 94, tag: "0094_review_requests" });
     expect(entry.when).toBeGreaterThan(previous.when);
     expect(journal.entries).toHaveLength(114);
-    expect(replayWorkflow).toContain("journal.entries.length !== 113");
+    expect(replayWorkflow).toContain("journal.entries.length !== 114");
     expect(replayWorkflow).toContain("Expected 114 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 113");
+    expect(replayWorkflow).toContain("applied_count <> 114");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 113",
+      "max(sequence_no) FROM public.migration_replay_history) <> 114",
     );
   });
 

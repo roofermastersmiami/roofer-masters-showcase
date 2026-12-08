@@ -22,9 +22,9 @@ describe("invoice draw schedules migration 0103", () => {
     expect(previous).toMatchObject({ idx: 102, tag: "0102_payment_provider_layer" });
     expect(entry.when).toBeGreaterThan(previous.when);
     expect(journal.entries).toHaveLength(114);
-    expect(replayWorkflow).toContain("journal.entries.length !== 113");
+    expect(replayWorkflow).toContain("journal.entries.length !== 114");
     expect(replayWorkflow).toContain("Expected 114 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 113");
+    expect(replayWorkflow).toContain("applied_count <> 114");
   });
 
   it("creates the installments table company-scoped with member reads only", () => {

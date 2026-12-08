@@ -24,8 +24,8 @@ describe("manual calendar entries migration 0089", () => {
   });
 
   it("keeps the replay workflow counts in step", () => {
-    expect(workflow).toContain("journal.entries.length !== 113");
-    expect(workflow).toContain("applied_count <> 113");
+    expect(workflow).toContain("journal.entries.length !== 114");
+    expect(workflow).toContain("applied_count <> 114");
   });
 
   it("adds the entry columns to crm_tasks", () => {

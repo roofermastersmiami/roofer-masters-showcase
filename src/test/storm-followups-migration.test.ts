@@ -22,11 +22,11 @@ describe("storm follow-ups migration 0096", () => {
     expect(previous).toMatchObject({ idx: 95, tag: "0095_nightly_data_export" });
     expect(entry.when).toBeGreaterThan(previous.when);
     expect(journal.entries).toHaveLength(114);
-    expect(replayWorkflow).toContain("journal.entries.length !== 113");
+    expect(replayWorkflow).toContain("journal.entries.length !== 114");
     expect(replayWorkflow).toContain("Expected 114 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 113");
+    expect(replayWorkflow).toContain("applied_count <> 114");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 113",
+      "max(sequence_no) FROM public.migration_replay_history) <> 114",
     );
   });
 

@@ -22,9 +22,9 @@ describe("invoice refunds migration 0105", () => {
     expect(previous).toMatchObject({ idx: 104, tag: "0104_invoice_email_automation" });
     expect(entry.when).toBeGreaterThan(previous.when);
     expect(journal.entries).toHaveLength(114);
-    expect(replayWorkflow).toContain("journal.entries.length !== 113");
+    expect(replayWorkflow).toContain("journal.entries.length !== 114");
     expect(replayWorkflow).toContain("Expected 114 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 113");
+    expect(replayWorkflow).toContain("applied_count <> 114");
   });
 
   it("creates the refunds table with the provider-id idempotency index", () => {
