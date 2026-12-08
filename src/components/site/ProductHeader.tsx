@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
-import { LogoMark } from "./Logo";
+import { CrmLogo } from "./CrmLogo";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -17,12 +17,17 @@ export function ProductHeader() {
         <Link
           to="/for-roofers"
           aria-label="Roofer Masters CRM — what it does"
-          className="flex min-w-0 items-center gap-2.5"
+          className="flex min-w-0 items-center"
         >
-          <LogoMark className="h-8 shrink-0" />
-          <span className="truncate font-display text-lg font-extrabold tracking-tight text-foreground">
-            Roofer Masters <span className="text-primary">CRM</span>
-          </span>
+          {/* The approved CRM product lockup. On small screens the app
+              tile carries the brand alone so the trial CTA never gets
+              squeezed off the bar. */}
+          <CrmLogo variant="tile" decorative className="h-9 w-9 shrink-0 sm:hidden" />
+          <CrmLogo
+            variant="horizontal"
+            decorative
+            className="hidden h-9 w-auto shrink-0 sm:block lg:h-10"
+          />
         </Link>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">

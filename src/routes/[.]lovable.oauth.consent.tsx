@@ -2,7 +2,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
-import { Logo } from "@/components/site/Logo";
+import { CrmLogo } from "@/components/site/CrmLogo";
 import { pageMeta } from "@/lib/seo";
 import { authorizationResult, consentDecision, type ConsentProvider } from "@/lib/oauth-consent";
 
@@ -83,7 +83,7 @@ function Consent() {
   }
   return (
     <main className="mx-auto max-w-xl px-6 py-12">
-      <Logo className="mb-8 h-20" />
+      <CrmLogo className="mb-8 h-20 w-auto" />
       <h1 className="text-2xl font-bold">Connect {name} to Roofer Masters</h1>
       <p className="mt-4 text-muted-foreground">This lets {name} use this app as you.</p>
       <p className="mt-4 text-sm">Signed in as {email}</p>
