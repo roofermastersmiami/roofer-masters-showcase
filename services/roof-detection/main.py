@@ -5097,6 +5097,64 @@ def _surgery_partition_boundaries(
             for cx, cy, radius in rim_circles
         )
 
+    # Turret-ring pass (companion to the labelling-stage rim
+    # redraw): the planar facets whose tiling regions come within
+    # _RING_NEIGHBOURHOOD_M of a fitted rim circle form the cone's
+    # ring. Their mutual seams are the turret's radiating hips and
+    # the saddle facet's borders, and the production paths misdraw
+    # them in two specific ways measured on Miramar 3062: (1) a
+    # snap-refused ring chain is straightened onto the TLS line
+    # through its own displaced vertices, and that TLS line then
+    # enters the junction solve, pulling shared junctions off the
+    # plane lines of the snapped ring seams they also serve (the
+    # 5/8/10 junction sat 0.55 m from the three planes' common
+    # point for exactly this reason); (2) a cone-incident chain
+    # that is not a rim arc (it borders the cone region's claim
+    # fragment beyond the disc) is straightened into a chord,
+    # halving the border and dragging its junctions off the ring
+    # seams' plane lines (the 7/8/11 junction sat 0.22 m off the
+    # 7~8 line, compromised between two such TLS lines). The pass:
+    # straightened pieces of ring pairs carry the pair's PLANE
+    # line instead of the TLS line (three planes' pair lines are
+    # concurrent, so a ring junction solved against them lands on
+    # the common point every incident seam agrees on), and
+    # cone-incident chains whose non-cone facet is a ring facet
+    # keep their tiling trace instead of a TLS chord. Step pairs
+    # keep the production TLS path: a step border has no plane
+    # line to carry (its pair line sits tens of metres away).
+    # Houses without a cone have no ring, so the pass is inert
+    # there by construction.
+    _RING_NEIGHBOURHOOD_M = 1.6
+    ring_active: set[int] = set()
+    if rim_circles:
+        for pos in range(count):
+            if pos in curved_active:
+                continue
+            region = labels[pos]
+            if region.is_empty:
+                continue
+            for cx, cy, radius in rim_circles:
+                circle = Point(cx, cy).buffer(radius).boundary
+                if region.distance(circle) <= _RING_NEIGHBOURHOOD_M:
+                    ring_active.add(pos)
+                    break
+
+    def _is_ring_pair(pair: Any) -> bool:
+        return (
+            len(pair) == 2
+            and -1 not in pair
+            and all(k in ring_active for k in pair)
+        )
+
+    def _is_cone_ring_chain(chain: dict[str, Any]) -> bool:
+        pair = chain["pair"]
+        if len(pair) != 2 or -1 in pair:
+            return False
+        i, j = sorted(pair)
+        return (i in curved_active and j in ring_active) or (
+            j in curved_active and i in ring_active
+        )
+
     def _is_rim_chain(chain: dict[str, Any]) -> bool:
         if not rim_circles or len(chain["pair"]) != 2:
             return False
@@ -5240,6 +5298,8 @@ def _surgery_partition_boundaries(
         # exactly. The graph's adjacency is unchanged — pieces share
         # their parent chain's pair — so graph_pairs above stands.
         rebuilt_chains: list[dict[str, Any]] = []
+        ring_plane_line_pieces = 0
+        ring_trace_kept = 0
         for chain in chains:
             pair = chain["pair"]
             if (
@@ -5249,18 +5309,48 @@ def _surgery_partition_boundaries(
                 or chain["verts"][0] == chain["verts"][-1]
                 or len(chain["verts"]) < 3
                 or _is_rim_chain(chain)
+                or _is_cone_ring_chain(chain)
             ):
+                if (
+                    not chain["snap"]
+                    and len(chain["verts"]) >= 3
+                    and _is_cone_ring_chain(chain)
+                    and not _is_rim_chain(chain)
+                ):
+                    ring_trace_kept += 1
                 rebuilt_chains.append(chain)
                 continue
             pieces = _straighten_chain_pieces(chain)
             if pieces is None:
                 rebuilt_chains.append(chain)
                 continue
+            if _is_ring_pair(pair):
+                # Ring pass: the piece keeps its straightened
+                # shape (one segment between the solved junctions)
+                # but the line it contributes to the junction solve
+                # — and the line its segment is judged against — is
+                # the pair's plane-intersection line, not the TLS
+                # line through the displaced tiling vertices. Step
+                # pairs are excluded: their plane line is not a
+                # seam (see the step-pair block comment).
+                i, j = sorted(pair)
+                plane_line = pair_lines.get(pair)
+                if plane_line is not None and not _pair_step_signature(
+                    labels[i], planes[i], labels[j], planes[j]
+                ):
+                    for piece in pieces:
+                        if piece["snap"]:
+                            piece["line"] = plane_line
+                            ring_plane_line_pieces += 1
             if len(pieces) > 1:
                 chains_split += 1
             straightened += sum(1 for p in pieces if p["snap"])
             rebuilt_chains.extend(pieces)
         chains = rebuilt_chains
+        if ring_plane_line_pieces:
+            stats["ring_plane_line_pieces"] = ring_plane_line_pieces
+        if ring_trace_kept:
+            stats["ring_trace_kept"] = ring_trace_kept
     stats["chains_straightened"] = straightened
     if chains_split:
         stats["chains_split"] = chains_split

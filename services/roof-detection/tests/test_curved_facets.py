@@ -260,3 +260,107 @@ def test_flat_patio_is_never_curved():
     assert result is not None
     assert len(result["discovered"]) == 1
     assert not result["discovered"][0].get("curved")
+
+
+def test_surgery_ring_junction_solved_on_plane_lines():
+    # Turret-ring pass: three planar facets ring a cone and meet
+    # at one junction. Their planes are concurrent (the pair
+    # lines all pass through one point, the true junction), but
+    # the tiling puts the junction 1.35 m off the B~C pair line,
+    # so the B~C chain is snap-refused and production straightens
+    # it onto the TLS line through its own displaced vertices —
+    # which then drags the shared junction off the A~B and A~C
+    # plane lines in the junction solve. With a cone present the
+    # straightened ring piece must carry the pair's PLANE line,
+    # so the junction lands on the concurrency point, on all
+    # three pair lines at once. The same tiling without a curved
+    # facet keeps the production path (the junction stays off
+    # the B~C line) — the pass is inert without a cone.
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+
+    plane_a = (0.0, 0.0, 10.0)
+    plane_b = (0.866, -0.5, 1.01)
+    plane_c = (0.0, -1.0, 18.0)
+    # Pair lines: A~B -0.866x+0.5y+8.99=0, A~C y=8,
+    # B~C 0.866x+0.5y=16.99 — concurrent at P=(15, 8).
+    true_junction = (15.0, 8.0)
+    # Tiling junction: P displaced 1.35 m along the B~C normal.
+    junction = (16.17, 8.68)
+    top = (19.62, 16.0)  # on the A~B line, on the outline
+    foot = (21.19, 0.0)  # B~C chain's outline endpoint
+
+    def staircase(p, q, steps, amp, perp):
+        pts = [p]
+        for k in range(1, steps):
+            t = k / steps
+            x = p[0] + (q[0] - p[0]) * t
+            y = p[1] + (q[1] - p[1]) * t
+            s = amp if k % 2 else -amp
+            pts.append((x + perp[0] * s, y + perp[1] * s))
+        pts.append(q)
+        return pts
+
+    ab = staircase(junction, top, 5, 0.05, (-0.905, 0.426))
+    bc = staircase(junction, foot, 5, 0.25, (0.866, 0.5))
+    outline = Polygon([(0, 0), (30, 0), (30, 16), (0, 16)])
+    facet_a = Polygon(
+        [(0, 8.68), (0, 16), top] + ab[::-1][1:] + [(8, 8.68)]
+    )
+    disc = Point(18.4, 8.6).buffer(1.55, resolution=24)
+    facet_b = Polygon(
+        ab + [top, (30, 16), (30, 0), foot] + bc[::-1][1:],
+        holes=[list(disc.exterior.coords)],
+    )
+    facet_c = Polygon([(0, 0), (0, 8.68), (8, 8.68)] + bc)
+    partition = [facet_a, facet_b, facet_c, disc]
+    planes = [plane_a, plane_b, plane_c, plane_a]
+    pitches = [0.0, 45.0, 45.0, 0.0]
+    curved = {
+        3: {
+            "kind": "cone",
+            "centre": (18.4, 8.6),
+            "rim_radius_m": 1.55,
+        }
+    }
+
+    def common_vertex(polys):
+        shared = None
+        for poly in polys[:3]:
+            verts = {
+                (round(x, 6), round(y, 6))
+                for x, y in poly.exterior.coords
+            }
+            shared = verts if shared is None else shared & verts
+        assert shared
+        return next(iter(shared))
+
+    def line_dev(line, pt):
+        la, lb, lc = line
+        return abs(la * pt[0] + lb * pt[1] + lc) / math.hypot(la, lb)
+
+    bc_line = main._plane_intersection_line(plane_b, plane_c)
+    result, stats = main._surgery_partition_boundaries(
+        partition, planes, pitches, outline,
+        simplify_tol_m=0.15, curved=curved,
+    )
+    assert "fallback_reason" not in stats
+    assert stats.get("ring_plane_line_pieces", 0) >= 1
+    assert abs(unary_union(result).area - outline.area) < 1e-6
+    for i in range(4):
+        for j in range(i + 1, 4):
+            assert result[i].intersection(result[j]).area < 1e-6
+    vertex = common_vertex(result)
+    assert line_dev(bc_line, vertex) < 0.05
+    assert math.hypot(
+        vertex[0] - true_junction[0], vertex[1] - true_junction[1]
+    ) < 0.05
+
+    # Control: no curved facet — production path, the junction
+    # is solved against the TLS line and stays off the B~C line.
+    control, control_stats = main._surgery_partition_boundaries(
+        partition, planes, pitches, outline, simplify_tol_m=0.15,
+    )
+    assert "fallback_reason" not in control_stats
+    assert "ring_plane_line_pieces" not in control_stats
+    assert line_dev(bc_line, common_vertex(control)) > 0.15
