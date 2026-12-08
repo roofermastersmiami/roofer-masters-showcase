@@ -175,9 +175,7 @@ export const drawingQualitySchema = z.object({
   seam_mean_worst_m: z.number().finite().nonnegative().nullable(),
   seam_max_worst_m: z.number().finite().nonnegative().nullable(),
   seam_chains_over_gate: z.number().int().nonnegative(),
-  seam_worst_pair: z
-    .tuple([z.number().int().positive(), z.number().int().positive()])
-    .nullable(),
+  seam_worst_pair: z.tuple([z.number().int().positive(), z.number().int().positive()]).nullable(),
   seam_worst_class: z.string().max(40).nullable(),
   wiggle_max_m: z.number().finite().nonnegative().nullable(),
   facet_residual_worst_m: z.number().finite().nonnegative().nullable(),

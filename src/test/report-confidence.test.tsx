@@ -305,7 +305,9 @@ describe("drawing-quality gates (Dec 2026 — the Miramar rule)", () => {
       }),
     );
     expect(result.level).toBe("check");
-    expect(result.reasons.join(" ")).toContain("off the line where those two roof planes actually meet");
+    expect(result.reasons.join(" ")).toContain(
+      "off the line where those two roof planes actually meet",
+    );
   });
 
   it("a section missing from the drawing is review severity", () => {

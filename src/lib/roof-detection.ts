@@ -2269,9 +2269,7 @@ export function detectedFacetsToDrawing(
     // The service's drawing-quality evidence, carried verbatim:
     // the confidence badge gates on the drawing itself, not just
     // on totals agreement (see src/lib/report-confidence.ts).
-    ...(result.roof.drawing_quality
-      ? { drawing_quality: result.roof.drawing_quality }
-      : {}),
+    ...(result.roof.drawing_quality ? { drawing_quality: result.roof.drawing_quality } : {}),
     geo_reference: {
       addressLatitude: originLat,
       addressLongitude: originLon,

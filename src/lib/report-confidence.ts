@@ -238,7 +238,9 @@ export function assessDrawingQuality(
       quality.seam_worst_pair != null
         ? ` between sections ${quality.seam_worst_pair[0]} and ${quality.seam_worst_pair[1]}`
         : "";
-    const seamClass = quality.seam_worst_class ? `The ${quality.seam_worst_class} seam` : "One seam";
+    const seamClass = quality.seam_worst_class
+      ? `The ${quality.seam_worst_class} seam`
+      : "One seam";
     if (
       quality.seam_mean_worst_m > DRAWING_SEAM_REVIEW_MEAN_M ||
       (quality.seam_max_worst_m != null && quality.seam_max_worst_m > DRAWING_SEAM_REVIEW_MAX_M)
@@ -250,7 +252,10 @@ export function assessDrawingQuality(
       check.push(
         `${seamClass}${pair} sits about ${feet(quality.seam_mean_worst_m)} off the line where those two roof planes actually meet.`,
       );
-    } else if (quality.seam_max_worst_m != null && quality.seam_max_worst_m > DRAWING_SEAM_MAX_GATE_M) {
+    } else if (
+      quality.seam_max_worst_m != null &&
+      quality.seam_max_worst_m > DRAWING_SEAM_MAX_GATE_M
+    ) {
       check.push(
         `One seam wanders as much as ${feet(quality.seam_max_worst_m)} off the line where its two roof planes meet.`,
       );
@@ -263,7 +268,9 @@ export function assessDrawingQuality(
     // interior chains at all: the seams were not checked by any
     // ruler (pitch-change and step borders are checked by the
     // facet-residual gate instead, and count as covered).
-    check.push("The drawing's seams could not be checked against the lines where the roof planes meet.");
+    check.push(
+      "The drawing's seams could not be checked against the lines where the roof planes meet.",
+    );
   }
 
   if (quality.wiggle_max_m != null) {
