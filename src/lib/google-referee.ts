@@ -292,7 +292,8 @@ export function assessGoogleReferee(input: {
   // The combined scope: the caller's measured split when given,
   // else the main scope plus the section subtotals (the service
   // splits only near-flat sections, so they land in low-slope).
-  const combinedScope: RoofScopeSplit = input.combinedScope ??
+  const combinedScope: RoofScopeSplit =
+    input.combinedScope ??
     (hasSections
       ? {
           ...drawingScope,
@@ -567,12 +568,8 @@ export function refereeExtraVotes(
   const vote: AreaAgreementVote = {
     source: "Google referee",
     deltaPct: row.delta_pct,
-    ...(row.vote_source_area_sqft != null
-      ? { sourceAreaSqft: row.vote_source_area_sqft }
-      : {}),
-    ...(row.vote_drawing_area_sqft != null
-      ? { drawingAreaSqft: row.vote_drawing_area_sqft }
-      : {}),
+    ...(row.vote_source_area_sqft != null ? { sourceAreaSqft: row.vote_source_area_sqft } : {}),
+    ...(row.vote_drawing_area_sqft != null ? { drawingAreaSqft: row.vote_drawing_area_sqft } : {}),
     ...(row.verdict === "flag" || combinedScopeVote ? { note: row.explanation } : {}),
   };
   return [vote];
