@@ -73,9 +73,7 @@ interface StripeConnectViewShape {
   };
 }
 
-function makeConnectView(
-  overrides: Partial<StripeConnectViewShape> = {},
-): StripeConnectViewShape {
+function makeConnectView(overrides: Partial<StripeConnectViewShape> = {}): StripeConnectViewShape {
   return {
     feeBps: 0,
     sandbox: { platformConfigured: true, record: null, state: "not_connected" },
@@ -229,9 +227,7 @@ describe("payment settings connect surface", () => {
 
   it("connects with a live token through the server function and clears the field", async () => {
     renderSettings();
-    const input = (await screen.findByLabelText(
-      /GoCardless access token/,
-    )) as HTMLInputElement;
+    const input = (await screen.findByLabelText(/GoCardless access token/)) as HTMLInputElement;
     fireEvent.change(input, { target: { value: " live_token123 " } });
     fireEvent.click(screen.getByRole("button", { name: "Connect GoCardless" }));
     await waitFor(() =>
@@ -242,9 +238,7 @@ describe("payment settings connect surface", () => {
     // The form remounts after the settings refetch (the component's
     // draft reset), so re-query the field before checking it cleared.
     await waitFor(() =>
-      expect(
-        (screen.getByLabelText(/GoCardless access token/) as HTMLInputElement).value,
-      ).toBe(""),
+      expect((screen.getByLabelText(/GoCardless access token/) as HTMLInputElement).value).toBe(""),
     );
   });
 

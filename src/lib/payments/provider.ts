@@ -439,4 +439,3 @@ export function stripeRequirementLabel(requirement: string): string {
 export function stripeRequirementLabels(requirements: string[]): string[] {
   return [...new Set(requirements.map(stripeRequirementLabel))];
 }
-

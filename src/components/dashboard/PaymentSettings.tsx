@@ -238,9 +238,8 @@ export function PaymentSettings() {
 
             <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
               <li>
-                Create your GoCardless account — it's your own account, and payments settle to
-                your own bank. (GoCardless may ask US businesses to finish sign-up with their
-                team.){" "}
+                Create your GoCardless account — it's your own account, and payments settle to your
+                own bank. (GoCardless may ask US businesses to finish sign-up with their team.){" "}
                 <a
                   className="font-medium text-primary underline"
                   href={GOCARDLESS_CONNECT.signUpUrl}
@@ -260,14 +259,14 @@ export function PaymentSettings() {
                 </a>
               </li>
               <li>
-                In GoCardless, go to <strong>Developers → API settings → Create → Access token</strong>.
-                Choose read-write access, name it (for example “Roofer Masters CRM”), and copy the
-                token — GoCardless shows it only once.
+                In GoCardless, go to{" "}
+                <strong>Developers → API settings → Create → Access token</strong>. Choose
+                read-write access, name it (for example “Roofer Masters CRM”), and copy the token —
+                GoCardless shows it only once.
               </li>
               <li>
-                Paste the token below. It is stored on the server only: it is never shown again
-                here and never reaches a customer's browser. Pasting a new token replaces the
-                old one.
+                Paste the token below. It is stored on the server only: it is never shown again here
+                and never reaches a customer's browser. Pasting a new token replaces the old one.
               </li>
             </ol>
 
@@ -372,8 +371,8 @@ export function PaymentSettings() {
                 What works today is the recording half: a completed tap payment is verified with
                 Stripe and applied to the invoice balance. The tap itself — holding the customer's
                 card or phone against yours — runs in the Roofer Masters phone app (iPhone and
-                Android) through Stripe Terminal, and that app isn't out yet. This switch turns
-                the recording side on now and records that your company will take tap payments.
+                Android) through Stripe Terminal, and that app isn't out yet. This switch turns the
+                recording side on now and records that your company will take tap payments.
               </p>
             </div>
             <Switch
@@ -500,20 +499,19 @@ function StripeConnectSection() {
             case "platform_gateway":
               return (
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Card payments run through the platform's Stripe gateway, which isn't switched
-                  on
-                  {environment === "live" ? " yet" : " for test mode"} — connecting your own
-                  account opens as soon as it is.
+                  Card payments run through the platform's Stripe gateway, which isn't switched on
+                  {environment === "live" ? " yet" : " for test mode"} — connecting your own account
+                  opens as soon as it is.
                 </p>
               );
             case "not_connected":
               return (
                 <>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Connect your own Stripe account and card payments settle into your account
-                    and out to your bank, instead of the platform's. Stripe walks you through
-                    its sign-up — business details, ID check and where to send payouts — and
-                    handles the verification itself.
+                    Connect your own Stripe account and card payments settle into your account and
+                    out to your bank, instead of the platform's. Stripe walks you through its
+                    sign-up — business details, ID check and where to send payouts — and handles the
+                    verification itself.
                   </p>
                   <p className="mt-1 text-sm text-muted-foreground">
                     {feeBps > 0
@@ -534,8 +532,8 @@ function StripeConnectSection() {
               return (
                 <>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    You started setting up your Stripe account but didn't finish. Stripe saved
-                    what you entered — pick up right where you left off.
+                    You started setting up your Stripe account but didn't finish. Stripe saved what
+                    you entered — pick up right where you left off.
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button
@@ -553,8 +551,8 @@ function StripeConnectSection() {
               return (
                 <>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Stripe has everything you sent and is verifying it. This usually clears on
-                    its own — this page updates as soon as Stripe reports back.
+                    Stripe has everything you sent and is verifying it. This usually clears on its
+                    own — this page updates as soon as Stripe reports back.
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button
@@ -602,15 +600,12 @@ function StripeConnectSection() {
               return (
                 <>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Stripe still needs a few things before card payments can run on your
-                    account:
+                    Stripe still needs a few things before card payments can run on your account:
                   </p>
                   <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted-foreground">
-                    {stripeRequirementLabels(envView.record?.requirementsDue ?? []).map(
-                      (label) => (
-                        <li key={label}>{label}</li>
-                      ),
-                    )}
+                    {stripeRequirementLabels(envView.record?.requirementsDue ?? []).map((label) => (
+                      <li key={label}>{label}</li>
+                    ))}
                     {envView.record?.disabledReason && (
                       <li>Stripe has paused this account — the setup page shows the reason.</li>
                     )}

@@ -113,7 +113,9 @@ describe("payment provider layer rules", () => {
     expect(railBlocker("card", settings(), { cardConnected: false, achConnected: false })).toMatch(
       /platform's Stripe gateway/,
     );
-    expect(railBlocker("card", settings(), { cardConnected: true, achConnected: false })).toBeNull();
+    expect(
+      railBlocker("card", settings(), { cardConnected: true, achConnected: false }),
+    ).toBeNull();
   });
 });
 

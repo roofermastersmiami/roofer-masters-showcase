@@ -120,7 +120,9 @@ export const createMyStripeConnectLink = createServerFn({ method: "POST" })
       let record = await loadStripeConnectRecord(companyId, data.environment);
       if (data.mode === "login") {
         if (!record || !record.detailsSubmitted)
-          throw new Error("Finish the Stripe setup first — the dashboard opens once setup is done.");
+          throw new Error(
+            "Finish the Stripe setup first — the dashboard opens once setup is done.",
+          );
         const login = await stripe.accounts.createLoginLink(record.stripeAccountId);
         return { url: login.url };
       }

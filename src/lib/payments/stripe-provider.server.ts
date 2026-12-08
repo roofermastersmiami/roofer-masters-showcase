@@ -149,10 +149,7 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
         // input — the company comes from the invoice row.
         const { loadStripeConnectRecord, platformFeeBps } = await import("./provider.server");
         const { destinationChargeParams } = await import("./provider");
-        const connectRecord = await loadStripeConnectRecord(
-          invoice.company_id,
-          data.environment,
-        );
+        const connectRecord = await loadStripeConnectRecord(invoice.company_id, data.environment);
         const destination = destinationChargeParams(
           connectRecord,
           reserved.amount,
@@ -192,9 +189,7 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
               invoiceId: invoice.id,
               checkoutId: reserved.id,
               environment: data.environment,
-              ...(destination
-                ? { stripeConnectAccount: destination.transferDestination }
-                : {}),
+              ...(destination ? { stripeConnectAccount: destination.transferDestination } : {}),
             },
             expires_at: Math.floor(Date.now() / 1000) + 1800,
           },

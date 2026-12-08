@@ -20,10 +20,7 @@ export const Route = createFileRoute("/stripe-connect/refresh")({
     env: z.enum(["sandbox", "live"]).optional().catch("live"),
   }),
   head: () => ({
-    meta: [
-      { title: "Stripe Setup | Roofer Masters" },
-      { name: "robots", content: "noindex" },
-    ],
+    meta: [{ title: "Stripe Setup | Roofer Masters" }, { name: "robots", content: "noindex" }],
   }),
   component: StripeConnectRefresh,
 });
@@ -58,8 +55,8 @@ function StripeConnectRefresh() {
         {failed ? (
           <>
             <p className="mt-3 text-sm text-muted-foreground">
-              That setup link expired and a fresh one couldn't be created just now. Start again
-              from Plan &amp; billing — nothing you already entered is lost.
+              That setup link expired and a fresh one couldn't be created just now. Start again from
+              Plan &amp; billing — nothing you already entered is lost.
             </p>
             <Button asChild className="mt-6">
               <Link to="/dashboard/billing">Back to Plan &amp; billing</Link>

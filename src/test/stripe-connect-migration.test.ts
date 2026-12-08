@@ -60,7 +60,9 @@ describe("stripe connect migration 0113", () => {
       /ALTER TABLE public\.crm_company_stripe_accounts ENABLE ROW LEVEL SECURITY/,
     );
     expect(migration).toMatch(/is_crm_company_member\(company_id\)/);
-    expect(migration).toMatch(/GRANT SELECT ON public\.crm_company_stripe_accounts TO authenticated/);
+    expect(migration).toMatch(
+      /GRANT SELECT ON public\.crm_company_stripe_accounts TO authenticated/,
+    );
     expect(migration).toMatch(/GRANT ALL ON public\.crm_company_stripe_accounts TO service_role/);
     expect(migration).toMatch(/tenant-audit: reviewed/);
   });

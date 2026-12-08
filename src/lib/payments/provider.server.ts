@@ -258,13 +258,8 @@ export async function findStripeConnectCompany(
 /** Drop the record for a deauthorized account (the company can
  * connect again from settings; a deauthorized account must stop
  * receiving destination charges immediately). */
-export async function deleteStripeConnectRecordByAccount(
-  stripeAccountId: string,
-): Promise<void> {
-  await admin
-    .from("crm_company_stripe_accounts")
-    .delete()
-    .eq("stripe_account_id", stripeAccountId);
+export async function deleteStripeConnectRecordByAccount(stripeAccountId: string): Promise<void> {
+  await admin.from("crm_company_stripe_accounts").delete().eq("stripe_account_id", stripeAccountId);
 }
 
 /**

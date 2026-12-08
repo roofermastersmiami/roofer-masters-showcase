@@ -154,18 +154,16 @@ export const connectMyGoCardless = createServerFn({ method: "POST" })
       { onConflict: "company_id" },
     );
     if (settingsError) throw new Error("Could not record GoCardless as your bank provider");
-    const { error: credentialError } = await admin
-      .from("crm_company_payment_credentials")
-      .upsert(
-        {
-          company_id: companyId,
-          provider: "gocardless",
-          credential_kind: "access_token",
-          environment: data.environment satisfies PaymentEnvironment,
-          secret_value: parsed.token,
-        },
-        { onConflict: "company_id,provider,credential_kind,environment" },
-      );
+    const { error: credentialError } = await admin.from("crm_company_payment_credentials").upsert(
+      {
+        company_id: companyId,
+        provider: "gocardless",
+        credential_kind: "access_token",
+        environment: data.environment satisfies PaymentEnvironment,
+        secret_value: parsed.token,
+      },
+      { onConflict: "company_id,provider,credential_kind,environment" },
+    );
     if (credentialError)
       throw new Error("Could not save the GoCardless token — check it and try again");
     return { ok: true as const };

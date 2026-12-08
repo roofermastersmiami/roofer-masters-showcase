@@ -27,10 +27,7 @@ export const Route = createFileRoute("/stripe-connect/return")({
     env: z.enum(["sandbox", "live"]).optional().catch("live"),
   }),
   head: () => ({
-    meta: [
-      { title: "Stripe Setup | Roofer Masters" },
-      { name: "robots", content: "noindex" },
-    ],
+    meta: [{ title: "Stripe Setup | Roofer Masters" }, { name: "robots", content: "noindex" }],
   }),
   component: StripeConnectReturn,
 });
