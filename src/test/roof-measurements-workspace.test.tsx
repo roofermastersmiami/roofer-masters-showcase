@@ -68,6 +68,12 @@ vi.mock("@/lib/report-aerial.functions", () => ({
   loadReportAerial: vi.fn(async () => ({ error: "no imagery in test", stage: "imagery" })),
 }));
 
+vi.mock("@/lib/drawing-samples.functions", () => ({
+  listDrawingSamples: vi.fn(async () => []),
+  saveDrawingSample: vi.fn(async () => ({})),
+  deleteDrawingSample: vi.fn(async () => ({ ok: true })),
+}));
+
 vi.mock("@/lib/roof-drawing.functions", () => ({
   saveRoofDrawing: (input: unknown) => saveDrawingMock(input),
 }));

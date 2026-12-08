@@ -166,6 +166,12 @@ vi.mock("@/lib/aerial-photo", async (importOriginal) => {
   return { ...actual, fetchAerialPhoto: vi.fn(async () => null) };
 });
 
+vi.mock("@/lib/drawing-samples.functions", () => ({
+  listDrawingSamples: vi.fn(async () => []),
+  saveDrawingSample: vi.fn(async () => ({})),
+  deleteDrawingSample: vi.fn(async () => ({ ok: true })),
+}));
+
 vi.mock("@/lib/roof-drawing.functions", () => ({
   saveRoofDrawing: vi.fn(
     async (input: {

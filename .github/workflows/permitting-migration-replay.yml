@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 117) throw new Error(`Expected 117 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 118) throw new Error(`Expected 118 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/117: ${item.tag}`);
+            console.log(`Applying ${item.index}/118: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/117: ${item.tag}`);
+            console.log(`Applying ${item.index}/118: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 117 migrations and Permitting schema/security
+      - name: Verify all 118 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 117 THEN
-              RAISE EXCEPTION 'Expected 111 applied migrations, found %', applied_count;
+            IF applied_count <> 118 THEN
+              RAISE EXCEPTION 'Expected 118 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 117 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 118 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 117 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 118 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -1113,6 +1113,52 @@ jobs:
             RAISE NOTICE 'Verified financing settings (0117): company table, RLS enabled + forced, member read policy, no anon grants, lender/terms length checks present.';
           END
           $verify_financing$;
+          SQL
+
+      - name: Verify drawing samples (0118)
+        shell: bash
+        run: |
+          set -euo pipefail
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_samples$
+          BEGIN
+            IF to_regclass('public.crm_drawing_samples') IS NULL THEN
+              RAISE EXCEPTION 'crm_drawing_samples table missing (0118)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_class
+              WHERE relname = 'crm_drawing_samples'
+                AND relrowsecurity AND relforcerowsecurity
+            ) THEN
+              RAISE EXCEPTION 'crm_drawing_samples must have RLS enabled and forced (0118)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'crm_drawing_samples'
+                AND policyname = 'Company members read their drawing samples'
+            ) THEN
+              RAISE EXCEPTION 'crm_drawing_samples member policy missing (0118)';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants
+              WHERE table_schema = 'public'
+                AND table_name = 'crm_drawing_samples'
+                AND grantee = 'anon'
+            ) THEN
+              RAISE EXCEPTION 'anon has grants on crm_drawing_samples (0118)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM information_schema.check_constraints
+              WHERE constraint_schema = 'public'
+                AND constraint_name LIKE 'crm_drawing_samples%'
+                AND check_clause LIKE '%strokes%'
+            ) THEN
+              RAISE EXCEPTION 'crm_drawing_samples strokes array check missing (0118)';
+            END IF;
+
+            RAISE NOTICE 'Verified drawing samples (0118): samples table, RLS enabled + forced, member read policy, no anon grants, strokes array check present.';
+          END
+          $verify_samples$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline
