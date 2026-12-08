@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   createMemoryHistory,
@@ -82,6 +82,54 @@ describe("CRM product frame — source pins", () => {
     const auth = read("src/routes/auth.tsx");
     expect(auth).not.toContain("Back to website");
     expect(auth).toContain("See what the CRM does");
+  });
+});
+
+describe("CRM product logo — source pins", () => {
+  it("the product frame wears the approved CRM product logo, not the company mark", () => {
+    const header = read("src/components/site/ProductHeader.tsx");
+    expect(header).toContain('from "./CrmLogo"');
+    expect(header).toContain('variant="horizontal"');
+    expect(header).toContain('variant="tile"');
+    expect(header).not.toContain("LogoMark");
+
+    const footer = read("src/components/site/ProductFooter.tsx");
+    expect(footer).toContain('from "./CrmLogo"');
+    expect(footer).toContain('variant="reversed"');
+    expect(footer).not.toContain("LogoMark");
+  });
+
+  it("CrmLogo renders the approved vector masters", () => {
+    const crmLogo = read("src/components/site/CrmLogo.tsx");
+    for (const asset of [
+      "crm-logo-horizontal.svg",
+      "crm-logo-stacked.svg",
+      "crm-logo-reversed.svg",
+      "crm-app-tile.svg",
+    ]) {
+      expect(crmLogo, asset).toContain(asset);
+      expect(existsSync(join(ROOT, "src/assets", asset)), asset).toBe(true);
+    }
+  });
+
+  it("the auth and account-flow pages identify the product, not the company", () => {
+    for (const route of [
+      "src/routes/auth.tsx",
+      "src/routes/reset-password.tsx",
+      "src/routes/stripe-connect.return.tsx",
+      "src/routes/stripe-connect.refresh.tsx",
+      "src/routes/[.]lovable.oauth.consent.tsx",
+    ]) {
+      const source = read(route);
+      expect(source, route).toContain("CrmLogo");
+      expect(source, route).not.toContain('from "@/components/site/Logo"');
+    }
+  });
+
+  it("the consumer website keeps the company logo", () => {
+    const siteHeader = read("src/components/site/SiteHeader.tsx");
+    expect(siteHeader).toContain('from "./Logo"');
+    expect(siteHeader).not.toContain("CrmLogo");
   });
 });
 

@@ -8,7 +8,9 @@ import { REVIEW_REQUEST_BANNED_PATTERNS } from "@/lib/review-request";
  *
  * The installability pieces landed across PR #425 (app icons + manifest +
  * service worker) and the canonical-logo icon rebuild (touch icon v3,
- * cache rm-crm-v5). This suite pins the whole contract so a future change
+ * cache rm-crm-v5); the CRM product-logo round replaced the icon art
+ * with Fredy's approved product tile (touch icon v4, cache rm-crm-v6).
+ * This suite pins the whole contract so a future change
  * cannot silently break home-screen installs or regress the icon
  * delivery:
  *
@@ -18,9 +20,9 @@ import { REVIEW_REQUEST_BANNED_PATTERNS } from "@/lib/review-request";
  *    root document meta;
  *  - every icon the manifest and the root document reference exists in
  *    public/ at exactly the pixel size it declares (PNG IHDR);
- *  - the root document links the manifest and the CURRENT canonical
- *    touch icon (v3) — never the deleted v2 URL;
- *  - the service worker stays on the reviewed rm-crm-v5 cache, precaches
+ *  - the root document links the manifest and the CURRENT product
+ *    touch icon (v4) — never the deleted v3 or v2 URLs;
+ *  - the service worker stays on the reviewed rm-crm-v6 cache, precaches
  *    the shell + manifest + icons, and keeps its never-cache rules
  *    (cross-origin, /api/, PDFs, /version.json, non-GET) — authenticated
  *    CRM data is never cached;
@@ -88,28 +90,30 @@ describe("installable PWA (WS6)", () => {
     }
   });
 
-  it("root document links the manifest, theme color and the v3 touch icon", () => {
+  it("root document links the manifest, theme color and the v4 touch icon", () => {
     expect(rootRoute).toContain('{ rel: "manifest", href: "/manifest.webmanifest" }');
     expect(rootRoute).toContain(`{ name: "theme-color", content: "${manifest.theme_color}" }`);
-    expect(rootRoute).toContain('href: "/apple-touch-icon-v3.png"');
+    expect(rootRoute).toContain('href: "/apple-touch-icon-v4.png"');
     expect(rootRoute).toContain('{ name: "apple-mobile-web-app-capable", content: "yes" }');
-    // The rejected glossy icon URL stays deleted.
+    // The superseded icon URLs stay deleted.
+    expect(rootRoute).not.toContain("apple-touch-icon-v3");
     expect(rootRoute).not.toContain("apple-touch-icon-v2");
-    const touchIcon = resolve(publicDir, "apple-touch-icon-v3.png");
+    const touchIcon = resolve(publicDir, "apple-touch-icon-v4.png");
     expect(existsSync(touchIcon)).toBe(true);
     expect(pngSize(touchIcon)).toEqual({ width: 180, height: 180 });
+    expect(existsSync(resolve(publicDir, "apple-touch-icon-v3.png"))).toBe(false);
     expect(existsSync(resolve(publicDir, "apple-touch-icon-v2.png"))).toBe(false);
   });
 
-  it("service worker precaches the shell on the reviewed v5 cache", () => {
-    expect(serviceWorker).toContain('const VERSION = "rm-crm-v5"');
+  it("service worker precaches the shell on the reviewed v6 cache", () => {
+    expect(serviceWorker).toContain('const VERSION = "rm-crm-v6"');
     for (const url of [
       "/manifest.webmanifest",
       "/icons/icon-192.png",
       "/icons/icon-512.png",
       "/icons/maskable-512.png",
       "/apple-touch-icon.png",
-      "/apple-touch-icon-v3.png",
+      "/apple-touch-icon-v4.png",
       "/favicon.png",
     ]) {
       expect(serviceWorker, url).toContain(`"${url}"`);
