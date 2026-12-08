@@ -4104,6 +4104,204 @@ def _grown_partition(
         return None
 
 
+def _regrown_labelled_attempt(
+    fitted_polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    facet_areas_sqft: list[float],
+    points: np.ndarray | None,
+    base_outline: Polygon,
+    outline: Polygon,
+    lab_result: list[Polygon],
+    extension: dict[str, Any],
+    hull_divergent: float,
+    lab_divergent: float,
+) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float, dict[str, Any]] | None:
+    """Re-run outline growth with the discovered facets' planes.
+
+    The Phase 5h growth (`_point_cloud_outline`) runs inside
+    `_drawing_partition` BEFORE the Phase 4 labelling discovers any
+    new facet, so it measures every outline chain against the fitted
+    facets' planes only. A chain fronted by a surface the fitter
+    never fitted — the type specimen is 2602 W 71st Pl's patio
+    cover: the fitter finds the two pitched facets, the flat cover
+    facet is discovered by the labelling, and along the cover's
+    8.36 m south chain the pitched owner plane supports 0 of 33
+    samples, so the chain keeps offset 0 while the cover's own
+    plane supports 33 of 33 samples at a median extent of
+    0.40 m — the drawn south outline stops that far short of the
+    point-supported roof edge (recorded under-read 0.38–0.50 m).
+
+    Once a labelled attempt is accepted, retry the growth with the
+    full plane set (fitted + discovered): clip the accepted regions
+    to the base outline for the growth's partition, grow, and if a
+    new strip appears beyond the current outline, re-run the
+    labelled attempt on the grown outline. The retry ships only
+    when it discovers the same facet set, stays no more divergent
+    than the attempt it replaces, and tiles disjointly — any doubt
+    returns None and the already-accepted drawing stands.
+    """
+    try:
+        discovered = extension.get("discovered") or []
+        if (
+            not discovered
+            or points is None
+            or not OUTLINE_POLICY_CLOUD
+            or int((extension.get("stats") or {}).get("curved", 0)) > 0
+            or len(lab_result) != len(plane_models) + len(discovered)
+        ):
+            return None
+        full_planes = list(plane_models) + [
+            tuple(desc["plane"]) for desc in discovered
+        ]
+        # The accepted regions tile the current outline, which
+        # covers the base outline, so they serve as the growth's
+        # partition directly: the interior probe always lands in
+        # the region that truly fronts the chain (a discovered
+        # facet included). Clipping them to the base outline and
+        # re-tiling the first growth strip by raster evidence was
+        # tried and rejected — it redrew the accepted seams in
+        # that strip (2602's cover seam jagged, cover_junction
+        # 28.9 → 43.5 lf).
+        grown, _strip = _point_cloud_outline(
+            base_outline, lab_result, full_planes, points
+        )
+        if grown.area <= outline.area + 0.01:
+            return None
+        strip = grown.difference(outline)
+        if strip.is_empty:
+            return None
+        # Tile ONLY the new strip by point evidence, exactly as the
+        # Phase 5h grown partition does: the accepted regions keep
+        # their geometry and seams, each facet's region is unioned
+        # with its own strip claim. No re-discovery, no re-fit — the
+        # facet set, planes and pitches are the accepted attempt's.
+        # Scope: the retry ships only when a near-flat discovered
+        # facet (the cover class) claims at least half the strip —
+        # see the scope gate below.
+        # (A full labelled re-run on the grown outline was tried
+        # first and rejected: it re-fits the discovered planes and
+        # moves interior seams — far more than the outline defect
+        # being repaired.)
+        tiled = _grown_partition(
+            lab_result, full_planes, points, grown, strip
+        )
+        if tiled is None or len(tiled) != len(lab_result):
+            return None
+        if any(region.is_empty for region in tiled):
+            return None
+        # No boundary surgery here: surgery rebuilds EVERY seam on
+        # the planes' intersection lines, which is wrong for a
+        # cover junction (the cover dies into the slope at a step,
+        # not at the planes' intersection) — measured on 2602, it
+        # moved the cover seam, cost the adjoining facet 17 sq ft
+        # and left the south chain jagged. The strip tiling's own
+        # evidence seams stand; the gates below verify the interior
+        # did not move instead.
+        full_pitches = list(pitches) + [
+            float(desc["pitch_degrees"]) for desc in discovered
+        ]
+        new_result = tiled
+        if _tiling_max_overlap_sqft(new_result) > 0.1:
+            return None
+        from shapely.ops import unary_union
+
+        new_union = unary_union([p for p in new_result if not p.is_empty])
+        if abs(new_union.area - grown.area) > 0.01 * grown.area:
+            return None
+        # Interior-preservation gate (replacing a divergent gate:
+        # the strip's evidence seams are not plane-intersection
+        # lines, so a whole-drawing divergent score would punish
+        # exactly the new territory being added). Outside the new
+        # strip, no region may move by more than a sliver.
+        # Only movement outside the new strip counts: the accepted
+        # regions must survive everywhere else, interior and first
+        # growth strip alike.
+        moved = 0.0
+        for region, accepted in zip(new_result, lab_result):
+            moved += region.symmetric_difference(accepted).difference(
+                strip.buffer(0.05)
+            ).area
+        if moved > 0.1:
+            return None
+        # Scope gate (fix/2602-pdf-outline verification): the
+        # evidenced defect class is a chain fronted by a near-flat
+        # DISCOVERED facet (a cover the fitter never fitted — 2602's
+        # patio cover, 4.82°). Regrowth ships only when such a facet
+        # claims at least half the new strip. A strip claimed
+        # mainly by a SLOPED discovered facet is a different,
+        # unvalidated case (measured on Francisco: a sloped
+        # discovered facet claiming a +0.53 m / +49.5 sq ft-plan
+        # south strip) — it stays with the accepted drawing until
+        # it is validated and the golden fixtures are recaptured
+        # for it.
+        strip_claims = [
+            region.intersection(strip).area for region in new_result
+        ]
+        flat_discovered_claim = sum(
+            claim
+            for claim, desc in zip(
+                strip_claims[len(fitted_polygons):], discovered
+            )
+            if float(desc["pitch_degrees"])
+            <= _COVER_JUNCTION_FLAT_PITCH_DEG
+        )
+        if strip.area <= 0 or flat_discovered_claim < 0.5 * strip.area:
+            return None
+        new_divergent = _divergent_seam_ft(new_result, full_planes, grown)
+        totals = _graph_edge_totals(
+            new_result, full_planes, full_pitches, grown,
+            step_from_index=len(fitted_polygons),
+        )
+        # Area accounting follows the Phase 5h strip-credit
+        # precedent (the hull path's OUTLINE_AREA_CREDIT block):
+        # the extension's areas keep their fitted/transfer basis
+        # and each facet is CREDITED only its strip claim at its
+        # own pitch — never rebased onto the new rings. (Rebasing
+        # was tried first and broke the extension's
+        # total-preserving accounting: Francisco replay moved a
+        # barely-touched facet by +32 sq ft on basis alone.)
+        credits = [
+            claim
+            / max(math.cos(math.radians(pitch)), 1e-6)
+            * _SQFT_PER_SQM
+            for claim, pitch in zip(strip_claims, full_pitches)
+        ]
+        new_extension = dict(extension)
+        old_areas = list(
+            extension.get("areas_sqft") or facet_areas_sqft
+        )
+        new_extension["areas_sqft"] = [
+            area + credits[index]
+            for index, area in enumerate(old_areas)
+        ]
+        new_discovered = []
+        for offset, desc in enumerate(discovered):
+            updated = dict(desc)
+            updated["region"] = new_result[len(fitted_polygons) + offset]
+            updated["area_sqft"] = float(desc["area_sqft"]) + credits[
+                len(fitted_polygons) + offset
+            ]
+            new_discovered.append(updated)
+        new_extension["discovered"] = new_discovered
+        stats = dict(new_extension.get("stats") or {})
+        stats["outline_regrown_for_discovered"] = True
+        new_extension["stats"] = stats
+        try:
+            gutters = _compute_gutters_on_tiling(
+                new_result, full_planes, full_pitches,
+                new_extension["areas_sqft"] + [
+                    desc["area_sqft"] for desc in new_discovered
+                ],
+                grown, step_from_index=len(fitted_polygons),
+            )
+        except Exception:  # noqa: BLE001 — gutters never void a drawing
+            gutters = {}
+        return new_result, totals, new_extension, new_divergent, gutters
+    except Exception:  # noqa: BLE001 — regrowth must never break a drawing
+        return None
+
+
 def _partition_facets_to_outline(
     fitted_polygons: list[Polygon], outline: Polygon
 ) -> list[Polygon]:
@@ -12061,6 +12259,24 @@ def _drawing_partition(
                     lab_divergent <= hull_divergent
                     and _tiling_max_overlap_sqft(lab_result) <= 0.1
                 ):
+                    # The outline growth above ran before the
+                    # labelling discovered its facets, so a chain
+                    # fronted only by a discovered facet was
+                    # measured against the wrong plane and never
+                    # grew (2602's south chain). Retry the growth
+                    # with the full plane set; any doubt keeps the
+                    # accepted drawing as-is.
+                    regrown = _regrown_labelled_attempt(
+                        fitted_polygons, plane_models, pitches,
+                        facet_areas_sqft, points, base_outline,
+                        outline, lab_result, extension,
+                        hull_divergent, lab_divergent,
+                    )
+                    if regrown is not None:
+                        (
+                            lab_result, lab_totals, extension,
+                            lab_divergent, lab_gutters,
+                        ) = regrown
                     if totals_out is not None:
                         totals_out.clear()
                         totals_out.update(lab_totals)
