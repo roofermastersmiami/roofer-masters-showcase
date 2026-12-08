@@ -15,7 +15,7 @@ const replayWorkflow = readFileSync(
 );
 
 describe("stripe connect migration 0113", () => {
-  it("registers migration 0113 after 0111 and bumps the replay counts to 115", () => {
+  it("registers migration 0113 after 0111 and bumps the replay counts to 116", () => {
     const entry = journal.entries.find(
       (item: { tag: string }) => item.tag === "0113_stripe_connect",
     );
@@ -26,12 +26,12 @@ describe("stripe connect migration 0113", () => {
     expect(previous).toBeDefined();
     expect(entry.idx).toBe(previous.idx + 1);
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(115);
-    expect(replayWorkflow).toContain("journal.entries.length !== 115");
-    expect(replayWorkflow).toContain("Expected 115 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 115");
+    expect(journal.entries).toHaveLength(116);
+    expect(replayWorkflow).toContain("journal.entries.length !== 116");
+    expect(replayWorkflow).toContain("Expected 116 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 116");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 115",
+      "max(sequence_no) FROM public.migration_replay_history) <> 116",
     );
     expect(replayWorkflow).toContain("Verify stripe connect accounts (0113)");
   });

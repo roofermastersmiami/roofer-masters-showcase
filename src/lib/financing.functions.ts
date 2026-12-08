@@ -48,7 +48,7 @@ export const getMyFinancingSettings = createServerFn({ method: "GET" })
   .handler(async ({ context }): Promise<FinancingSettingsView> => {
     const { companyId } = await callerCompany(context, false);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    // crm_company_financing_settings arrives with migration 0115; the
+    // crm_company_financing_settings arrives with migration 0116; the
     // generated types predate it, so the read goes through an untyped
     // handle (the pattern payment-settings.functions.ts uses for the
     // 0102 tables).

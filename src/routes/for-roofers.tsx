@@ -587,7 +587,7 @@ function ForRoofersPage() {
             className="animate-fade-up mt-5 text-sm text-navy-foreground/70"
             style={{ animationDelay: "360ms" }}
           >
-            Every new account starts with a 30-day Pro trial.
+            Every new account starts with a 30-day Pro trial — 3 roof measurements included.
           </p>
         </div>
       </section>

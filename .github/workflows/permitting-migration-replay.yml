@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 115) throw new Error(`Expected 115 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 116) throw new Error(`Expected 116 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/115: ${item.tag}`);
+            console.log(`Applying ${item.index}/116: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/115: ${item.tag}`);
+            console.log(`Applying ${item.index}/116: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 115 migrations and Permitting schema/security
+      - name: Verify all 116 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 115 THEN
+            IF applied_count <> 116 THEN
               RAISE EXCEPTION 'Expected 111 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 115 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 116 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 115 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 116 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -825,7 +825,169 @@ jobs:
           $verify_prefs$;
           SQL
 
-      - name: Verify company financing settings (0115)
+      - name: Verify trial limits — 3-measurement cap and trial-end pause (0115)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          -- Two fresh self-serve signups: real dated Pro trials, exactly
+          -- the state create_crm_company_with_setup (0100) creates.
+          INSERT INTO auth.users (
+            id, aud, role, email, encrypted_password, email_confirmed_at,
+            raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+          ) VALUES
+            ('00000000-0000-4000-8000-000000000301', 'authenticated', 'authenticated',
+             'trial-replay-one@example.invalid', '', now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now()),
+            ('00000000-0000-4000-8000-000000000302', 'authenticated', 'authenticated',
+             'trial-replay-two@example.invalid', '', now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now());
+
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000301', false);
+          SELECT public.create_crm_company_with_setup(
+            'Trial Replay One Roofing', '305-555-0130', 'Miami-Dade'
+          ) AS trial_company_a;
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000302', false);
+          SELECT public.create_crm_company_with_setup(
+            'Trial Replay Two Roofing', '305-555-0131', 'Broward'
+          ) AS trial_company_b;
+
+          DO $verify_trial$
+          DECLARE
+            company_a uuid;
+            company_b uuid;
+            fixture_company uuid := '00000000-0000-4000-8000-000000000043';
+            cust uuid;
+            prop uuid;
+            blocked_message text;
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'crm_trial_insert_block') THEN
+              RAISE EXCEPTION 'crm_trial_insert_block function missing (0115)';
+            END IF;
+            IF (SELECT count(*) FROM pg_trigger
+                WHERE tgname = 'crm_trial_guard_measurement' AND NOT tgisinternal) <> 1 THEN
+              RAISE EXCEPTION 'measurement guard trigger missing (0115)';
+            END IF;
+            IF (SELECT count(*) FROM pg_trigger
+                WHERE tgname = 'crm_trial_guard_new_work' AND NOT tgisinternal) <> 6 THEN
+              RAISE EXCEPTION 'new-work guard triggers missing (0115)';
+            END IF;
+
+            SELECT id INTO company_a FROM public.crm_companies
+            WHERE name = 'Trial Replay One Roofing';
+            SELECT id INTO company_b FROM public.crm_companies
+            WHERE name = 'Trial Replay Two Roofing';
+
+            -- The cap, through the real creation RPC: the first three
+            -- measurements succeed (performed below in the outer block,
+            -- since the RPC reads auth.uid()); here we assert the
+            -- guard function itself agrees at each count.
+            IF public.crm_trial_insert_block(company_a, true) IS NOT NULL THEN
+              RAISE EXCEPTION 'Fresh trial company must start unblocked (0115)';
+            END IF;
+
+            -- Expire company A's trial: everything new pauses.
+            UPDATE public.crm_company_subscriptions
+            SET trial_ends_at = now() - interval '1 day'
+            WHERE company_id = company_a;
+            IF public.crm_trial_insert_block(company_a, true) <> 'trial_expired' THEN
+              RAISE EXCEPTION 'Expired trial must block measurements (0115)';
+            END IF;
+            IF public.crm_trial_insert_block(company_a, false) <> 'trial_expired' THEN
+              RAISE EXCEPTION 'Expired trial must block new work (0115)';
+            END IF;
+            BEGIN
+              INSERT INTO public.roof_jobs (title, company_id)
+              VALUES ('Trial Replay Blocked Job', company_a);
+              RAISE EXCEPTION 'Expired-trial job insert was not blocked (0115)';
+            EXCEPTION WHEN OTHERS THEN
+              blocked_message := SQLERRM;
+              IF blocked_message NOT LIKE 'trial_expired%' THEN
+                RAISE EXCEPTION 'Job insert blocked with the wrong error: % (0115)', blocked_message;
+              END IF;
+            END;
+            BEGIN
+              INSERT INTO public.crm_customers (name, company_id)
+              VALUES ('Trial Replay Blocked Customer', company_a);
+              RAISE EXCEPTION 'Expired-trial customer insert was not blocked (0115)';
+            EXCEPTION WHEN OTHERS THEN
+              blocked_message := SQLERRM;
+              IF blocked_message NOT LIKE 'trial_expired%' THEN
+                RAISE EXCEPTION 'Customer insert blocked with the wrong error: % (0115)', blocked_message;
+              END IF;
+            END;
+
+            -- Company B picks a plan: even with its trial end in the
+            -- past, an active subscription is never gated.
+            UPDATE public.crm_company_subscriptions
+            SET status = 'active', trial_ends_at = now() - interval '1 day'
+            WHERE company_id = company_b;
+            IF public.crm_trial_insert_block(company_b, true) IS NOT NULL THEN
+              RAISE EXCEPTION 'Active-plan company must never be trial-gated (0115)';
+            END IF;
+
+            -- The grandfathered fixture company (0100 backfill state:
+            -- trialing, trial_ends_at NULL) keeps measuring freely.
+            IF public.crm_trial_insert_block(fixture_company, true) IS NOT NULL THEN
+              RAISE EXCEPTION 'Open-ended (NULL trial end) company must never be gated (0115)';
+            END IF;
+            INSERT INTO public.crm_customers (name, company_id)
+            VALUES ('Trial Replay Fixture Customer', fixture_company) RETURNING id INTO cust;
+            INSERT INTO public.crm_properties (company_id, customer_id, label, address, notes)
+            VALUES (fixture_company, cust, 'Roof report property', '100 Trial Replay Way', '')
+            RETURNING id INTO prop;
+            INSERT INTO public.roof_report_orders (company_id, customer_id, property_id, address, title, provider, notes)
+            VALUES (fixture_company, cust, prop, '100 Trial Replay Way', 'Trial Replay Fixture', 'manual', '');
+
+            RAISE NOTICE 'Verified trial gates (0115): guard function + 7 triggers, expired trials pause new work, active plans and open-ended companies are never gated.';
+          END
+          $verify_trial$;
+
+          -- The cap end-to-end through the real RPC, as company A's
+          -- owner, with the trial window restored to the future: three
+          -- measurements land, the fourth is refused by name.
+          UPDATE public.crm_company_subscriptions
+          SET trial_ends_at = now() + interval '30 days'
+          WHERE company_id = (SELECT id FROM public.crm_companies WHERE name = 'Trial Replay One Roofing');
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000301', false);
+          SELECT public.create_roof_report_request(
+            '1001 Trial Cap Avenue, Miami, FL', 'Trial Cap One', 'manual', '', '', '');
+          SELECT public.create_roof_report_request(
+            '1002 Trial Cap Avenue, Miami, FL', 'Trial Cap Two', 'manual', '', '', '');
+          SELECT public.create_roof_report_request(
+            '1003 Trial Cap Avenue, Miami, FL', 'Trial Cap Three', 'manual', '', '', '');
+          DO $verify_cap$
+          DECLARE
+            company_a uuid;
+            blocked_message text;
+          BEGIN
+            SELECT id INTO company_a FROM public.crm_companies
+            WHERE name = 'Trial Replay One Roofing';
+            IF (SELECT count(*) FROM public.roof_report_orders WHERE company_id = company_a) <> 3 THEN
+              RAISE EXCEPTION 'Trial company must hold exactly 3 measurements at the cap (0115)';
+            END IF;
+            IF public.crm_trial_insert_block(company_a, true) <> 'trial_measurement_limit' THEN
+              RAISE EXCEPTION 'Guard must report the measurement limit at 3 (0115)';
+            END IF;
+            BEGIN
+              PERFORM public.create_roof_report_request(
+                '1004 Trial Cap Avenue, Miami, FL', 'Trial Cap Four', 'manual', '', '', '');
+              RAISE EXCEPTION 'The 4th trial measurement was not blocked (0115)';
+            EXCEPTION WHEN OTHERS THEN
+              blocked_message := SQLERRM;
+              IF blocked_message NOT LIKE 'trial_measurement_limit%' THEN
+                RAISE EXCEPTION '4th measurement blocked with the wrong error: % (0115)', blocked_message;
+              END IF;
+            END;
+            IF (SELECT count(*) FROM public.roof_report_orders WHERE company_id = company_a) <> 3 THEN
+              RAISE EXCEPTION 'A blocked measurement must leave no order behind (0115)';
+            END IF;
+            RAISE NOTICE 'Verified trial cap (0115): 3 measurements succeed through the RPC, the 4th is refused and leaves nothing behind.';
+          END
+          $verify_cap$;
+          SQL
+
+      - name: Verify company financing settings (0116)
         shell: bash
         run: |
           set -euo pipefail
@@ -833,21 +995,21 @@ jobs:
           DO $verify_financing$
           BEGIN
             IF to_regclass('public.crm_company_financing_settings') IS NULL THEN
-              RAISE EXCEPTION 'crm_company_financing_settings table missing (0115)';
+              RAISE EXCEPTION 'crm_company_financing_settings table missing (0116)';
             END IF;
             IF NOT EXISTS (
               SELECT 1 FROM pg_class
               WHERE relname = 'crm_company_financing_settings'
                 AND relrowsecurity AND relforcerowsecurity
             ) THEN
-              RAISE EXCEPTION 'crm_company_financing_settings must have RLS enabled and forced (0115)';
+              RAISE EXCEPTION 'crm_company_financing_settings must have RLS enabled and forced (0116)';
             END IF;
             IF NOT EXISTS (
               SELECT 1 FROM pg_policies
               WHERE schemaname = 'public' AND tablename = 'crm_company_financing_settings'
                 AND policyname = 'Company members read their financing settings'
             ) THEN
-              RAISE EXCEPTION 'crm_company_financing_settings member policy missing (0115)';
+              RAISE EXCEPTION 'crm_company_financing_settings member policy missing (0116)';
             END IF;
             IF EXISTS (
               SELECT 1 FROM information_schema.role_table_grants
@@ -855,16 +1017,16 @@ jobs:
                 AND table_name = 'crm_company_financing_settings'
                 AND grantee = 'anon'
             ) THEN
-              RAISE EXCEPTION 'anon has grants on crm_company_financing_settings (0115)';
+              RAISE EXCEPTION 'anon has grants on crm_company_financing_settings (0116)';
             END IF;
             IF (SELECT count(*) FROM information_schema.check_constraints
                 WHERE constraint_schema = 'public'
                   AND constraint_name LIKE 'crm_company_financing_settings%'
                   AND (check_clause LIKE '%lender_name%' OR check_clause LIKE '%terms_text%')) <> 2 THEN
-              RAISE EXCEPTION 'crm_company_financing_settings length checks missing (0115)';
+              RAISE EXCEPTION 'crm_company_financing_settings length checks missing (0116)';
             END IF;
 
-            RAISE NOTICE 'Verified financing settings (0115): company table, RLS enabled + forced, member read policy, no anon grants, lender/terms length checks present.';
+            RAISE NOTICE 'Verified financing settings (0116): company table, RLS enabled + forced, member read policy, no anon grants, lender/terms length checks present.';
           END
           $verify_financing$;
           SQL

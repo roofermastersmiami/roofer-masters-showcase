@@ -55,6 +55,19 @@ meter runs from the first roof, while ours runs only past a monthly bundle
   isn't live anyway). Most roofing companies have a small office team; Pro
   is where the money is, and $149 is well inside the $109–$349 band
   competitors already proved roofers will pay.
+- **Trial limits (decided by Fredy, Dec 7 2026):** the 30-day Pro trial
+  includes **3 roof measurements in total** — deliberately tight, so a
+  trialist quickly reaches the real choice: subscribe (Pro includes 15
+  measurements a month) or pay per measurement ($15 each, the plan
+  overage rate). When the trial ends with no plan chosen, creating new
+  work pauses; every record stays readable and exportable. Enforced in
+  the database by migration 0115 (the cap counts roof_report_orders
+  created during the trial; refreshing an existing report never counts).
+  One trial per company: a company is created once, with exactly one
+  subscription record, and an account that already holds a workspace
+  cannot start another. Companies whose trial record carries no end
+  date — every company that predates self-serve signup, Roofer Masters
+  included — are never capped or paused.
 - **Scale at $249** stays under Roofr's $349 top while covering multi-crew
   operations; the unlimited-measurement ceiling is its headline.
 - **Annual billing:** offer two months free (pay for 10) when billing turns
