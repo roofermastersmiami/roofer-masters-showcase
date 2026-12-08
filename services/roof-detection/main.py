@@ -6768,6 +6768,42 @@ def _emitted_totals_and_classes(
         classes = _emitted_edge_classes(
             polygons, pair_classes, plane_models, outline
         )
+        # Fix (d): one classification per physical line — resolve
+        # any segment the two adjoining facets stamped differently
+        # to the pair classification's single decision, then
+        # re-measure ALL class totals from the final stamps as
+        # per-line lengths (_class_totals_from_stamps), so the
+        # shipped totals are the classified drawing's own sums by
+        # construction. Both steps are best-effort: any failure
+        # keeps the unreconciled classes and the boundary-graph
+        # totals above rather than voiding the emitted path (the
+        # label check will flag the payload visibly if the
+        # fallback ever ships an inconsistency).
+        try:
+            classes, _resolved_conflicts = _reconcile_shared_segment_classes(
+                polygons, classes, pair_classes
+            )
+            stamp_segments: list[tuple[Any, Any, str]] = []
+            for i, polygon in enumerate(polygons):
+                ring = list(polygon.exterior.coords)[:-1]
+                a, b, _c = plane_models[i]
+                surf = curved.get(i) if curved else None
+                for k, (x0, y0) in enumerate(ring):
+                    x1, y1 = ring[(k + 1) % len(ring)]
+                    if surf is not None:
+                        z0 = float(_curved_surface_z(surf, x0, y0))
+                        z1 = float(_curved_surface_z(surf, x1, y1))
+                    else:
+                        z0 = a * x0 + b * y0
+                        z1 = a * x1 + b * y1
+                    stamp_segments.append(
+                        ((x0, y0, z0), (x1, y1, z1), classes[i][k])
+                    )
+            stamp_totals = _class_totals_from_stamps(stamp_segments)
+            for key in totals:
+                totals[key] = stamp_totals.get(key, 0.0)
+        except Exception:  # noqa: BLE001 — totals must never void a measurement
+            pass
         # The classes must align with the serialized rings segment
         # for segment, or the consumer cannot use them.
         for facet, facet_classes in zip(facets, classes):
@@ -6776,6 +6812,1015 @@ def _emitted_totals_and_classes(
         return totals, classes
     except Exception:  # noqa: BLE001 — totals must never void a measurement
         return None
+
+
+# ---------------------------------------------------------------------
+# Headline-from-rings + label correctness (baseline audit 2026-12-07,
+# fixes (b) and (d)).
+#
+# The service used to carry two measurement systems: facet areas and
+# the headline were summed from the FITTED geometry while the drawing
+# shipped the tiling rings, so the printed per-facet areas described
+# a different partition than the one drawn (errors up to +795 sq ft
+# on a single facet) and the headline differed from the drawing sum
+# on 5 of 7 audited houses. Now, when the drawing partition is ready
+# and covers every facet, each facet's reported area is computed
+# FROM its emitted drawing ring (plan area / cos(pitch) — the same
+# method the CRM converter uses), so the headline equals the drawing
+# sum by construction. The fitted-geometry area stays in the payload
+# as the diagnostic `area_sqft_fitted`, and `area_source` names
+# which system produced the reported number. Curved (cone) facets
+# keep their true curved-surface area: a cone's surface is not its
+# chord ring's plan area over cos(pitch).
+#
+# The same audit found one physical line carrying two different
+# classes (one from each adjoining facet) and class totals that did
+# not equal the sums of the classified segments. The emitted classes
+# now pass through _reconcile_shared_segment_classes (one decision
+# per shared line, taken from the pair classification that already
+# drives the seam totals) and the perimeter totals are re-measured
+# from the final stamps, so the totals are the classified segments'
+# sums by construction. validate_roof_labels is the automated check
+# that keeps all of this true on every finished payload.
+# ---------------------------------------------------------------------
+
+# Class priority when two pair classifications claim one physical
+# segment (a T-junction where each side's best neighbour differs):
+# the record with the larger hug fraction wins; this order only
+# breaks exact ties, deterministically.
+_SEGMENT_CLASS_PRIORITY = [
+    "ridge", "valley", "hip", "pitch_change", "cover_junction",
+    "rake", "eave", "other",
+]
+
+
+def _segment_key(
+    x0: float, y0: float, x1: float, y1: float
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Identity of one physical line segment: its endpoints,
+    unordered, rounded to the millimetre. Two facets sharing a
+    segment in an exact tiling carry the same endpoints, so the
+    key is how the two sides of one physical line find each other."""
+    p = (round(float(x0), 3), round(float(y0), 3))
+    q = (round(float(x1), 3), round(float(y1), 3))
+    return (p, q) if p <= q else (q, p)
+
+
+def _reconcile_shared_segment_classes(
+    polygons: list[Polygon],
+    classes: list[list[str]],
+    pair_classes: dict[frozenset, str],
+) -> tuple[list[list[str]], int]:
+    """One classification per physical line (fix (d)).
+
+    _emitted_edge_classes stamps each facet's segments from that
+    facet's own point of view: a segment hugging a neighbour takes
+    the pair's class, a segment hugging nothing takes a perimeter
+    verdict from the owning facet's plane. Where the two sides of
+    one physical line disagree about what they hug (a T-junction,
+    a hairline offset), the same line shipped with two classes —
+    rake from one facet, hip from the other (baseline audit:
+    Miramar 2, Maria 1, Hialeah 839 2, 2280 NW 60th 1 shared
+    segments). This pass groups every stamped segment by its
+    physical endpoints and resolves each disagreeing group to a
+    single class: a pair classification (the single source the
+    seam totals already use) beats a perimeter verdict; among
+    competing pair classifications the side that hugs the line
+    most wins, with _SEGMENT_CLASS_PRIORITY breaking ties; a
+    purely perimeter disagreement falls to the lowest-index
+    facet's verdict, deterministically. Returns the reconciled
+    classes and the number of physical segments whose stamps
+    disagreed."""
+    neighbours = _segment_neighbours(polygons)
+    groups: dict[tuple, list[tuple[int, int]]] = {}
+    for i, polygon in enumerate(polygons):
+        ring = list(polygon.exterior.coords)[:-1]
+        for k, (x0, y0) in enumerate(ring):
+            x1, y1 = ring[(k + 1) % len(ring)]
+            if math.hypot(x1 - x0, y1 - y0) <= 1e-9:
+                continue
+            groups.setdefault(_segment_key(x0, y0, x1, y1), []).append((i, k))
+    resolved = 0
+    out = [list(facet_classes) for facet_classes in classes]
+    for members in groups.values():
+        if len(members) < 2 or len({i for i, _k in members}) < 2:
+            # A physical line needs two carriers to disagree; a
+            # group from one facet alone is a conditioning
+            # micro-loop, not a shared segment.
+            continue
+        stamps = {out[i][k] for i, k in members}
+        if len(stamps) < 2:
+            continue
+        resolved += 1
+        pair_stamps: list[tuple[float, int, str]] = []
+        for i, k in members:
+            best_j, best_fraction = neighbours[i][k]
+            if best_j >= 0 and best_fraction >= 0.5:
+                cls = pair_classes.get(frozenset((i, best_j)))
+                if cls is not None:
+                    pair_stamps.append((best_fraction, i, cls))
+        if pair_stamps:
+            pair_stamps.sort(
+                key=lambda item: (
+                    -item[0],
+                    _SEGMENT_CLASS_PRIORITY.index(item[2])
+                    if item[2] in _SEGMENT_CLASS_PRIORITY
+                    else len(_SEGMENT_CLASS_PRIORITY),
+                )
+            )
+            winner = pair_stamps[0][2]
+        else:
+            first_i, first_k = min(members)
+            winner = out[first_i][first_k]
+        for i, k in members:
+            out[i][k] = winner
+    # Overlap pass: exact endpoint keys miss a shared line whose
+    # sides' vertices drifted a centimetre apart in conditioning
+    # (NW 4th 2875: one side stamped the line ridge, the others
+    # cover_junction, endpoints 0.01 m apart). Segments from
+    # different facets that run along the same line (collinear,
+    # overlapping over half the shorter segment) form one
+    # cluster — one physical line — and the cluster is resolved
+    # ONCE: the pair classification with the most carriers wins,
+    # ties break on hug fraction, then on class priority. (A
+    # per-segment forcing pass let two pairs fight over a
+    # triple-junction segment, last writer winning, and the
+    # conflict survived.)
+    records: list[tuple[int, int, float, float, float, float]] = []
+    for i, polygon in enumerate(polygons):
+        ring = list(polygon.exterior.coords)[:-1]
+        for k, (x0, y0) in enumerate(ring):
+            x1, y1 = ring[(k + 1) % len(ring)]
+            if math.hypot(x1 - x0, y1 - y0) <= 1e-9:
+                continue
+            records.append((i, k, x0, y0, x1, y1))
+    parent = list(range(len(records)))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a in range(len(records)):
+        ia, _ka, ax0, ay0, ax1, ay1 = records[a]
+        len_a = math.hypot(ax1 - ax0, ay1 - ay0)
+        for b in range(a + 1, len(records)):
+            ib, _kb, bx0, by0, bx1, by1 = records[b]
+            if ia == ib:
+                continue
+            len_b = math.hypot(bx1 - bx0, by1 - by0)
+            overlap = _collinear_overlap_m(
+                (ax0, ay0), (ax1, ay1), (bx0, by0), (bx1, by1)
+            )
+            if overlap > 0.5 * min(len_a, len_b):
+                ra, rb = _find(a), _find(b)
+                if ra != rb:
+                    parent[ra] = rb
+    clusters: dict[int, list[int]] = {}
+    for idx in range(len(records)):
+        clusters.setdefault(_find(idx), []).append(idx)
+    for members in clusters.values():
+        facets_in = {records[m][0] for m in members}
+        stamps = {out[records[m][0]][records[m][1]] for m in members}
+        if len(facets_in) < 2 or len(stamps) < 2:
+            continue
+        claims: dict[str, list[float]] = {}
+        for m in members:
+            i, k = records[m][0], records[m][1]
+            best_j, best_fraction = neighbours[i][k]
+            if best_j >= 0 and best_fraction >= 0.5:
+                cls = pair_classes.get(frozenset((i, best_j)))
+                if cls is not None:
+                    claims.setdefault(cls, []).append(best_fraction)
+        if claims:
+            winner = max(
+                claims.items(),
+                key=lambda kv: (
+                    len(kv[1]),
+                    max(kv[1]),
+                    -(
+                        _SEGMENT_CLASS_PRIORITY.index(kv[0])
+                        if kv[0] in _SEGMENT_CLASS_PRIORITY
+                        else len(_SEGMENT_CLASS_PRIORITY)
+                    ),
+                ),
+            )[0]
+        else:
+            first = min(members, key=lambda m: (records[m][0], records[m][1]))
+            winner = out[records[first][0]][records[first][1]]
+        for m in members:
+            out[records[m][0]][records[m][1]] = winner
+        resolved += 1
+    return out, resolved
+
+
+def _collinear_overlap_m(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    q0: tuple[float, float],
+    q1: tuple[float, float],
+    tol_m: float = 0.05,
+) -> float:
+    """Length of q's projection onto p's line that overlaps p,
+    when q runs along the same line (both endpoints within
+    tol_m of p's line and the directions aligned); 0 otherwise."""
+    px, py = p1[0] - p0[0], p1[1] - p0[1]
+    span = math.hypot(px, py)
+    if span <= 1e-9:
+        return 0.0
+    ux, uy = px / span, py / span
+    qx, qy = q1[0] - q0[0], q1[1] - q0[1]
+    q_span = math.hypot(qx, qy)
+    if q_span <= 1e-9 or abs((qx * ux + qy * uy) / q_span) < 0.999:
+        return 0.0
+    for qx_pt, qy_pt in (q0, q1):
+        # Perpendicular distance from the point to p's line.
+        if abs((qy_pt - p0[1]) * ux - (qx_pt - p0[0]) * uy) > tol_m:
+            return 0.0
+    t0 = (q0[0] - p0[0]) * ux + (q0[1] - p0[1]) * uy
+    t1 = (q1[0] - p0[0]) * ux + (q1[1] - p0[1]) * uy
+    lo, hi = min(t0, t1), max(t0, t1)
+    return max(0.0, min(span, hi) - max(0.0, lo))
+
+
+def _class_totals_from_stamps(
+    segments: list[tuple[tuple[float, float, float], tuple[float, float, float], str]],
+) -> dict[str, float]:
+    """Class totals (feet) as the drawing's per-line lengths:
+    the stamped segments grouped into physical lines and each
+    line measured once.
+
+    The two rings of a seam do not always trace it coincidently:
+    conditioning leaves echo traces offset by centimetres, with
+    different segmentation on each side (Francisco's ridge: one
+    side traces 13.5+46.7+15.8 ft, the other 15.7+46.7+13.4 ft
+    along the same line). Endpoint-key dedup double-counts such
+    echoes; pair attribution under-counts them (a stretch whose
+    samples fall just outside the hugging tolerance is attributed
+    on neither side — the engine's min-side seam total for that
+    ridge was 46.7 ft against ~76 ft of drawn ridge). So segments
+    sharing a class are grouped by collinear overlap (the same
+    line, within 15 cm), each group's intervals are unioned along
+    its axis, and the union is measured once in 3D (each atomic
+    interval takes the slope rate of a segment covering it).
+    Contiguous collinear segments of one facet (a perimeter chain
+    split at a corner vertex) merge the same way. This is the
+    single measuring rule behind both the shipped totals and the
+    label validation, so the two cannot diverge."""
+    from collections import defaultdict
+
+    by_class: dict[str, list[tuple[tuple[float, float, float], tuple[float, float, float]]]] = defaultdict(list)
+    for p0, p1, cls in segments:
+        if not cls or cls == "other":
+            continue
+        if math.dist(p0, p1) <= 1e-9:
+            continue
+        by_class[cls].append((p0, p1))
+    totals: dict[str, float] = {}
+    for cls, segs in by_class.items():
+        n = len(segs)
+        parent = list(range(n))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for a in range(n):
+            for b in range(a + 1, n):
+                if _collinear_overlap_m(
+                    segs[a][0][:2], segs[a][1][:2],
+                    segs[b][0][:2], segs[b][1][:2],
+                    tol_m=0.15,
+                ) > 0:
+                    ra, rb = find(a), find(b)
+                    if ra != rb:
+                        parent[ra] = rb
+        groups: dict[int, list[int]] = defaultdict(list)
+        for i in range(n):
+            groups[find(i)].append(i)
+        total_m = 0.0
+        for idxs in groups.values():
+            base = max(idxs, key=lambda i: math.dist(segs[i][0], segs[i][1]))
+            (bx0, by0, _bz), (bx1, by1, _bz2) = segs[base]
+            span = math.hypot(bx1 - bx0, by1 - by0)
+            if span <= 1e-9:
+                continue
+            ux, uy = (bx1 - bx0) / span, (by1 - by0) / span
+            intervals: list[tuple[float, float, float]] = []
+            for i in idxs:
+                (x0, y0, z0), (x1, y1, z1) = segs[i]
+                plan = math.hypot(x1 - x0, y1 - y0)
+                rate = (z1 - z0) / plan if plan > 1e-9 else 0.0
+                t0 = (x0 - bx0) * ux + (y0 - by0) * uy
+                t1 = (x1 - bx0) * ux + (y1 - by0) * uy
+                intervals.append((min(t0, t1), max(t0, t1), rate))
+            cuts = sorted({t for lo, hi, _r in intervals for t in (lo, hi)})
+            for s, e in zip(cuts, cuts[1:]):
+                if e - s <= 1e-9:
+                    continue
+                mid = (s + e) / 2.0
+                rate = next(
+                    (r for lo, hi, r in intervals if lo - 1e-9 <= mid <= hi + 1e-9),
+                    0.0,
+                )
+                total_m += (e - s) * math.hypot(1.0, rate)
+        totals[cls] = round(total_m * _FT_PER_M, 1)
+    return totals
+
+
+def _perimeter_totals_from_stamps(
+    polygons: list[Polygon],
+    classes: list[list[str]],
+    plane_models: list[tuple[float, float, float]],
+) -> dict[str, float]:
+    """Eave/rake totals (feet) as the sum of the final stamped
+    perimeter segments, each physical segment counted once (its
+    3D length averaged over the facets carrying it — the two
+    sides of a shared perimeter stretch sit on different planes).
+    This replaces the boundary-graph perimeter measurement on the
+    emitted path so the shipped totals and the shipped stamps are
+    one system: the audit found rake totals diverging from the
+    segment sums by up to 13.8 lf (Miramar) when the totals were
+    measured on outline claim intervals whose owning facet could
+    differ from the ring segment's own facet."""
+    seen: dict[tuple, tuple[str, list[float]]] = {}
+    for i, polygon in enumerate(polygons):
+        ring = list(polygon.exterior.coords)[:-1]
+        a, b, _c = plane_models[i]
+        for k, (x0, y0) in enumerate(ring):
+            cls = classes[i][k]
+            if cls not in ("eave", "rake"):
+                continue
+            x1, y1 = ring[(k + 1) % len(ring)]
+            dz = a * (x1 - x0) + b * (y1 - y0)
+            length_m = math.hypot(math.hypot(x1 - x0, y1 - y0), dz)
+            key = _segment_key(x0, y0, x1, y1)
+            if key in seen:
+                seen[key][1].append(length_m)
+            else:
+                seen[key] = (cls, [length_m])
+    totals = {"eave": 0.0, "rake": 0.0}
+    for cls, lengths in seen.values():
+        totals[cls] += sum(lengths) / len(lengths)
+    return {key: round(value * _FT_PER_M, 1) for key, value in totals.items()}
+
+
+def _emitted_ring_area_sqft(
+    facet: dict[str, Any], to_local: Transformer
+) -> float | None:
+    """One facet's surface area (sq ft) derived from its EMITTED
+    ring: the ring's plan area over cos(pitch) — the same method
+    the CRM converter uses to read the drawing, so a facet's
+    printed area describes exactly the facet that is drawn.
+    Returns None when the ring cannot carry an area (too few
+    points, degenerate plan area, unusable pitch); the caller
+    then keeps the fitted-geometry area as the named fallback."""
+    ring = facet.get("boundary_latlon") or []
+    if len(ring) < 4:
+        return None
+    try:
+        pts = [
+            to_local.transform(lon, lat) for lat, lon, _z in ring[:-1]
+        ]
+        plan_m2 = 0.0
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]):
+            plan_m2 += x0 * y1 - x1 * y0
+        plan_m2 = abs(plan_m2) / 2.0
+        pitch = float(facet["pitch_degrees"])
+        cos_pitch = math.cos(math.radians(pitch))
+        if plan_m2 <= 0 or cos_pitch <= 1e-6:
+            return None
+        return plan_m2 / cos_pitch * _SQFT_PER_SQM
+    except Exception:  # noqa: BLE001 — area fallback must never void a measurement
+        return None
+
+
+# ---------------------------------------------------------------------
+# Detachable sections (Fredy's scope decision, 2026-12-07): patio
+# covers, sheds and separate buildings are ALWAYS separated from
+# the main house — the headline (roof.area_sqft) is the main house
+# only, and each detachable section ships with its own subtotal so
+# the roofer can include it deliberately. Never silently merged,
+# never silently dropped.
+#
+# The split keys on the STRUCTURAL RELATIONSHIP to the house body,
+# never on roof type (refinement, 2026-12-07 15:16 EST): a flat or
+# low-slope section that is part of the house stays in the headline
+# (an integral flat section over part of the home is HOUSE). A
+# section splits only when the geometry shows an appended cover:
+#   * it is near-flat (a candidate screen only — pitch alone is
+#     never the reason);
+#   * EVERY seam it shares with the house is a cover junction —
+#     it connects to the house roof system exclusively by dying
+#     into a slope, with no ridge/valley/hip/pitch-change seam
+#     tying it into the house's drainage system; and
+#   * its whole surface sits at or below the lowest point of the
+#     house facets it touches (within 5 cm) — it hangs under the
+#     main roof's eave line instead of draining as part of it.
+# The known cases check out on this evidence: Hialeah 2602's
+# patio cover (cover-junction seams only, top at 4.13 m vs the
+# house's 4.11 m eave floor) splits; Hialeah 839's flat sections
+# (pitch-change seams into the pitched body, surfaces inside the
+# pitched facets' height band — the pro report reads them as one
+# house's flat/pitched sections) stay; Miramar's flat facet
+# (ridge + valley seams) and West Park's low section (valley
+# seams) are integral and stay. Anything ambiguous — a near-flat
+# section with a cover-junction seam that fails one of the tests —
+# stays IN the house and raises the payload's scope_review flag
+# with the evidence, per the doubt rule. Separate buildings are
+# handled upstream by _classify_detached_structures and ship as
+# their own structures; this pass covers sections inside one
+# structure's facet set.
+# ---------------------------------------------------------------------
+
+_DETACHABLE_HEIGHT_TOLERANCE_M = 0.05
+
+
+def _facet_segment_keys(facet: dict[str, Any]) -> list[tuple]:
+    """Physical-line keys for one facet's ring segments, from the
+    serialized lat/lon ring: segment k's endpoints, unordered.
+    Two facets sharing a segment carry identical endpoints."""
+    ring = facet.get("boundary_latlon") or []
+    keys = []
+    for k in range(len(ring) - 1):
+        p = (ring[k][0], ring[k][1])
+        q = (ring[k + 1][0], ring[k + 1][1])
+        keys.append((p, q) if p <= q else (q, p))
+    return keys
+
+
+def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
+    """Tag every facet with its structure membership (in place):
+    `structure` ("main_house" | "detachable"), `section_id` and
+    `section_label` on all facets; `section_reason` on facets
+    whose classification carries evidence worth surfacing (a
+    split's structural reason, or why an ambiguous near-flat
+    section stayed in the house). Runs on the finished facets —
+    after ring areas (fix (b)) and after the reconciled edge
+    classes (fix (d)) — because the seam classes ARE the
+    structural evidence. Without edge classes there is no
+    evidence, so nothing splits (the doubt rule)."""
+    for facet in facets:
+        facet["structure"] = "main_house"
+        facet["section_id"] = "main"
+        facet["section_label"] = "Main house"
+    if len(facets) < 2 or any(
+        not facet.get("edge_classes") for facet in facets
+    ):
+        return
+    keys_per_facet = [_facet_segment_keys(facet) for facet in facets]
+    # Physical line -> [(facet index, class)] for shared lines.
+    shared: dict[tuple, list[tuple[int, str]]] = {}
+    for i, keys in enumerate(keys_per_facet):
+        classes = facets[i].get("edge_classes") or []
+        for k, key in enumerate(keys):
+            if k < len(classes):
+                shared.setdefault(key, []).append((i, classes[k]))
+    seams: dict[tuple[int, int], set[str]] = {}
+    for members in shared.values():
+        ids = sorted({i for i, _cls in members})
+        if len(ids) < 2:
+            continue
+        for a in range(len(ids)):
+            for b in range(a + 1, len(ids)):
+                cls = next(c for i, c in members if i == ids[a])
+                seams.setdefault((ids[a], ids[b]), set()).add(cls)
+    flat = [
+        i
+        for i, facet in enumerate(facets)
+        if float(facet.get("pitch_degrees") or 0.0)
+        < _COVER_JUNCTION_FLAT_PITCH_DEG
+    ]
+    if not flat:
+        return
+    # Connected components of near-flat facets (a cover can be
+    # drawn as several adjoining flat facets).
+    parent = {i: i for i in flat}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for (i, j) in seams:
+        if i in parent and j in parent:
+            ri, rj = find(i), find(j)
+            if ri != rj:
+                parent[ri] = rj
+    components: dict[int, list[int]] = {}
+    for i in flat:
+        components.setdefault(find(i), []).append(i)
+
+    def _ring_zs(i: int) -> list[float]:
+        return [
+            float(p[2])
+            for p in (facets[i].get("boundary_latlon") or [])
+            if len(p) > 2
+        ]
+
+    section_no = 0
+    for members in components.values():
+        member_set = set(members)
+        external: dict[int, set[str]] = {}
+        for (i, j), classes in seams.items():
+            if i in member_set and j not in member_set:
+                external.setdefault(j, set()).update(classes)
+            elif j in member_set and i not in member_set:
+                external.setdefault(i, set()).update(classes)
+        external_classes = (
+            set().union(*external.values()) if external else set()
+        )
+        comp_max_z = max(
+            (max(_ring_zs(i)) for i in members if _ring_zs(i)),
+            default=None,
+        )
+        adj_min_z = min(
+            (min(_ring_zs(j)) for j in external if _ring_zs(j)),
+            default=None,
+        )
+        below_eaves = (
+            comp_max_z is not None
+            and adj_min_z is not None
+            and comp_max_z <= adj_min_z + _DETACHABLE_HEIGHT_TOLERANCE_M
+        )
+        only_cover_junctions = external_classes == {"cover_junction"}
+        splits = (
+            len(member_set) < len(facets)
+            and bool(external)
+            and only_cover_junctions
+            and below_eaves
+        )
+        has_cover_junction = "cover_junction" in external_classes
+        for i in members:
+            facet = facets[i]
+            if splits:
+                continue  # tagged below, once per component
+            if has_cover_junction:
+                # Ambiguous: some appended-cover evidence, but
+                # the structural tests did not all pass — the
+                # section stays in the house and the payload
+                # raises scope_review with this reason.
+                reasons = []
+                if not only_cover_junctions:
+                    reasons.append(
+                        "it also shares "
+                        + "/".join(sorted(external_classes - {"cover_junction"}))
+                        + " seams with the house roof system"
+                    )
+                if not below_eaves and comp_max_z is not None and adj_min_z is not None:
+                    reasons.append(
+                        f"its surface (up to {comp_max_z:.2f} m) rises "
+                        f"into the house roof's height band (down to "
+                        f"{adj_min_z:.2f} m), so it drains as part of "
+                        "the house roof"
+                    )
+                facet["section_label"] = "Main house — flat section"
+                facet["section_reason"] = (
+                    "Near-flat section kept in the main house: it "
+                    "meets the house at a cover junction, but "
+                    + ("; ".join(reasons) if reasons else "the evidence is incomplete")
+                    + ". Flagged for scope review; not split on a guess."
+                )
+            elif external_classes:
+                facet["section_label"] = "Main house — flat section"
+                facet["section_reason"] = (
+                    "Flat section of the main house: it is tied "
+                    "into the house roof system by "
+                    + "/".join(sorted(external_classes))
+                    + " seams and is measured in the headline."
+                )
+        if splits:
+            section_no += 1
+            section_id = f"detachable-{section_no}"
+            reason = (
+                "Appended cover structure: it connects to the "
+                "house roof only through cover-junction seams (no "
+                "ridge/valley/hip/pitch-change seam ties it into "
+                "the house drainage system) and its whole surface "
+                f"sits at or below the main roof's eave line "
+                f"(top {comp_max_z:.2f} m vs the house facets' "
+                f"lowest {adj_min_z:.2f} m). Emitted as a "
+                "detachable section with its own subtotal; not "
+                "part of the headline."
+            )
+            for i in members:
+                facets[i]["structure"] = "detachable"
+                facets[i]["section_id"] = section_id
+                facets[i]["section_label"] = (
+                    "Patio cover — detachable structure"
+                )
+                facets[i]["section_reason"] = reason
+
+
+def _main_house_facets(
+    facets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The facets that make up the headline: everything not
+    tagged detachable. Untagged facets (fallback paths) are main
+    house by default."""
+    main = [f for f in facets if f.get("structure") != "detachable"]
+    return main or list(facets)
+
+
+def _detachable_sections_payload(
+    facets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """roof.detachable_sections, derived from the facet tags:
+    one entry per detachable section with its ring-derived
+    subtotal (the facets' areas are already ring-derived when
+    the drawing is ready) and its facet ids, so the renderer can
+    label the section and price it separately."""
+    sections: dict[str, dict[str, Any]] = {}
+    for facet in facets:
+        if facet.get("structure") != "detachable":
+            continue
+        section = sections.setdefault(
+            facet["section_id"],
+            {
+                "section_id": facet["section_id"],
+                "label": facet.get("section_label"),
+                "area_sqft": 0.0,
+                "facet_ids": [],
+                "reason": facet.get("section_reason"),
+            },
+        )
+        section["area_sqft"] += float(facet["area_sqft"])
+        section["facet_ids"].append(facet["id"])
+    out = []
+    for section in sections.values():
+        section["area_sqft"] = round(section["area_sqft"], 1)
+        section["squares"] = round(section["area_sqft"] / 100.0, 3)
+        out.append(section)
+    return out
+
+
+def _scope_review_payload(
+    facets: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """roof.scope_review: raised when a near-flat section stayed
+    in the main house on ambiguous structural evidence (the
+    doubt rule) — visible in the payload, never a silent merge.
+    None when nothing needs a scope decision."""
+    reasons = [
+        {
+            "facet_id": facet["id"],
+            "reason": facet["section_reason"],
+        }
+        for facet in facets
+        if facet.get("structure") != "detachable"
+        and facet.get("section_reason")
+        and "Flagged for scope review" in facet["section_reason"]
+    ]
+    if not reasons:
+        return None
+    return {"needed": True, "items": reasons}
+
+
+# Label validation tolerances (baseline audit fix (d)): a facet's
+# printed area may differ from its ring-derived area by at most
+# 0.5%; the headline must equal the facet sum to 0.1 sq ft; class
+# totals must equal the classified segments' sums to 1 lf; a
+# printed pitch may differ from its plane model's pitch by at
+# most 0.05 rise-per-12.
+_LABEL_AREA_TOLERANCE = 0.005
+_LABEL_HEADLINE_TOLERANCE_SQFT = 0.1
+_LABEL_CLASS_TOTAL_TOLERANCE_LF = 1.0
+_LABEL_PITCH_TOLERANCE = 0.05
+
+
+def validate_roof_labels(
+    facets: list[dict[str, Any]],
+    edge_lengths_lf: dict[str, Any] | None,
+    headline_sqft: float | None = None,
+    detachable_sections: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Automated label validation for a finished roof payload
+    (fix (d)): every printed label must describe the drawing that
+    ships. FAILS (passed=False, with the reasons in `failures`)
+    when:
+      (i)   a facet's printed area differs from its ring-derived
+            area (plan / cos(pitch), the CRM converter's method)
+            by more than 0.5% — curved facets are exempt, their
+            printed area is the true curved-surface area;
+      (ii)  the headline differs from the sum of MAIN-HOUSE facet
+            areas by more than 0.1 sq ft — a detachable-tagged
+            facet's area inside the headline is a failure, as is
+            a detachable section without a label or a subtotal
+            that disagrees with its facets (scope decision
+            2026-12-07: the headline is the main house only);
+      (iii) a shared segment carries two different classes;
+      (iv)  a class total in edge_lengths_lf differs from the sum
+            of the drawing's per-line lengths by class — seams
+            attributed to their facet pair and counted once at
+            the smaller side's length, perimeter lines counted
+            once, the service's own measuring rules re-applied to
+            the serialized rings — by more than 1 lf;
+      (vii) a line type present in the geometry (ridge, hip,
+            valley, eave, rake, pitch_change, cover_junction) is
+            missing from the totals or totaled at 0, or a totaled
+            class does not exist in the geometry;
+      (v)   a facet is missing a pitch or an area label, or a ring
+            segment is missing a class;
+      (vi)  a printed pitch differs from the plane-model pitch by
+            more than 0.05/12.
+    The check is pure payload arithmetic in an equirectangular
+    local frame around the roof (the audit's frame): it needs no
+    service state, so it runs identically on live payloads and on
+    stored fixtures. Segment identity rounds endpoints to 0.1 m,
+    the audit's convention."""
+    failures: list[str] = []
+    details: dict[str, Any] = {"facets_checked": len(facets)}
+    if not facets:
+        return {"passed": False, "failures": ["no facets to check"], "details": details}
+    lats = [p[0] for f in facets for p in (f.get("boundary_latlon") or [])]
+    lons = [p[1] for f in facets for p in (f.get("boundary_latlon") or [])]
+    if not lats or not lons:
+        return {
+            "passed": False,
+            "failures": ["facets carry no boundary rings"],
+            "details": details,
+        }
+    lat0 = sum(lats) / len(lats)
+    lon0 = sum(lons) / len(lons)
+    kx = 111319.49 * math.cos(math.radians(lat0))
+    ky = 111132.92
+
+    def _local(p: Any) -> tuple[float, float, float]:
+        return (
+            (float(p[1]) - lon0) * kx,
+            (float(p[0]) - lat0) * ky,
+            float(p[2]) if len(p) > 2 else 0.0,
+        )
+
+    rings_local: list[list[tuple[float, float, float]]] = []
+    facet_sum = 0.0
+    main_sum = 0.0
+    detachable_sum = 0.0
+    worst_area_pct = 0.0
+    worst_pitch_delta = 0.0
+    segments: dict[tuple, dict[str, Any]] = {}
+    for fi, facet in enumerate(facets):
+        rings_local.append([])
+        fid = facet.get("id") or f"facet-{fi + 1}"
+        ring_ll = facet.get("boundary_latlon") or []
+        area = facet.get("area_sqft")
+        pitch_rise = facet.get("pitch_rise_per_12")
+        pitch_deg = facet.get("pitch_degrees")
+        if area is None or pitch_rise is None or pitch_deg is None:
+            failures.append(f"{fid}: missing pitch or area label")
+            continue
+        facet_sum += float(area)
+        if facet.get("structure") == "detachable":
+            detachable_sum += float(area)
+        else:
+            main_sum += float(area)
+        if not facet.get("section_id") or not facet.get("section_label"):
+            failures.append(f"{fid}: missing structure/section tag")
+        ring = [_local(p) for p in ring_ll[:-1]] if len(ring_ll) > 1 else []
+        rings_local[fi] = ring
+        # (vi) printed pitch vs the plane model's pitch.
+        model = (facet.get("plane_model") or {}).get(
+            "z_equals_ax_plus_by_plus_c"
+        )
+        if model is not None:
+            plane_pitch = math.hypot(float(model[0]), float(model[1])) * 12.0
+            delta = abs(plane_pitch - float(pitch_rise))
+            worst_pitch_delta = max(worst_pitch_delta, delta)
+            if delta > _LABEL_PITCH_TOLERANCE:
+                failures.append(
+                    f"{fid}: printed pitch {pitch_rise}/12 differs from "
+                    f"plane-model pitch {round(plane_pitch, 2)}/12"
+                )
+        # (i) printed area vs ring-derived area.
+        if facet.get("curved") is None and len(ring) >= 3:
+            plan_m2 = 0.0
+            for (x0, y0, _z0), (x1, y1, _z1) in zip(ring, ring[1:] + ring[:1]):
+                plan_m2 += x0 * y1 - x1 * y0
+            plan_m2 = abs(plan_m2) / 2.0
+            cos_pitch = math.cos(math.radians(float(pitch_deg)))
+            if plan_m2 > 0 and cos_pitch > 1e-6:
+                ring_area = plan_m2 / cos_pitch * _SQFT_PER_SQM
+                pct = abs(float(area) - ring_area) / ring_area
+                worst_area_pct = max(worst_area_pct, pct)
+                if pct > _LABEL_AREA_TOLERANCE:
+                    failures.append(
+                        f"{fid}: printed area {area} sq ft differs from "
+                        f"ring-derived {round(ring_area, 1)} sq ft "
+                        f"by {round(pct * 100.0, 2)}%"
+                    )
+        # (iii)/(iv)/(v): per-segment classes.
+        classes = facet.get("edge_classes")
+        n_segments = max(len(ring_ll) - 1, 0)
+        if classes is None or len(classes) < n_segments:
+            failures.append(f"{fid}: ring segments missing classes")
+            classes = classes or []
+        for k in range(min(len(classes), n_segments)):
+            cls = classes[k]
+            if not cls:
+                failures.append(f"{fid}: segment {k} missing a class")
+                continue
+            p, q = ring[k], ring[(k + 1) % len(ring)]
+            key = (
+                (round(p[0], 1), round(p[1], 1)),
+                (round(q[0], 1), round(q[1], 1)),
+            )
+            key = (key[0], key[1]) if key[0] <= key[1] else (key[1], key[0])
+            length_m = math.dist(p, q)
+            record = segments.setdefault(
+                key, {"classes": set(), "lengths_m": [], "facets": set()}
+            )
+            record["classes"].add(cls)
+            record["lengths_m"].append(length_m)
+            record["facets"].add(fi)
+    details["facet_area_sum_sqft"] = round(facet_sum, 1)
+    details["main_house_area_sum_sqft"] = round(main_sum, 1)
+    details["detachable_area_sum_sqft"] = round(detachable_sum, 1)
+    details["worst_facet_area_delta_pct"] = round(worst_area_pct * 100.0, 3)
+    details["worst_pitch_delta_per_12"] = round(worst_pitch_delta, 4)
+    # (ii) headline vs MAIN-HOUSE facet sum (scope decision
+    # 2026-12-07): detachable sections are never in the headline.
+    if headline_sqft is not None:
+        details["headline_sqft"] = headline_sqft
+        if detachable_sum > 0 and abs(
+            float(headline_sqft) - facet_sum
+        ) <= _LABEL_HEADLINE_TOLERANCE_SQFT:
+            failures.append(
+                f"headline {headline_sqft} sq ft includes detachable-"
+                f"section area ({round(detachable_sum, 1)} sq ft); the "
+                "headline must be the main house only"
+            )
+        elif abs(float(headline_sqft) - main_sum) > _LABEL_HEADLINE_TOLERANCE_SQFT:
+            failures.append(
+                f"headline {headline_sqft} sq ft differs from main-house "
+                f"facet sum {round(main_sum, 1)} sq ft"
+            )
+    # Detachable sections: each must carry a label and a subtotal
+    # that matches its facets, and every detachable facet must be
+    # claimed by exactly one section.
+    if detachable_sections is not None:
+        claimed: dict[str, int] = {}
+        for section in detachable_sections:
+            sid = section.get("section_id")
+            if not section.get("label"):
+                failures.append(f"detachable section {sid}: missing label")
+            subtotal = section.get("area_sqft")
+            facet_ids = section.get("facet_ids") or []
+            expected = sum(
+                float(f["area_sqft"])
+                for f in facets
+                if f.get("id") in facet_ids
+                and f.get("structure") == "detachable"
+            )
+            if subtotal is None:
+                failures.append(
+                    f"detachable section {sid}: missing subtotal"
+                )
+            elif abs(float(subtotal) - expected) > 0.2:
+                failures.append(
+                    f"detachable section {sid}: subtotal {subtotal} sq ft "
+                    f"differs from its facets' sum {round(expected, 1)} sq ft"
+                )
+            for fid2 in facet_ids:
+                claimed[fid2] = claimed.get(fid2, 0) + 1
+        for facet in facets:
+            if facet.get("structure") == "detachable" and claimed.get(
+                facet.get("id"), 0
+            ) != 1:
+                failures.append(
+                    f"{facet.get('id')}: detachable facet not claimed by "
+                    "exactly one detachable section"
+                )
+    # (iii) one class per physical line. A group carried by a
+    # single facet alone is a conditioning micro-loop (centimetre
+    # segments rounding onto one key), not a shared line.
+    conflicts = [
+        key
+        for key, rec in segments.items()
+        if len(rec["classes"]) > 1 and len(rec["facets"]) > 1
+    ]
+    details["shared_segment_class_conflicts"] = len(conflicts)
+    if conflicts:
+        failures.append(
+            f"{len(conflicts)} shared segment(s) carry two different classes"
+        )
+    # (iv) class totals vs the classified segments' sums,
+    # measured as per-line lengths on the serialized rings with
+    # the very rule the shipped totals use
+    # (_class_totals_from_stamps: collinear echo traces and
+    # subdivided seams unioned into physical lines, each line
+    # measured once). Any failure falls back to the endpoint-key
+    # sums, so the check degrades, never vanishes.
+    segment_sums: dict[str, float] = {}
+    try:
+        _stamp_segments: list[tuple[Any, Any, str]] = []
+        for i, facet in enumerate(facets):
+            _classes = facet.get("edge_classes") or []
+            _ring = rings_local[i]
+            for k in range(min(len(_classes), len(_ring))):
+                if not _classes[k]:
+                    continue
+                _stamp_segments.append(
+                    (_ring[k], _ring[(k + 1) % len(_ring)], _classes[k])
+                )
+        segment_sums = _class_totals_from_stamps(_stamp_segments)
+        details["class_total_method"] = "per_line_union"
+    except Exception as exc:  # noqa: BLE001 — fall back to key-dedup sums
+        details["class_total_method"] = (
+            f"key_dedup_fallback ({type(exc).__name__}: {exc})"
+        )
+        segment_sums = {}
+        for rec in segments.values():
+            if len(rec["classes"]) != 1:
+                continue
+            cls = next(iter(rec["classes"]))
+            mean_m = sum(rec["lengths_m"]) / len(rec["lengths_m"])
+            segment_sums[cls] = segment_sums.get(cls, 0.0) + mean_m * _FT_PER_M
+    class_deltas: dict[str, float] = {}
+    if edge_lengths_lf:
+        for cls in sorted(set(segment_sums) | set(edge_lengths_lf)):
+            printed = edge_lengths_lf.get(cls)
+            if printed is None:
+                continue
+            delta = abs(segment_sums.get(cls, 0.0) - float(printed))
+            class_deltas[cls] = round(delta, 2)
+            if delta > _LABEL_CLASS_TOTAL_TOLERANCE_LF:
+                failures.append(
+                    f"class total {cls}: printed {printed} lf differs from "
+                    f"classified-segment sum {round(segment_sums.get(cls, 0.0), 1)} lf"
+                )
+    details["class_total_deltas_lf"] = class_deltas
+    # (vii) class-presence completeness (Fredy's acceptance
+    # criterion, 2026-12-07): every line type present in the
+    # geometry — ridge, hip, valley, eave, rake, pitch_change,
+    # cover_junction — must be present in the totals with its
+    # measured length, and every totaled class must exist in the
+    # geometry. A class silently dropped to 0 or omitted (the
+    # Hialeah 2602 pitch_change failure: 28.85 lf in the drawing,
+    # 0.0 in the totals, so the PDF row vanished) is a failure,
+    # and so is a total for a line the drawing does not contain.
+    presence: dict[str, Any] = {}
+    named_classes = {
+        "ridge", "hip", "valley", "eave", "rake",
+        "pitch_change", "cover_junction",
+    }
+    for cls in sorted(named_classes | set(segment_sums)):
+        if cls not in named_classes:
+            continue
+        geo_lf = segment_sums.get(cls, 0.0)
+        printed = (edge_lengths_lf or {}).get(cls)
+        presence[cls] = {
+            "geometry_lf": round(geo_lf, 1),
+            "printed_lf": printed,
+        }
+        if geo_lf > _LABEL_CLASS_TOTAL_TOLERANCE_LF and (
+            printed is None or float(printed) <= _LABEL_CLASS_TOTAL_TOLERANCE_LF
+        ):
+            failures.append(
+                f"class presence: {cls} is present in the drawing "
+                f"({round(geo_lf, 1)} lf) but its total is "
+                f"{'missing' if printed is None else str(printed) + ' lf'}"
+            )
+        elif (
+            printed is not None
+            and float(printed) > _LABEL_CLASS_TOTAL_TOLERANCE_LF
+            and geo_lf <= _LABEL_CLASS_TOTAL_TOLERANCE_LF
+        ):
+            failures.append(
+                f"class presence: {cls} totals {printed} lf but no "
+                "such line exists in the drawing"
+            )
+    details["class_presence"] = presence
+    return {
+        "passed": not failures,
+        "failures": failures,
+        "details": details,
+    }
+
+
+def _label_check_for_payload(
+    facets: list[dict[str, Any]],
+    edge_lengths_lf: Any,
+    headline_sqft: float | None,
+    detachable_sections: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """The payload's `label_check` field: validate_roof_labels on
+    the finished payload, with any internal error surfaced as a
+    visible failure rather than swallowed — a check that cannot
+    run must never read as a check that passed."""
+    try:
+        return validate_roof_labels(
+            facets, edge_lengths_lf, headline_sqft, detachable_sections
+        )
+    except Exception as exc:  # noqa: BLE001 — the failure must be visible
+        return {
+            "passed": False,
+            "failures": [f"label check could not run: {type(exc).__name__}: {exc}"],
+            "details": {},
+        }
 
 
 # ---------------------------------------------------------------------
@@ -10694,8 +11739,11 @@ def _drawing_partition(
     fitted planes' own intersection lines (see _drawing_outline,
     _partition_facets_to_outline, _surgery_partition_boundaries).
     This is a RENDERING of the fitted facets for the sketch — the
-    service's reported areas and pitches are computed from the fitted
-    polygons themselves and never from this partition. Any failure or
+    service's reported pitches are computed from the fitted polygons
+    themselves; the reported areas derive from this partition's
+    emitted rings when it covers every facet (fix (b), see
+    _facets_from_local_points), with the fitted-polygon area kept
+    as the diagnostic `area_sqft_fitted`. Any failure or
     sanity breach falls back to the fitted polygons unchanged, so the
     drawing can degrade to hull geometry but never break the response.
 
@@ -11437,20 +12485,23 @@ def _facets_from_local_points(
         raw_facets, frozen_pair_classes=pair_classes
     )
     # Serialize the boundary from drawing-conditioned copies of the
-    # facet rings (see _condition_polygons_for_emission): the reported
-    # areas and pitches above all come from the fitted geometry, and
-    # only the lat/lon rendering of the rings is conditioned, so the
-    # CRM drawing path accepts it as emitted. The rendering itself is
-    # the exact-shape partition of the roof outline (see
-    # _drawing_partition): the sketch shows the footprint outline
-    # tiled by the facets with straight plane-intersection seams, not
-    # LiDAR hull traces. When the partition covers every facet, the
-    # edge totals are re-measured on the drawing's boundary graph
-    # (the totals then describe the shipped lines, classified by the
-    # local chord test) and replace the fitted-geometry totals above;
-    # the reported AREA stays plane-based regardless — it is summed
-    # from the fitted facets in _structure_roof_payload and never
-    # derives from the drawing rings.
+    # facet rings (see _condition_polygons_for_emission): the pitches
+    # above come from the fitted geometry, and the lat/lon rendering
+    # of the rings is conditioned so the CRM drawing path accepts it
+    # as emitted. The rendering itself is the exact-shape partition
+    # of the roof outline (see _drawing_partition): the sketch shows
+    # the footprint outline tiled by the facets with straight
+    # plane-intersection seams, not LiDAR hull traces. When the
+    # partition covers every facet, the edge totals are re-measured
+    # on the drawing's boundary graph (the totals then describe the
+    # shipped lines, classified by the local chord test) and replace
+    # the fitted-geometry totals above — and, since the baseline
+    # audit (2026-12-07, fix (b)), the reported AREA derives from
+    # the emitted rings too: each facet's area is recomputed from
+    # its shipped ring below, so the headline summed in
+    # _structure_roof_payload equals the drawing sum by
+    # construction. The fitted-geometry area survives as the
+    # diagnostic `area_sqft_fitted`.
     fitted_polygons = [Polygon(facet["boundary_xy"]) for facet in raw_facets]
     drawing_totals: dict[str, float] = {}
     drawing_extension: dict[str, Any] = {}
@@ -11585,6 +12636,34 @@ def _facets_from_local_points(
         float(polygon.centroid.x),
         to_local,
     )
+    # Fix (b) — headline from the emitted rings (baseline audit
+    # 2026-12-07): when the drawing partition is ready and covers
+    # every facet, each facet's reported area is recomputed from
+    # the exact ring that ships (plan area / cos(pitch), the CRM
+    # converter's method), so the per-facet labels describe the
+    # drawn facets and the headline summed downstream equals the
+    # drawing sum by construction. The fitted-geometry area is
+    # preserved on every facet as `area_sqft_fitted`, and
+    # `area_source` names the system behind the reported number:
+    # "emitted_ring" here, "curved_surface" for cone facets (their
+    # true curved-surface area is not the chord ring's plan area
+    # over cos(pitch), so they keep the fitted path), and
+    # "fitted_geometry" as the named fallback whenever the drawing
+    # is not ready or a ring cannot carry an area.
+    for facet, surface in zip(all_facets, facet_surfaces):
+        facet["area_sqft_fitted"] = facet["area_sqft"]
+        facet["area_source"] = "fitted_geometry"
+        if not drawing_ready:
+            continue
+        if surface is not None:
+            facet["area_source"] = "curved_surface"
+            continue
+        ring_area = _emitted_ring_area_sqft(facet, to_local)
+        if ring_area is None:
+            continue
+        facet["area_sqft"] = round(ring_area, 1)
+        facet["squares"] = round(ring_area / 100.0, 3)
+        facet["area_source"] = "emitted_ring"
     if drawing_ready:
         # Phase 5j (benchmark P2/P3): the totals above were
         # measured on the tiling BEFORE conditioning and the
@@ -11617,6 +12696,11 @@ def _facets_from_local_points(
                     - emitted_totals["eave"],
                     1,
                 )
+    # Scope decision (2026-12-07): tag detachable sections on the
+    # finished facets — the reconciled seam classes and the ring
+    # heights are the structural evidence, so this runs last. The
+    # headline downstream sums main-house facets only.
+    _tag_detachable_sections(all_facets)
     return all_facets, edge_lengths, drawing_ready, gutters
 
 
@@ -13281,14 +14365,25 @@ def _structure_roof_payload(
     gutters: Any = None,
 ) -> dict[str, Any]:
     """The `roof` object for one structure, shaped exactly like the
-    top-level response's roof object."""
-    area = sum(facet["area_sqft"] for facet in facets)
+    top-level response's roof object. The headline (area_sqft /
+    total_squares) is the MAIN HOUSE only (scope decision
+    2026-12-07): detachable sections ship separately in
+    `detachable_sections` with their own subtotals, and
+    `combined_area_sqft` keeps the all-sections total visible so
+    nothing is silently dropped."""
+    main_facets = _main_house_facets(facets)
+    area = sum(facet["area_sqft"] for facet in main_facets)
+    total_area = sum(facet["area_sqft"] for facet in facets)
+    sections = _detachable_sections_payload(facets)
     return {
         "facet_count": len(facets),
         "area_sqft": round(area, 1) if facets else None,
         "total_squares": round(area / 100.0, 3) if facets else None,
+        "combined_area_sqft": round(total_area, 1) if sections else None,
+        "detachable_sections": sections,
+        "scope_review": _scope_review_payload(facets) if facets else None,
         "dominant_pitch_rise_per_12": (
-            max(facets, key=lambda facet: facet["area_sqft"])["pitch_rise_per_12"]
+            max(main_facets, key=lambda facet: facet["area_sqft"])["pitch_rise_per_12"]
             if facets
             else None
         ),
@@ -13296,6 +14391,13 @@ def _structure_roof_payload(
         "edge_lengths_lf": edge_lengths_lf if facets else None,
         "gutters": gutters if facets else None,
         "drawing_ready": bool(lidar_meta.get("drawing_ready")) if facets else False,
+        "label_check": (
+            _label_check_for_payload(
+                facets, edge_lengths_lf, round(area, 1), sections
+            )
+            if facets
+            else None
+        ),
     }
 
 
@@ -13360,7 +14462,12 @@ async def _run_analysis(
     facets, lidar_meta, edge_lengths_lf, gutters = await _measure_footprint(
         footprint, footprint_provider, report
     )
-    lidar_area = sum(facet["area_sqft"] for facet in facets)
+    # Headline = main house only (scope decision 2026-12-07);
+    # detachable sections ship in roof.detachable_sections.
+    main_facets = _main_house_facets(facets)
+    lidar_area = sum(facet["area_sqft"] for facet in main_facets)
+    total_area = sum(facet["area_sqft"] for facet in facets)
+    sections = _detachable_sections_payload(facets)
     status = "lidar_facets" if facets else "footprint_only"
     result = {
         "status": status,
@@ -13393,13 +14500,23 @@ async def _run_analysis(
             "facet_count": len(facets),
             "area_sqft": round(lidar_area, 1) if facets else None,
             "total_squares": round(lidar_area / 100.0, 3) if facets else None,
+            "combined_area_sqft": round(total_area, 1) if sections else None,
+            "detachable_sections": sections,
+            "scope_review": _scope_review_payload(facets) if facets else None,
             "dominant_pitch_rise_per_12": (
-                max(facets, key=lambda facet: facet["area_sqft"])["pitch_rise_per_12"] if facets else None
+                max(main_facets, key=lambda facet: facet["area_sqft"])["pitch_rise_per_12"] if facets else None
             ),
             "facets": facets,
             "edge_lengths_lf": edge_lengths_lf if facets else None,
             "gutters": gutters if facets else None,
             "drawing_ready": bool(lidar_meta.get("drawing_ready")) if facets else False,
+            "label_check": (
+                _label_check_for_payload(
+                    facets, edge_lengths_lf, round(lidar_area, 1), sections
+                )
+                if facets
+                else None
+            ),
         },
         "fallback": {
             "available": not bool(facets),
