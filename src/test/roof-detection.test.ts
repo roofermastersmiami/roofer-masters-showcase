@@ -176,6 +176,43 @@ describe("LiDAR source-data evidence", () => {
     expect(() => detectedFacetsToDrawing(consistent, "Metal Roof")).not.toThrow();
   });
 
+  it("carries the service's drawing_quality block onto the drawing", () => {
+    const drawingQuality = {
+      facets_fitted: 2,
+      facets_drawn: 2,
+      facets_malformed: 0,
+      seam_chains: 1,
+      seam_step_chains: 0,
+      seam_unscored_chains: 0,
+      seam_mean_worst_m: 0.012,
+      seam_max_worst_m: 0.03,
+      seam_chains_over_gate: 0,
+      seam_worst_pair: [1, 2] as [number, number],
+      seam_worst_class: "ridge",
+      wiggle_max_m: 0,
+      facet_residual_worst_m: 0.021,
+      facet_residual_worst_facet: 1,
+      facet_residuals_m: [0.021, 0.018],
+      facets_unexplained: 0,
+      outline_offset_median_m: 0.04,
+      outline_offset_p90_abs_m: 0.2,
+      outline_samples: 120,
+      label_disagreement_share: 0,
+      label_other_share: 0,
+    };
+    const withQuality = {
+      ...response,
+      roof: { ...response.roof, drawing_quality: drawingQuality },
+    };
+    const parsed = roofDetectionResponseSchema.parse(withQuality);
+    expect(parsed.roof.drawing_quality?.seam_mean_worst_m).toBe(0.012);
+    const drawing = detectedFacetsToDrawing(parsed, "Metal Roof");
+    expect(drawing.drawing_quality?.seam_mean_worst_m).toBe(0.012);
+    // And a payload without the block converts exactly as before.
+    const legacy = detectedFacetsToDrawing(response, "Metal Roof");
+    expect(legacy.drawing_quality).toBeUndefined();
+  });
+
   it("accepts legacy responses without LiDAR metadata", () => {
     const { lidar: _lidar, ...legacyResponse } = response;
     const parsed = roofDetectionResponseSchema.parse(legacyResponse);

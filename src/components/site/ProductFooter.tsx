@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Mail } from "lucide-react";
-import { LogoMark } from "./Logo";
+import { CrmLogo } from "./CrmLogo";
 import { BUSINESS } from "@/lib/site";
 
 /**
@@ -14,14 +14,9 @@ export function ProductFooter() {
       <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6">
         <div className="flex flex-col gap-10 md:flex-row md:items-start md:justify-between">
           <div className="max-w-sm">
-            <div className="flex items-center gap-2.5">
-              <span className="inline-block rounded-xl bg-card p-2 shadow-elegant">
-                <LogoMark className="h-7" />
-              </span>
-              <span className="font-display text-lg font-extrabold tracking-tight">
-                Roofer Masters <span className="text-primary-glow">CRM</span>
-              </span>
-            </div>
+            {/* The approved CRM product lockup, reversed for the navy
+                footer — the full mark, name and CRM bar in white. */}
+            <CrmLogo variant="reversed" className="h-[4.5rem] w-auto" />
             <p className="mt-4 text-sm leading-relaxed text-navy-foreground/75">
               The CRM built by a working roofing company: measurements, proposals, permits and
               payments in one workspace.

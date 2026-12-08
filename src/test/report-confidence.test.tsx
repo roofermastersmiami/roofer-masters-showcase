@@ -7,7 +7,12 @@ import {
   reportConfidenceSignals,
   type ReportConfidenceSignals,
 } from "@/lib/report-confidence";
-import { drawingSchema, type RoofDrawing, type RoofPlane } from "@/lib/roof-geometry";
+import {
+  drawingSchema,
+  type DrawingQuality,
+  type RoofDrawing,
+  type RoofPlane,
+} from "@/lib/roof-geometry";
 
 // ---------------------------------------------------------------------------
 // Fixtures. Drawing points are local feet with y up: a flat facet is
@@ -51,12 +56,40 @@ function serviceCheck(deltaPct: number, serviceArea = 2000) {
   };
 }
 
+function cleanQuality(overrides: Partial<DrawingQuality> = {}): DrawingQuality {
+  return {
+    facets_fitted: 2,
+    facets_drawn: 2,
+    facets_malformed: 0,
+    seam_chains: 3,
+    seam_step_chains: 0,
+    seam_unscored_chains: 0,
+    seam_mean_worst_m: 0.012,
+    seam_max_worst_m: 0.03,
+    seam_chains_over_gate: 0,
+    seam_worst_pair: [1, 2],
+    seam_worst_class: "ridge",
+    wiggle_max_m: 0.0,
+    facet_residual_worst_m: 0.021,
+    facet_residual_worst_facet: 1,
+    facet_residuals_m: [0.021, 0.018],
+    facets_unexplained: 0,
+    outline_offset_median_m: 0.04,
+    outline_offset_p90_abs_m: 0.2,
+    outline_samples: 120,
+    label_disagreement_share: 0.0,
+    label_other_share: 0.0,
+    ...overrides,
+  };
+}
+
 function signals(overrides: Partial<ReportConfidenceSignals> = {}): ReportConfidenceSignals {
   return {
     votes: [{ source: "Detection service", deltaPct: -0.9 }],
     drawingReady: true,
     refreshState: "current",
     hasPipelineStamp: true,
+    drawingQuality: cleanQuality(),
     ...overrides,
   };
 }
@@ -207,6 +240,7 @@ describe("assessDrawingConfidence (from stored drawings)", () => {
     const drawing = makeDrawing({
       pipeline: { version: 3, origin: "auto_measurement", drawing_ready: true },
       service_area_check: serviceCheck(-0.9),
+      drawing_quality: cleanQuality(),
     });
     const extracted = reportConfidenceSignals(drawing, "current");
     expect(extracted.votes).toHaveLength(1);
@@ -251,11 +285,106 @@ describe("assessDrawingConfidence (from stored drawings)", () => {
   });
 });
 
+describe("drawing-quality gates (Dec 2026 — the Miramar rule)", () => {
+  // Miramar 3062's Dec 6 audit numbers on its CURRENT live drawing:
+  // totals agree (service check −0.47%, drawing_ready true) while
+  // the facet 7~8 ridge sits 1.190 m mean / 2.927 m max off its
+  // plane line, facet-8's plane misses its own points by 0.379 m
+  // at the median, and the worst seam chain wiggles 2.493 m.
+  const miramarQuality = cleanQuality({
+    facets_fitted: 10,
+    facets_drawn: 10,
+    seam_chains: 17,
+    seam_step_chains: 1,
+    seam_mean_worst_m: 1.19,
+    seam_max_worst_m: 2.927,
+    seam_chains_over_gate: 4,
+    seam_worst_pair: [7, 8],
+    seam_worst_class: "ridge",
+    wiggle_max_m: 2.493,
+    facet_residual_worst_m: 0.379,
+    facet_residual_worst_facet: 8,
+    facets_unexplained: 1,
+    outline_offset_median_m: 0.293,
+    outline_offset_p90_abs_m: 0.666,
+    outline_samples: 233,
+    label_disagreement_share: 0.01,
+  });
+
+  it("a flawed drawing cannot read high even when its totals agree — Miramar", () => {
+    const result = assessReportConfidence(
+      signals({
+        votes: [{ source: "Detection service", deltaPct: -0.47 }],
+        drawingQuality: miramarQuality,
+      }),
+    );
+    expect(result.level).toBe("review");
+    expect(result.label).toBe("Needs review");
+    expect(result.detail).toContain("totals themselves agree");
+    expect(result.reasons.join(" ")).toContain("sections 7 and 8");
+    expect(result.reasons.join(" ")).toContain("Section 8");
+  });
+
+  it("a moderate seam defect caps the badge at check, with the reason named", () => {
+    const result = assessReportConfidence(
+      signals({
+        drawingQuality: cleanQuality({ seam_mean_worst_m: 0.45, seam_max_worst_m: 0.9 }),
+      }),
+    );
+    expect(result.level).toBe("check");
+    expect(result.reasons.join(" ")).toContain("off the line where those two roof planes actually meet");
+  });
+
+  it("a section missing from the drawing is review severity", () => {
+    const result = assessReportConfidence(
+      signals({ drawingQuality: cleanQuality({ facets_fitted: 6, facets_drawn: 5 }) }),
+    );
+    expect(result.level).toBe("review");
+    expect(result.reasons.join(" ")).toContain("missing from the drawing");
+  });
+
+  it("a drawing with no quality block caps at check — HIGH needs evidence about the lines", () => {
+    const result = assessReportConfidence(signals({ drawingQuality: null }));
+    expect(result.level).toBe("check");
+    expect(result.detail).toContain("has not been quality-checked");
+  });
+
+  it("a clean drawing with a flagging referee vote still reads review — the vote governs totals", () => {
+    const result = assessReportConfidence(
+      signals({ extraVotes: [{ source: "Google referee", deltaPct: -5.2 }] }),
+    );
+    expect(result.level).toBe("review");
+    expect(result.reasons).toHaveLength(0);
+  });
+
+  it("a backing referee vote cannot lift a flawed drawing to high", () => {
+    const result = assessReportConfidence(
+      signals({
+        extraVotes: [{ source: "Google referee", deltaPct: 0.4 }],
+        drawingQuality: miramarQuality,
+      }),
+    );
+    expect(result.level).toBe("review");
+  });
+
+  it("reads the quality block off a stored drawing and gates on it", () => {
+    const drawing = makeDrawing({
+      pipeline: { version: 3, origin: "auto_measurement", drawing_ready: true },
+      service_area_check: serviceCheck(-0.47),
+      drawing_quality: miramarQuality,
+    });
+    const extracted = reportConfidenceSignals(drawing, "current");
+    expect(extracted.drawingQuality?.seam_mean_worst_m).toBe(1.19);
+    expect(assessDrawingConfidence(drawing, "current").level).toBe("review");
+  });
+});
+
 describe("ReportConfidenceBadge", () => {
   it("renders the plain-language label for a clean report", () => {
     const drawing = makeDrawing({
       pipeline: { version: 3, origin: "auto_measurement", drawing_ready: true },
       service_area_check: serviceCheck(-0.9),
+      drawing_quality: cleanQuality(),
     });
     render(<ReportConfidenceBadge drawing={drawing} refreshState="current" />);
     expect(screen.getByText("High confidence")).toBeTruthy();

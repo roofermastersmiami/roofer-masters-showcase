@@ -130,6 +130,11 @@ const en = {
   chooseOptionRequired: "Please choose an option first",
   downloadSignedCopy: "Download signed copy",
   signedOptionLine: "Option chosen",
+  // Financing display slot (WS7): the lead-in for the company's own
+  // lender line. Only the lead-in is CRM text — the lender name and
+  // terms that follow are the company's own words, shown verbatim,
+  // and the whole line renders only when the company configured both.
+  financingAvailable: "Financing available through",
   viewedAwaiting: "Waiting for the customer to open the link",
   // Homeowner portal (migration 0109): the per-job customer page —
   // progress stages in plain language, schedule, photos, documents
@@ -258,6 +263,7 @@ const es: Record<DocumentStringKey, string> = {
   chooseOptionRequired: "Primero elija una opción",
   downloadSignedCopy: "Descargar copia firmada",
   signedOptionLine: "Opción elegida",
+  financingAvailable: "Financiamiento disponible a través de",
   viewedAwaiting: "En espera de que el cliente abra el enlace",
   portalWelcome: "Le damos la bienvenida",
   portalTitle: "Su proyecto de techo",

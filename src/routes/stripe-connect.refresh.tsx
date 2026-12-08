@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { Logo } from "@/components/site/Logo";
+import { CrmLogo } from "@/components/site/CrmLogo";
 import { Button } from "@/components/ui/button";
 import type { PaymentEnvironment } from "@/lib/payments/provider";
 import { createMyStripeConnectLink } from "@/lib/payments/stripe-connect.functions";
@@ -49,7 +49,7 @@ function StripeConnectRefresh() {
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-md flex-col items-center justify-center gap-6 px-6 py-16">
-      <Logo />
+      <CrmLogo className="h-16 w-auto" />
       <div className="w-full rounded-lg border p-6 text-center">
         <h1 className="text-lg font-semibold">Stripe setup</h1>
         {failed ? (

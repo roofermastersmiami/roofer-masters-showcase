@@ -5,7 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Logo } from "@/components/site/Logo";
+import { CrmLogo } from "@/components/site/CrmLogo";
 
 export const Route = createFileRoute("/reset-password")({
   head: () => ({
@@ -53,7 +53,7 @@ function ResetPassword() {
         className="w-full max-w-md rounded-3xl border border-border bg-card p-7 shadow-elegant"
       >
         <div className="mb-6 flex justify-center">
-          <Logo className="h-20" />
+          <CrmLogo className="h-20 w-auto" />
         </div>
         <h1 className="text-2xl font-black text-foreground">Set a new password</h1>
         <div className="mt-5 grid gap-1.5">
