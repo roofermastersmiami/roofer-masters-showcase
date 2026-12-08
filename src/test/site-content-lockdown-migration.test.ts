@@ -65,6 +65,15 @@ describe("site content write lockdown migration 0120", () => {
     // Public reads and grants are untouched: no statement drops the
     // public read policy, changes a grant, or opens a DELETE path.
     expect(statements).not.toMatch(/"Anyone can read site content"/);
+    // Re-application is safe: the new policies are dropped before they
+    // are created, so the production migration runner can replay 0120
+    // over a database that already has it.
+    expect(statements).toMatch(
+      /DROP POLICY IF EXISTS "Platform owner can add site content" ON public\.site_content/,
+    );
+    expect(statements).toMatch(
+      /DROP POLICY IF EXISTS "Platform owner can edit site content" ON public\.site_content/,
+    );
     expect(statements).not.toMatch(/GRANT\s+(INSERT|UPDATE|DELETE)/);
     expect(statements).not.toMatch(/CREATE POLICY[^;]*FOR DELETE/);
     expect(migration).toContain("tenant-audit: reviewed");

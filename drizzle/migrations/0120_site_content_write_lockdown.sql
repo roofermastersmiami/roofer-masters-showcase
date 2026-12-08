@@ -39,6 +39,10 @@
 
 DROP POLICY IF EXISTS "Owner can add site content" ON public.site_content;
 DROP POLICY IF EXISTS "Owner can edit site content" ON public.site_content;
+-- Dropped too so the migration is safe to re-apply (the production
+-- migration runner replays post-baseline migrations idempotently).
+DROP POLICY IF EXISTS "Platform owner can add site content" ON public.site_content;
+DROP POLICY IF EXISTS "Platform owner can edit site content" ON public.site_content;
 
 CREATE POLICY "Platform owner can add site content" ON public.site_content
   FOR INSERT TO authenticated
