@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   BILLING_LIVE,
@@ -5,8 +7,12 @@ import {
   companySetupSchema,
   deriveOnboardingChecklist,
   describeSubscription,
+  formatMeasurementAllowance,
   formatPlanPrice,
+  MEASUREMENT_OVERAGE_CENTS,
   ONBOARDING_STEPS,
+  PLAN_CATALOG,
+  planDefinition,
   type CompanySubscription,
   type SubscriptionPlan,
 } from "@/lib/subscription";
@@ -58,6 +64,83 @@ describe("subscription billing is plumbing only", () => {
     expect(formatPlanPrice(14900)).toBe("$149/mo");
     expect(formatPlanPrice(24950)).toBe("$249.50/mo");
     expect(formatPlanPrice(0)).toBe("Free");
+  });
+});
+
+describe("plan catalog — the packaging both surfaces render", () => {
+  const migration0100 = readFileSync(
+    resolve(process.cwd(), "drizzle/migrations/0100_signup_onboarding_billing.sql"),
+    "utf8",
+  );
+
+  it("carries the decided prices, pinned to the seeded catalog in migration 0100", () => {
+    expect(PLAN_CATALOG.map((plan) => plan.id)).toEqual(["starter", "pro", "scale"]);
+    for (const plan of PLAN_CATALOG) {
+      expect(planDefinition(plan.id)).toBe(plan);
+      // The code catalog and the database seed can never drift on price.
+      expect(migration0100).toContain(`('${plan.id}', '${plan.name}', ${plan.monthlyPriceCents}`);
+      expect(formatPlanPrice(plan.monthlyPriceCents)).toBe(`$${plan.monthlyPriceCents / 100}/mo`);
+    }
+    expect(planDefinition("bogus")).toBeNull();
+    expect(planDefinition(null)).toBeNull();
+  });
+
+  it("gives every plan an audience, seat and workspace entitlement", () => {
+    for (const plan of PLAN_CATALOG) {
+      expect(plan.audience.length).toBeGreaterThan(10);
+      expect(plan.seatsLabel.length).toBeGreaterThan(0);
+      expect(plan.workspacesLabel.length).toBeGreaterThan(0);
+      expect(plan.includes.length).toBeGreaterThanOrEqual(4);
+    }
+    expect(planDefinition("starter")?.seatsLabel).toContain("3");
+    expect(planDefinition("pro")?.seatsLabel).toContain("10");
+    expect(planDefinition("scale")?.seatsLabel).toMatch(/unlimited/i);
+    expect(planDefinition("scale")?.workspacesLabel).toMatch(/multiple/i);
+  });
+
+  it("sets the measurement allowances and the one flat overage", () => {
+    expect(MEASUREMENT_OVERAGE_CENTS).toBe(1500);
+    expect(planDefinition("starter")?.includedMeasurementsPerMonth).toBe(5);
+    expect(planDefinition("pro")?.includedMeasurementsPerMonth).toBe(15);
+    expect(planDefinition("scale")?.includedMeasurementsPerMonth).toBeNull();
+    expect(formatMeasurementAllowance(planDefinition("starter")!)).toBe(
+      "5 measurements a month included — $15 per measurement after that",
+    );
+    expect(formatMeasurementAllowance(planDefinition("pro")!)).toContain("15 measurements");
+    expect(formatMeasurementAllowance(planDefinition("scale")!)).toMatch(/unlimited/i);
+  });
+
+  it("gates permitting to Pro and up — Starter shows it as the upgrade reason", () => {
+    const starter = planDefinition("starter")!;
+    expect(starter.includes.some((item) => /permitting/i.test(item))).toBe(false);
+    expect(starter.notIncluded.some((item) => /permitting/i.test(item))).toBe(true);
+    expect(planDefinition("pro")!.includes.some((item) => /permitting/i.test(item))).toBe(true);
+    // Scale inherits Pro's list through its "Everything in Pro" line.
+    expect(planDefinition("scale")!.includes[0]).toContain("Everything in Pro");
+    expect(planDefinition("pro")!.includes[0]).toContain("Everything in Starter");
+    expect(planDefinition("pro")!.notIncluded.some((item) => /unlimited/i.test(item))).toBe(true);
+    expect(planDefinition("scale")!.notIncluded).toEqual([]);
+  });
+
+  it("keeps the copy inside the standing rules", () => {
+    const allCopy = PLAN_CATALOG.flatMap((plan) => [
+      plan.audience,
+      plan.seatsLabel,
+      plan.workspacesLabel,
+      formatMeasurementAllowance(plan),
+      ...plan.includes,
+      ...plan.notIncluded,
+    ])
+      .join("\n")
+      .toLowerCase();
+    expect(allCopy).not.toContain("licensed");
+    expect(allCopy).not.toContain("free inspection");
+    expect(allCopy).not.toContain("free estimate");
+    expect(allCopy).not.toContain("free quote");
+    expect(allCopy).not.toContain("no per-report fees");
+    // Platform billing surfaces never name the customer-payment provider
+    // (the billing-no-charge guard's rule, kept here too).
+    expect(allCopy).not.toContain("stripe");
   });
 });
 
