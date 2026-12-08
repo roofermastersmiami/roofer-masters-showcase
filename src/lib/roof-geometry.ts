@@ -234,6 +234,55 @@ const baseDrawingSchema = z.object({
       within_tolerance: z.boolean(),
     })
     .optional(),
+  /** Detachable sections the detection service split off the main
+   * house (Fredy's scope rule, 2026-12-07): patio covers, sheds and
+   * other appended structures the service measured as part of this
+   * drawing's facet set but prices separately — `roof.area_sqft`
+   * (the headline) is MAIN-HOUSE ONLY, and these sections carry
+   * their own subtotals. Their facets ARE planes of this drawing
+   * (the sketch shows the whole roof); `facet_ids` are the service
+   * facet ids, matching this drawing's `lidar-<facet id>` plane
+   * ids. Absent on drawings converted from payloads that predate
+   * sections — those are single-scope reports whose headline and
+   * drawing describe the same roof. The Google referee reads this
+   * to compare like-for-like against the main house (see
+   * src/lib/google-referee.ts). */
+  detachable_sections: z
+    .array(
+      z.object({
+        section_id: z.string().min(1).max(128),
+        label: z.string().min(1).max(200),
+        area_sqft: z.number().finite().positive(),
+        squares: z.number().finite().nonnegative(),
+        facet_ids: z.array(z.string().min(1).max(128)).max(100),
+        reason: z.string().max(2000).nullable().optional(),
+      }),
+    )
+    .max(20)
+    .optional(),
+  /** The service's all-sections total (`roof.combined_area_sqft`)
+   * for a drawing with detachable sections: main house + every
+   * section, i.e. the total this drawing's planes measure. Absent
+   * when the payload carried no sections (combined == headline). */
+  service_combined_area_sqft: z.number().finite().positive().optional(),
+  /** The service's scope-review flag (`roof.scope_review`): a
+   * near-flat section stayed in the main house on ambiguous
+   * structural evidence, so its scope is a human decision, not a
+   * settled split. Absent/null when nothing needs review. */
+  service_scope_review: z
+    .object({
+      needed: z.literal(true),
+      items: z
+        .array(
+          z.object({
+            facet_id: z.string().min(1).max(128),
+            reason: z.string().max(2000),
+          }),
+        )
+        .max(50),
+    })
+    .nullable()
+    .optional(),
   /** Provenance stamp for the automatic-refresh sweep (see
    * src/lib/report-refresh.ts): which drawing-pipeline version
    * produced this geometry and how the revision came to be. Written
@@ -274,6 +323,7 @@ export const drawingSchema = baseDrawingSchema.extend({
   detached_structures: z.array(detachedStructureSchema).max(8).optional(),
 });
 export type RoofDrawing = z.infer<typeof drawingSchema>;
+export type DetachableSection = NonNullable<RoofDrawing["detachable_sections"]>[number];
 export type DrawingPipelineStamp = NonNullable<RoofDrawing["pipeline"]>;
 export type RoofPlane = z.infer<typeof planeSchema>;
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);

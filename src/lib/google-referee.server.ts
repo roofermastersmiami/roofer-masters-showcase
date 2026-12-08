@@ -2,11 +2,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { RoofDrawing } from "./roof-geometry";
 import {
   assessGoogleReferee,
-  drawingScopeSplit,
+  drawingScopeSplits,
   googleScopeSplit,
   refereeCheckIsFresh,
   type GoogleRefereeCheckRow,
   type GoogleRefereeVerdict,
+  type RoofScopeSplit,
 } from "./google-referee";
 
 /**
@@ -235,7 +236,7 @@ export async function runGoogleReferee(
     assessment: ReturnType<typeof assessGoogleReferee>,
     google: BuildingInsights | null,
     googleScope: ReturnType<typeof googleScopeSplit> | null,
-    drawingScope: ReturnType<typeof drawingScopeSplit>,
+    drawingScope: RoofScopeSplit,
   ): Promise<RefereeRunOutcome> => {
     await addUsageCalls(client, month, budget.used);
     const row = {
@@ -267,13 +268,22 @@ export async function runGoogleReferee(
     return { kind: "stored", verdict: assessment.verdict };
   };
 
-  const drawingScope = drawingScopeSplit(input.drawing);
+  // The referee's LiDAR side is the MAIN-HOUSE scope: the stored
+  // drawing_* fields are the main-house split the verdict judged
+  // (for a single-scope drawing that is the whole drawing, as
+  // before the sections split existed). The combined scope and
+  // the section subtotals ride into the assessment only — Google's
+  // own numbers are never stored beyond the verdict row's
+  // existing totals, per the ToS note above.
+  const splits = drawingScopeSplits(input.drawing);
+  const drawingScope = splits.main;
   const unavailable = (explanation: string) => ({
     verdict: "unavailable" as const,
     explanation,
     vote: null,
     pitchedDeltaPct: null,
     totalDeltaPct: null,
+    combinedTotalDeltaPct: null,
   });
 
   // Coordinates: the drawing's geo-reference already carries the
@@ -353,6 +363,9 @@ export async function runGoogleReferee(
   const assessment = assessGoogleReferee({
     drawingScope,
     googleScope,
+    combinedScope: splits.combined,
+    detachableSections: splits.sections,
+    scopeReview: input.drawing.service_scope_review?.needed === true,
     serviceHeadlineSqft: input.drawing.service_area_check?.service_area_sqft ?? null,
     imageryDate: insights.imageryDate,
     now,

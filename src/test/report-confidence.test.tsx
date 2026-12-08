@@ -166,6 +166,33 @@ describe("assessReportConfidence", () => {
     expect(result.detail).toContain("Google referee total 3042.6 sq ft vs drawing 2784.3 sq ft");
   });
 
+  it("surfaces the referee's section explanation when a combined-scope backing vote governs", () => {
+    // 2602 under the main-house scope rule: Google agreed with
+    // the full roof (main house + patio cover) at +0.8%, and its
+    // vote carries the section explanation as its note. At a
+    // governing delta past the 1% service tolerance the badge
+    // detail must show WHY the vote's drawing area is the
+    // combined total, not the headline.
+    const note =
+      "Google counts the patio cover (261 sq ft) as roof; this report prices it separately as a detachable structure.";
+    const result = assessReportConfidence(
+      signals({
+        extraVotes: [
+          {
+            source: "Google referee",
+            deltaPct: 2.5,
+            sourceAreaSqft: 2269.4,
+            drawingAreaSqft: 2287.3,
+            note,
+          },
+        ],
+      }),
+    );
+    expect(result.level).toBe("check");
+    expect(result.detail).toContain("patio cover (261 sq ft)");
+    expect(result.detail).toContain("Google referee total 2269.4 sq ft vs drawing 2287.3 sq ft");
+  });
+
   it("a backing referee vote inside the service tolerance keeps a clean report high", () => {
     const result = assessReportConfidence(
       signals({ extraVotes: [{ source: "Google referee", deltaPct: 0.7 }] }),

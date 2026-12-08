@@ -512,6 +512,58 @@ describe("LiDAR service edge classes and area assertion (5j)", () => {
     ).toBe(true);
   });
 
+  it("carries detachable sections and reconciles the area check against the combined total", () => {
+    // Post-split payload semantics: `area_sqft` is the MAIN HOUSE
+    // only (1,080.9 here), the split section ships in
+    // detachable_sections, and combined_area_sqft is the all-in
+    // total. The converted drawing carries every facet, so its
+    // area check must reconcile against the COMBINED total — and
+    // the drawing must carry the section metadata the referee
+    // reads.
+    const facets = [
+      facet("facet-1", 6, [
+        [0, 0, EAVE_M],
+        [40, 0, EAVE_M],
+        [40, 15, RIDGE_M],
+        [0, 15, RIDGE_M],
+      ]),
+      facet("facet-2", 6, [
+        [0, 15, RIDGE_M],
+        [40, 15, RIDGE_M],
+        [40, 30, EAVE_M],
+        [0, 30, EAVE_M],
+      ]),
+    ];
+    const sectioned: RoofDetectionResponse = {
+      ...makeResponse(facets),
+      roof: {
+        ...makeResponse(facets).roof,
+        area_sqft: 1080.9,
+        combined_area_sqft: 1341.6,
+        detachable_sections: [
+          {
+            section_id: "detachable-1",
+            label: "Patio cover — detachable structure",
+            area_sqft: 260.7,
+            squares: 2.607,
+            facet_ids: ["facet-2"],
+            reason: "Appended cover structure.",
+          },
+        ],
+        scope_review: { needed: true, items: [{ facet_id: "facet-1", reason: "Mixed seams." }] },
+      },
+    };
+    const drawing = detectedFacetsToDrawing(sectioned, "Metal Roof");
+    expect(drawing.detachable_sections).toHaveLength(1);
+    expect(drawing.detachable_sections?.[0]?.label).toBe("Patio cover — detachable structure");
+    expect(drawing.service_combined_area_sqft).toBe(1341.6);
+    expect(drawing.service_scope_review?.needed).toBe(true);
+    expect(drawing.service_area_check?.service_area_sqft).toBe(1341.6);
+    expect(drawing.service_area_check?.within_tolerance).toBe(true);
+    // The response still parses through the strict job schema.
+    expect(roofDetectionResponseSchema.parse(sectioned)).toBeDefined();
+  });
+
   it("records a passing area check when the drawing matches the headline", () => {
     const drawing = detectedFacetsToDrawing(
       makeResponse([

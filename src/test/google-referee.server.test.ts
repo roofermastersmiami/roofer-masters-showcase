@@ -120,7 +120,12 @@ const ORDER = {
   address: "1 Test Way, Miami, FL 33101",
 };
 
-function runWith(store: FakeStore, fetchImpl: never, drawing = flatDrawing(), env = KEY_ENV) {
+function runWith(
+  store: FakeStore,
+  fetchImpl: never,
+  drawing = flatDrawing(),
+  env: Record<string, string | undefined> = KEY_ENV,
+) {
   return runGoogleReferee(store as never, {
     order: ORDER,
     drawingId: DRAWING_ID,
@@ -254,6 +259,64 @@ describe("runGoogleReferee", () => {
     expect(outcome).toEqual({ kind: "stored", verdict: "backs" });
     expect(urls.some((u) => u.includes("geocode"))).toBe(true);
     expect(store.tables["roof_referee_usage"]?.[0]).toMatchObject({ calls: 2 });
+  });
+
+  it("judges a sectioned drawing on its main house and stores the main-house split", async () => {
+    // Two flat 400 sq ft planes: the house and a patio cover the
+    // payload split off as a detachable section. Google's all-in
+    // read (800 sq ft) agrees with the COMBINED total, so the
+    // verdict backs on the combined scope — and the stored
+    // drawing_* fields are the MAIN-HOUSE split (400), the scope
+    // the verdict's LiDAR side judged.
+    const store = new FakeStore();
+    const plane = (id: string, x0: number) => ({
+      id,
+      name: id,
+      points: [
+        { x: x0, y: 10, z: 0 },
+        { x: x0 + 20, y: 10, z: 0 },
+        { x: x0 + 20, y: 10, z: 20 },
+        { x: x0, y: 10, z: 20 },
+      ],
+      edges: ["eave", "rake", "eave", "rake"] as const,
+    });
+    const drawing = drawingSchema.parse({
+      roof_type: "Shingle Roof",
+      waste: 10,
+      condition: "good",
+      notes: "",
+      verified: false,
+      penetrations: [],
+      planes: [plane("lidar-facet-1", 0), plane("lidar-facet-3", 30)],
+      detachable_sections: [
+        {
+          section_id: "detachable-1",
+          label: "Patio cover — detachable structure",
+          area_sqft: 400,
+          squares: 4,
+          facet_ids: ["facet-3"],
+        },
+      ],
+      service_combined_area_sqft: 800,
+      geo_reference: {
+        addressLatitude: 25.7617,
+        addressLongitude: -80.1918,
+        originLatitude: 25.7617,
+        originLongitude: -80.1918,
+      },
+    });
+    const fetchImpl = vi.fn(async () => jsonResponse(200, insightsBody(800)));
+    const outcome = await runWith(store, fetchImpl as never, drawing);
+    expect(outcome).toEqual({ kind: "stored", verdict: "backs" });
+    const checks = store.tables["roof_referee_checks"] ?? [];
+    expect(checks[0]).toMatchObject({
+      verdict: "backs",
+      delta_pct: 0,
+      drawing_total_sqft: 400,
+      vote_drawing_area_sqft: 800,
+      vote_source_area_sqft: 800,
+    });
+    expect(checks[0]?.["explanation"]).toContain("patio cover (400 sq ft)");
   });
 
   it("stores stale imagery as a stale verdict instead of voting on it", async () => {
