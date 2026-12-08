@@ -25,8 +25,23 @@ export const TRIAL_DAYS = 30;
  * same rows this file's meter counts); this constant drives the copy
  * and the used/remaining meter, and the trial-limits migration test
  * pins both sides to the same number.
+ *
+ * The cap is plan-aware since the Dec 8 2026 packaging update
+ * (migration 0119): a company trialing the Starter plan gets a single
+ * measurement — just enough to see how measurement works — while the
+ * default (Pro) trial keeps the 3 above. The database gate reads the
+ * subscription row's plan_id; every app meter and message goes through
+ * trialMeasurementLimitForPlan so the two can never disagree.
  */
 export const TRIAL_MEASUREMENT_LIMIT = 3;
+
+/** Measurements included in a free trial of the Starter plan (Fredy, Dec 8 2026). */
+export const STARTER_TRIAL_MEASUREMENT_LIMIT = 1;
+
+/** The trial measurement cap for the plan a company is trialing. */
+export function trialMeasurementLimitForPlan(planId: string | null | undefined): number {
+  return planId === "starter" ? STARTER_TRIAL_MEASUREMENT_LIMIT : TRIAL_MEASUREMENT_LIMIT;
+}
 
 export type SubscriptionStatus = "trialing" | "active" | "past_due" | "canceled";
 
@@ -72,11 +87,23 @@ export function describeSubscription(
   subscription: CompanySubscription | null,
   plan: SubscriptionPlan | null,
   now: Date = new Date(),
+  options: { platformOwner?: boolean } = {},
 ): SubscriptionSummary {
   if (!subscription) {
     return {
       headline: "No plan on file",
       detail: `${BILLING_NOT_LIVE_NOTICE} When billing opens you'll pick a plan here first — nothing ever starts on its own.`,
+      charging: false,
+    };
+  }
+  // The platform owner's own company (Roofer Masters) is carried on the
+  // full Scale plan as an owner comp: its subscription is the open-ended
+  // 0100 backfill record (trialing, no end date), which must never read
+  // as a "$149 free trial" — there is no trial running and no charge.
+  if (options.platformOwner && deriveTrialState(subscription, now).phase === "open-ended") {
+    return {
+      headline: "Scale plan · $249/mo — Owner plan",
+      detail: `This company is carried on the full Scale plan as an owner comp. There is no trial running and no charge. ${BILLING_NOT_LIVE_NOTICE}`,
       charging: false,
     };
   }
@@ -94,11 +121,13 @@ export function describeSubscription(
           charging: false,
         };
       }
+      const trialLimit = trialMeasurementLimitForPlan(subscription.planId);
+      const trialAllowance = `${trialLimit} roof measurement${trialLimit === 1 ? "" : "s"} in total`;
       return {
         headline: `${planName} plan${price} — free trial`,
         detail: ends
-          ? `Your trial runs until ${ends} and includes ${TRIAL_MEASUREMENT_LIMIT} roof measurements in total. ${BILLING_NOT_LIVE_NOTICE} When the trial ends, nothing is charged — billing simply isn't on yet.`
-          : `You're on a free trial, which includes ${TRIAL_MEASUREMENT_LIMIT} roof measurements in total. ${BILLING_NOT_LIVE_NOTICE}`,
+          ? `Your trial runs until ${ends} and includes ${trialAllowance}. ${BILLING_NOT_LIVE_NOTICE} When the trial ends, nothing is charged — billing simply isn't on yet.`
+          : `You're on a free trial, which includes ${trialAllowance}. ${BILLING_NOT_LIVE_NOTICE}`,
         charging: false,
       };
     }
@@ -126,11 +155,13 @@ export function describeSubscription(
 // ---------------------------------------------------------------------------
 // Plan catalog — the single source of truth for what each plan contains.
 //
-// Packaging model (Fredy, Dec 7 2026): small / medium / large. Every plan
-// carries a monthly measurement allowance; past the allowance, extra
-// measurements are a flat $15 each on Starter and Pro. Scale is the magnet
-// tier — everything, with unlimited measurements. Permitting is a Pro-and-up
-// feature, never part of Starter.
+// Packaging model (Fredy, Dec 7 2026; numbers updated Dec 8 2026):
+// small / medium / large. Every plan carries a monthly measurement
+// allowance; past the allowance, extra measurements are a flat $15 each
+// on Starter and Pro. Scale is the magnet tier — everything, with
+// unlimited measurements. Permitting is a Pro-and-up feature, never part
+// of Starter; PDF studio, supplier price watch and neighbor marketing
+// are Scale-only (Dec 8 2026).
 //
 // These definitions are what both plan surfaces render — the public pricing
 // cards and the in-CRM Plan & billing page — so the two can never drift.
@@ -149,7 +180,7 @@ export interface PlanDefinition {
   monthlyPriceCents: number;
   /** Who the plan is for — one line, shown under the price on both surfaces. */
   audience: string;
-  /** Seat entitlement as displayed, e.g. "Up to 3 team seats". */
+  /** Seat entitlement as displayed, e.g. "Up to 2 team seats". */
   seatsLabel: string;
   /** Workspace entitlement as displayed, e.g. "1 workspace". */
   workspacesLabel: string;
@@ -167,9 +198,9 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
     name: "Starter",
     monthlyPriceCents: 7900,
     audience: "For a solo roofer: the core CRM to run your jobs end to end.",
-    seatsLabel: "Up to 3 team seats",
+    seatsLabel: "Up to 2 team seats",
     workspacesLabel: "1 workspace",
-    includedMeasurementsPerMonth: 5,
+    includedMeasurementsPerMonth: 3,
     includes: [
       "Leads board, calendar, customers & jobs",
       "Automatic roof measurements from any address, cross-checked against Google",
@@ -181,7 +212,8 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
     notIncluded: [
       "Permitting — 34 jurisdictions, packets filled from the job (Pro)",
       "Draw-schedule invoicing, $5 bank payments & Tap to Pay (Pro)",
-      "Homeowner portal, storm mode & neighbor marketing (Pro)",
+      "Homeowner portal & storm mode (Pro)",
+      "PDF studio, supplier price watch & neighbor marketing (Scale)",
     ],
   },
   {
@@ -191,7 +223,7 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
     audience: "For a growing company: the full machine for one company.",
     seatsLabel: "Up to 10 team seats",
     workspacesLabel: "1 workspace",
-    includedMeasurementsPerMonth: 15,
+    includedMeasurementsPerMonth: 8,
     includes: [
       "Everything in Starter, plus:",
       "Permitting for 34 jurisdictions — packets filled from the job, permit radar included",
@@ -203,13 +235,11 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
       "Crew day sheet for every crew's day",
       "One-tap review requests when a job wraps up",
       "Storm mode — check-ins & canvassing where the storm hit",
-      "Neighbor marketing — one-tap campaigns to the street you just roofed",
-      "Supplier price watch — flags material price moves",
-      "PDF studio — edit, fill & sign PDFs",
     ],
     notIncluded: [
       "Unlimited measurements (Scale)",
       "Multiple workspaces & unlimited seats (Scale)",
+      "PDF studio, supplier price watch & neighbor marketing (Scale)",
     ],
   },
   {
@@ -226,6 +256,9 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
       "Multiple workspaces — separate crews or brands under one account",
       "Unlimited team seats",
       "Nightly data export of your whole book of business",
+      "PDF studio — edit, fill & sign PDFs",
+      "Supplier price watch — flags material price moves",
+      "Neighbor marketing — one-tap campaigns to the street you just roofed",
     ],
     notIncluded: [],
   },
@@ -237,7 +270,7 @@ export function planDefinition(planId: string | null | undefined): PlanDefinitio
 }
 
 /** The measurement allowance line shown on plan cards, e.g. for Starter:
- * "5 measurements a month included — $15 per measurement after that". */
+ * "3 measurements a month included — $15 per measurement after that". */
 export function formatMeasurementAllowance(plan: PlanDefinition): string {
   if (plan.includedMeasurementsPerMonth === null) {
     return "Unlimited measurements — no allowance, no per-measurement charge";
@@ -310,27 +343,36 @@ export interface TrialMeasurementMeter {
  * roof_report_orders created since its subscription (trial) started —
  * exactly the rows migration 0115's trigger counts. Refreshing or
  * re-finishing an existing report updates that report's row, so a
- * refresh never moves this meter.
+ * refresh never moves this meter. The limit follows the plan being
+ * trialed (migration 0119): Starter trials cap at 1, every other plan
+ * at TRIAL_MEASUREMENT_LIMIT.
  */
-export function trialMeasurementMeter(used: number): TrialMeasurementMeter {
+export function trialMeasurementMeter(used: number, planId?: string | null): TrialMeasurementMeter {
+  const limit = trialMeasurementLimitForPlan(planId);
   const safeUsed = Number.isFinite(used) ? Math.max(0, Math.floor(used)) : 0;
   return {
     used: safeUsed,
-    limit: TRIAL_MEASUREMENT_LIMIT,
-    remaining: Math.max(0, TRIAL_MEASUREMENT_LIMIT - safeUsed),
-    exhausted: safeUsed >= TRIAL_MEASUREMENT_LIMIT,
+    limit,
+    remaining: Math.max(0, limit - safeUsed),
+    exhausted: safeUsed >= limit,
   };
 }
 
 /**
  * Shown when a trial company tries to measure past the trial limit.
  * Fredy's two doors, stated the way the plan packaging defines them —
- * subscribe (Pro includes 15 measurements a month) or pay per
+ * subscribe (Pro includes 8 measurements a month) or pay per
  * measurement ($15, the plan overage rate) — with the standing billing
  * honesty: neither door can be walked through until billing turns on,
- * and nothing is charged today.
+ * and nothing is charged today. The count follows the trialed plan.
  */
-export const TRIAL_MEASUREMENT_LIMIT_MESSAGE = `You've used all ${TRIAL_MEASUREMENT_LIMIT} roof measurements in your free trial. Two ways to keep measuring: subscribe to a plan — Pro includes 15 measurements every month — or pay per measurement at $15 each. ${BILLING_NOT_LIVE_NOTICE} Subscriptions and per-measurement payment open when billing turns on.`;
+export function trialMeasurementLimitMessage(planId?: string | null): string {
+  const limit = trialMeasurementLimitForPlan(planId);
+  return `You've used all ${limit} roof measurement${limit === 1 ? "" : "s"} in your free trial. Two ways to keep measuring: subscribe to a plan — Pro includes 8 measurements every month — or pay per measurement at $15 each. ${BILLING_NOT_LIVE_NOTICE} Subscriptions and per-measurement payment open when billing turns on.`;
+}
+
+/** The limit message for the default (Pro) trial. */
+export const TRIAL_MEASUREMENT_LIMIT_MESSAGE = trialMeasurementLimitMessage();
 
 /** Shown when a company whose trial has ended tries to create work. */
 export const TRIAL_ENDED_MESSAGE = `Your free trial has ended. Your workspace and all your records are still here — creating new work is paused until you pick a plan. ${BILLING_NOT_LIVE_NOTICE} Plan choices open when billing turns on.`;

@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 118) throw new Error(`Expected 118 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 119) throw new Error(`Expected 119 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/118: ${item.tag}`);
+            console.log(`Applying ${item.index}/119: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/118: ${item.tag}`);
+            console.log(`Applying ${item.index}/119: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 118 migrations and Permitting schema/security
+      - name: Verify all 119 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 118 THEN
-              RAISE EXCEPTION 'Expected 118 applied migrations, found %', applied_count;
+            IF applied_count <> 119 THEN
+              RAISE EXCEPTION 'Expected 119 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 118 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 119 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 118 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 119 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -1159,6 +1159,183 @@ jobs:
             RAISE NOTICE 'Verified drawing samples (0118): samples table, RLS enabled + forced, member read policy, no anon grants, strokes array check present.';
           END
           $verify_samples$;
+          SQL
+
+      - name: Verify plan packaging updates (0119)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          -- Three fresh self-serve signups: real dated trials, exactly
+          -- the state create_crm_company_with_setup (0100) creates.
+          INSERT INTO auth.users (
+            id, aud, role, email, encrypted_password, email_confirmed_at,
+            raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+          ) VALUES
+            ('00000000-0000-4000-8000-000000000303', 'authenticated', 'authenticated',
+             'packaging-replay-starter@example.invalid', '', now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now()),
+            ('00000000-0000-4000-8000-000000000304', 'authenticated', 'authenticated',
+             'packaging-replay-pro@example.invalid', '', now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now()),
+            ('00000000-0000-4000-8000-000000000305', 'authenticated', 'authenticated',
+             'packaging-replay-owner@example.invalid', '', now(),
+             '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now());
+
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000303', false);
+          SELECT public.create_crm_company_with_setup(
+            'Packaging Replay Starter Roofing', '305-555-0133', 'Miami-Dade'
+          ) AS starter_company;
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000304', false);
+          SELECT public.create_crm_company_with_setup(
+            'Packaging Replay Pro Roofing', '305-555-0134', 'Broward'
+          ) AS pro_company;
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000305', false);
+          SELECT public.create_crm_company_with_setup(
+            'Packaging Replay Owner Roofing', '305-555-0135', 'Miami-Dade'
+          ) AS owner_company;
+
+          -- The Starter trial: the same signup with its plan flipped
+          -- to Starter — its cap is 1 (migration 0119).
+          UPDATE public.crm_company_subscriptions
+          SET plan_id = 'starter'
+          WHERE company_id = (SELECT id FROM public.crm_companies WHERE name = 'Packaging Replay Starter Roofing');
+
+          -- The owner scratch company: hand it the platform slug and
+          -- the 0100 backfill state (trialing, trial_ends_at NULL),
+          -- then re-apply migration 0119's owner statement verbatim.
+          UPDATE public.crm_companies
+          SET slug = 'roofer-masters'
+          WHERE name = 'Packaging Replay Owner Roofing';
+          UPDATE public.crm_company_subscriptions
+          SET trial_ends_at = NULL
+          WHERE company_id = (SELECT id FROM public.crm_companies WHERE name = 'Packaging Replay Owner Roofing');
+          UPDATE public.crm_company_subscriptions AS sub
+          SET plan_id = 'scale'
+          FROM public.crm_companies AS company
+          WHERE company.id = sub.company_id
+            AND company.slug = 'roofer-masters';
+
+          DO $verify_packaging$
+          DECLARE
+            starter_company uuid;
+            pro_company uuid;
+            owner_company uuid;
+            owner_plan text;
+            owner_status text;
+            owner_trial_end timestamptz;
+          BEGIN
+            SELECT id INTO starter_company FROM public.crm_companies
+            WHERE name = 'Packaging Replay Starter Roofing';
+            SELECT id INTO pro_company FROM public.crm_companies
+            WHERE name = 'Packaging Replay Pro Roofing';
+            SELECT id INTO owner_company FROM public.crm_companies
+            WHERE slug = 'roofer-masters';
+
+            -- Both dated trials start unblocked.
+            IF public.crm_trial_insert_block(starter_company, true) IS NOT NULL THEN
+              RAISE EXCEPTION 'Starter trial company must start unblocked (0119)';
+            END IF;
+            IF public.crm_trial_insert_block(pro_company, true) IS NOT NULL THEN
+              RAISE EXCEPTION 'Pro trial company must start unblocked (0119)';
+            END IF;
+
+            -- The owner statement flipped plan_id only: status and the
+            -- NULL trial end are untouched, and the company — open-ended
+            -- as always — is never gated.
+            SELECT plan_id, status::text, trial_ends_at
+            INTO owner_plan, owner_status, owner_trial_end
+            FROM public.crm_company_subscriptions
+            WHERE company_id = owner_company;
+            IF owner_plan <> 'scale' THEN
+              RAISE EXCEPTION 'Owner company must sit on the Scale plan after 0119, found %', owner_plan;
+            END IF;
+            IF owner_status <> 'trialing' OR owner_trial_end IS NOT NULL THEN
+              RAISE EXCEPTION 'Owner statement must touch plan_id only (0119)';
+            END IF;
+            IF public.crm_trial_insert_block(owner_company, true) IS NOT NULL THEN
+              RAISE EXCEPTION 'Owner company must never be gated (0119)';
+            END IF;
+
+            RAISE NOTICE 'Verified plan packaging owner comp (0119): plan flipped to Scale, status and NULL trial end untouched, never gated.';
+          END
+          $verify_packaging$;
+
+          -- The Starter cap end-to-end through the real RPC: the 1st
+          -- measurement lands, the guard reports the limit, and the 2nd
+          -- is refused by name and leaves nothing behind.
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000303', false);
+          SELECT public.create_roof_report_request(
+            '3001 Packaging Avenue, Miami, FL', 'Packaging Starter One', 'manual', '', '', '');
+          DO $verify_starter_cap$
+          DECLARE
+            starter_company uuid;
+            blocked_message text;
+          BEGIN
+            SELECT id INTO starter_company FROM public.crm_companies
+            WHERE name = 'Packaging Replay Starter Roofing';
+            IF (SELECT count(*) FROM public.roof_report_orders WHERE company_id = starter_company) <> 1 THEN
+              RAISE EXCEPTION 'Starter trial company must hold exactly 1 measurement at its cap (0119)';
+            END IF;
+            IF public.crm_trial_insert_block(starter_company, true) <> 'trial_measurement_limit' THEN
+              RAISE EXCEPTION 'Guard must report the measurement limit at 1 for a Starter trial (0119)';
+            END IF;
+            BEGIN
+              PERFORM public.create_roof_report_request(
+                '3002 Packaging Avenue, Miami, FL', 'Packaging Starter Two', 'manual', '', '', '');
+              RAISE EXCEPTION 'The 2nd Starter-trial measurement was not blocked (0119)';
+            EXCEPTION WHEN OTHERS THEN
+              blocked_message := SQLERRM;
+              IF blocked_message NOT LIKE 'trial_measurement_limit%' THEN
+                RAISE EXCEPTION '2nd Starter measurement blocked with the wrong error: % (0119)', blocked_message;
+              END IF;
+            END;
+            IF (SELECT count(*) FROM public.roof_report_orders WHERE company_id = starter_company) <> 1 THEN
+              RAISE EXCEPTION 'A blocked measurement must leave no order behind (0119)';
+            END IF;
+            RAISE NOTICE 'Verified Starter trial cap (0119): 1 measurement succeeds through the RPC, the 2nd is refused and leaves nothing behind.';
+          END
+          $verify_starter_cap$;
+
+          -- The Pro cap is still exactly 3 (migration 0115's number,
+          -- now plan-aware): three land through the RPC, the 4th is
+          -- refused by name and leaves nothing behind.
+          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000304', false);
+          SELECT public.create_roof_report_request(
+            '4001 Packaging Avenue, Miami, FL', 'Packaging Pro One', 'manual', '', '', '');
+          SELECT public.create_roof_report_request(
+            '4002 Packaging Avenue, Miami, FL', 'Packaging Pro Two', 'manual', '', '', '');
+          SELECT public.create_roof_report_request(
+            '4003 Packaging Avenue, Miami, FL', 'Packaging Pro Three', 'manual', '', '', '');
+          DO $verify_pro_cap$
+          DECLARE
+            pro_company uuid;
+            blocked_message text;
+          BEGIN
+            SELECT id INTO pro_company FROM public.crm_companies
+            WHERE name = 'Packaging Replay Pro Roofing';
+            IF (SELECT count(*) FROM public.roof_report_orders WHERE company_id = pro_company) <> 3 THEN
+              RAISE EXCEPTION 'Pro trial company must hold exactly 3 measurements at its cap (0119)';
+            END IF;
+            IF public.crm_trial_insert_block(pro_company, true) <> 'trial_measurement_limit' THEN
+              RAISE EXCEPTION 'Guard must report the measurement limit at 3 for a Pro trial (0119)';
+            END IF;
+            BEGIN
+              PERFORM public.create_roof_report_request(
+                '4004 Packaging Avenue, Miami, FL', 'Packaging Pro Four', 'manual', '', '', '');
+              RAISE EXCEPTION 'The 4th Pro-trial measurement was not blocked (0119)';
+            EXCEPTION WHEN OTHERS THEN
+              blocked_message := SQLERRM;
+              IF blocked_message NOT LIKE 'trial_measurement_limit%' THEN
+                RAISE EXCEPTION '4th Pro measurement blocked with the wrong error: % (0119)', blocked_message;
+              END IF;
+            END;
+            IF (SELECT count(*) FROM public.roof_report_orders WHERE company_id = pro_company) <> 3 THEN
+              RAISE EXCEPTION 'A blocked measurement must leave no order behind (0119)';
+            END IF;
+            RAISE NOTICE 'Verified Pro trial cap (0119): 3 measurements succeed through the RPC, the 4th is refused and leaves nothing behind.';
+          END
+          $verify_pro_cap$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline

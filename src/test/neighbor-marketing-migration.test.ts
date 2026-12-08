@@ -15,18 +15,18 @@ const replayWorkflow = readFileSync(
 );
 
 describe("neighbor marketing migration 0111", () => {
-  it("registers migration 0111 after 0110 and bumps the replay counts to 118", () => {
+  it("registers migration 0111 after 0110 and bumps the replay counts to 119", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 111);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 110);
     expect(entry).toMatchObject({ idx: 111, tag: "0111_neighbor_marketing" });
     expect(previous).toMatchObject({ idx: 110, tag: "0110_storm_mode" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(118);
-    expect(replayWorkflow).toContain("journal.entries.length !== 118");
-    expect(replayWorkflow).toContain("Expected 118 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 118");
+    expect(journal.entries).toHaveLength(119);
+    expect(replayWorkflow).toContain("journal.entries.length !== 119");
+    expect(replayWorkflow).toContain("Expected 119 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 119");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 118",
+      "max(sequence_no) FROM public.migration_replay_history) <> 119",
     );
     expect(replayWorkflow).toContain("Verify neighbor marketing campaigns and email events (0111)");
   });

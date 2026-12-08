@@ -15,7 +15,7 @@ const replayWorkflow = readFileSync(
 );
 
 describe("product suggestions migration 0116", () => {
-  it("registers migration 0116 after 0115 and bumps the replay counts to 118", () => {
+  it("registers migration 0116 after 0115 and bumps the replay counts to 119", () => {
     const entry = journal.entries.find(
       (item: { tag: string }) => item.tag === "0116_product_suggestions",
     );
@@ -26,12 +26,12 @@ describe("product suggestions migration 0116", () => {
     expect(previous).toBeDefined();
     expect(entry.idx).toBe(previous.idx + 1);
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(118);
-    expect(replayWorkflow).toContain("journal.entries.length !== 118");
-    expect(replayWorkflow).toContain("Expected 118 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 118");
+    expect(journal.entries).toHaveLength(119);
+    expect(replayWorkflow).toContain("journal.entries.length !== 119");
+    expect(replayWorkflow).toContain("Expected 119 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 119");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 118",
+      "max(sequence_no) FROM public.migration_replay_history) <> 119",
     );
     expect(replayWorkflow).toContain("Verify product suggestions board (0116)");
   });
