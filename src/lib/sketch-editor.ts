@@ -80,7 +80,7 @@ export const SKETCH_LINE_TYPE_ORDER: EdgeType[] = [
   "other",
 ];
 
-export type SketchMode = "draw" | "edges" | "facets" | "pins";
+export type SketchMode = "draw" | "edges" | "facets" | "pins" | "sample";
 export type PitchDirection = "north" | "south" | "east" | "west";
 
 /** Live edge length in feet — the full 3D distance, so hips and

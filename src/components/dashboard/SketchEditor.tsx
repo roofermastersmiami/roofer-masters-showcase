@@ -10,14 +10,22 @@ import {
 import {
   Box,
   Compass,
+  Eraser,
+  Eye,
+  EyeOff,
+  FileDown,
+  ImageDown,
   Info,
   MapPin,
   Minus,
   PenTool,
+  PencilLine,
   Plus,
   Redo2,
   RotateCcw,
   RotateCw,
+  Save,
+  ScanLine,
   Shapes,
   Spline,
   Trash2,
@@ -86,6 +94,21 @@ import {
   type SnapHit,
 } from "@/lib/sketch-editor";
 import { DrawingErrorBoundary } from "./DrawingErrorBoundary";
+import {
+  defaultSampleName,
+  outerBoundaryPolylines,
+  sampleTotalLengthFt,
+  simplifyFreehandPoints,
+  strokeLengthFt,
+  SAMPLE_EDGE_PICKER_ORDER,
+  SAMPLE_EDGE_STYLES,
+  type DrawingSample,
+  type SampleEdgeType,
+  type SampleStroke,
+  type SampleStrokePoint,
+  type SampleStrokeTool,
+} from "@/lib/drawing-samples";
+import { detectTraceSegments, distanceToPolylines } from "@/lib/drawing-sample-autotrace";
 
 const Scene = lazy(() => import("./RoofScene"));
 
@@ -141,10 +164,27 @@ export function SketchEditor({
   drawing: initialDrawing,
   onDone,
   onCancel,
+  samples,
+  sampleTitle,
 }: {
   drawing: RoofDrawing;
   onDone: (next: RoofDrawing, changed: boolean) => void;
   onCancel: () => void;
+  /**
+   * Draw-sample support, supplied by the workspace when the
+   * drawing belongs to a saved measurement report. When absent
+   * the editor is exactly as before (no Draw sample mode). The
+   * callbacks persist samples through the workspace's server
+   * functions; samples live in their own table and NEVER touch
+   * the drawing handed to onDone.
+   */
+  samples?: {
+    items: DrawingSample[];
+    onSave: (input: { name: string; strokes: SampleStroke[] }) => Promise<void>;
+    onDelete: (id: string) => Promise<void>;
+  };
+  /** Report title printed on sample PDF downloads. */
+  sampleTitle?: string;
 }) {
   const geoRef = initialDrawing.geo_reference ?? null;
   const [drawing, setDrawing] = useState<RoofDrawing>(initialDrawing);
@@ -176,6 +216,57 @@ export function SketchEditor({
   const [viewRotationDeg, setViewRotationDeg] = useState(0);
   const [rotateMode, setRotateMode] = useState(false);
   const rotateDragRef = useRef<{ startPointerDeg: number; startRotationDeg: number } | null>(null);
+
+  /* ---------------- Draw sample mode ----------------
+     The roofer's own hand-drawn sample strokes over the aerial.
+     Strokes live in component state until Save hands them to the
+     workspace's callback; they are never written into `drawing`,
+     so a sample can never change the measured sketch, an owner
+     hand-edit, or the editor's own undo history. */
+  const [sampleStrokes, setSampleStrokes] = useState<SampleStroke[]>([]);
+  const [sampleType, setSampleType] = useState<SampleEdgeType>("ridge");
+  const [sampleTool, setSampleTool] = useState<SampleStrokeTool>("freehand");
+  const [activeStroke, setActiveStroke] = useState<SampleStroke | null>(null);
+  const [sampleName, setSampleName] = useState(() => defaultSampleName(new Date()));
+  const [sampleBusy, setSampleBusy] = useState(false);
+  const [sampleDownloading, setSampleDownloading] = useState<string | null>(null);
+  const [viewingSampleId, setViewingSampleId] = useState<string | null>(null);
+  const [traceBusy, setTraceBusy] = useState(false);
+  const samplePointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const activeStrokeRef = useRef<{
+    type: SampleEdgeType;
+    tool: SampleStrokeTool;
+    points: SampleStrokePoint[];
+    lastPx: number;
+    lastPy: number;
+  } | null>(null);
+  const pinchRef = useRef<{
+    startDistance: number;
+    lastX: number;
+    lastY: number;
+    startGeoZoom: number;
+    startLocalScale: number;
+  } | null>(null);
+  const viewingSample = samples?.items.find((item) => item.id === viewingSampleId) ?? null;
+
+  function newStrokeId(): string {
+    return globalThis.crypto?.randomUUID?.() ?? `stroke-${Date.now()}-${Math.random()}`;
+  }
+
+  /** Screen pixels per plan foot at the current camera — the
+   * freehand capture gate (≥3 screen px between kept points) is
+   * expressed through it so strokes thin out the same way at
+   * every zoom. */
+  function screenPxPerFoot(): number {
+    const a = project({ x: 0, z: 0 });
+    const bx = project({ x: 1, z: 0 });
+    const bz = project({ x: 0, z: 1 });
+    return Math.max(
+      0.01,
+      Math.hypot(bx.px - a.px, bx.py - a.py),
+      Math.hypot(bz.px - a.px, bz.py - a.py),
+    );
+  }
 
   /* ---------------- canvas size + camera ---------------- */
   const canvasWrapRef = useRef<HTMLDivElement>(null);
@@ -751,7 +842,7 @@ export function SketchEditor({
         });
       }
     }
-    if (mode !== "pins" && mode !== "draw") {
+    if (mode !== "pins" && mode !== "draw" && mode !== "sample") {
       for (const plane of drawing.planes) {
         plane.points.forEach((point, vertexIndex) => {
           const position = project(point);
@@ -872,11 +963,285 @@ export function SketchEditor({
     }
   }
 
+  /* ----- Draw sample pointer handling -----
+     One pointer draws; two pointers pinch-zoom/pan (the PDF
+     Studio gesture) and the half-drawn stroke is discarded, never
+     half-saved. A stroke commits on finger-lift, per the brief. */
+  function onSamplePointerDown(event: ReactPointerEvent<SVGSVGElement>) {
+    svgRef.current?.setPointerCapture(event.pointerId);
+    samplePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (samplePointersRef.current.size === 2) {
+      activeStrokeRef.current = null;
+      setActiveStroke(null);
+      const [p1, p2] = [...samplePointersRef.current.values()] as [
+        { x: number; y: number },
+        { x: number; y: number },
+      ];
+      pinchRef.current = {
+        startDistance: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+        lastX: (p1.x + p2.x) / 2,
+        lastY: (p1.y + p2.y) / 2,
+        startGeoZoom: geoZoom,
+        startLocalScale: scale,
+      };
+      return;
+    }
+    if (samplePointersRef.current.size > 2) return;
+    const { px, py } = pointerPosition(event);
+    const point = unproject(px, py, baseElevation());
+    const start: SampleStrokePoint = { x: point.x, z: point.z };
+    activeStrokeRef.current = {
+      type: sampleType,
+      tool: sampleTool,
+      points: [start],
+      lastPx: px,
+      lastPy: py,
+    };
+    setActiveStroke({ id: "active", type: sampleType, tool: sampleTool, points: [start] });
+  }
+
+  function onSamplePointerMove(event: ReactPointerEvent<SVGSVGElement>) {
+    const tracked = samplePointersRef.current.get(event.pointerId);
+    if (tracked) {
+      tracked.x = event.clientX;
+      tracked.y = event.clientY;
+    }
+    const pinch = pinchRef.current;
+    if (pinch && samplePointersRef.current.size >= 2) {
+      const [p1, p2] = [...samplePointersRef.current.values()] as [
+        { x: number; y: number },
+        { x: number; y: number },
+      ];
+      const distance = Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      const ratio = distance / pinch.startDistance;
+      if (geoRef) {
+        setGeoZoom(
+          Math.max(
+            SATELLITE_MIN_ZOOM,
+            Math.min(SKETCH_MAX_GEO_ZOOM, pinch.startGeoZoom + Math.log2(ratio)),
+          ),
+        );
+      } else {
+        setLocalScale(
+          Math.max(0.25, Math.min(SKETCH_MAX_LOCAL_SCALE, pinch.startLocalScale * ratio)),
+        );
+      }
+      let stepX = midX - pinch.lastX;
+      let stepY = midY - pinch.lastY;
+      if (viewRotationDeg !== 0) {
+        const unrotated = rotateScreenPointDeg(
+          { px: stepX, py: stepY },
+          { px: 0, py: 0 },
+          -viewRotationDeg,
+        );
+        stepX = unrotated.px;
+        stepY = unrotated.py;
+      }
+      if (stepX !== 0 || stepY !== 0) panBy(stepX, stepY);
+      pinch.lastX = midX;
+      pinch.lastY = midY;
+      return;
+    }
+    const active = activeStrokeRef.current;
+    if (!active) return;
+    const { px, py } = pointerPosition(event);
+    if (active.tool === "segment") {
+      const point = unproject(px, py, baseElevation());
+      active.points = [active.points[0]!, { x: point.x, z: point.z }];
+      setActiveStroke({
+        id: "active",
+        type: active.type,
+        tool: active.tool,
+        points: active.points,
+      });
+      return;
+    }
+    // Freehand: keep a point every ~3 screen px so the stored
+    // stroke stays light without losing the hand's path.
+    if (Math.hypot(px - active.lastPx, py - active.lastPy) < 3) return;
+    const point = unproject(px, py, baseElevation());
+    active.points = [...active.points, { x: point.x, z: point.z }];
+    active.lastPx = px;
+    active.lastPy = py;
+    setActiveStroke({ id: "active", type: active.type, tool: active.tool, points: active.points });
+  }
+
+  function onSamplePointerUp(event: ReactPointerEvent<SVGSVGElement>) {
+    samplePointersRef.current.delete(event.pointerId);
+    if (pinchRef.current) {
+      if (samplePointersRef.current.size < 2) {
+        pinchRef.current = null;
+        // Settle on a whole tile level, like the +/- buttons use.
+        if (geoRef) setGeoZoom((zoom) => Math.round(zoom));
+      }
+      return;
+    }
+    const active = activeStrokeRef.current;
+    activeStrokeRef.current = null;
+    setActiveStroke(null);
+    if (!active) return;
+    const points =
+      active.tool === "freehand"
+        ? simplifyFreehandPoints(active.points, 2.5 / screenPxPerFoot())
+        : active.points;
+    const stroke: SampleStroke = {
+      id: newStrokeId(),
+      type: active.type,
+      tool: active.tool,
+      points,
+    };
+    if (points.length >= 2 && strokeLengthFt(stroke) >= 0.5) {
+      setSampleStrokes((strokes) => [...strokes, stroke]);
+    }
+  }
+
+  function clearSampleGesture() {
+    samplePointersRef.current.clear();
+    pinchRef.current = null;
+    activeStrokeRef.current = null;
+    setActiveStroke(null);
+  }
+
+  async function saveSample() {
+    if (!samples || !sampleStrokes.length || sampleBusy) return;
+    setSampleBusy(true);
+    try {
+      await samples.onSave({
+        name: sampleName.trim() || defaultSampleName(new Date()),
+        strokes: sampleStrokes,
+      });
+      setSampleStrokes([]);
+      setSampleName(defaultSampleName(new Date()));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the sample.");
+    } finally {
+      setSampleBusy(false);
+    }
+  }
+
+  async function deleteSample(sample: DrawingSample) {
+    if (!samples) return;
+    if (!window.confirm(`Delete the sample "${sample.name}"? This cannot be undone.`)) return;
+    try {
+      await samples.onDelete(sample.id);
+      if (viewingSampleId === sample.id) setViewingSampleId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete the sample.");
+    }
+  }
+
+  async function downloadSample(sample: DrawingSample, kind: "aerial" | "lines" | "pdf") {
+    const busyKey = `${sample.id}:${kind}`;
+    setSampleDownloading(busyKey);
+    try {
+      const exporter = await import("@/lib/drawing-sample-export");
+      const stem = exporter.sampleFileStem(sample.name);
+      if (kind === "lines") {
+        exporter.downloadBlob(
+          await exporter.renderSampleLinesPng(sample, drawing),
+          `${stem}-lines.png`,
+        );
+      } else if (kind === "pdf") {
+        exporter.downloadBlob(
+          await exporter.renderSamplePdf(sample, drawing, {
+            title: sampleTitle ?? "Roof measurement",
+          }),
+          `${stem}.pdf`,
+        );
+      } else {
+        try {
+          exporter.downloadBlob(
+            await exporter.renderSampleAerialPng(sample, drawing),
+            `${stem}-aerial.png`,
+          );
+        } catch {
+          // A tile source without CORS taints the composited
+          // canvas; the lines-only PNG is the honest fallback.
+          exporter.downloadBlob(
+            await exporter.renderSampleLinesPng(sample, drawing),
+            `${stem}-lines.png`,
+          );
+          setError(
+            "The satellite image could not be composited — saved the lines-only PNG instead.",
+          );
+        }
+      }
+    } catch {
+      setError("That download could not be created.");
+    } finally {
+      setSampleDownloading(null);
+    }
+  }
+
+  /** Auto trace: propose strokes from the aerial in the current
+   * view. The outline defaults to eave; other strong lines take
+   * the picker's current class. Everything lands as ordinary
+   * draft strokes — re-typable, undoable, deletable — because the
+   * trace PROPOSES and the roofer disposes. */
+  async function runAutoTrace() {
+    if (!geoRef || traceBusy) return;
+    setTraceBusy(true);
+    try {
+      const exporter = await import("@/lib/drawing-sample-export");
+      const image = await exporter.captureAerialViewport(geoCenter, geoZoom, size.w, size.h);
+      if (!image) {
+        setError("Auto trace could not read the satellite image in this view.");
+        return;
+      }
+      const segments = detectTraceSegments(image, { minLengthPx: 36, maxSegments: 28 });
+      const outline = outerBoundaryPolylines(drawing);
+      const additions: SampleStroke[] = [];
+      let outlineCovered = false;
+      for (const segment of segments) {
+        const a = unprojectBase(segment.x1, segment.y1, baseElevation());
+        const b = unprojectBase(segment.x2, segment.y2, baseElevation());
+        const pa: SampleStrokePoint = { x: a.x, z: a.z };
+        const pb: SampleStrokePoint = { x: b.x, z: b.z };
+        if (Math.hypot(pb.x - pa.x, pb.z - pa.z) < 3) continue;
+        const onOutline =
+          distanceToPolylines(pa, outline) <= 5 && distanceToPolylines(pb, outline) <= 5;
+        if (onOutline) outlineCovered = true;
+        additions.push({
+          id: newStrokeId(),
+          type: onOutline ? "eave" : sampleType,
+          tool: "segment",
+          points: [pa, pb],
+        });
+      }
+      if (!outlineCovered) {
+        // The outline is the minimum promise: when the imagery
+        // detection missed it, propose the drawing's own outer
+        // boundary as eave strokes instead.
+        for (const line of outline) {
+          if (line.length >= 2)
+            additions.push({ id: newStrokeId(), type: "eave", tool: "freehand", points: line });
+        }
+      }
+      if (!additions.length) {
+        setError(
+          "Auto trace found no confident lines in this view — zoom in on the roof and try again.",
+        );
+        return;
+      }
+      setSampleStrokes((strokes) => [...strokes, ...additions]);
+    } catch {
+      setError("Auto trace could not run in this view.");
+    } finally {
+      setTraceBusy(false);
+    }
+  }
+
   function onCanvasPointerDown(event: ReactPointerEvent<SVGSVGElement>) {
     if (view !== "sketch") return;
     // A press near a drag handle (but not exactly on its dot) starts
     // the nearest handle's drag — the handles' 40px touch target.
     if (startHandleDragNear(event)) return;
+    if (mode === "sample") {
+      onSamplePointerDown(event);
+      return;
+    }
     svgRef.current?.setPointerCapture(event.pointerId);
     panRef.current = {
       startX: event.clientX,
@@ -894,6 +1259,7 @@ export function SketchEditor({
     }
   }
   function onCanvasPointerMove(event: ReactPointerEvent<SVGSVGElement>) {
+    if (mode === "sample") return onSamplePointerMove(event);
     if (dragRef.current?.kind === "vertex") return handleVertexDrag(event);
     if (dragRef.current?.kind === "line-endpoint") return handleLineEndpointDrag(event);
     if (dragRef.current?.kind === "line-segment") return handleLineSegmentDrag(event);
@@ -948,6 +1314,10 @@ export function SketchEditor({
     }
   }
   function onCanvasPointerUp(event: ReactPointerEvent<SVGSVGElement>) {
+    if (mode === "sample") {
+      onSamplePointerUp(event);
+      return;
+    }
     rotateDragRef.current = null;
     setActiveHandleKey(null);
     if (dragRef.current) {
@@ -1219,6 +1589,8 @@ export function SketchEditor({
     facets:
       "Click a facet to select it. See its pitch and area, re-slope it, or delete it. Drag green corners to reshape.",
     pins: "Click the roof to drop a pin (saved with the drawing as a penetration). Drag pins to move them.",
+    sample:
+      "Draw sample: pick a line type, then draw on the roof with your finger or mouse — freehand, or straight two-point lines. Each stroke is kept when you lift. Pinch with two fingers to zoom while drawing. Samples save with this measurement and never change the measured drawing.",
   };
 
   return (
@@ -1357,6 +1729,25 @@ export function SketchEditor({
             <Icon /> {label}
           </Button>
         ))}
+        {samples && (
+          <Button
+            size="sm"
+            variant={mode === "sample" && view === "sketch" ? "secondary" : "ghost"}
+            className={
+              mode === "sample" && view === "sketch"
+                ? ""
+                : "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
+            }
+            onClick={() => {
+              setMode("sample");
+              setView("sketch");
+              setSnapIndicator(null);
+            }}
+            aria-pressed={mode === "sample" && view === "sketch"}
+          >
+            <PencilLine /> Draw sample
+          </Button>
+        )}
         <div className="mx-1 h-6 w-px bg-primary-foreground/30" />
         <Button
           size="sm"
@@ -1456,7 +1847,7 @@ export function SketchEditor({
                 width={size.w}
                 height={size.h}
                 className="absolute inset-0 touch-none"
-                style={{ cursor: mode === "draw" ? "crosshair" : "grab" }}
+                style={{ cursor: mode === "draw" || mode === "sample" ? "crosshair" : "grab" }}
                 onPointerDown={onCanvasPointerDown}
                 onPointerMove={onCanvasPointerMove}
                 onPointerUp={onCanvasPointerUp}
@@ -1464,6 +1855,7 @@ export function SketchEditor({
                   dragRef.current = null;
                   panRef.current = null;
                   rotateDragRef.current = null;
+                  clearSampleGesture();
                   setActiveHandleKey(null);
                   setSnapIndicatorIfChanged(null);
                   endTransient();
@@ -1667,7 +2059,7 @@ export function SketchEditor({
                         const isActive = activeHandleKey === handleKey;
                         const isHot = !isActive && hoverHandleKey === handleKey;
                         const onVertexPointerDown = (event: ReactPointerEvent) => {
-                          if (mode === "pins") return;
+                          if (mode === "pins" || mode === "sample") return;
                           event.stopPropagation();
                           setSelectedPlaneId(plane.id);
                           setActiveHandleKey(handleKey);
@@ -1798,7 +2190,7 @@ export function SketchEditor({
                         const isActive = activeHandleKey === handleKey;
                         const isHot = !isActive && hoverHandleKey === handleKey;
                         const startEndDrag = (event: ReactPointerEvent) => {
-                          if (mode === "pins") return;
+                          if (mode === "pins" || mode === "sample") return;
                           event.stopPropagation();
                           setSelectedLineId(line.id);
                           setSelectedEdge(null);
@@ -1918,7 +2310,117 @@ export function SketchEditor({
                     </g>
                   );
                 })}
+                {/* Draw-sample strokes: a SAVED sample being viewed
+                  renders under the draft strokes, dimmer, in every
+                  mode; the in-progress sample (draft + the stroke
+                  under the finger) renders only in Draw sample mode.
+                  All pointerEvents none — samples are viewed and
+                  drawn on the canvas itself, never grabbed. */}
+                {viewingSample &&
+                  viewingSample.strokes.map((stroke) => {
+                    const style = SAMPLE_EDGE_STYLES[stroke.type];
+                    return (
+                      <polyline
+                        key={`view:${stroke.id}`}
+                        points={stroke.points
+                          .map((point) => {
+                            const p = project(point);
+                            return `${p.px},${p.py}`;
+                          })
+                          .join(" ")}
+                        fill="none"
+                        stroke={style.color}
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity={0.65}
+                        pointerEvents="none"
+                      />
+                    );
+                  })}
+                {mode === "sample" &&
+                  [...sampleStrokes, ...(activeStroke ? [activeStroke] : [])].map((stroke) => {
+                    const style = SAMPLE_EDGE_STYLES[stroke.type];
+                    const midPoint = stroke.points[Math.floor(stroke.points.length / 2)]!;
+                    const mid = project(midPoint);
+                    return (
+                      <g key={`draft:${stroke.id}`} pointerEvents="none">
+                        <polyline
+                          points={stroke.points
+                            .map((point) => {
+                              const p = project(point);
+                              return `${p.px},${p.py}`;
+                            })
+                            .join(" ")}
+                          fill="none"
+                          stroke={style.color}
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        {showLabels && stroke.points.length >= 2 && (
+                          <text
+                            x={mid.px}
+                            y={mid.py - 5}
+                            textAnchor="middle"
+                            fontSize="8.5"
+                            fontWeight="600"
+                            fill={style.color}
+                            stroke="rgba(0,0,0,0.7)"
+                            strokeWidth="3"
+                            paintOrder="stroke"
+                            style={{ textTransform: "uppercase" }}
+                          >
+                            {style.label}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
               </svg>
+              {viewingSample && (
+                <div className="absolute left-2 top-2 flex max-w-[92%] flex-wrap items-center gap-1.5 rounded bg-black/70 px-2 py-1.5 text-white">
+                  <span className="text-xs font-semibold">{viewingSample.name}</span>
+                  <span className="text-[11px] text-white/70">
+                    sample sketch — not the measured drawing
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 px-2 text-xs"
+                    disabled={sampleDownloading !== null}
+                    onClick={() => void downloadSample(viewingSample, "aerial")}
+                  >
+                    <ImageDown /> PNG
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 px-2 text-xs"
+                    disabled={sampleDownloading !== null}
+                    onClick={() => void downloadSample(viewingSample, "lines")}
+                  >
+                    <ImageDown /> Lines
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 px-2 text-xs"
+                    disabled={sampleDownloading !== null}
+                    onClick={() => void downloadSample(viewingSample, "pdf")}
+                  >
+                    <FileDown /> PDF
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs text-white hover:bg-white/15 hover:text-white"
+                    onClick={() => setViewingSampleId(null)}
+                  >
+                    Close
+                  </Button>
+                </div>
+              )}
               <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-black/55 px-2 py-1 text-[11px] text-white">
                 {geoRef
                   ? "Imagery: Esri World Imagery"
@@ -2431,6 +2933,200 @@ export function SketchEditor({
             </section>
           )}
 
+          {mode === "sample" && samples && (
+            <section>
+              <h3 className="mb-2 text-sm font-semibold text-primary">Draw Sample</h3>
+              <p className="text-xs text-muted-foreground">
+                Samples are your own sketches saved with this measurement. They never change the
+                measured drawing — draw freely.
+              </p>
+              <div className="mt-3 flex gap-1">
+                <Button
+                  size="sm"
+                  variant={sampleTool === "freehand" ? "default" : "outline"}
+                  onClick={() => setSampleTool("freehand")}
+                  aria-pressed={sampleTool === "freehand"}
+                >
+                  Freehand
+                </Button>
+                <Button
+                  size="sm"
+                  variant={sampleTool === "segment" ? "default" : "outline"}
+                  onClick={() => setSampleTool("segment")}
+                  aria-pressed={sampleTool === "segment"}
+                >
+                  Straight line
+                </Button>
+              </div>
+              <p className="mt-3 text-xs font-medium">Line type for the next stroke</p>
+              <div className="mt-1 flex flex-col gap-1">
+                {SAMPLE_EDGE_PICKER_ORDER.map((type) => {
+                  const style = SAMPLE_EDGE_STYLES[type];
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => setSampleType(type)}
+                      aria-pressed={sampleType === type}
+                      className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-sm ${
+                        sampleType === type
+                          ? "border-primary bg-primary/10 font-semibold"
+                          : "border-border hover:bg-muted"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-block h-3 w-3 rounded-sm"
+                        style={{ backgroundColor: style.color }}
+                      />
+                      {style.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-3 rounded-md border border-border p-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
+                  disabled={!geoRef || traceBusy}
+                  onClick={() => void runAutoTrace()}
+                >
+                  <ScanLine /> {traceBusy ? "Tracing…" : "Auto trace"}
+                </Button>
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Auto trace — check and adjust the lines. It proposes the roof outline (as eaves)
+                  and the strongest seams it can see in the aerial; every traced line lands as a
+                  normal stroke you can re-type, undo or delete.
+                  {!geoRef
+                    ? " Auto trace needs a satellite reference — this drawing has none."
+                    : ""}
+                </p>
+              </div>
+              <div className="mt-3 flex gap-1">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!sampleStrokes.length}
+                  onClick={() => setSampleStrokes((strokes) => strokes.slice(0, -1))}
+                >
+                  <Undo2 /> Undo stroke
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!sampleStrokes.length}
+                  onClick={() => {
+                    if (window.confirm("Clear all unsaved sample strokes?")) setSampleStrokes([]);
+                  }}
+                >
+                  <Eraser /> Clear all
+                </Button>
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {sampleStrokes.length} stroke{sampleStrokes.length === 1 ? "" : "s"}
+                {sampleStrokes.length
+                  ? ` · ${Math.round(sampleTotalLengthFt(sampleStrokes))} ft total`
+                  : ""}
+              </p>
+              <label className="mt-2 block text-xs font-medium">
+                Sample name
+                <Input
+                  className="mt-1"
+                  value={sampleName}
+                  onChange={(event) => setSampleName(event.target.value)}
+                  maxLength={120}
+                />
+              </label>
+              <Button
+                size="sm"
+                className="mt-2 w-full"
+                disabled={!sampleStrokes.length || sampleBusy}
+                onClick={() => void saveSample()}
+              >
+                <Save /> {sampleBusy ? "Saving…" : "Save sample"}
+              </Button>
+
+              <h4 className="mb-1 mt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Saved samples
+              </h4>
+              {samples.items.length ? (
+                <div className="flex flex-col gap-2">
+                  {samples.items.map((sample) => (
+                    <div key={sample.id} className="rounded-md border border-border p-2">
+                      <p className="text-sm font-medium">{sample.name}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {sample.strokes.length} stroke{sample.strokes.length === 1 ? "" : "s"} ·{" "}
+                        {Math.round(sampleTotalLengthFt(sample.strokes))} ft ·{" "}
+                        {new Date(sample.createdAt).toLocaleDateString("en-US", {
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                        })}
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-xs"
+                          onClick={() =>
+                            setViewingSampleId((current) =>
+                              current === sample.id ? null : sample.id,
+                            )
+                          }
+                          aria-pressed={viewingSampleId === sample.id}
+                        >
+                          {viewingSampleId === sample.id ? <EyeOff /> : <Eye />}
+                          {viewingSampleId === sample.id ? "Hide" : "View"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-xs"
+                          disabled={sampleDownloading !== null}
+                          onClick={() => void downloadSample(sample, "aerial")}
+                        >
+                          <ImageDown /> PNG
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-xs"
+                          disabled={sampleDownloading !== null}
+                          onClick={() => void downloadSample(sample, "lines")}
+                        >
+                          <ImageDown /> Lines
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-xs"
+                          disabled={sampleDownloading !== null}
+                          onClick={() => void downloadSample(sample, "pdf")}
+                        >
+                          <FileDown /> PDF
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-xs"
+                          aria-label={`Delete sample ${sample.name}`}
+                          onClick={() => void deleteSample(sample)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No samples saved for this measurement yet.
+                </p>
+              )}
+            </section>
+          )}
+
           <p className="mt-auto text-[11px] text-muted-foreground">
             Done saves a new drawing revision through the workspace and marks it unreviewed, like
             any other measurement edit. Cancel discards your changes.
@@ -2485,6 +3181,16 @@ export function SketchEditor({
             <p>
               <strong>Pins</strong> — drop markers for pipes, vents, skylights and chimneys; they
               save with the drawing.
+            </p>
+            <p>
+              <strong>Draw sample</strong> — sketch your own sample over the aerial: pick a line
+              type (ridge, hip, valley, eave, rake or step), then draw freehand or straight lines
+              with your finger or mouse; each stroke is kept when you lift, and two fingers pinch to
+              zoom. Save the sample with a name — samples are stored with the measurement and never
+              change the measured drawing. Saved samples can be viewed over the aerial and
+              downloaded as a PNG over the aerial, a lines-only PNG, or a one-page PDF. Auto trace
+              proposes the roof outline and the strongest seams it can see in the aerial — check and
+              adjust its lines; they land as ordinary strokes you can re-type, undo or delete.
             </p>
             <p>
               <strong>3D</strong> — orbit a three-dimensional model built from this drawing's facets

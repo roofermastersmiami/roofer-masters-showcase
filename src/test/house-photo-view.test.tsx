@@ -26,6 +26,12 @@ vi.mock("@/lib/report-aerial.functions", () => ({
   loadReportAerial: (input: unknown) => aerialFetchMock(input),
 }));
 
+vi.mock("@/lib/drawing-samples.functions", () => ({
+  listDrawingSamples: vi.fn(async () => []),
+  saveDrawingSample: vi.fn(async () => ({})),
+  deleteDrawingSample: vi.fn(async () => ({ ok: true })),
+}));
+
 vi.mock("@/lib/roof-drawing.functions", () => ({
   saveRoofDrawing: vi.fn(async () => ({ id: "drawing-2", revision: 2 })),
 }));

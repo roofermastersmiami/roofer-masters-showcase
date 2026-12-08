@@ -28,6 +28,11 @@ import {
 import { calculateRoofSummary, measuredEdgeTotalsToInputs } from "@/lib/roof-calculations";
 import { housePhotoCenter, localPointToLatLon, roofCoverFraming } from "@/lib/aerial-photo";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
+import {
+  deleteDrawingSample,
+  listDrawingSamples,
+  saveDrawingSample,
+} from "@/lib/drawing-samples.functions";
 import { restoreRoofDrawingMedia, type RoofDrawingMedia } from "@/lib/roof-drawing-media";
 import { propertiesQuery, customersQuery } from "./foundation-data";
 import { automaticMaterialList, type AutomaticMaterialList } from "@/lib/material-order";
@@ -106,6 +111,18 @@ export function RoofMeasurements({
     qc = useQueryClient();
   const saveFn = useServerFn(saveRoofDrawing);
   const reportAerialFn = useServerFn(loadReportAerial);
+  const listSamplesFn = useServerFn(listDrawingSamples);
+  const saveSampleFn = useServerFn(saveDrawingSample);
+  const deleteSampleFn = useServerFn(deleteDrawingSample);
+  // Draw-sample sketches for this report: the sketch editor's
+  // "Draw sample" mode lists/saves/deletes through these. Samples
+  // are separate artifacts (crm_drawing_samples) — saving one
+  // never touches the drawing revision flow above.
+  const samplesQuery = useQuery({
+    queryKey: ["drawing-samples", report?.id ?? ""],
+    queryFn: () => listSamplesFn({ data: { report_order_id: report!.id } }),
+    enabled: Boolean(report?.id),
+  });
   // One finisher: while this workspace is open it owns its report —
   // the claim keeps the background auto-finish engine from starting
   // the same report — and the workspace itself never generates or
@@ -1249,6 +1266,45 @@ export function RoofMeasurements({
           drawing={d}
           onCancel={() => setSketchEditorOpen(false)}
           onDone={(next, changed) => void handleSketchEditorDone(next, changed)}
+          {...(report
+            ? {
+                sampleTitle: title,
+                samples: {
+                  items: samplesQuery.data ?? [],
+                  onSave: async (input: {
+                    name: string;
+                    strokes: import("@/lib/drawing-samples").SampleStroke[];
+                  }) => {
+                    try {
+                      await saveSampleFn({
+                        data: {
+                          property_id: report.property_id,
+                          report_order_id: report.id,
+                          source_drawing_id: parent ?? undefined,
+                          name: input.name,
+                          strokes: input.strokes,
+                        },
+                      });
+                      toast.success("Sample saved — it never changes the measured drawing");
+                      await qc.invalidateQueries({ queryKey: ["drawing-samples", report.id] });
+                    } catch (e) {
+                      toast.error(e instanceof Error ? e.message : "Could not save the sample");
+                      throw e;
+                    }
+                  },
+                  onDelete: async (id: string) => {
+                    try {
+                      await deleteSampleFn({ data: { sample_id: id } });
+                      toast.success("Sample deleted");
+                      await qc.invalidateQueries({ queryKey: ["drawing-samples", report.id] });
+                    } catch (e) {
+                      toast.error(e instanceof Error ? e.message : "Could not delete the sample");
+                      throw e;
+                    }
+                  },
+                },
+              }
+            : {})}
         />
       )}
     </div>

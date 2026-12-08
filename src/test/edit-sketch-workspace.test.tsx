@@ -43,6 +43,12 @@ vi.mock("@tanstack/react-start", () => ({
   useServerFn: (fn: unknown) => fn,
 }));
 
+vi.mock("@/lib/drawing-samples.functions", () => ({
+  listDrawingSamples: vi.fn(async () => []),
+  saveDrawingSample: vi.fn(async () => ({})),
+  deleteDrawingSample: vi.fn(async () => ({ ok: true })),
+}));
+
 vi.mock("@/lib/roof-drawing.functions", () => ({
   saveRoofDrawing: (input: unknown) => saveMock(input as never),
 }));
