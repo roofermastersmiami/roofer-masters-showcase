@@ -23,15 +23,15 @@ const routeSource = readFileSync(
 );
 
 describe("homeowner portal migration 0109", () => {
-  it("registers migration 0109 after 0108 and bumps the replay counts to 112", () => {
+  it("registers migration 0109 after 0108 and bumps the replay counts to 113", () => {
     const entry = journal.entries.find((item: { idx: number }) => item.idx === 109);
     const previous = journal.entries.find((item: { idx: number }) => item.idx === 108);
     expect(entry).toMatchObject({ idx: 109, tag: "0109_homeowner_portal" });
     expect(previous).toMatchObject({ idx: 108, tag: "0108_proposal_signing" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(112);
-    expect(replayWorkflow).toContain("journal.entries.length !== 112");
-    expect(replayWorkflow).toContain("applied_count <> 112");
+    expect(journal.entries).toHaveLength(113);
+    expect(replayWorkflow).toContain("journal.entries.length !== 113");
+    expect(replayWorkflow).toContain("applied_count <> 113");
     expect(replayWorkflow).toContain("Verify homeowner portal schema and per-job isolation (0109)");
   });
 

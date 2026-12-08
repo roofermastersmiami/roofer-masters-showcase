@@ -60,6 +60,7 @@ export const recordTapToPayPayment = createServerFn({ method: "POST" })
     const intent = await stripeInvoicePaymentProvider.retrieveInPersonPayment(
       data.payment_intent_id,
       environment,
+      { companyId: invoice.company_id },
     );
     if ("error" in intent) throw new Error(intent.error);
     if (intent.status !== "succeeded")

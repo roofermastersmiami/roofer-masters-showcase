@@ -1,0 +1,271 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PaymentSettings } from "@/components/dashboard/PaymentSettings";
+import {
+  defaultCompanyPaymentSettings,
+  type CompanyPaymentSettings,
+} from "@/lib/payments/provider";
+
+/** The settings view shape getMyPaymentSettings returns. */
+interface PaymentSettingsViewShape {
+  settings: CompanyPaymentSettings;
+  achConnectedSandbox: boolean;
+  achConnectedLive: boolean;
+  cardConnectedSandbox: boolean;
+  cardConnectedLive: boolean;
+}
+
+// The "Getting paid" surface (Billing → PaymentSettings): Fredy's
+// Dec 7, 2026 report was that the rails were listed with no way to
+// connect any of them. These tests pin the fixed surface: a real
+// GoCardless connect path (official account links + server-stored
+// access token), a truthfully labeled platform-gateway card rail,
+// the full Stripe Connect flow (Express onboarding states rendered
+// from Stripe's own status report, with real server-minted links),
+// and tap-to-pay copy that separates what works today (recording)
+// from what waits on the companion app (the tap).
+
+const COMPANY = "11111111-1111-4111-8111-111111111111";
+
+const fns = vi.hoisted(() => ({
+  getMyPaymentSettings: vi.fn(),
+  updateMyPaymentSettings: vi.fn(),
+  connectMyGoCardless: vi.fn(),
+  disconnectMyGoCardless: vi.fn(),
+  getMyStripeConnectStatus: vi.fn(),
+  createMyStripeConnectLink: vi.fn(),
+  refreshMyStripeConnectStatus: vi.fn(),
+}));
+
+vi.mock("@/lib/payments/payment-settings.functions", () => fns);
+vi.mock("@/lib/payments/stripe-connect.functions", () => fns);
+
+vi.mock("@tanstack/react-start", () => ({
+  useServerFn: (fn: unknown) => fn,
+}));
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+function makeView(overrides: Partial<PaymentSettingsViewShape> = {}): PaymentSettingsViewShape {
+  return {
+    settings: defaultCompanyPaymentSettings(COMPANY),
+    achConnectedSandbox: false,
+    achConnectedLive: false,
+    cardConnectedSandbox: true,
+    cardConnectedLive: true,
+    ...overrides,
+  };
+}
+
+/** The connect status view shape getMyStripeConnectStatus returns. */
+interface StripeConnectViewShape {
+  feeBps: number;
+  sandbox: {
+    platformConfigured: boolean;
+    record: Record<string, unknown> | null;
+    state: string;
+  };
+  live: {
+    platformConfigured: boolean;
+    record: Record<string, unknown> | null;
+    state: string;
+  };
+}
+
+function makeConnectView(
+  overrides: Partial<StripeConnectViewShape> = {},
+): StripeConnectViewShape {
+  return {
+    feeBps: 0,
+    sandbox: { platformConfigured: true, record: null, state: "not_connected" },
+    live: { platformConfigured: true, record: null, state: "not_connected" },
+    ...overrides,
+  };
+}
+
+function renderSettings() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <PaymentSettings />
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  fns.getMyPaymentSettings.mockResolvedValue(makeView());
+  fns.updateMyPaymentSettings.mockResolvedValue({ ok: true });
+  fns.connectMyGoCardless.mockResolvedValue({ ok: true });
+  fns.disconnectMyGoCardless.mockResolvedValue({ ok: true });
+  fns.getMyStripeConnectStatus.mockResolvedValue(makeConnectView());
+  fns.createMyStripeConnectLink.mockResolvedValue({
+    url: "https://connect.stripe.com/setup/test-link",
+  });
+  fns.refreshMyStripeConnectStatus.mockResolvedValue(makeConnectView());
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("payment settings connect surface", () => {
+  // The first render in this file pays the cold transform cost for
+  // the whole settings tree; under a loaded machine that alone can
+  // exceed the default 5s test budget, so it carries an explicit
+  // timeout. The assertions are unchanged.
+  it("gives the bank rail a real connect path when nothing is connected", async () => {
+    renderSettings();
+    expect(await screen.findByText(/Bank payments \(ACH\)/)).toBeTruthy();
+    const signUp = screen.getByRole("link", { name: /Create a GoCardless account/ });
+    expect(signUp.getAttribute("href")).toBe("https://manage.gocardless.com/sign-up");
+    const signIn = screen.getByRole("link", { name: /Already have one\? Sign in/ });
+    expect(signIn.getAttribute("href")).toBe("https://manage.gocardless.com");
+    expect(screen.getByText(/Developers → API settings → Create → Access token/)).toBeTruthy();
+    expect(screen.getByLabelText(/GoCardless access token/)).toBeTruthy();
+    const connectButton = screen.getByRole("button", { name: "Connect GoCardless" });
+    expect((connectButton as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByText(/Not connected/).length).toBeGreaterThan(0);
+  }, 20_000);
+
+  it("labels the card rail as the platform gateway", async () => {
+    renderSettings();
+    expect(
+      (await screen.findAllByText(/run through the platform's Stripe gateway/)).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/no Stripe account for you to sign up for or connect for this rail/),
+    ).toBeTruthy();
+  });
+
+  it("offers the real Stripe Connect onboarding when nothing is connected", async () => {
+    renderSettings();
+    expect(await screen.findByText(/Your own Stripe account — Stripe Connect/)).toBeTruthy();
+    expect(
+      await screen.findByText(/No platform application fee is being taken right now/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Connect your Stripe account" }));
+    await waitFor(() =>
+      expect(fns.createMyStripeConnectLink).toHaveBeenCalledWith({
+        data: { environment: "live", mode: "onboarding", origin: window.location.origin },
+      }),
+    );
+  });
+
+  it("shows a connected company's status with a dashboard action", async () => {
+    fns.getMyStripeConnectStatus.mockResolvedValue(
+      makeConnectView({
+        feeBps: 150,
+        live: {
+          platformConfigured: true,
+          record: {
+            stripeAccountId: "acct_123",
+            accountType: "express",
+            chargesEnabled: true,
+            payoutsEnabled: true,
+            detailsSubmitted: true,
+            requirementsDue: [],
+            disabledReason: null,
+          },
+          state: "connected",
+        },
+      }),
+    );
+    renderSettings();
+    expect(await screen.findByText(/settle into your Stripe account/)).toBeTruthy();
+    expect(screen.getByText(/Payouts to your bank are on/)).toBeTruthy();
+    expect(screen.getByText(/Platform application fee: 1\.5%/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open Stripe dashboard" }));
+    await waitFor(() =>
+      expect(fns.createMyStripeConnectLink).toHaveBeenCalledWith({
+        data: { environment: "live", mode: "login", origin: window.location.origin },
+      }),
+    );
+  });
+
+  it("tells a restricted company exactly what Stripe still needs, in plain language", async () => {
+    fns.getMyStripeConnectStatus.mockResolvedValue(
+      makeConnectView({
+        live: {
+          platformConfigured: true,
+          record: {
+            stripeAccountId: "acct_123",
+            accountType: "express",
+            chargesEnabled: false,
+            payoutsEnabled: false,
+            detailsSubmitted: true,
+            requirementsDue: ["company.tax_id", "individual.dob.day"],
+            disabledReason: null,
+          },
+          state: "restricted",
+        },
+      }),
+    );
+    renderSettings();
+    expect(await screen.findByText(/Stripe still needs a few things/)).toBeTruthy();
+    expect(screen.getByText("Your business tax ID (EIN)")).toBeTruthy();
+    expect(screen.getByText("Your date of birth")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue Stripe setup" })).toBeTruthy();
+  });
+
+  it("states tap to pay's real split: recording today, the tap with the phone app", async () => {
+    renderSettings();
+    expect(await screen.findByText(/What works today is the recording half/)).toBeTruthy();
+    expect(screen.getByText(/that app isn't out yet/)).toBeTruthy();
+  });
+
+  it("rejects a sandbox token in the live form before anything reaches the server", async () => {
+    renderSettings();
+    const input = await screen.findByLabelText(/GoCardless access token/);
+    fireEvent.change(input, { target: { value: "sandbox_abc123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect GoCardless" }));
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      expect.stringContaining("sandbox (test) token"),
+    );
+    expect(fns.connectMyGoCardless).not.toHaveBeenCalled();
+  });
+
+  it("connects with a live token through the server function and clears the field", async () => {
+    renderSettings();
+    const input = (await screen.findByLabelText(
+      /GoCardless access token/,
+    )) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: " live_token123 " } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect GoCardless" }));
+    await waitFor(() =>
+      expect(fns.connectMyGoCardless).toHaveBeenCalledWith({
+        data: { environment: "live", access_token: "live_token123" },
+      }),
+    );
+    // The form remounts after the settings refetch (the component's
+    // draft reset), so re-query the field before checking it cleared.
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(/GoCardless access token/) as HTMLInputElement).value,
+      ).toBe(""),
+    );
+  });
+
+  it("shows the connected state with a working disconnect for a connected company", async () => {
+    fns.getMyPaymentSettings.mockResolvedValue(
+      makeView({
+        settings: {
+          ...defaultCompanyPaymentSettings(COMPANY),
+          achProvider: "gocardless",
+          achEnabled: true,
+        },
+        achConnectedLive: true,
+      }),
+    );
+    renderSettings();
+    expect(await screen.findByText(/Connected: your GoCardless account is linked/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect live account" }));
+    await waitFor(() =>
+      expect(fns.disconnectMyGoCardless).toHaveBeenCalledWith({
+        data: { environment: "live" },
+      }),
+    );
+  });
+});
