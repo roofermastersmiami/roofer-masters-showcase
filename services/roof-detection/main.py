@@ -49,6 +49,33 @@ MAX_PLANES = int(os.getenv("MAX_PLANES", "8"))
 # detection of claimed area rather than a distinct roof plane.
 MIN_FACET_AREA_SQFT = float(os.getenv("MIN_FACET_AREA_SQFT", "25"))
 MIN_FACET_REMAINING_FRACTION = float(os.getenv("MIN_FACET_REMAINING_FRACTION", "0.35"))
+# Small-face rescue: a genuine small roof plane (a front gable face, a
+# dormer cheek) carries fewer points than MIN_ROOF_POINTS at ordinary
+# tile densities — a 3-6 m² face at ~11 pts/m² holds only ~35-65 points —
+# so two admission paths used to drop it silently: (a) its spatial
+# cluster inside a RANSAC pass fell below MIN_ROOF_POINTS and was skipped
+# without ever forming a candidate, and (b) when the MAX_PLANES pass
+# budget was spent on larger faces its points were simply left over.
+# The rescue below re-examines both pools — sub-threshold clusters of a
+# fitted pass and the points no pass consumed — and admits a cluster as
+# a candidate only on the same evidence standard the DSM discovery path
+# already trusts (_LAB_DISC_MIN_POINTS points, _LAB_DISC_MAX_RMSE_M
+# refit RMSE, pitch within _LAB_DISC_MAX_PITCH_DEG), tightened for this
+# pitched-face class: the plane must be pitched at least
+# SMALL_FACE_MIN_PITCH_RISE (flat small faces stay with the discovery
+# path and the flat-section machinery, not this rescue), a majority of
+# its points must lie inside the footprint itself rather than the
+# +0.75 m eave margin (a patio cover or margin sliver fails this), and
+# its plane must be genuinely distinct from every candidate already
+# formed — near-parallel and within MERGE_PLANE_OFFSET_M of an accepted
+# plane at the cluster's own location means it is a fragment of that
+# face, whose ground coverage completion already handles. Rescued
+# candidates still pass through fragment merging and largest-first
+# resolution like any other candidate.
+SMALL_FACE_MIN_POINTS = int(os.getenv("SMALL_FACE_MIN_POINTS", "40"))
+SMALL_FACE_MAX_RMSE_M = float(os.getenv("SMALL_FACE_MAX_RMSE_M", "0.08"))
+SMALL_FACE_MAX_PITCH_DEG = float(os.getenv("SMALL_FACE_MAX_PITCH_DEG", "55"))
+SMALL_FACE_MIN_PITCH_RISE = float(os.getenv("SMALL_FACE_MIN_PITCH_RISE", "2.0"))
 # RANSAC plane tolerance. A loose threshold lets one fit gather points from
 # two faces meeting at a hip or ridge and settle on a shallow compromise
 # plane between them: the real Miramar pool reads 3.1-4.1/12 compromise
@@ -3135,6 +3162,80 @@ def _canopy_dominated_surround(
     )
 
 
+def _plane_distinct_from_candidates(
+    a: float,
+    b: float,
+    c: float,
+    anchor_x: float,
+    anchor_y: float,
+    candidates: list[dict[str, Any]],
+) -> bool:
+    """True when the plane z = a*x + b*y + c is a genuinely different
+    face from every candidate already formed: against each candidate it
+    is either non-parallel (normal angle above MERGE_NORMAL_ANGLE_DEG)
+    or separated by more than MERGE_PLANE_OFFSET_M at the anchor point.
+    A plane that is near-parallel AND coincident with an existing
+    candidate at the anchor is a fragment of that candidate's face."""
+    normal = _plane_normal(a, b)
+    for candidate in candidates:
+        cand_a = float(candidate["a"])
+        cand_b = float(candidate["b"])
+        cand_c = float(candidate["model"].intercept_)
+        cos_angle = float(np.dot(normal, _plane_normal(cand_a, cand_b)))
+        angle_deg = math.degrees(math.acos(max(-1.0, min(1.0, cos_angle))))
+        if angle_deg > MERGE_NORMAL_ANGLE_DEG:
+            continue
+        offset = abs(
+            (a * anchor_x + b * anchor_y + c)
+            - (cand_a * anchor_x + cand_b * anchor_y + cand_c)
+        ) / math.sqrt(cand_a * cand_a + cand_b * cand_b + 1.0)
+        if offset > MERGE_PLANE_OFFSET_M:
+            continue
+        return False
+    return True
+
+
+def _small_face_candidates(
+    cluster: np.ndarray,
+    footprint: Polygon | None,
+    existing: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Admit a sub-MIN_ROOF_POINTS point cluster as plane candidates
+    when it carries the evidence of a genuine small pitched face (see
+    the SMALL_FACE_* constants): enough points, a majority of them
+    inside the footprint itself, a tight refit, a pitched (not flat,
+    not wall) plane, and a plane distinct from every candidate already
+    formed. Returns [] when any gate fails — the cluster's ground is
+    then handled by coverage completion exactly as before."""
+    if len(cluster) < SMALL_FACE_MIN_POINTS:
+        return []
+    if footprint is not None:
+        inside = sum(
+            1
+            for point in cluster
+            if footprint.covers(Point(float(point[0]), float(point[1])))
+        )
+        if inside * 2 <= len(cluster):
+            return []
+    model = LinearRegression().fit(cluster[:, :2], cluster[:, 2])
+    residuals = cluster[:, 2] - model.predict(cluster[:, :2])
+    rmse = float(np.sqrt(np.mean(residuals**2))) if len(residuals) else float("inf")
+    if rmse > SMALL_FACE_MAX_RMSE_M:
+        return []
+    a, b = (float(model.coef_[0]), float(model.coef_[1]))
+    slope = math.hypot(a, b)
+    pitch = math.degrees(math.atan(slope))
+    if pitch > SMALL_FACE_MAX_PITCH_DEG or slope * 12.0 < SMALL_FACE_MIN_PITCH_RISE:
+        return []
+    anchor_x = float(np.mean(cluster[:, 0]))
+    anchor_y = float(np.mean(cluster[:, 1]))
+    if not _plane_distinct_from_candidates(
+        a, b, float(model.intercept_), anchor_x, anchor_y, existing
+    ):
+        return []
+    return _candidate_from_points(cluster, model, footprint)
+
+
 def _fit_facets(
     points: np.ndarray,
     footprint: Polygon | None = None,
@@ -3184,11 +3285,19 @@ def _fit_facets(
         # same pitch. Segment its inliers spatially before computing convex hulls,
         # otherwise the hull bridges the gap and overstates roof area.
         labels = DBSCAN(eps=1.5, min_samples=3).fit_predict(selected[:, :2])
+        small_clusters: list[np.ndarray] = []
         for label in sorted(set(labels.tolist())):
             if label < 0:
                 continue
             cluster = selected[labels == label]
             if len(cluster) < MIN_ROOF_POINTS:
+                # Below the ordinary admission floor: hold the cluster
+                # for the small-face rescue instead of dropping it
+                # silently (a small genuine face mixed into this pass's
+                # inliers — e.g. a near-parallel offset face gathered by
+                # the loose fallback threshold — is segmented here).
+                if len(cluster) >= SMALL_FACE_MIN_POINTS:
+                    small_clusters.append(cluster)
                 continue
             hull = MultiPoint(cluster[:, :2]).convex_hull
             # A line/point hull cannot produce a valid roof polygon.
@@ -3225,7 +3334,24 @@ def _fit_facets(
                     "pitch_rise": pitch_rise,
                     "azimuth": azimuth,
                 })
+        for cluster in small_clusters:
+            candidates.extend(_small_face_candidates(cluster, footprint, candidates))
         remaining = remaining[~inliers]
+
+    # Leftover rescue: points no RANSAC pass consumed — because the
+    # MAX_PLANES budget was spent on larger faces, or because no pass's
+    # plane ever gathered them — can still hold a small genuine face.
+    # Cluster what is left and apply the same evidence gates.
+    if len(remaining) >= SMALL_FACE_MIN_POINTS:
+        leftover_labels = DBSCAN(eps=1.5, min_samples=3).fit_predict(remaining[:, :2])
+        for label in sorted(set(leftover_labels.tolist())):
+            if label < 0:
+                continue
+            cluster = remaining[leftover_labels == label]
+            if len(cluster) >= SMALL_FACE_MIN_POINTS:
+                candidates.extend(
+                    _small_face_candidates(cluster, footprint, candidates)
+                )
 
     # Reunite fragments of one physical face (split across RANSAC passes
     # into near-parallel candidates) before resolution, so the merged
