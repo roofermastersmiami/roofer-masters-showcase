@@ -10,11 +10,13 @@ import {
 import {
   ArrowLeft,
   Box,
+  Check,
   Compass,
   Eraser,
   Eye,
   EyeOff,
   FileDown,
+  Group,
   ImageDown,
   Info,
   MapPin,
@@ -31,6 +33,8 @@ import {
   Spline,
   Trash2,
   Undo2,
+  Ungroup,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -88,6 +92,7 @@ import {
   snapScreenPoint,
   snapSegmentPoint,
   snapVertexPosition,
+  translateDrawing,
   validateSketchDrawing,
   worldPxToLatLon,
   type PitchDirection,
@@ -101,6 +106,7 @@ import {
   sampleTotalLengthFt,
   simplifyFreehandPoints,
   strokeLengthFt,
+  translateSampleStrokes,
   SAMPLE_EDGE_PICKER_ORDER,
   SAMPLE_EDGE_STYLES,
   type DrawingSample,
@@ -109,6 +115,7 @@ import {
   type SampleStrokePoint,
   type SampleStrokeTool,
 } from "@/lib/drawing-samples";
+import { rulerTicks } from "@/lib/sketch-ruler";
 import { detectTraceSegments, distanceToPolylines } from "@/lib/drawing-sample-autotrace";
 
 const Scene = lazy(() => import("./RoofScene"));
@@ -150,13 +157,20 @@ type DragState =
   | { kind: "pin"; pinId: string }
   | null;
 
+/** The Draw sample drawing tools. "freehand" and "segment" are the
+ * stored stroke tools; "points" is the click-to-click polyline
+ * tool (Fredy, 2026-12-08) — a finished chain is stored as plain
+ * two-point "segment" strokes, so the saved vocabulary (and its
+ * zod schema) does not change. */
+type SampleDrawTool = SampleStrokeTool | "points";
+
 /**
  * Edit Sketch: a RoofSnap-style sketch editor for one roof drawing.
  * The 2D Sketch view draws the facets over Esri World Imagery tiles
  * (geo-referenced drawings) or a measured grid (drawings without a
  * geo reference), with edges coloured by classification and live
  * length labels. The 3D view reuses the workspace's Three.js scene
- * (RoofScene) on the same in-progress drawing. Done hands the edited
+ * (RoofScene) on the same in-progress drawing. Save hands the edited
  * drawing back to the workspace, which saves it as a new revision
  * through the existing report-linked save path and clears review
  * state — this component never writes to the database itself.
@@ -246,7 +260,22 @@ export function SketchEditor({
      hand-edit, or the editor's own undo history. */
   const [sampleStrokes, setSampleStrokes] = useState<SampleStroke[]>([]);
   const [sampleType, setSampleType] = useState<SampleEdgeType>("ridge");
-  const [sampleTool, setSampleTool] = useState<SampleStrokeTool>("freehand");
+  const [sampleTool, setSampleTool] = useState<SampleDrawTool>("freehand");
+  /* Save feedback for the studio header's Save button: after a
+     save it reads "Saved" (or "Save failed") briefly instead of
+     failing or succeeding silently. */
+  const [sampleSaveState, setSampleSaveState] = useState<"idle" | "saved" | "failed">("idle");
+  const sampleSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (sampleSaveTimerRef.current) clearTimeout(sampleSaveTimerRef.current);
+    },
+    [],
+  );
+  /* Leave-without-saving guard (Fredy, 2026-12-08): Back never
+     throws work away silently — with unsaved changes it asks once
+     ("Leave without saving?" — Save / Discard / Stay). */
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [activeStroke, setActiveStroke] = useState<SampleStroke | null>(null);
   const [sampleName, setSampleName] = useState(() => defaultSampleName(new Date()));
   const [sampleBusy, setSampleBusy] = useState(false);
@@ -282,6 +311,29 @@ export function SketchEditor({
   const [sketchReferenceOn, setSketchReferenceOn] = useState(false);
   const showSystemSketch = !sampleStudio || sketchReferenceOn;
 
+  /* ---------------- Drawing accuracy tools (Fredy, 2026-12-08) ---
+     Point-to-point chain (sample "points" tool): clicked corners
+     accumulate here with a live snapped preview point; finishing
+     turns the chain into ordinary two-point segment strokes.
+     Right-angle snap is ON by default for the chain — each new
+     segment turns at exactly 90° off the previous one — and Alt
+     held during a click or move overrides it for that point.
+     Group state (drawing + sample variants): while grouped, a
+     canvas drag translates EVERYTHING as one rigid unit. */
+  const [chainPoints, setChainPoints] = useState<SampleStrokePoint[]>([]);
+  const [chainCursor, setChainCursor] = useState<SampleStrokePoint | null>(null);
+  const chainPointsRef = useRef<SampleStrokePoint[]>([]);
+  const [rightAngleSnap, setRightAngleSnap] = useState(true);
+  const [grouped, setGrouped] = useState(false);
+  const [sampleGrouped, setSampleGrouped] = useState(false);
+  const groupDragRef = useRef<{ lastX: number; lastZ: number } | null>(null);
+  const sampleGroupDragRef = useRef<{ lastPx: number; lastPy: number } | null>(null);
+  /* Draw mode (main editor): the live rubber-band point under the
+     pointer, resolved through the same snapping a click would use,
+     so the preview segment and its length readout never lie about
+     where the next corner will land. */
+  const [draftCursor, setDraftCursor] = useState<Point | null>(null);
+
   function newStrokeId(): string {
     return globalThis.crypto?.randomUUID?.() ?? `stroke-${Date.now()}-${Math.random()}`;
   }
@@ -299,6 +351,109 @@ export function SketchEditor({
       Math.hypot(bx.px - a.px, bx.py - a.py),
       Math.hypot(bz.px - a.px, bz.py - a.py),
     );
+  }
+
+  /* ---------------- point-to-point chain (sample tool) ----------
+     Click one point, click the next: each click drops a corner and
+     the segments between corners are perfectly straight. With
+     Right-angle snap on (the default), the candidate point is
+     rotated around the last corner so the new segment leaves it at
+     a multiple of 90° from the incoming segment — the editor's own
+     snapSegmentPoint with a 90° step; the first segment, having no
+     predecessor, snaps to the plan axes. Holding Alt while
+     clicking or moving suspends the snap for that point. The
+     preview always shows the SNAPPED position, never the raw
+     pointer, so what Fredy sees is exactly what a click will drop. */
+  function chainPointFromEvent(event: {
+    clientX: number;
+    clientY: number;
+    altKey?: boolean;
+  }): SampleStrokePoint {
+    const rect = svgRef.current?.getBoundingClientRect();
+    const px = rect ? event.clientX - rect.left : 0;
+    const py = rect ? event.clientY - rect.top : 0;
+    const raw = unproject(px, py, baseElevation());
+    const candidate = { x: raw.x, z: raw.z };
+    const points = chainPointsRef.current;
+    if (!rightAngleSnap || event.altKey || points.length === 0) return candidate;
+    const anchor = points[points.length - 1]!;
+    const before = points.length >= 2 ? points[points.length - 2]! : null;
+    return snapSegmentPoint(anchor, before, candidate, 90);
+  }
+
+  function placeChainPoint(event: ReactPointerEvent) {
+    const point = chainPointFromEvent(event);
+    const points = chainPointsRef.current;
+    const last = points[points.length - 1];
+    // A double-click's second press lands within a hair of the
+    // corner it follows — never store it as a near-zero segment.
+    if (last && Math.hypot(point.x - last.x, point.z - last.z) < 0.05) return;
+    const next = [...points, point];
+    chainPointsRef.current = next;
+    setChainPoints(next);
+    setChainCursor(point);
+  }
+
+  /** Finish the chain: every consecutive pair of corners becomes a
+   * plain two-point segment stroke of the picker's current class —
+   * the same stored shape the Straight line tool and Auto trace
+   * produce. Segments under the editor's half-foot minimum (a
+   * stray double-click point) are dropped. */
+  function finishChain(pointsOverride?: SampleStrokePoint[]) {
+    const points = pointsOverride ?? chainPointsRef.current;
+    chainPointsRef.current = [];
+    setChainPoints([]);
+    setChainCursor(null);
+    if (points.length < 2) return;
+    const additions: SampleStroke[] = [];
+    for (let index = 1; index < points.length; index++) {
+      const a = points[index - 1]!;
+      const b = points[index]!;
+      if (Math.hypot(b.x - a.x, b.z - a.z) < 0.5) continue;
+      additions.push({ id: newStrokeId(), type: sampleType, tool: "segment", points: [a, b] });
+    }
+    if (additions.length) setSampleStrokes((strokes) => [...strokes, ...additions]);
+  }
+
+  function cancelChain() {
+    chainPointsRef.current = [];
+    setChainPoints([]);
+    setChainCursor(null);
+  }
+
+  /** Double-click finish: the second press of the double-click has
+   * already dropped a corner a few screen px from the previous one
+   * (past the half-foot filter), so drop that trailing corner
+   * before finishing — the mainstream pen-tool behaviour. */
+  function finishChainFromDoubleClick() {
+    let points = chainPointsRef.current;
+    if (points.length >= 2) {
+      const last = project(points[points.length - 1]!);
+      const before = project(points[points.length - 2]!);
+      if (Math.hypot(last.px - before.px, last.py - before.py) < 6) {
+        points = points.slice(0, -1);
+      }
+    }
+    finishChain(points);
+  }
+
+  /** Draw mode (main editor): resolve where a click at (px, py)
+   * would place the next draft corner — geometry snap first (the
+   * yellow ring), then 90 Mode — shared by the click itself and by
+   * the hover preview, so the rubber band and its live length
+   * readout always match the click that follows. */
+  function resolveDraftPoint(px: number, py: number): { point: Point; hit: SnapHit | null } {
+    const raw = unproject(px, py, baseElevation());
+    const exclusions = draftPointExclusions();
+    const hit = computeSnap(px, py, drawing, exclusions.skipPoint, exclusions.skipSegment);
+    if (hit) return { point: unproject(hit.px, hit.py, baseElevation()), hit };
+    let placed = { x: raw.x, z: raw.z };
+    if (ninetyMode && draftPoints.length >= 1) {
+      const anchor = draftPoints[draftPoints.length - 1]!;
+      const before = draftPoints.length >= 2 ? draftPoints[draftPoints.length - 2]! : null;
+      placed = snapSegmentPoint(anchor, before, raw);
+    }
+    return { point: { ...raw, x: placed.x, z: placed.z }, hit: null };
   }
 
   /* ---------------- canvas size + camera ---------------- */
@@ -856,6 +1011,9 @@ export function SketchEditor({
   const HANDLE_HIT_RADIUS = 20;
   function startHandleDragNear(event: ReactPointerEvent): boolean {
     if (rotateMode) return false;
+    // Grouped: no individual handle claims a press — every drag is
+    // the whole-drawing slide.
+    if (grouped) return false;
     const { px, py } = pointerPosition(event);
     const hits: { distance: number; start: () => void }[] = [];
     const consider = (hx: number, hy: number, start: () => void) => {
@@ -911,7 +1069,7 @@ export function SketchEditor({
   }
 
   /** Save a 2-point draft as a labelled standalone line: draw →
-   * pick type → done. The line is committed (undoable, and Done
+   * pick type → done. The line is committed (undoable, and Save
    * saves it with the drawing) and selected in Edges mode, where
    * it can be re-typed, dragged or deleted. */
   function finishLine(type: EdgeType) {
@@ -965,22 +1123,17 @@ export function SketchEditor({
           return;
         }
       }
-      const point = unproject(px, py, baseElevation());
       // A new corner snaps to existing geometry (a facet corner or
       // an edge) when it lands close — the yellow ring previews the
       // landing spot while hovering, so a line can start exactly on
-      // a ridge end or an eave corner instead of near it.
-      const exclusions = draftPointExclusions();
-      const hit = computeSnap(px, py, drawing, exclusions.skipPoint, exclusions.skipSegment);
+      // a ridge end or an eave corner instead of near it. The
+      // resolution is shared with the hover rubber band
+      // (resolveDraftPoint), so the click lands where the preview
+      // and its length readout said it would.
+      const { point } = resolveDraftPoint(px, py);
       setSnapIndicatorIfChanged(null);
-      const placed = hit ? unproject(hit.px, hit.py, baseElevation()) : point;
-      let snapped = { x: placed.x, z: placed.z };
-      if (!hit && ninetyMode && draftPoints.length >= 1) {
-        const anchor = draftPoints[draftPoints.length - 1]!;
-        const before = draftPoints.length >= 2 ? draftPoints[draftPoints.length - 2]! : null;
-        snapped = snapSegmentPoint(anchor, before, point);
-      }
-      setDraftPoints((points) => [...points, { ...point, x: snapped.x, z: snapped.z }]);
+      setDraftPoints((points) => [...points, point]);
+      setDraftCursor(point);
     } else if (mode === "pins") {
       const point = unproject(px, py, 0);
       const pin: Penetration = {
@@ -1006,6 +1159,7 @@ export function SketchEditor({
     if (samplePointersRef.current.size === 2) {
       activeStrokeRef.current = null;
       setActiveStroke(null);
+      sampleGroupDragRef.current = null;
       const [p1, p2] = [...samplePointersRef.current.values()] as [
         { x: number; y: number },
         { x: number; y: number },
@@ -1020,6 +1174,19 @@ export function SketchEditor({
       return;
     }
     if (samplePointersRef.current.size > 2) return;
+    // Grouped: a press starts the whole-sample slide, never a
+    // stroke — the group frame is showing, and drawing is suspended
+    // until Ungroup (see the sample panel).
+    if (sampleGrouped && sampleStrokes.length) {
+      const { px, py } = pointerPosition(event);
+      sampleGroupDragRef.current = { lastPx: px, lastPy: py };
+      return;
+    }
+    // Point to point: a press drops the next corner of the chain.
+    if (sampleTool === "points") {
+      placeChainPoint(event);
+      return;
+    }
     const { px, py } = pointerPosition(event);
     const point = unproject(px, py, baseElevation());
     const start: SampleStrokePoint = { x: point.x, z: point.z };
@@ -1077,6 +1244,31 @@ export function SketchEditor({
       pinch.lastY = midY;
       return;
     }
+    // Group slide: translate every sample stroke by the pointer's
+    // plan delta. Both unprojects use the current camera, so each
+    // step's delta is exact even right after a pinch settles.
+    const sampleGroupDrag = sampleGroupDragRef.current;
+    if (sampleGroupDrag) {
+      const { px, py } = pointerPosition(event);
+      const from = unproject(sampleGroupDrag.lastPx, sampleGroupDrag.lastPy, 0);
+      const to = unproject(px, py, 0);
+      sampleGroupDragRef.current = { lastPx: px, lastPy: py };
+      const dx = to.x - from.x;
+      const dz = to.z - from.z;
+      if (dx !== 0 || dz !== 0) {
+        setSampleStrokes((strokes) => translateSampleStrokes(strokes, dx, dz));
+      }
+      return;
+    }
+    // Point to point: the preview corner follows the pointer,
+    // already snapped, so the rubber band shows the exact segment
+    // the next click will drop. (Pinch returned above, so reaching
+    // here means at most one pointer is down — hover moves with no
+    // pointer down land here too.)
+    if (sampleTool === "points") {
+      setChainCursor(chainPointFromEvent(event));
+      return;
+    }
     const active = activeStrokeRef.current;
     if (!active) return;
     const { px, py } = pointerPosition(event);
@@ -1111,6 +1303,10 @@ export function SketchEditor({
       }
       return;
     }
+    if (sampleGroupDragRef.current) {
+      sampleGroupDragRef.current = null;
+      return;
+    }
     const active = activeStrokeRef.current;
     activeStrokeRef.current = null;
     setActiveStroke(null);
@@ -1134,11 +1330,18 @@ export function SketchEditor({
     samplePointersRef.current.clear();
     pinchRef.current = null;
     activeStrokeRef.current = null;
+    sampleGroupDragRef.current = null;
     setActiveStroke(null);
   }
 
-  async function saveSample() {
-    if (!samples || !sampleStrokes.length || sampleBusy) return;
+  function noteSampleSaveResult(ok: boolean) {
+    setSampleSaveState(ok ? "saved" : "failed");
+    if (sampleSaveTimerRef.current) clearTimeout(sampleSaveTimerRef.current);
+    sampleSaveTimerRef.current = setTimeout(() => setSampleSaveState("idle"), 2500);
+  }
+
+  async function saveSample(): Promise<boolean> {
+    if (!samples || !sampleStrokes.length || sampleBusy) return false;
     setSampleBusy(true);
     try {
       await samples.onSave({
@@ -1147,11 +1350,48 @@ export function SketchEditor({
       });
       setSampleStrokes([]);
       setSampleName(defaultSampleName(new Date()));
+      noteSampleSaveResult(true);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the sample.");
+      noteSampleSaveResult(false);
+      return false;
     } finally {
       setSampleBusy(false);
     }
+  }
+
+  /* ---------------- Back / Save leave flow ----------------
+     Back is the header button on both surfaces (the studio's own
+     header and the editor's toolbar). With nothing unsaved it
+     leaves at once; with unsaved work it opens the one-question
+     dialog instead of discarding silently. */
+  function requestLeave() {
+    if (changed || sampleStrokes.length > 0) {
+      setLeaveConfirmOpen(true);
+      return;
+    }
+    onCancel();
+  }
+
+  async function leaveWithSave() {
+    setLeaveConfirmOpen(false);
+    if (sampleStrokes.length > 0) {
+      const saved = await saveSample();
+      if (!saved) return; // the failure is showing; stay and let him retry
+    }
+    if (changed) {
+      // Validates, then leaves through the workspace save path; a
+      // validation problem keeps the editor open with the error up.
+      handleDone();
+      return;
+    }
+    onCancel();
+  }
+
+  function leaveWithDiscard() {
+    setLeaveConfirmOpen(false);
+    onCancel();
   }
 
   async function deleteSample(sample: DrawingSample) {
@@ -1275,6 +1515,24 @@ export function SketchEditor({
       onSamplePointerDown(event);
       return;
     }
+    // Grouped (Edges/Facets): the press starts the whole-drawing
+    // slide. The drag runs through the transient machinery, so the
+    // pointer-up commits it as ONE history entry — one undo takes
+    // the whole move back.
+    if (grouped && !rotateMode && (mode === "edges" || mode === "facets")) {
+      svgRef.current?.setPointerCapture(event.pointerId);
+      const { px, py } = pointerPosition(event);
+      const point = unproject(px, py, 0);
+      groupDragRef.current = { lastX: point.x, lastZ: point.z };
+      panRef.current = {
+        startX: event.clientX,
+        startY: event.clientY,
+        lastX: event.clientX,
+        lastY: event.clientY,
+        moved: false,
+      };
+      return;
+    }
     svgRef.current?.setPointerCapture(event.pointerId);
     panRef.current = {
       startX: event.clientX,
@@ -1293,6 +1551,22 @@ export function SketchEditor({
   }
   function onCanvasPointerMove(event: ReactPointerEvent<SVGSVGElement>) {
     if (mode === "sample") return onSamplePointerMove(event);
+    // Group slide: delta-based on the live drawing (the pending
+    // transient when a move in this frame is still queued), exactly
+    // like the line-segment drag, so no step of the slide is lost.
+    const groupDrag = groupDragRef.current;
+    if (groupDrag) {
+      const { px, py } = pointerPosition(event);
+      const point = unproject(px, py, 0);
+      const dx = point.x - groupDrag.lastX;
+      const dz = point.z - groupDrag.lastZ;
+      if (dx !== 0 || dz !== 0) {
+        groupDragRef.current = { lastX: point.x, lastZ: point.z };
+        const base = pendingTransientRef.current ?? drawingRef.current;
+        transientSmooth(translateDrawing(base, dx, dz));
+      }
+      return;
+    }
     if (dragRef.current?.kind === "vertex") return handleVertexDrag(event);
     if (dragRef.current?.kind === "line-endpoint") return handleLineEndpointDrag(event);
     if (dragRef.current?.kind === "line-segment") return handleLineSegmentDrag(event);
@@ -1319,6 +1593,10 @@ export function SketchEditor({
       setSnapIndicatorIfChanged(
         computeSnap(px, py, drawing, exclusions.skipPoint, exclusions.skipSegment),
       );
+      // Rubber band: once a corner is placed, the next segment and
+      // its live length readout follow the pointer, resolved
+      // through the same snapping the click will use.
+      setDraftCursor(draftPoints.length ? resolveDraftPoint(px, py).point : null);
       return;
     }
     const pan = panRef.current;
@@ -1349,6 +1627,14 @@ export function SketchEditor({
   function onCanvasPointerUp(event: ReactPointerEvent<SVGSVGElement>) {
     if (mode === "sample") {
       onSamplePointerUp(event);
+      return;
+    }
+    if (groupDragRef.current) {
+      // The whole slide commits as one history entry.
+      groupDragRef.current = null;
+      panRef.current = null;
+      endTransient();
+      setSnapIndicatorIfChanged(null);
       return;
     }
     rotateDragRef.current = null;
@@ -1485,8 +1771,10 @@ export function SketchEditor({
   /* ---------------- keyboard shortcuts ----------------
      Delete/Backspace removes the current selection; Cmd+Z / Ctrl+Z
      undoes and Cmd+Shift+Z / Ctrl+Shift+Z / Ctrl+Y redoes, through
-     the same undo()/redo() the toolbar buttons call; Escape clears
-     the selection and any in-progress draft. Nothing fires while the
+     the same undo()/redo() the toolbar buttons call; Enter finishes
+     an in-progress point-to-point chain (or a facet draft); Escape
+     cancels the chain, leaves group mode, then clears the selection
+     and any in-progress draft. Nothing fires while the
      user is typing in a form field (Backspace in the facet-name
      input must edit text, not delete geometry) or while the Help
      dialog is open. There is deliberately no vertex shortcut: the
@@ -1499,7 +1787,7 @@ export function SketchEditor({
       return target.closest("input, textarea, select, [contenteditable]") !== null;
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (helpOpen) return;
+      if (helpOpen || leaveConfirmOpen) return;
       if (isFormField(event.target)) return;
       const key = event.key.toLowerCase();
       if ((event.metaKey || event.ctrlKey) && key === "z") {
@@ -1522,7 +1810,38 @@ export function SketchEditor({
         deleteSelection();
         return;
       }
+      if (event.key === "Enter") {
+        // Finish what is being drawn: the sample point-to-point
+        // chain, or a Draw-mode facet with enough corners. (The
+        // form-field guard above keeps Enter in the sample-name
+        // input from finishing a chain instead of editing text.)
+        if (mode === "sample" && chainPointsRef.current.length) {
+          event.preventDefault();
+          finishChain();
+          return;
+        }
+        if (mode === "draw" && draftPoints.length >= 3) {
+          event.preventDefault();
+          finishDraft();
+          return;
+        }
+      }
       if (event.key === "Escape") {
+        // Esc cancels the in-progress chain first, then leaves
+        // group mode, then falls through to the long-standing
+        // clear-selection / clear-draft behaviour.
+        if (mode === "sample" && chainPointsRef.current.length) {
+          cancelChain();
+          return;
+        }
+        if (mode === "sample" && sampleGrouped) {
+          setSampleGrouped(false);
+          return;
+        }
+        if (grouped) {
+          setGrouped(false);
+          return;
+        }
         setSelectedEdge(null);
         setSelectedLineId(null);
         setSelectedPinId(null);
@@ -1536,6 +1855,7 @@ export function SketchEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     helpOpen,
+    leaveConfirmOpen,
     view,
     mode,
     drawing,
@@ -1546,6 +1866,9 @@ export function SketchEditor({
     selectedPlane,
     selectedPin,
     draftPoints,
+    sampleType,
+    grouped,
+    sampleGrouped,
   ]);
 
   const viewRotated = viewRotationDeg !== 0;
@@ -1606,6 +1929,66 @@ export function SketchEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [geoRef, view, scale, localCenter, size, viewRotationDeg]);
 
+  /* Group frames (screen px): the projected bounds of every point
+     in the grouped geometry, padded — one frame around the whole
+     drawing (or the whole sample) while grouped, so the state is
+     impossible to miss. Bounds come from the projected points
+     themselves, so the frame is exact at any view rotation. */
+  function projectedFrame(points: { x: number; z: number }[]) {
+    if (!points.length) return null;
+    const projected = points.map((point) => project(point));
+    const pad = 12;
+    return {
+      minPx: Math.min(...projected.map((p) => p.px)) - pad,
+      maxPx: Math.max(...projected.map((p) => p.px)) + pad,
+      minPy: Math.min(...projected.map((p) => p.py)) - pad,
+      maxPy: Math.max(...projected.map((p) => p.py)) + pad,
+    };
+  }
+  const groupFrame = grouped
+    ? projectedFrame([
+        ...drawing.planes.flatMap((plane) => plane.points),
+        ...sketchLines(drawing).flatMap((line) => [line.a, line.b]),
+        ...drawing.penetrations,
+      ])
+    : null;
+  const sampleGroupFrame =
+    sampleGrouped && mode === "sample"
+      ? projectedFrame(sampleStrokes.flatMap((stroke) => stroke.points))
+      : null;
+
+  /* Draw-mode rubber band geometry: last placed corner → the live
+     cursor point, with the segment's true length for the readout. */
+  const draftPreview = (() => {
+    if (mode !== "draw" || !draftCursor || !draftPoints.length) return null;
+    const last = draftPoints[draftPoints.length - 1]!;
+    return {
+      a: project(last),
+      b: project(draftCursor),
+      length: edgeLengthFt(last, draftCursor),
+    };
+  })();
+
+  /* Measurement rulers: ground feet per screen pixel along the top
+     and left canvas edges, sampled from the editor's own
+     unprojection (100 screen px → its true plan distance), so the
+     rulers read true ground distance at the current zoom/pan and
+     stay honest under view rotation. Ticks come from
+     src/lib/sketch-ruler.ts — no second scale source. */
+  const ruler = (() => {
+    if (view !== "sketch") return null;
+    const origin = unproject(0, 0, 0);
+    const right = unproject(100, 0, 0);
+    const down = unproject(0, 100, 0);
+    const feetAcross100 = Math.hypot(right.x - origin.x, right.z - origin.z);
+    const feetDown100 = Math.hypot(down.x - origin.x, down.z - origin.z);
+    if (!(feetAcross100 > 0) || !(feetDown100 > 0)) return null;
+    return {
+      top: rulerTicks(100 / feetAcross100, size.w),
+      left: rulerTicks(100 / feetDown100, size.h),
+    };
+  })();
+
   function handleDone() {
     const problem = validateSketchDrawing(drawing);
     if (problem) {
@@ -1623,7 +2006,7 @@ export function SketchEditor({
       "Click a facet to select it. See its pitch and area, re-slope it, or delete it. Drag green corners to reshape.",
     pins: "Click the roof to drop a pin (saved with the drawing as a penetration). Drag pins to move them.",
     sample:
-      "Draw sample: pick a line type, then draw on the roof with your finger or mouse — freehand, or straight two-point lines. Each stroke is kept when you lift. Pinch with two fingers to zoom while drawing. Samples save with this measurement and never change the measured drawing.",
+      "Draw sample: pick a line type, then draw on the roof — freehand, straight two-point lines, or point to point (click each corner; Right-angle snap keeps turns at 90°). Every segment shows its length as you draw, and the rulers along the top and left edges read true feet. Pinch with two fingers to zoom while drawing. Samples save with this measurement and never change the measured drawing.",
   };
 
   return (
@@ -1645,7 +2028,7 @@ export function SketchEditor({
             size="sm"
             variant="ghost"
             className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-            onClick={onCancel}
+            onClick={requestLeave}
           >
             <ArrowLeft /> Back
           </Button>
@@ -1657,6 +2040,21 @@ export function SketchEditor({
             </span>
           )}
           <div className="ml-auto flex items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!sampleStrokes.length || sampleBusy}
+              onClick={() => void saveSample()}
+            >
+              <Save />
+              {sampleBusy
+                ? "Saving…"
+                : sampleSaveState === "saved"
+                  ? "Saved"
+                  : sampleSaveState === "failed"
+                    ? "Save failed"
+                    : "Save"}
+            </Button>
             <Button
               size="icon"
               variant="ghost"
@@ -1888,12 +2286,12 @@ export function SketchEditor({
                 size="sm"
                 variant="ghost"
                 className="text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground"
-                onClick={onCancel}
+                onClick={requestLeave}
               >
-                Cancel
+                <ArrowLeft /> Back
               </Button>
               <Button size="sm" variant="secondary" onClick={handleDone}>
-                Done
+                <Save /> Save
               </Button>
             </div>
           </div>
@@ -1967,16 +2365,26 @@ export function SketchEditor({
                   dragRef.current = null;
                   panRef.current = null;
                   rotateDragRef.current = null;
+                  groupDragRef.current = null;
                   clearSampleGesture();
                   setActiveHandleKey(null);
                   setSnapIndicatorIfChanged(null);
+                  setDraftCursor(null);
                   endTransient();
+                }}
+                onDoubleClick={() => {
+                  // Pen-tool convention: a double-click finishes
+                  // the point-to-point chain being placed.
+                  if (mode === "sample" && sampleTool === "points") {
+                    finishChainFromDoubleClick();
+                  }
                 }}
                 onPointerLeave={() => {
                   // Hover preview only: leaving the canvas clears
                   // the snap ring (a drag holds pointer capture, so
                   // this cannot fire mid-drag).
                   if (!dragRef.current) setSnapIndicatorIfChanged(null);
+                  if (!dragRef.current) setDraftCursor(null);
                 }}
                 role="img"
                 aria-label="Roof sketch over satellite imagery. Drag corners to reshape the roof."
@@ -2015,7 +2423,7 @@ export function SketchEditor({
                             stroke="none"
                             pointerEvents={mode === "facets" ? "auto" : "none"}
                             onPointerDown={(event) => {
-                              if (mode !== "facets") return;
+                              if (mode !== "facets" || grouped) return;
                               event.stopPropagation();
                               // The fill covers the facet body, so a press
                               // near a corner lands here, not on the canvas:
@@ -2071,7 +2479,7 @@ export function SketchEditor({
                                   stroke="transparent"
                                   strokeWidth="24"
                                   onPointerDown={(event) => {
-                                    if (mode !== "edges") return;
+                                    if (mode !== "edges" || grouped) return;
                                     event.stopPropagation();
                                     setSelectedPlaneId(plane.id);
                                     setSelectedEdge({ planeId: plane.id, edgeIndex });
@@ -2168,38 +2576,43 @@ export function SketchEditor({
                               </g>
                             );
                           })}
-                          {projected.map((position, vertexIndex) => {
-                            const handleKey = `v:${plane.id}:${vertexIndex}`;
-                            const isActive = activeHandleKey === handleKey;
-                            const isHot = !isActive && hoverHandleKey === handleKey;
-                            const onVertexPointerDown = (event: ReactPointerEvent) => {
-                              if (mode === "pins" || mode === "sample") return;
-                              event.stopPropagation();
-                              setSelectedPlaneId(plane.id);
-                              setActiveHandleKey(handleKey);
-                              dragRef.current = { kind: "vertex", planeId: plane.id, vertexIndex };
-                              svgRef.current?.setPointerCapture(event.pointerId);
-                            };
-                            return (
-                              <circle
-                                key={vertexIndex}
-                                cx={position.px}
-                                cy={position.py}
-                                r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
-                                fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
-                                stroke="#ffffff"
-                                strokeWidth={isActive ? 3 : 2}
-                                onPointerEnter={() => setHoverHandleKey(handleKey)}
-                                onPointerLeave={() =>
-                                  setHoverHandleKey((current) =>
-                                    current === handleKey ? null : current,
-                                  )
-                                }
-                                onPointerDown={onVertexPointerDown}
-                                style={{ cursor: "move" }}
-                              />
-                            );
-                          })}
+                          {!grouped &&
+                            projected.map((position, vertexIndex) => {
+                              const handleKey = `v:${plane.id}:${vertexIndex}`;
+                              const isActive = activeHandleKey === handleKey;
+                              const isHot = !isActive && hoverHandleKey === handleKey;
+                              const onVertexPointerDown = (event: ReactPointerEvent) => {
+                                if (mode === "pins" || mode === "sample") return;
+                                event.stopPropagation();
+                                setSelectedPlaneId(plane.id);
+                                setActiveHandleKey(handleKey);
+                                dragRef.current = {
+                                  kind: "vertex",
+                                  planeId: plane.id,
+                                  vertexIndex,
+                                };
+                                svgRef.current?.setPointerCapture(event.pointerId);
+                              };
+                              return (
+                                <circle
+                                  key={vertexIndex}
+                                  cx={position.px}
+                                  cy={position.py}
+                                  r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
+                                  fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
+                                  stroke="#ffffff"
+                                  strokeWidth={isActive ? 3 : 2}
+                                  onPointerEnter={() => setHoverHandleKey(handleKey)}
+                                  onPointerLeave={() =>
+                                    setHoverHandleKey((current) =>
+                                      current === handleKey ? null : current,
+                                    )
+                                  }
+                                  onPointerDown={onVertexPointerDown}
+                                  style={{ cursor: "move" }}
+                                />
+                              );
+                            })}
                         </g>
                       );
                     })}
@@ -2226,7 +2639,7 @@ export function SketchEditor({
                             stroke="transparent"
                             strokeWidth="24"
                             onPointerDown={(event) => {
-                              if (mode !== "edges") return;
+                              if (mode !== "edges" || grouped) return;
                               event.stopPropagation();
                               setSelectedLineId(line.id);
                               setSelectedEdge(null);
@@ -2298,42 +2711,43 @@ export function SketchEditor({
                               {style.label}
                             </text>
                           )}
-                          {(["a", "b"] as const).map((which) => {
-                            const position = which === "a" ? a : b;
-                            const handleKey = `le:${line.id}:${which}`;
-                            const isActive = activeHandleKey === handleKey;
-                            const isHot = !isActive && hoverHandleKey === handleKey;
-                            const startEndDrag = (event: ReactPointerEvent) => {
-                              if (mode === "pins" || mode === "sample") return;
-                              event.stopPropagation();
-                              setSelectedLineId(line.id);
-                              setSelectedEdge(null);
-                              setActiveHandleKey(handleKey);
-                              dragRef.current = { kind: "line-endpoint", lineId: line.id, which };
-                              svgRef.current?.setPointerCapture(event.pointerId);
-                            };
-                            return (
-                              <circle
-                                key={which}
-                                cx={position.px}
-                                cy={position.py}
-                                r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
-                                fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
-                                stroke="#ffffff"
-                                strokeWidth={isActive ? 3 : 2}
-                                onPointerEnter={() => setHoverHandleKey(handleKey)}
-                                onPointerLeave={() =>
-                                  setHoverHandleKey((current) =>
-                                    current === handleKey ? null : current,
-                                  )
-                                }
-                                onPointerDown={startEndDrag}
-                                style={{ cursor: "move" }}
-                              >
-                                <title>Drag to move this end of the line</title>
-                              </circle>
-                            );
-                          })}
+                          {!grouped &&
+                            (["a", "b"] as const).map((which) => {
+                              const position = which === "a" ? a : b;
+                              const handleKey = `le:${line.id}:${which}`;
+                              const isActive = activeHandleKey === handleKey;
+                              const isHot = !isActive && hoverHandleKey === handleKey;
+                              const startEndDrag = (event: ReactPointerEvent) => {
+                                if (mode === "pins" || mode === "sample") return;
+                                event.stopPropagation();
+                                setSelectedLineId(line.id);
+                                setSelectedEdge(null);
+                                setActiveHandleKey(handleKey);
+                                dragRef.current = { kind: "line-endpoint", lineId: line.id, which };
+                                svgRef.current?.setPointerCapture(event.pointerId);
+                              };
+                              return (
+                                <circle
+                                  key={which}
+                                  cx={position.px}
+                                  cy={position.py}
+                                  r={isActive ? 8.5 : isHot ? 7.5 : 5.5}
+                                  fill={isActive ? "#16A34A" : isHot ? "#4ADE80" : "#22C55E"}
+                                  stroke="#ffffff"
+                                  strokeWidth={isActive ? 3 : 2}
+                                  onPointerEnter={() => setHoverHandleKey(handleKey)}
+                                  onPointerLeave={() =>
+                                    setHoverHandleKey((current) =>
+                                      current === handleKey ? null : current,
+                                    )
+                                  }
+                                  onPointerDown={startEndDrag}
+                                  style={{ cursor: "move" }}
+                                >
+                                  <title>Drag to move this end of the line</title>
+                                </circle>
+                              );
+                            })}
                         </g>
                       );
                     })}
@@ -2367,6 +2781,60 @@ export function SketchEditor({
                             />
                           );
                         })}
+                        {/* Placed draft segments carry their lengths
+                          as they are drawn, like finished edges. */}
+                        {showLengths &&
+                          draftPoints.slice(1).map((point, index) => {
+                            const a = draftPoints[index]!;
+                            const pa = project(a);
+                            const pb = project(point);
+                            return (
+                              <text
+                                key={`draft-len-${index}`}
+                                x={(pa.px + pb.px) / 2}
+                                y={(pa.py + pb.py) / 2 - 4}
+                                textAnchor="middle"
+                                fontSize="11"
+                                fontWeight="700"
+                                fill="#ffffff"
+                                stroke="rgba(0,0,0,0.7)"
+                                strokeWidth="3"
+                                paintOrder="stroke"
+                                pointerEvents="none"
+                              >
+                                {formatEdgeLength(edgeLengthFt(a, point))}
+                              </text>
+                            );
+                          })}
+                        {/* Rubber band: the next segment, with its
+                          live length, following the pointer. */}
+                        {draftPreview && draftPreview.length >= 0.1 && (
+                          <g pointerEvents="none">
+                            <line
+                              x1={draftPreview.a.px}
+                              y1={draftPreview.a.py}
+                              x2={draftPreview.b.px}
+                              y2={draftPreview.b.py}
+                              stroke="#FACC15"
+                              strokeWidth="2.5"
+                              strokeDasharray="6 4"
+                            />
+                            <text
+                              data-testid="draft-live-length"
+                              x={(draftPreview.a.px + draftPreview.b.px) / 2}
+                              y={(draftPreview.a.py + draftPreview.b.py) / 2 - 4}
+                              textAnchor="middle"
+                              fontSize="11"
+                              fontWeight="700"
+                              fill="#ffffff"
+                              stroke="rgba(0,0,0,0.7)"
+                              strokeWidth="3"
+                              paintOrder="stroke"
+                            >
+                              {formatEdgeLength(draftPreview.length)}
+                            </text>
+                          </g>
+                        )}
                       </g>
                     )}
                     {/* Snap preview: solid ring = the point will land
@@ -2429,6 +2897,53 @@ export function SketchEditor({
                         </g>
                       );
                     })}
+                    {/* Group frame: while the drawing is grouped,
+                      one dashed frame wraps the whole drawing and
+                      the individual handles are gone — a drag
+                      anywhere slides everything together. */}
+                    {groupFrame && (
+                      <g data-testid="group-frame" pointerEvents="none">
+                        <rect
+                          x={groupFrame.minPx}
+                          y={groupFrame.minPy}
+                          width={groupFrame.maxPx - groupFrame.minPx}
+                          height={groupFrame.maxPy - groupFrame.minPy}
+                          fill="rgba(250, 204, 21, 0.06)"
+                          stroke="#FACC15"
+                          strokeWidth="2"
+                          strokeDasharray="8 5"
+                        />
+                        {[
+                          [groupFrame.minPx, groupFrame.minPy],
+                          [groupFrame.maxPx, groupFrame.minPy],
+                          [groupFrame.minPx, groupFrame.maxPy],
+                          [groupFrame.maxPx, groupFrame.maxPy],
+                        ].map(([cx, cy], index) => (
+                          <rect
+                            key={index}
+                            x={cx! - 4.5}
+                            y={cy! - 4.5}
+                            width={9}
+                            height={9}
+                            fill="#FACC15"
+                            stroke="#111827"
+                            strokeWidth="1"
+                          />
+                        ))}
+                        <text
+                          x={groupFrame.minPx + 2}
+                          y={groupFrame.minPy > 30 ? groupFrame.minPy - 8 : groupFrame.minPy + 18}
+                          fontSize="12"
+                          fontWeight="700"
+                          fill="#FACC15"
+                          stroke="rgba(0,0,0,0.7)"
+                          strokeWidth="3"
+                          paintOrder="stroke"
+                        >
+                          Grouped — drag to move all lines together
+                        </text>
+                      </g>
+                    )}
                   </>
                 )}
                 {/* Draw-sample strokes: a SAVED sample being viewed
@@ -2479,10 +2994,25 @@ export function SketchEditor({
                           strokeLinecap="round"
                           strokeLinejoin="round"
                         />
+                        {showLengths && stroke.points.length >= 2 && (
+                          <text
+                            x={mid.px}
+                            y={mid.py - 4}
+                            textAnchor="middle"
+                            fontSize="11"
+                            fontWeight="700"
+                            fill="#ffffff"
+                            stroke="rgba(0,0,0,0.7)"
+                            strokeWidth="3"
+                            paintOrder="stroke"
+                          >
+                            {formatEdgeLength(strokeLengthFt(stroke))}
+                          </text>
+                        )}
                         {showLabels && stroke.points.length >= 2 && (
                           <text
                             x={mid.px}
-                            y={mid.py - 5}
+                            y={mid.py + 12}
                             textAnchor="middle"
                             fontSize="8.5"
                             fontWeight="600"
@@ -2498,7 +3028,253 @@ export function SketchEditor({
                       </g>
                     );
                   })}
+                {/* Point-to-point chain in progress: placed corners
+                  joined by straight segments with their lengths,
+                  plus the live rubber band to the (snapped) cursor
+                  corner with its own running length. */}
+                {mode === "sample" && chainPoints.length > 0 && (
+                  <g pointerEvents="none">
+                    <polyline
+                      points={chainPoints
+                        .map((point) => {
+                          const p = project(point);
+                          return `${p.px},${p.py}`;
+                        })
+                        .join(" ")}
+                      fill="none"
+                      stroke={SAMPLE_EDGE_STYLES[sampleType].color}
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    {chainPoints.slice(1).map((point, index) => {
+                      const a = chainPoints[index]!;
+                      const pa = project(a);
+                      const pb = project(point);
+                      return (
+                        <text
+                          key={`chain-len-${index}`}
+                          data-testid="chain-segment-length"
+                          x={(pa.px + pb.px) / 2}
+                          y={(pa.py + pb.py) / 2 - 4}
+                          textAnchor="middle"
+                          fontSize="11"
+                          fontWeight="700"
+                          fill="#ffffff"
+                          stroke="rgba(0,0,0,0.7)"
+                          strokeWidth="3"
+                          paintOrder="stroke"
+                        >
+                          {formatEdgeLength(Math.hypot(point.x - a.x, point.z - a.z))}
+                        </text>
+                      );
+                    })}
+                    {chainCursor &&
+                      (() => {
+                        const last = chainPoints[chainPoints.length - 1]!;
+                        const a = project(last);
+                        const b = project(chainCursor);
+                        const length = Math.hypot(chainCursor.x - last.x, chainCursor.z - last.z);
+                        if (length < 0.1) return null;
+                        return (
+                          <>
+                            <line
+                              x1={a.px}
+                              y1={a.py}
+                              x2={b.px}
+                              y2={b.py}
+                              stroke={SAMPLE_EDGE_STYLES[sampleType].color}
+                              strokeWidth="2.5"
+                              strokeDasharray="6 4"
+                            />
+                            <text
+                              data-testid="chain-live-length"
+                              x={(a.px + b.px) / 2}
+                              y={(a.py + b.py) / 2 - 4}
+                              textAnchor="middle"
+                              fontSize="11"
+                              fontWeight="700"
+                              fill="#ffffff"
+                              stroke="rgba(0,0,0,0.7)"
+                              strokeWidth="3"
+                              paintOrder="stroke"
+                            >
+                              {formatEdgeLength(length)}
+                            </text>
+                          </>
+                        );
+                      })()}
+                    {chainPoints.map((point, index) => {
+                      const p = project(point);
+                      return (
+                        <circle
+                          key={`chain-pt-${index}`}
+                          cx={p.px}
+                          cy={p.py}
+                          r={5}
+                          fill={SAMPLE_EDGE_STYLES[sampleType].color}
+                          stroke="#ffffff"
+                          strokeWidth="2"
+                        />
+                      );
+                    })}
+                  </g>
+                )}
+                {/* Sample group frame: same contract as the drawing
+                  group — one frame, no per-line handles, drag
+                  slides everything. */}
+                {sampleGroupFrame && (
+                  <g data-testid="sample-group-frame" pointerEvents="none">
+                    <rect
+                      x={sampleGroupFrame.minPx}
+                      y={sampleGroupFrame.minPy}
+                      width={sampleGroupFrame.maxPx - sampleGroupFrame.minPx}
+                      height={sampleGroupFrame.maxPy - sampleGroupFrame.minPy}
+                      fill="rgba(250, 204, 21, 0.06)"
+                      stroke="#FACC15"
+                      strokeWidth="2"
+                      strokeDasharray="8 5"
+                    />
+                    {[
+                      [sampleGroupFrame.minPx, sampleGroupFrame.minPy],
+                      [sampleGroupFrame.maxPx, sampleGroupFrame.minPy],
+                      [sampleGroupFrame.minPx, sampleGroupFrame.maxPy],
+                      [sampleGroupFrame.maxPx, sampleGroupFrame.maxPy],
+                    ].map(([cx, cy], index) => (
+                      <rect
+                        key={index}
+                        x={cx! - 4.5}
+                        y={cy! - 4.5}
+                        width={9}
+                        height={9}
+                        fill="#FACC15"
+                        stroke="#111827"
+                        strokeWidth="1"
+                      />
+                    ))}
+                    <text
+                      x={sampleGroupFrame.minPx + 2}
+                      y={
+                        sampleGroupFrame.minPy > 30
+                          ? sampleGroupFrame.minPy - 8
+                          : sampleGroupFrame.minPy + 18
+                      }
+                      fontSize="12"
+                      fontWeight="700"
+                      fill="#FACC15"
+                      stroke="rgba(0,0,0,0.7)"
+                      strokeWidth="3"
+                      paintOrder="stroke"
+                    >
+                      Grouped — drag to slide all lines together
+                    </text>
+                  </g>
+                )}
               </svg>
+              {/* Measurement rulers (Fredy, 2026-12-08): true ground
+                feet along the top and left canvas edges, derived
+                from the editor's own projection — they rescale and
+                scroll with the camera, so what the ruler says is
+                what a segment measures. Overlays sit OUTSIDE the
+                drawing svg and never take pointer events. */}
+              {ruler && (
+                <>
+                  <div
+                    className="pointer-events-none absolute left-[18px] top-0"
+                    style={{ width: Math.max(0, size.w - 18), height: 18 }}
+                    data-testid="sketch-ruler-top"
+                    aria-hidden="true"
+                  >
+                    <svg width={Math.max(0, size.w - 18)} height={18}>
+                      <rect width="100%" height={18} fill="rgba(0,0,0,0.55)" />
+                      {ruler.top.minor
+                        .filter((tick) => tick.px >= 18)
+                        .map((tick) => (
+                          <line
+                            key={`tm${tick.px}`}
+                            x1={tick.px - 18}
+                            y1={13}
+                            x2={tick.px - 18}
+                            y2={18}
+                            stroke="rgba(255,255,255,0.45)"
+                            strokeWidth={1}
+                          />
+                        ))}
+                      {ruler.top.major
+                        .filter((tick) => tick.px >= 18)
+                        .map((tick) => (
+                          <g key={`tM${tick.feet}`}>
+                            <line
+                              x1={tick.px - 18}
+                              y1={8}
+                              x2={tick.px - 18}
+                              y2={18}
+                              stroke="rgba(255,255,255,0.9)"
+                              strokeWidth={1}
+                            />
+                            <text x={tick.px - 18 + 3} y={11} fontSize={9} fill="#ffffff">
+                              {tick.feet}
+                            </text>
+                          </g>
+                        ))}
+                    </svg>
+                  </div>
+                  <div
+                    className="pointer-events-none absolute left-0 top-[18px]"
+                    style={{ width: 18, height: Math.max(0, size.h - 18) }}
+                    data-testid="sketch-ruler-left"
+                    aria-hidden="true"
+                  >
+                    <svg width={18} height={Math.max(0, size.h - 18)}>
+                      <rect width={18} height="100%" fill="rgba(0,0,0,0.55)" />
+                      {ruler.left.minor
+                        .filter((tick) => tick.px >= 18)
+                        .map((tick) => (
+                          <line
+                            key={`lm${tick.px}`}
+                            x1={13}
+                            y1={tick.px - 18}
+                            x2={18}
+                            y2={tick.px - 18}
+                            stroke="rgba(255,255,255,0.45)"
+                            strokeWidth={1}
+                          />
+                        ))}
+                      {ruler.left.major
+                        .filter((tick) => tick.px >= 18)
+                        .map((tick) => (
+                          <g key={`lM${tick.feet}`}>
+                            <line
+                              x1={8}
+                              y1={tick.px - 18}
+                              x2={18}
+                              y2={tick.px - 18}
+                              stroke="rgba(255,255,255,0.9)"
+                              strokeWidth={1}
+                            />
+                            <text
+                              x={11}
+                              y={tick.px - 18 - 3}
+                              fontSize={9}
+                              fill="#ffffff"
+                              textAnchor="end"
+                              transform={`rotate(-90 11 ${tick.px - 18 - 3})`}
+                            >
+                              {tick.feet}
+                            </text>
+                          </g>
+                        ))}
+                    </svg>
+                  </div>
+                  <div
+                    className="pointer-events-none absolute left-0 top-0 flex items-center justify-center bg-black/55 text-[8px] font-bold text-white"
+                    style={{ width: 18, height: 18 }}
+                    aria-hidden="true"
+                  >
+                    ft
+                  </div>
+                </>
+              )}
               {viewingSample && (
                 <div className="absolute left-2 top-2 flex max-w-[92%] flex-wrap items-center gap-1.5 rounded bg-black/70 px-2 py-1.5 text-white">
                   <span className="text-xs font-semibold">{viewingSample.name}</span>
@@ -2625,6 +3401,32 @@ export function SketchEditor({
                 </button>
               </div>
             ))}
+            {mode !== "sample" && (
+              <div className="mt-2 border-t border-border pt-3">
+                <Button
+                  size="sm"
+                  variant={grouped ? "default" : "outline"}
+                  className="w-full"
+                  aria-pressed={grouped}
+                  onClick={() => setGrouped((on) => !on)}
+                >
+                  {grouped ? (
+                    <>
+                      <Ungroup /> Ungroup
+                    </>
+                  ) : (
+                    <>
+                      <Group /> Group all lines
+                    </>
+                  )}
+                </Button>
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  {grouped
+                    ? "Grouped — drag the drawing to slide every line together onto the house. Nothing stretches, and one Undo takes the whole move back."
+                    : "Slide the whole drawing as one piece when it sits off the house."}
+                </p>
+              </div>
+            )}
           </section>
 
           {mode === "edges" && (
@@ -3072,11 +3874,14 @@ export function SketchEditor({
                   Show system sketch as reference
                 </label>
               )}
-              <div className="mt-3 flex gap-1">
+              <div className="mt-3 flex flex-wrap gap-1">
                 <Button
                   size="sm"
                   variant={sampleTool === "freehand" ? "default" : "outline"}
-                  onClick={() => setSampleTool("freehand")}
+                  onClick={() => {
+                    setSampleTool("freehand");
+                    cancelChain();
+                  }}
                   aria-pressed={sampleTool === "freehand"}
                 >
                   Freehand
@@ -3084,12 +3889,68 @@ export function SketchEditor({
                 <Button
                   size="sm"
                   variant={sampleTool === "segment" ? "default" : "outline"}
-                  onClick={() => setSampleTool("segment")}
+                  onClick={() => {
+                    setSampleTool("segment");
+                    cancelChain();
+                  }}
                   aria-pressed={sampleTool === "segment"}
                 >
                   Straight line
                 </Button>
+                <Button
+                  size="sm"
+                  variant={sampleTool === "points" ? "default" : "outline"}
+                  onClick={() => setSampleTool("points")}
+                  aria-pressed={sampleTool === "points"}
+                >
+                  Point to point
+                </Button>
               </div>
+              {sampleTool === "points" && (
+                <>
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-medium">Right-angle snap</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Click corner to corner — each new line turns at a right angle off the last
+                        one. Hold Alt for one free point.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={rightAngleSnap}
+                      aria-label="Right-angle snap"
+                      onClick={() => setRightAngleSnap((on) => !on)}
+                      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${rightAngleSnap ? "bg-primary" : "bg-muted-foreground/40"}`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${rightAngleSnap ? "left-[22px]" : "left-0.5"}`}
+                      />
+                    </button>
+                  </div>
+                  {chainPoints.length > 0 && (
+                    <div className="mt-2 rounded-md border border-primary/40 bg-primary/5 p-2">
+                      <p className="text-xs text-muted-foreground">
+                        {chainPoints.length} point{chainPoints.length === 1 ? "" : "s"} placed —
+                        keep clicking to add segments, or finish the line.
+                      </p>
+                      <div className="mt-2 flex gap-1">
+                        <Button
+                          size="sm"
+                          disabled={chainPoints.length < 2}
+                          onClick={() => finishChain()}
+                        >
+                          <Check /> Finish line
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={cancelChain}>
+                          <X /> Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
               <p className="mt-3 text-xs font-medium">Line type for the next stroke</p>
               <div className="mt-1 flex flex-col gap-1">
                 {SAMPLE_EDGE_PICKER_ORDER.map((type) => {
@@ -3155,6 +4016,34 @@ export function SketchEditor({
                   <Eraser /> Clear all
                 </Button>
               </div>
+              <div className="mt-2 flex gap-1">
+                <Button
+                  size="sm"
+                  variant={sampleGrouped ? "default" : "outline"}
+                  disabled={!sampleStrokes.length}
+                  aria-pressed={sampleGrouped}
+                  onClick={() => {
+                    cancelChain();
+                    setSampleGrouped((on) => !on);
+                  }}
+                >
+                  {sampleGrouped ? (
+                    <>
+                      <Ungroup /> Ungroup
+                    </>
+                  ) : (
+                    <>
+                      <Group /> Group all lines
+                    </>
+                  )}
+                </Button>
+              </div>
+              {sampleGrouped && (
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Grouped — drag on the roof to slide all your lines together. Ungroup to draw
+                  again.
+                </p>
+              )}
               <p className="mt-2 text-xs text-muted-foreground">
                 {sampleStrokes.length} stroke{sampleStrokes.length === 1 ? "" : "s"}
                 {sampleStrokes.length
@@ -3260,8 +4149,8 @@ export function SketchEditor({
           )}
 
           <p className="mt-auto text-[11px] text-muted-foreground">
-            Done saves a new drawing revision through the workspace and marks it unreviewed, like
-            any other measurement edit. Cancel discards your changes.
+            Save saves a new drawing revision through the workspace and marks it unreviewed, like
+            any other measurement edit. Back asks first when you have unsaved changes.
           </p>
         </aside>
       </div>
@@ -3279,6 +4168,26 @@ export function SketchEditor({
           </span>
         )}
       </div>
+
+      <Dialog open={leaveConfirmOpen} onOpenChange={setLeaveConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Leave without saving?</DialogTitle>
+            <DialogDescription>
+              You have unsaved changes. Save them before you leave, or discard them.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" onClick={() => setLeaveConfirmOpen(false)}>
+              Stay
+            </Button>
+            <Button variant="outline" onClick={leaveWithDiscard}>
+              Discard
+            </Button>
+            <Button onClick={() => void leaveWithSave()}>Save</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={helpOpen} onOpenChange={setHelpOpen}>
         <DialogContent>
@@ -3325,6 +4234,18 @@ export function SketchEditor({
               adjust its lines; they land as ordinary strokes you can re-type, undo or delete.
             </p>
             <p>
+              <strong>Point to point, rulers and grouping</strong> — the Point to point tool draws
+              straight lines click by click: click one corner, then the next, and each segment is
+              perfectly straight. With Right-angle snap on, every new segment turns at exactly 90°
+              off the previous one (hold Alt for one free point); double-click, press Enter, or use
+              Finish line to end the line, and Esc cancels it. Every segment shows its length while
+              you draw, and the rulers along the top and left edges of the canvas read true ground
+              feet at the current zoom. Group all lines (in Drawing Options, or in the Draw sample
+              panel for a sample) frames the whole drawing so one drag slides every line together —
+              the fix when a measured drawing sits off the house; Ungroup returns to per-line
+              editing, and the slide saves like any other edit, as one Undo step.
+            </p>
+            <p>
               <strong>3D</strong> — orbit a three-dimensional model built from this drawing's facets
               and elevations.
             </p>
@@ -3334,13 +4255,13 @@ export function SketchEditor({
               Mouse. On a phone, drag with your finger: the corner and line handles have large touch
               targets and the canvas will not scroll while you drag. 90 Mode snaps segments to
               right-angle and 45° angles; points also snap to existing corners and edges, shown by
-              the yellow ring. Done saves a new revision and marks the drawing unreviewed.
+              the yellow ring. Save saves a new revision and marks the drawing unreviewed.
             </p>
             <p>
               <strong>Keyboard</strong> — Delete (⌫) removes the selected edge, line, facet or pin.
               Undo with ⌘Z (Ctrl+Z) and redo with ⌘⇧Z (Ctrl+Shift+Z or Ctrl+Y) — the same history as
-              the toolbar buttons. Esc clears the selection. Shortcuts pause while you are typing in
-              a field.
+              the toolbar buttons. Enter finishes a point-to-point line; Esc cancels it, leaves
+              group mode, or clears the selection. Shortcuts pause while you are typing in a field.
             </p>
           </div>
         </DialogContent>

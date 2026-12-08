@@ -282,7 +282,7 @@ describe("SketchEditor satellite alignment (drawing on the house, not the street
     pointer(svg, "pointermove", { clientX: drop.x, clientY: drop.y });
     pointer(svg, "pointerup", { clientX: drop.x, clientY: drop.y });
 
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onDone).toHaveBeenCalledTimes(1);
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     const moved = next.planes[0]?.points[2];

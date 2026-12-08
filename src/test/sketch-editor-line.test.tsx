@@ -141,7 +141,7 @@ describe("two-point line labelling (Fredy's ridge line)", () => {
     // Saved and selected in Edges mode, with its live length
     // (230px ≈ 20.0ft at the rendered scale).
     expect(screen.getByText(/Line · 20.0ft/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onDone).toHaveBeenCalledTimes(1);
     const [next, changed] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(changed).toBe(true);
@@ -179,7 +179,7 @@ describe("two-point line labelling (Fredy's ridge line)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Valley" }));
     expect(screen.getByText(/Line · 20.0ft · Valley/)).toBeTruthy();
     fireEvent.keyDown(document.body, { key: "Delete" });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(next.sketch_lines).toHaveLength(0);
     expect(next.planes).toEqual(drawing.planes);
@@ -202,7 +202,7 @@ describe("two-point line labelling (Fredy's ridge line)", () => {
     pointer(svg, "pointerup", { clientX: dragTo.px, clientY: dragTo.py });
     // Still selected after the drag — dragging must not deselect.
     expect(screen.getByText(/Line · /)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     const line = next.sketch_lines?.[0];
     const expectedA = map.fromScreen(dragTo.px, dragTo.py);
@@ -228,7 +228,7 @@ describe("two-point line labelling (Fredy's ridge line)", () => {
     pointer(svg, "pointerdown", { clientX: near.px, clientY: near.py });
     pointer(svg, "pointermove", { clientX: dragTo.px, clientY: dragTo.py });
     pointer(svg, "pointerup", { clientX: dragTo.px, clientY: dragTo.py });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     const line = next.sketch_lines?.[0];
     const expectedA = map.fromScreen(dragTo.px, dragTo.py);
@@ -251,7 +251,7 @@ describe("two-point line labelling (Fredy's ridge line)", () => {
     pointer(svg, "pointerdown", { clientX: mid.px, clientY: mid.py });
     pointer(svg, "pointermove", { clientX: mid.px + 40, clientY: mid.py });
     pointer(svg, "pointerup", { clientX: mid.px + 40, clientY: mid.py });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     const line = next.sketch_lines?.[0];
     const expectedA = map.fromScreen(LINE_A.px, LINE_A.py);
@@ -279,7 +279,7 @@ describe("two-point line labelling (Fredy's ridge line)", () => {
     pointer(hit, "pointerdown", { clientX: mid.px, clientY: mid.py });
     pointer(svg, "pointermove", { clientX: dragTo.px, clientY: dragTo.py });
     pointer(svg, "pointerup", { clientX: dragTo.px, clientY: dragTo.py });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     const line = next.sketch_lines?.[0];
     // Both ends shift by the same (40px, 35px) in screen space.

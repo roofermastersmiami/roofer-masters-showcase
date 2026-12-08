@@ -143,7 +143,7 @@ describe("SketchEditor rotation controls", () => {
     pointer(svg, "pointermove", { clientX: 480, clientY: 220 });
     pointer(svg, "pointerup", { clientX: 480, clientY: 220 });
     expect(screen.getByText("120°")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onDone).toHaveBeenCalledTimes(1);
     const [next, changed] = onDone.mock.calls[0]! as [RoofDrawing, boolean];
     expect(changed).toBe(false);
@@ -178,7 +178,7 @@ describe("editing under rotation", () => {
     // rotation would put the vertex near (65, 5) instead.
     pointer(svg, "pointermove", { clientX: 768, clientY: 90 });
     pointer(svg, "pointerup", { clientX: 768, clientY: 90 });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onDone).toHaveBeenCalledTimes(1);
     const [next, changed] = onDone.mock.calls[0]! as [RoofDrawing, boolean];
     expect(changed).toBe(true);

@@ -9,6 +9,7 @@ import {
   sampleTotalLengthFt,
   simplifyFreehandPoints,
   strokeLengthFt,
+  translateSampleStrokes,
   SAMPLE_EDGE_PICKER_ORDER,
   SAMPLE_EDGE_STYLES,
   type SampleStroke,
@@ -187,5 +188,39 @@ describe("outer boundary polylines", () => {
     // the rake ends where the ridge meets the outline.
     const onRidge = ring.filter((p) => p.z === 15 && p.x > 0 && p.x < 40);
     expect(onRidge).toHaveLength(0);
+  });
+});
+
+describe("translateSampleStrokes (sample group move)", () => {
+  it("moves every stroke by the same delta and changes no length", () => {
+    const strokes: SampleStroke[] = [
+      ridgeStroke,
+      {
+        id: "stroke-2",
+        type: "valley",
+        tool: "freehand",
+        points: [
+          { x: 2, z: 3 },
+          { x: 8, z: 9 },
+          { x: 14, z: 9 },
+        ],
+      },
+    ];
+    const next = translateSampleStrokes(strokes, 4, -1);
+    expect(next[0]?.points).toEqual([
+      { x: 4, z: 14 },
+      { x: 44, z: 14 },
+    ]);
+    expect(next[1]?.points[1]).toEqual({ x: 12, z: 8 });
+    for (let i = 0; i < strokes.length; i++) {
+      expect(strokeLengthFt(next[i]!)).toBeCloseTo(strokeLengthFt(strokes[i]!), 9);
+    }
+    expect(sampleTotalLengthFt(next)).toBeCloseTo(sampleTotalLengthFt(strokes), 9);
+    // The originals are untouched.
+    expect(strokes[0]?.points[0]).toEqual({ x: 0, z: 15 });
+  });
+  it("is a no-op (same array) for a zero delta", () => {
+    const strokes = [ridgeStroke];
+    expect(translateSampleStrokes(strokes, 0, 0)).toBe(strokes);
   });
 });

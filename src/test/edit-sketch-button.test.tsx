@@ -81,6 +81,6 @@ describe("EditSketchButton (report list)", () => {
     expect(onEditSketch).toHaveBeenCalledWith(report);
     // …and no editor is mounted here: the sketch editor's Done
     // button never appears on the list surface.
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 });

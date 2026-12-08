@@ -56,7 +56,7 @@ function renderEditor() {
 describe("SketchEditor", () => {
   it("renders the reference layout: toolbar modes, drawing options, edge actions", () => {
     renderEditor();
-    for (const label of ["Draw", "Edges", "Facets", "Pins", "Cancel", "Done", "Help"]) {
+    for (const label of ["Draw", "Edges", "Facets", "Pins", "Back", "Save", "Help"]) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }
     expect(screen.getByRole("switch", { name: "90 Mode" })).toBeTruthy();
@@ -96,7 +96,7 @@ describe("SketchEditor", () => {
     const eaveButton = screen.getByRole("button", { name: "Eave" }) as HTMLButtonElement;
     expect(eaveButton.disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Valley" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onDone).toHaveBeenCalledTimes(1);
     const [next, changed] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(changed).toBe(true);
@@ -124,12 +124,12 @@ describe("SketchEditor", () => {
     ).toBe(true);
   });
 
-  it("Done with no edits reports unchanged; Cancel calls back", () => {
+  it("Save with no edits reports unchanged; Back with no unsaved changes calls back at once", () => {
     const { onDone, onCancel } = renderEditor();
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onDone).toHaveBeenCalledTimes(1);
     expect((onDone.mock.calls[0] as [RoofDrawing, boolean])[1]).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });

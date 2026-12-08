@@ -139,7 +139,7 @@ describe("SketchEditor keyboard shortcuts", () => {
     key({ key: "Z", metaKey: true, shiftKey: true });
     expect(hitLineCount(container)).toBe(7);
 
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(next.planes.reduce((sum, plane) => sum + plane.edges.length, 0)).toBe(7);
   });
@@ -198,7 +198,7 @@ describe("SketchEditor keyboard shortcuts", () => {
     fireEvent.keyDown(directionSelect, { key: "Backspace" });
     expect(hitLineCount(container)).toBe(7);
 
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(next.planes.length).toBe(2);
     expect(next.planes.reduce((sum, plane) => sum + plane.edges.length, 0)).toBe(7);
@@ -215,7 +215,7 @@ describe("SketchEditor keyboard shortcuts", () => {
     expect(screen.queryByRole("button", { name: /Front slope/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Back slope/ })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next, changed] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(changed).toBe(true);
     expect(next.planes.map((plane) => plane.id)).toEqual(["back-slope"]);
@@ -242,7 +242,7 @@ describe("SketchEditor keyboard shortcuts", () => {
     key({ key: "z", metaKey: true });
     expect(screen.getByText(/1 pin on this drawing/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(next.penetrations.length).toBe(1);
   });
@@ -268,7 +268,7 @@ describe("SketchEditor keyboard shortcuts", () => {
     key({ key: "Escape" });
     expect(screen.getByText(/0 corners placed/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const [, changed] = onDone.mock.calls[0] as [RoofDrawing, boolean];
     expect(changed).toBe(false);
   });
