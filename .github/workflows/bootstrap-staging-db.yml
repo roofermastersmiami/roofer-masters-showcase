@@ -1,0 +1,78 @@
+name: Bootstrap staging database
+
+# Stage 2 of the Lovable independence migration: applies the repo's 121
+# migrations to Fredy's own (staging) Supabase project, creates the
+# roof-job-photos bucket no migration creates, and prints the pg_cron
+# recreation SQL. Manual dispatch only — it never runs on push.
+#
+# Requires the repository secret STAGING_SUPABASE_DB_URL (the Postgres
+# connection string of Fredy's staging Supabase project). Until it is
+# set, the job succeeds with a visible warning instead of touching any
+# database — the same loud-graceful pattern as
+# render-deploy-roof-detection.yml — so dispatching early is harmless.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_base_url:
+        description: "Public origin of the staging Worker (used in the printed pg_cron SQL)"
+        required: false
+        default: "https://roofer-masters-crm-staging.workers.dev"
+      seed_demo:
+        description: "Also seed the synthetic demo company/data after bootstrapping"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootstrap-staging-db
+  cancel-in-progress: false
+
+jobs:
+  bootstrap:
+    name: Apply migrations to the staging database
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --no-save
+
+      - name: Bootstrap (or explain why not)
+        env:
+          STAGING_SUPABASE_DB_URL: ${{ secrets.STAGING_SUPABASE_DB_URL }}
+          STAGING_APP_BASE_URL: ${{ inputs.app_base_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${STAGING_SUPABASE_DB_URL}" ]; then
+            echo "::warning title=Staging database URL not configured::Repository secret STAGING_SUPABASE_DB_URL is not set, so no database was touched. In Fredy's Supabase dashboard for the staging project: Connect -> Database -> copy the direct (or session pooler) connection string, and save it in this repository under Settings -> Secrets and variables -> Actions as STAGING_SUPABASE_DB_URL."
+            {
+              echo "## Staging database bootstrap skipped"
+              echo ""
+              echo "Repository secret \`STAGING_SUPABASE_DB_URL\` is not configured, so **no database was touched**."
+              echo ""
+              echo "To enable the bootstrap: in Fredy's Supabase dashboard for the staging project, open **Connect -> Database**, copy the **direct** (or session pooler) connection string, and save it in this repository under **Settings -> Secrets and variables -> Actions** as \`STAGING_SUPABASE_DB_URL\`. Then re-run this workflow."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          node scripts/bootstrap-staging-db.mjs 2>&1 | tee /tmp/bootstrap.log
+          if [ "${{ inputs.seed_demo }}" = "true" ]; then
+            echo "Seeding the synthetic demo data..."
+            node scripts/seed-staging-demo.mjs 2>&1 | tee /tmp/seed.log
+          fi
+          {
+            echo "## Staging database bootstrap finished"
+            echo ""
+            echo "The full log (applied migrations, bucket, and the pg_cron recreation SQL) is in the job log above. Paste the printed pg_cron SQL into the staging project's SQL editor once the staging Worker is deployed."
+          } >> "$GITHUB_STEP_SUMMARY"

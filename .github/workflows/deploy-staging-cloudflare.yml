@@ -1,0 +1,135 @@
+name: Deploy CRM staging to Cloudflare
+
+# Stage 2 of the Lovable independence migration. The CRM builds to a
+# standard Cloudflare Worker (Nitro preset cloudflare-module) — the same
+# artifact Lovable deploys to ITS Cloudflare account today. This workflow
+# deploys it to Fredy's own Cloudflare account as a staging Worker on
+# *.workers.dev, from the feat/independence-staging branch only. Main is
+# untouched: the Lovable deployment stays the frozen fallback until the
+# cutover Fredy approves.
+#
+# Requires the repository secrets CLOUDFLARE_API_TOKEN and
+# CLOUDFLARE_ACCOUNT_ID (Fredy's Cloudflare account). Until they are set,
+# the deploy job succeeds with a visible warning instead of deploying —
+# the same loud-graceful pattern as render-deploy-roof-detection.yml —
+# so merges are never blocked.
+#
+# Build-time public config (publishable keys are public by design) comes
+# from repository *variables* named STAGING_VITE_*; see the staging
+# report for the exact list. Runtime secrets (service-role key, Stripe
+# keys, webhook secrets) are set on the Worker with `wrangler secret
+# put`, never through this workflow.
+
+on:
+  push:
+    branches: [feat/independence-staging]
+    paths:
+      - "src/**"
+      - "package.json"
+      - "bun.lock"
+      - "vite.config.ts"
+      - "vitest.config.ts"
+      - ".github/workflows/deploy-staging-cloudflare.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging-cloudflare
+  cancel-in-progress: false
+
+jobs:
+  verify-and-build:
+    name: Test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      # Same install mode as crm-application-ci.yml: the lockfile is
+      # already out of sync with package.json overrides repo-wide.
+      - name: Install dependencies
+        run: bun install --no-save
+
+      - name: Run unit tests
+        run: bun run test
+
+      - name: Validate migration journal
+        run: bun run check:migrations
+
+      - name: Build production application
+        env:
+          VITE_SUPABASE_URL: ${{ vars.STAGING_VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_SUPABASE_PROJECT_ID: ${{ vars.STAGING_VITE_SUPABASE_PROJECT_ID }}
+          VITE_ROOF_DETECTION_API_URL: ${{ vars.STAGING_VITE_ROOF_DETECTION_API_URL }}
+          VITE_PAYMENTS_CLIENT_TOKEN: ${{ vars.STAGING_VITE_PAYMENTS_CLIENT_TOKEN }}
+          VITE_GOOGLE_OAUTH_ENABLED: ${{ vars.STAGING_VITE_GOOGLE_OAUTH_ENABLED }}
+        run: bun run build
+
+      - name: Upload Worker build
+        uses: actions/upload-artifact@v4
+        with:
+          name: worker-build
+          path: .output
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy-staging:
+    name: Deploy staging Worker
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download Worker build
+        uses: actions/download-artifact@v4
+        with:
+          name: worker-build
+          path: .output
+
+      - name: Deploy to Fredy's Cloudflare (or explain why not)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "::warning title=Cloudflare secrets not configured::Repository secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID are not set, so the staging Worker was NOT deployed. The build above is green and ready. In Fredy's Cloudflare dashboard: My Profile -> API Tokens -> Create Token (template 'Edit Cloudflare Workers'), copy the token; the Account ID is on the Workers & Pages overview page. Save both in this repository under Settings -> Secrets and variables -> Actions."
+            {
+              echo "## Staging deploy skipped"
+              echo ""
+              echo "Repository secrets \`CLOUDFLARE_API_TOKEN\` and/or \`CLOUDFLARE_ACCOUNT_ID\` are not configured, so the staging Worker was **not** deployed for this commit. The test + build job above passed — the artifact is ready to ship."
+              echo ""
+              echo "To enable staging deploys:"
+              echo "1. In Fredy's Cloudflare account: **My Profile -> API Tokens -> Create Token**, use the **Edit Cloudflare Workers** template, and copy the token."
+              echo "2. Copy the **Account ID** from the Workers & Pages overview page."
+              echo "3. Save both in this repository under **Settings -> Secrets and variables -> Actions** as \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\`, then re-run this workflow."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # The generated wrangler.json names the build for Lovable's
+          # account; retarget it at the staging Worker on Fredy's own
+          # account and make sure it is served on workers.dev.
+          cd .output/server
+          jq '.name = "roofer-masters-crm-staging" | .workers_dev = true' wrangler.json > wrangler.staging.json
+          mv wrangler.staging.json wrangler.json
+          cat wrangler.json
+
+          echo "Deploying staging Worker for commit ${GITHUB_SHA}..."
+          npx --yes wrangler@4 deploy 2>&1 | tee /tmp/wrangler-deploy.log
+          {
+            echo "## Staging Worker deployed"
+            echo ""
+            echo "Commit \`${GITHUB_SHA}\` is live on the staging Worker **roofer-masters-crm-staging** (\`*.workers.dev\`). The exact URL is in the wrangler output above."
+            echo ""
+            echo "Reminder: runtime secrets (SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, Stripe keys, webhook secrets, OPENAI_API_KEY) are set with \`wrangler secret put\` — see the staging report for the full list."
+          } >> "$GITHUB_STEP_SUMMARY"
