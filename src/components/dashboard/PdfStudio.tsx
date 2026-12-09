@@ -92,8 +92,8 @@ import {
   PDF_ZOOM_FIT,
   PDF_ZOOM_MAX,
   PDF_ZOOM_MIN,
+  clampZoom,
   touchDistance,
-  zoomForPinch,
   zoomIn,
   zoomOut,
 } from "@/lib/pdf-zoom";
@@ -1234,9 +1234,7 @@ export function StudioViewer({
       const column = columnRef.current;
       if (column) column.style.transform = "";
       pendingAnchorRef.current = { fx: pinch.fx, fy: pinch.fy, mid: pinch.lastMid };
-      // Snap to the shared 25% grid (pdf-zoom's contract) so a pinch
-      // lands on the same zoom values the buttons and Ctrl+scroll use.
-      setZoom(zoomForPinch(pinch.startZoom, 1, pinch.lastRatio));
+      setZoom(clampZoom(pinch.startZoom * pinch.lastRatio));
     };
     const midpointOf = (a: Touch, b: Touch) => ({
       x: (a.clientX + b.clientX) / 2,
