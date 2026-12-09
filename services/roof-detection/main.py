@@ -522,6 +522,79 @@ def _distance_to_footprint_meters(polygon: Polygon, lat: float, lon: float) -> f
     return float(projected_polygon.distance(projected_point))
 
 
+# Footprint-extent review (pro-comparison 2026-12-08, REPORT D8):
+# the selection score's containment term (+100) lets a footprint for
+# an entire attached multi-unit strip win unchallenged when the
+# address point merely falls INSIDE it — at Ballantrae a 6,007 sq ft
+# county footprint for the whole strip was measured as one unit's
+# roof (+284%). No unit boundary exists in any provider layer, so
+# the strip cannot be bounded to the subject unit from the available
+# data; what CAN be detected is the signature — a footprint beyond
+# the typical single-residence band (the same 6,000 sq ft ceiling
+# the selection score's plausibility term uses) whose address point
+# sits far off the building's centre, the position of one unit in a
+# larger building rather than of the building itself. That evidence
+# raises a scope review on the payload instead of silently shipping
+# a whole-building measurement as the unit's roof. A large house
+# centred on its address point carries no such evidence and is not
+# flagged.
+EXTENT_REVIEW_MIN_AREA_SQFT = 6000.0
+EXTENT_REVIEW_MIN_CENTROID_OFFSET_RATIO = 0.40
+
+
+def _footprint_extent_review(
+    polygon: Polygon, lat: float, lon: float
+) -> dict[str, Any] | None:
+    """Scope evidence that the selected footprint may be a larger
+    attached building (e.g. a multi-unit strip) rather than the
+    subject property alone. Returns a review dict, or None when
+    the evidence does not hold. Pure geometry — no provider calls.
+    """
+    area_sqft = _polygon_area_sqft(polygon)
+    if area_sqft <= EXTENT_REVIEW_MIN_AREA_SQFT:
+        return None
+    local = CRS.from_proj4(
+        f"+proj=aeqd +lat_0={lat} +lon_0={lon} +datum=WGS84 +units=m +no_defs"
+    )
+    transformer = Transformer.from_crs("EPSG:4326", local, always_xy=True)
+    projected = Polygon(
+        [transformer.transform(x, y) for x, y in polygon.exterior.coords]
+    )
+    point = Point(*transformer.transform(lon, lat))
+    if not projected.contains(point):
+        # The extent signature is about a point inside a too-large
+        # building; an outside point has distance evidence instead.
+        return None
+    centroid = projected.centroid
+    offset_m = float(centroid.distance(point))
+    radius_m = max(
+        (centroid.distance(Point(x, y)) for x, y in projected.exterior.coords),
+        default=0.0,
+    )
+    if radius_m <= 0:
+        return None
+    ratio = offset_m / radius_m
+    if ratio <= EXTENT_REVIEW_MIN_CENTROID_OFFSET_RATIO:
+        return None
+    return {
+        "needed": True,
+        "area_sqft": round(area_sqft, 1),
+        "point_to_centroid_m": round(offset_m, 2),
+        "centroid_offset_ratio": round(ratio, 3),
+        "reason": (
+            f"The selected footprint is {area_sqft:,.0f} sq ft — beyond "
+            "the typical single-residence band — and the address point "
+            f"sits {offset_m:.1f} m from its centre ({ratio:.0%} of its "
+            "radius), the position of one unit in a larger attached "
+            "building rather than of the whole building. No unit "
+            "boundary exists in the footprint data, so the measurement "
+            "may cover more than the subject property. Flagged for "
+            "scope review; the whole footprint was measured rather "
+            "than guessing a unit boundary."
+        ),
+    }
+
+
 # Multi-structure identification (detached garages, sheds, guest
 # houses). A detached structure is a SEPARATE footprint standing on
 # the same property as the selected main building: near it, not
@@ -1410,6 +1483,16 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
     pool_complete = len(harvested) == len(_FOOTPRINT_PROVIDER_ORDER)
 
     candidates: list[tuple[float, Polygon, dict[str, Any]]] = []
+    # Small structures (75-150 sq ft) can never be the MAIN building,
+    # so they stay out of `candidates` — but they are exactly the
+    # detached buildings Fredy's scope rule covers (the Heron
+    # separate building measures ~99 sq ft of roof). Discarding them
+    # at the 150 sq ft floor made them vanish before
+    # _classify_detached_structures could see them, so they are
+    # retained separately and merged into the candidate POOL only
+    # (detached-structure evidence), never into main selection.
+    # Below 75 sq ft is provider noise / non-roofed clutter.
+    small_candidates: list[tuple[float, Polygon, dict[str, Any]]] = []
     rejected_by_area = 0
     rejected_by_distance = 0
     nearest_provider_feature: dict[str, Any] | None = None
@@ -1425,7 +1508,7 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
                 "distance_m": round(distance_m, 2),
                 "area_sqft": round(area_sqft, 1),
             }
-        if area_sqft < 150 or area_sqft > 100000:
+        if area_sqft < 75 or area_sqft > 100000:
             rejected_by_area += 1
             continue
         # Keep a wider candidate window for explicit human selection when
@@ -1463,7 +1546,10 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
                 "lon": round(float(polygon.centroid.x), 7),
             },
         }
-        candidates.append((distance_m, polygon, metadata))
+        if area_sqft < 150:
+            small_candidates.append((distance_m, polygon, metadata))
+        else:
+            candidates.append((distance_m, polygon, metadata))
 
     # Collapse near-identical geometry returned by two public sources so
     # duplicate representations of one building do not trigger ambiguity.
@@ -1493,6 +1579,22 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         ):
             deduplicated[duplicate_index] = candidate
     candidates = deduplicated
+
+    # Small structures get the same near-duplicate collapse, against
+    # the main candidates and each other, so one shed reported by
+    # two providers is classified (and potentially measured) once.
+    small_deduplicated: list[tuple[float, Polygon, dict[str, Any]]] = []
+    for candidate in small_candidates:
+        polygon = candidate[1]
+        duplicate = False
+        for existing in list(candidates) + small_deduplicated:
+            union_area = polygon.union(existing[1]).area
+            overlap = polygon.intersection(existing[1]).area
+            if union_area > 0 and overlap / union_area >= 0.85:
+                duplicate = True
+                break
+        if not duplicate:
+            small_deduplicated.append(candidate)
 
     # Parcel membership is corroborating evidence only; parcels may contain
     # multiple buildings and cannot independently establish the primary roof.
@@ -1607,7 +1709,7 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         # same property. The pool is captured before any address-match
         # narrowing: narrowing decides the MAIN building, while the
         # pool is the evidence for what else stands on the property.
-        selected_metadata["_candidate_pool"] = list(candidates)
+        selected_metadata["_candidate_pool"] = list(candidates) + small_deduplicated
         return selected_polygon, selected_metadata
 
     # Hands-off selection (Fredy's rule: address in, report out, no
@@ -1628,7 +1730,7 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
     # (see the explicit-selection path for the rationale). Attached to
     # the winning candidate's metadata under an internal key; the
     # analysis layer pops it and it never reaches a response.
-    candidate_pool = list(candidates)
+    candidate_pool = list(candidates) + small_deduplicated
 
     exact_address_matches = [
         candidate for candidate in candidates
@@ -1695,6 +1797,16 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
             scored[1][2].get("candidate_id") if len(scored) > 1 else None
         ),
     }
+    # Extent evidence (REPORT D8): a too-large footprint with the
+    # address point sitting in one unit's position must not ship as
+    # a confident single-property measurement — record the review
+    # on the metadata; _run_analysis surfaces it in scope_review.
+    extent_review = _footprint_extent_review(polygon, lat, lon)
+    if extent_review is not None:
+        metadata["extent_review"] = extent_review
+        metadata["selection"]["basis"].append(
+            "footprint extent flagged for scope review (see extent_review)"
+        )
     return polygon, metadata
 
 
@@ -7529,26 +7641,49 @@ def _emitted_ring_area_sqft(
 #     it connects to the house roof system exclusively by dying
 #     into a slope, with no ridge/valley/hip/pitch-change seam
 #     tying it into the house's drainage system; and
-#   * its whole surface sits at or below the lowest point of the
-#     house facets it touches (within 5 cm) — it hangs under the
-#     main roof's eave line instead of draining as part of it.
+#   * its whole surface sits at or below the house surface WHERE
+#     THEY JOIN — the house side of the cover-junction seams,
+#     within the seam tolerance. The junction IS the eave line
+#     for this attachment: a cover dying into a slope partway up
+#     joins the house above the house's far-side eave by
+#     construction, so the section's top must be read against
+#     the junction height, never against the touched facets'
+#     global height band.
 # The known cases check out on this evidence: Hialeah 2602's
-# patio cover (cover-junction seams only, top at 4.13 m vs the
-# house's 4.11 m eave floor) splits; Hialeah 839's flat sections
-# (pitch-change seams into the pitched body, surfaces inside the
-# pitched facets' height band — the pro report reads them as one
-# house's flat/pitched sections) stay; Miramar's flat facet
-# (ridge + valley seams) and West Park's low section (valley
-# seams) are integral and stay. Anything ambiguous — a near-flat
-# section with a cover-junction seam that fails one of the tests —
-# stays IN the house and raises the payload's scope_review flag
-# with the evidence, per the doubt rule. Separate buildings are
-# handled upstream by _classify_detached_structures and ship as
-# their own structures; this pass covers sections inside one
+# patio cover (cover-junction seams only, top at 4.13 m vs a
+# 4.11-4.30 m junction) splits; Francisco's cover (top 4.94 m,
+# junction at its house facet's eave 4.94-4.97 m) and SW302's
+# (top 4.35 m, junction 4.34-4.50 m) split; Hialeah 839's flat
+# sections (cover-junction seams only — the pitch-change seams
+# run between the two flat facets themselves — top 5.04 m vs a
+# 4.95 m junction) split the same way; Heron's flat facet-1
+# (cover-junction seams only, top 5.31 m vs a 5.47 m junction)
+# splits too. Miramar's flat facet (ridge + valley seams) and
+# West Park's low section (valley seams) are integral and stay.
+# CORRECTION (pro-comparison 2026-12-08, REPORT D7): the earlier
+# implementation compared the section's top against the touched
+# facets' LOWEST point anywhere (their global height band), so
+# 839 and Heron — whose covers join partway up a slope — were
+# kept in the house while Francisco and SW302, joining at the
+# eave, split: the same junction geometry, opposite verdicts.
+# The junction-local test above is the Stage A test; a section
+# whose top rises well above the junction (a roof in its own
+# right stacked over the join, not a cover hanging under it)
+# still fails it. Anything ambiguous — a near-flat section with
+# a cover-junction seam that fails one of the tests — stays IN
+# the house and raises the payload's scope_review flag with the
+# evidence, per the doubt rule. Separate buildings are handled
+# upstream by _classify_detached_structures and ship as their
+# own structures; this pass covers sections inside one
 # structure's facet set.
 # ---------------------------------------------------------------------
 
-_DETACHABLE_HEIGHT_TOLERANCE_M = 0.05
+# How far a cover's top may sit above the house surface at the
+# junction and still read as hanging under it. Two independently
+# fitted planes disagree along a shared seam by up to the drawing
+# seam gate (0.30 m), so the tolerance matches that gate: below
+# it the height difference is fit noise, not structure.
+_DETACHABLE_JUNCTION_TOLERANCE_M = 0.30
 
 
 def _facet_segment_keys(facet: dict[str, Any]) -> list[tuple]:
@@ -7584,22 +7719,44 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     ):
         return
     keys_per_facet = [_facet_segment_keys(facet) for facet in facets]
-    # Physical line -> [(facet index, class)] for shared lines.
-    shared: dict[tuple, list[tuple[int, str]]] = {}
+    # Physical line -> [(facet index, class, segment top z)] for
+    # shared lines. The z is THIS facet's own height at the segment
+    # (the higher endpoint of its side of the line): the junction
+    # test below reads the house side of a cover junction, and the
+    # two sides' planes disagree slightly along the same line.
+    shared: dict[tuple, list[tuple[int, str, float | None]]] = {}
     for i, keys in enumerate(keys_per_facet):
         classes = facets[i].get("edge_classes") or []
+        ring = facets[i].get("boundary_latlon") or []
         for k, key in enumerate(keys):
             if k < len(classes):
-                shared.setdefault(key, []).append((i, classes[k]))
-    seams: dict[tuple[int, int], set[str]] = {}
+                zs = [
+                    float(p[2])
+                    for p in (ring[k], ring[k + 1])
+                    if len(p) > 2
+                ]
+                shared.setdefault(key, []).append(
+                    (i, classes[k], max(zs) if zs else None)
+                )
+    # Facet pair -> {"classes": seam classes, "zmax": per-facet
+    # segment top z} for every shared physical line.
+    seams: dict[tuple[int, int], dict[str, Any]] = {}
     for members in shared.values():
-        ids = sorted({i for i, _cls in members})
+        ids = sorted({i for i, _cls, _z in members})
         if len(ids) < 2:
             continue
         for a in range(len(ids)):
             for b in range(a + 1, len(ids)):
-                cls = next(c for i, c in members if i == ids[a])
-                seams.setdefault((ids[a], ids[b]), set()).add(cls)
+                entry = seams.setdefault(
+                    (ids[a], ids[b]), {"classes": set(), "zmax": {}}
+                )
+                for i, cls, zmax in members:
+                    if i in (ids[a], ids[b]):
+                        entry["classes"].add(cls)
+                        if zmax is not None:
+                            entry["zmax"][i] = max(
+                                zmax, entry["zmax"].get(i, zmax)
+                            )
     flat = [
         i
         for i, facet in enumerate(facets)
@@ -7638,11 +7795,30 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     for members in components.values():
         member_set = set(members)
         external: dict[int, set[str]] = {}
-        for (i, j), classes in seams.items():
+        junction_max_z: float | None = None
+        for (i, j), seam in seams.items():
+            classes = seam["classes"]
             if i in member_set and j not in member_set:
                 external.setdefault(j, set()).update(classes)
+                outside = j
             elif j in member_set and i not in member_set:
                 external.setdefault(i, set()).update(classes)
+                outside = i
+            else:
+                continue
+            if "cover_junction" in classes:
+                # The house surface where the section joins it:
+                # the house facet's own height along the junction
+                # seam (its segment top z), NOT the facet's global
+                # low point — a cover dying into a slope joins
+                # partway up, above the far-side eave.
+                zmax = seam["zmax"].get(outside)
+                if zmax is not None:
+                    junction_max_z = (
+                        zmax
+                        if junction_max_z is None
+                        else max(junction_max_z, zmax)
+                    )
         external_classes = (
             set().union(*external.values()) if external else set()
         )
@@ -7650,14 +7826,10 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             (max(_ring_zs(i)) for i in members if _ring_zs(i)),
             default=None,
         )
-        adj_min_z = min(
-            (min(_ring_zs(j)) for j in external if _ring_zs(j)),
-            default=None,
-        )
         below_eaves = (
             comp_max_z is not None
-            and adj_min_z is not None
-            and comp_max_z <= adj_min_z + _DETACHABLE_HEIGHT_TOLERANCE_M
+            and junction_max_z is not None
+            and comp_max_z <= junction_max_z + _DETACHABLE_JUNCTION_TOLERANCE_M
         )
         only_cover_junctions = external_classes == {"cover_junction"}
         splits = (
@@ -7683,12 +7855,12 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                         + "/".join(sorted(external_classes - {"cover_junction"}))
                         + " seams with the house roof system"
                     )
-                if not below_eaves and comp_max_z is not None and adj_min_z is not None:
+                if not below_eaves and comp_max_z is not None and junction_max_z is not None:
                     reasons.append(
                         f"its surface (up to {comp_max_z:.2f} m) rises "
-                        f"into the house roof's height band (down to "
-                        f"{adj_min_z:.2f} m), so it drains as part of "
-                        "the house roof"
+                        f"above the house roof where they join (the "
+                        f"cover junction sits at {junction_max_z:.2f} m), "
+                        "so it drains as part of the house roof"
                     )
                 facet["section_label"] = "Main house — flat section"
                 facet["section_reason"] = (
@@ -7713,11 +7885,11 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 "house roof only through cover-junction seams (no "
                 "ridge/valley/hip/pitch-change seam ties it into "
                 "the house drainage system) and its whole surface "
-                f"sits at or below the main roof's eave line "
-                f"(top {comp_max_z:.2f} m vs the house facets' "
-                f"lowest {adj_min_z:.2f} m). Emitted as a "
-                "detachable section with its own subtotal; not "
-                "part of the headline."
+                f"sits at or below the main roof's eave line where "
+                f"they join (top {comp_max_z:.2f} m vs "
+                f"{junction_max_z:.2f} m at the cover junction). "
+                "Emitted as a detachable section with its own "
+                "subtotal; not part of the headline."
             )
             for i in members:
                 facets[i]["structure"] = "detachable"
@@ -7772,10 +7944,15 @@ def _detachable_sections_payload(
 
 def _scope_review_payload(
     facets: list[dict[str, Any]],
+    extra_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """roof.scope_review: raised when a near-flat section stayed
     in the main house on ambiguous structural evidence (the
     doubt rule) — visible in the payload, never a silent merge.
+    `extra_items` carries analysis-level scope evidence that is
+    not tied to one facet (footprint extent, unmeasured footprint
+    territory, a detected-but-unmeasured separate building), in
+    the same {facet_id, reason} item shape with facet_id None.
     None when nothing needs a scope decision."""
     reasons = [
         {
@@ -7787,9 +7964,77 @@ def _scope_review_payload(
         and facet.get("section_reason")
         and "Flagged for scope review" in facet["section_reason"]
     ]
+    reasons.extend(extra_items or [])
     if not reasons:
         return None
     return {"needed": True, "items": reasons}
+
+
+# Footprint-coverage review (pro-comparison 2026-12-08, NW60): an
+# attached section can fail BEFORE the split rule ever sees it —
+# at NW60 a ~120 sq ft attached rectangle inside the footprint
+# was never drawn at all (no facet claimed that territory), so it
+# triggered neither a detachable section nor a scope flag and the
+# payload simply measured less building than the footprint holds.
+# Facet admission from a shadowed point cloud cannot be fixed by
+# guessing a plane, but the GAP is measurable exactly: footprint
+# territory outside every drawn facet ring. A gap this size is a
+# missing section, not overhang noise (validation payloads: fully
+# partitioned houses leave <1% uncovered; NW60 left ~7%).
+COVERAGE_REVIEW_MIN_UNCOVERED_SQFT = 100.0
+COVERAGE_REVIEW_MIN_UNCOVERED_FRACTION = 0.05
+
+
+def _footprint_coverage_review(
+    footprint: Polygon, facets: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Scope evidence that part of the selected footprint has no
+    measured facet. Returns a scope_review item dict, or None
+    when the drawn facets cover the footprint. Pure geometry on
+    the serialized rings — no provider or LiDAR calls."""
+    from shapely.ops import unary_union
+
+    drawn: list[Polygon] = []
+    for facet in facets:
+        ring = facet.get("boundary_latlon") or []
+        points = [(float(p[1]), float(p[0])) for p in ring if len(p) >= 2]
+        if len(points) < 4:
+            continue
+        try:
+            polygon = Polygon(points)
+        except Exception:  # noqa: BLE001 — a malformed ring is not evidence
+            continue
+        if not polygon.is_empty and polygon.is_valid and polygon.area > 0:
+            drawn.append(polygon)
+    if not drawn:
+        return None
+    uncovered = footprint.difference(unary_union(drawn))
+    uncovered_sqft = sum(
+        _polygon_area_sqft(part) for part in _polygon_parts(uncovered)
+    )
+    footprint_sqft = _polygon_area_sqft(footprint)
+    if uncovered_sqft < COVERAGE_REVIEW_MIN_UNCOVERED_SQFT:
+        return None
+    if (
+        footprint_sqft > 0
+        and uncovered_sqft / footprint_sqft
+        < COVERAGE_REVIEW_MIN_UNCOVERED_FRACTION
+    ):
+        return None
+    return {
+        "facet_id": None,
+        "uncovered_sqft": round(uncovered_sqft, 1),
+        "reason": (
+            f"Part of the selected footprint has no measured roof "
+            f"facet: {uncovered_sqft:,.0f} sq ft "
+            f"({uncovered_sqft / footprint_sqft:.0%} of the "
+            f"{footprint_sqft:,.0f} sq ft footprint) lies inside the "
+            "building outline but outside every drawn facet — a "
+            "section of the building (for example an attached cover) "
+            "may have been missed entirely. Flagged for scope "
+            "review; not measured on a guess."
+        ),
+    }
 
 
 # Label validation tolerances (baseline audit fix (d)): a facet's
@@ -16109,6 +16354,58 @@ async def _run_analysis(
     lidar_area = sum(facet["area_sqft"] for facet in main_facets)
     total_area = sum(facet["area_sqft"] for facet in facets)
     sections = _detachable_sections_payload(facets)
+    # Analysis-level scope evidence (pro-comparison 2026-12-08,
+    # REPORT D7/D8): scope failures that are not tied to one facet
+    # must still surface in roof.scope_review — never silently
+    # ship. (1) The selected footprint's extent signature (a
+    # multi-unit strip measured whole). (2) Footprint territory no
+    # drawn facet covers (a section never measured, NW60). (3) A
+    # separate building the detached-structure classification
+    # accepts on this property: with include_outbuilding it is
+    # measured below and ships in `structures`; without it, it is
+    # flagged here instead of vanishing from the payload (Heron).
+    scope_extra_items: list[dict[str, Any]] = []
+    extent_review = footprint_meta.get("extent_review")
+    if isinstance(extent_review, dict) and extent_review.get("reason"):
+        scope_extra_items.append(
+            {"facet_id": None, "reason": extent_review["reason"]}
+        )
+    if facets:
+        coverage_item = _footprint_coverage_review(footprint, facets)
+        if coverage_item is not None:
+            scope_extra_items.append(coverage_item)
+        if not request.include_outbuilding and candidate_pool:
+            detected, _classification_audit = _classify_detached_structures(
+                footprint, footprint_meta, candidate_pool,
+                request.street_address,
+            )
+            for gap_m, _s_polygon, s_meta in detected:
+                scope_extra_items.append(
+                    {
+                        "facet_id": None,
+                        "reason": (
+                            "Separate building detected on the same "
+                            f"property ({float(s_meta.get('area_sqft') or 0.0):,.0f} sq ft "
+                            f"footprint, {gap_m:.1f} m from the main "
+                            "house): under the scope rule it is a "
+                            "detachable structure that must be measured "
+                            "and quoted as its own section. It was not "
+                            "measured in this run (multi-structure "
+                            "measurement is off), so it is flagged for "
+                            "scope review instead of being silently "
+                            "dropped."
+                        ),
+                    }
+                )
+    scope_review = (
+        _scope_review_payload(facets, scope_extra_items)
+        if facets
+        else (
+            {"needed": True, "items": scope_extra_items}
+            if scope_extra_items
+            else None
+        )
+    )
     status = "lidar_facets" if facets else "footprint_only"
     result = {
         "status": status,
@@ -16143,7 +16440,7 @@ async def _run_analysis(
             "total_squares": round(lidar_area / 100.0, 3) if facets else None,
             "combined_area_sqft": round(total_area, 1) if sections else None,
             "detachable_sections": sections,
-            "scope_review": _scope_review_payload(facets) if facets else None,
+            "scope_review": scope_review,
             "dominant_pitch_rise_per_12": (
                 max(main_facets, key=lambda facet: facet["area_sqft"])["pitch_rise_per_12"] if facets else None
             ),
