@@ -37,7 +37,9 @@ describe("stripe connect accounts v2 migration 0121", () => {
   });
 
   it("widens the account_type vocabulary without touching data or policies", () => {
-    expect(migration).toMatch(/DROP CONSTRAINT IF EXISTS crm_company_stripe_accounts_account_type_check/);
+    expect(migration).toMatch(
+      /DROP CONSTRAINT IF EXISTS crm_company_stripe_accounts_account_type_check/,
+    );
     expect(migration).toMatch(/CHECK \(account_type IN \('express', 'v2'\)\)/);
     expect(migration).toMatch(/ALTER COLUMN account_type SET DEFAULT 'v2'/);
     // Additive only: no table rewrite, no policy or grant changes.
