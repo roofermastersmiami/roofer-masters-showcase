@@ -1,0 +1,66 @@
+name: Deploy roof detection to Render
+
+# Render's native GitHub auto-deploy trigger has never fired for the
+# roofer-masters-roof-detection service (every deploy in its history was
+# triggered manually from the dashboard or API, and merges to main produced
+# no deploy events at all). This workflow replaces that dead trigger path:
+# every push to main that touches the roof-detection service calls the
+# service's Render Deploy Hook, so merges deploy automatically again.
+#
+# Requires the repository secret RENDER_DEPLOY_HOOK_URL — the Deploy Hook
+# URL shown in the Render dashboard under the service's
+# Settings -> Deploy Hook. Until that secret is set, the job below succeeds
+# with a visible warning instead of deploying, so merges are never blocked.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/roof-detection/**"
+      - ".github/workflows/render-deploy-roof-detection.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-deploy-roof-detection
+  cancel-in-progress: false
+
+jobs:
+  trigger-render-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Trigger Render deploy hook
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${RENDER_DEPLOY_HOOK_URL}" ]; then
+            echo "::warning title=Render deploy hook not configured::Repository secret RENDER_DEPLOY_HOOK_URL is not set, so this merge was NOT deployed to Render. Copy the Deploy Hook URL from the Render dashboard (service roofer-masters-roof-detection-w909, Settings -> Deploy Hook) and save it as the RENDER_DEPLOY_HOOK_URL repository secret (GitHub repo Settings -> Secrets and variables -> Actions)."
+            {
+              echo "## Render deploy skipped"
+              echo ""
+              echo "Repository secret \`RENDER_DEPLOY_HOOK_URL\` is not configured, so the roof-detection service was **not** redeployed for this merge."
+              echo ""
+              echo "To enable automatic deploys: in the Render dashboard open the **roofer-masters-roof-detection-w909** service -> **Settings** -> **Deploy Hook**, copy the URL, and save it in this repository under **Settings -> Secrets and variables -> Actions** as a secret named \`RENDER_DEPLOY_HOOK_URL\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "Triggering Render deploy for commit ${GITHUB_SHA}..."
+          response_file="$(mktemp)"
+          http_code="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' --max-time 60 "$RENDER_DEPLOY_HOOK_URL")"
+          echo "Render deploy hook responded with HTTP ${http_code}:"
+          cat "$response_file" || true
+          echo ""
+          if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+            echo "::error::Render deploy hook returned HTTP ${http_code}; the deploy was not triggered."
+            exit 1
+          fi
+          {
+            echo "## Render deploy triggered"
+            echo ""
+            echo "Commit \`${GITHUB_SHA}\` was sent to the Render deploy hook (HTTP ${http_code}). The deploy appears in the service's Events tab in the Render dashboard, triggered via Deploy Hook."
+          } >> "$GITHUB_STEP_SUMMARY"
