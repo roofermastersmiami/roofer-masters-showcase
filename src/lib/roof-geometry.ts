@@ -187,6 +187,11 @@ export const drawingQualitySchema = z.object({
   outline_samples: z.number().int().nonnegative(),
   label_disagreement_share: z.number().finite().min(0).max(1).nullable(),
   label_other_share: z.number().finite().min(0).max(1).nullable(),
+  // D4 (2026-12-08): present only when the service's quality gate
+  // vetoed drawing_ready — the human-readable reasons the drawing
+  // was condemned by its own quality scoring. Absent on payloads
+  // from before D4 and on drawings that passed the gate.
+  readiness_veto: z.array(z.string().max(500)).max(10).optional(),
 });
 export type DrawingQuality = z.infer<typeof drawingQualitySchema>;
 
@@ -244,6 +249,11 @@ const baseDrawingSchema = z.object({
       // pitch_change in the service's totals. Absent on drawings
       // converted from pre-5j payloads.
       cover_junction: z.number().finite().nonnegative().optional(),
+      // D3 (2026-12-08): step/wall flashing totals from the
+      // service's emitted-ring measurement. Absent on drawings
+      // converted from pre-D3 payloads.
+      step: z.number().finite().nonnegative().optional(),
+      wall: z.number().finite().nonnegative().optional(),
     })
     .optional(),
   /** Phase 5j assertion (benchmark P10): the converted drawing's
