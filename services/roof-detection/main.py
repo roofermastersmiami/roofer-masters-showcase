@@ -19647,7 +19647,16 @@ async def _read_lidar_facets_tnm(
             break
         if report is not None:
             report("fitting_planes", "Fitting roof planes to the LiDAR points", None)
-        facets, meta = _tnm_points_local(polygon, tile_paths, footprint_provider, fit_clip_m, allow_scout_extension)
+        # Same conditional-call discipline as _measure_footprint:
+        # the exactness positionals are appended only when they
+        # depart from the defaults, keeping the historical
+        # three-argument shape for test doubles of _tnm_points_local.
+        points_extras: dict[str, Any] = {}
+        if fit_clip_m != 0.75:
+            points_extras["fit_clip_m"] = fit_clip_m
+        if not allow_scout_extension:
+            points_extras["allow_scout_extension"] = allow_scout_extension
+        facets, meta = _tnm_points_local(polygon, tile_paths, footprint_provider, **points_extras)
         if facets:
             return facets, {
                 "source": "USGS National Map (TNM) Lidar Point Cloud LAZ",
@@ -19751,8 +19760,18 @@ async def _measure_footprint(
     # step so a polling client does not read the silence as a stall.
     if report is not None:
         report("lidar", "Searching the 3DEP point-cloud catalogue for this footprint", None)
+    # The exactness options (round 7) are passed to the readers only
+    # when they depart from the defaults: the historical two-argument
+    # call shape is what test doubles for these readers are written
+    # against, and a parcel-bounded footprint is the only caller that
+    # ever departs.
+    reader_extras: dict[str, Any] = {}
+    if fit_clip_m != 0.75:
+        reader_extras["fit_clip_m"] = fit_clip_m
+    if not allow_scout_extension:
+        reader_extras["allow_scout_extension"] = allow_scout_extension
     try:
-        facets, lidar_meta = _read_lidar_facets(footprint, footprint_provider, fit_clip_m, allow_scout_extension)
+        facets, lidar_meta = _read_lidar_facets(footprint, footprint_provider, **reader_extras)
     except Exception as exc:
         facets, lidar_meta = [], {"reason": f"3DEP lookup failed: {type(exc).__name__}"}
     if not facets:
@@ -19767,13 +19786,11 @@ async def _measure_footprint(
         try:
             if report is not None:
                 tnm_facets, tnm_meta = await _read_lidar_facets_tnm(
-                    footprint, footprint_provider, report=report, fit_clip_m=fit_clip_m,
-                    allow_scout_extension=allow_scout_extension,
+                    footprint, footprint_provider, report=report, **reader_extras,
                 )
             else:
                 tnm_facets, tnm_meta = await _read_lidar_facets_tnm(
-                    footprint, footprint_provider, fit_clip_m=fit_clip_m,
-                    allow_scout_extension=allow_scout_extension,
+                    footprint, footprint_provider, **reader_extras,
                 )
         except _RetryableLidarFailure as exc:
             # Transient acquisition failure: fail the request retryably
