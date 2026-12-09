@@ -20,9 +20,15 @@ vi.mock("@/integrations/supabase/client.server", () => ({
   },
 }));
 
-import { deriveStripeConnectState } from "@/lib/payments/provider";
 import {
+  deriveStripeConnectState,
+  isStripeRedirectUrl,
+  type StripeConnectRecord,
+} from "@/lib/payments/provider";
+import {
+  stripeConnectRecordFromAccount,
   stripeConnectRecordFromV2Account,
+  withStoredAccountType,
   type StripeV2AccountSnapshot,
 } from "@/lib/payments/provider.server";
 
@@ -151,5 +157,68 @@ describe("stripeConnectRecordFromV2Account", () => {
     expect(record.chargesEnabled).toBe(false);
     expect(record.payoutsEnabled).toBe(false);
     expect(record.accountType).toBe("v2");
+  });
+});
+
+describe("withStoredAccountType", () => {
+  // The Dec 8, 2026 white-screen bug: account.updated for a v2
+  // account arrives in the v1 shape, the v1 mapper labels it
+  // "express", and saving that label rerouted the company to the
+  // v1 link calls, which cannot serve its v2 account. The stored
+  // record is the authority on the account's generation.
+  const storedV2: StripeConnectRecord = {
+    stripeAccountId: "acct_shared",
+    accountType: "v2",
+    chargesEnabled: false,
+    payoutsEnabled: false,
+    detailsSubmitted: false,
+    requirementsDue: [],
+    disabledReason: null,
+  };
+
+  it("keeps a v2 account v2 when a v1-shaped event is mapped over it", () => {
+    const mapped = stripeConnectRecordFromAccount({
+      id: "acct_shared",
+      charges_enabled: false,
+      payouts_enabled: false,
+      details_submitted: false,
+      requirements: { currently_due: ["business_type"], disabled_reason: null },
+    });
+    expect(mapped.accountType).toBe("express");
+    const kept = withStoredAccountType(mapped, storedV2);
+    expect(kept.accountType).toBe("v2");
+    // Stripe's status fields are still adopted — only the
+    // generation label is preserved.
+    expect(kept.requirementsDue).toEqual(["business_type"]);
+  });
+
+  it("keeps a genuine express account express", () => {
+    const mapped = stripeConnectRecordFromAccount({ id: "acct_shared" });
+    const kept = withStoredAccountType(mapped, { ...storedV2, accountType: "express" });
+    expect(kept.accountType).toBe("express");
+  });
+
+  it("never relabels a different account, and tolerates no stored record", () => {
+    const mapped = stripeConnectRecordFromAccount({ id: "acct_other" });
+    expect(withStoredAccountType(mapped, storedV2).accountType).toBe("express");
+    expect(withStoredAccountType(mapped, null).accountType).toBe("express");
+  });
+});
+
+describe("isStripeRedirectUrl", () => {
+  it("accepts a real Stripe-hosted https URL", () => {
+    expect(isStripeRedirectUrl("https://connect.stripe.com/setup/c/acct_test")).toBe(true);
+    expect(isStripeRedirectUrl("https://dashboard.stripe.com/")).toBe(true);
+  });
+
+  it("rejects the values that used to strand the owner on a blank page", () => {
+    expect(isStripeRedirectUrl(undefined)).toBe(false);
+    expect(isStripeRedirectUrl(null)).toBe(false);
+    expect(isStripeRedirectUrl("")).toBe(false);
+    expect(isStripeRedirectUrl("   ")).toBe(false);
+    expect(isStripeRedirectUrl("undefined")).toBe(false);
+    expect(isStripeRedirectUrl("/stripe-connect/return")).toBe(false);
+    expect(isStripeRedirectUrl("http://connect.stripe.com/setup")).toBe(false);
+    expect(isStripeRedirectUrl(42)).toBe(false);
   });
 });

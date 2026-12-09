@@ -391,6 +391,26 @@ export function deriveStripeConnectState(
 }
 
 /**
+ * Whether a value is safe to hand the browser as a Stripe-hosted
+ * redirect target: a non-empty absolute https URL. The Connect flow
+ * learned this the hard way (Dec 8, 2026): a minted link whose URL
+ * was missing or malformed would have been assigned straight to
+ * window.location, stranding the owner on a blank page with no
+ * error and no way back. Every surface that receives a Stripe link
+ * — the settings section, the refresh route, and the server
+ * function that mints it — checks the URL with this guard first
+ * and surfaces a real error instead of navigating nowhere.
+ */
+export function isStripeRedirectUrl(url: unknown): url is string {
+  if (typeof url !== "string" || url.trim() === "") return false;
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The application fee for one charge, in cents: the platform fee
  * (basis points of the charge amount), floored, never negative and
  * never more than the charge itself. Invalid rates (NaN, negative,

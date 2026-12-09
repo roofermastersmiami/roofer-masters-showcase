@@ -75,21 +75,31 @@ export const Route = createFileRoute("/api/public/payments/connect-webhook")({
           const {
             deleteStripeConnectRecordByAccount,
             findStripeConnectCompany,
+            loadStripeConnectRecord,
             saveStripeConnectRecord,
             stripeConnectRecordFromAccount,
             stripeConnectRecordFromV2Account,
+            withStoredAccountType,
           } = await import("@/lib/payments/provider.server");
           if (event.type === "account.updated") {
             const account = event.data.object;
             const owner = await findStripeConnectCompany(account.id);
             if (owner && owner.environment === environment) {
               const snapshot = account as { object?: string };
+              const mapped =
+                snapshot.object === "v2.core.account"
+                  ? stripeConnectRecordFromV2Account(account as unknown as StripeV2AccountSnapshot)
+                  : stripeConnectRecordFromAccount(account);
+              // A v2 account's events arrive in the v1 shape, whose
+              // mapper labels everything "express" — never let an
+              // event relabel how the account was created, or the
+              // settings page starts minting v1 links for a v2
+              // account (the Dec 8, 2026 white-screen bug).
+              const stored = await loadStripeConnectRecord(owner.companyId, owner.environment);
               await saveStripeConnectRecord(
                 owner.companyId,
                 owner.environment,
-                snapshot.object === "v2.core.account"
-                  ? stripeConnectRecordFromV2Account(account as unknown as StripeV2AccountSnapshot)
-                  : stripeConnectRecordFromAccount(account),
+                withStoredAccountType(mapped, stored),
               );
             }
           }

@@ -152,6 +152,43 @@ describe("payment settings connect surface", () => {
     );
   });
 
+  // The Dec 8, 2026 white screen: a minted link was assigned
+  // straight to window.location, so a bad hand-off (or a Stripe
+  // page that opens blank inside an app's built-in browser) left
+  // the owner on an empty page with no error and no way back. The
+  // link is now shown in the page, with its URL visible, and a
+  // failed mint stays in the page as a real error.
+  it("shows the minted Stripe link in the page instead of navigating away", async () => {
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect your Stripe account" }));
+    expect(await screen.findByText(/Your Stripe link is ready/)).toBeTruthy();
+    expect(screen.getByText("https://connect.stripe.com/setup/test-link")).toBeTruthy();
+    const open = screen.getByRole("link", { name: "Open Stripe setup" });
+    expect(open.getAttribute("href")).toBe("https://connect.stripe.com/setup/test-link");
+    expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+  }, 20_000);
+
+  it("keeps a failed Stripe mint in the page as a visible error, ready to retry", async () => {
+    fns.createMyStripeConnectLink.mockRejectedValue(new Error("Stripe is unavailable (api_error)"));
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect your Stripe account" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Stripe is unavailable (api_error)");
+    expect(alert.textContent).toContain("try again");
+    const button = screen.getByRole("button", { name: "Connect your Stripe account" });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(/Your Stripe link is ready/)).toBeNull();
+  }, 20_000);
+
+  it("refuses to present a minted link that has no usable URL", async () => {
+    fns.createMyStripeConnectLink.mockResolvedValue({ url: "" });
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect your Stripe account" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("didn't return a usable link");
+    expect(screen.queryByText(/Your Stripe link is ready/)).toBeNull();
+  }, 20_000);
+
   it("shows a connected company's status with a dashboard action", async () => {
     fns.getMyStripeConnectStatus.mockResolvedValue(
       makeConnectView({
