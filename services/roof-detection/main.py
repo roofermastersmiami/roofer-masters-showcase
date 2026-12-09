@@ -3726,6 +3726,19 @@ def _compute_edge_lengths(
     for a pair present in the map, the frozen classification is used with
     the pair's current span length; pairs absent from the map (adjacent
     only after the later geometry passes) are classified live.
+
+    D3 (REPORT.md, 2026-12-08): this fitted path initialised its
+    totals with exactly six classes and no code path added step
+    or wall, so whichever totals shipped — these, or the emitted
+    path's — denied both classes at every house (pro step/wall:
+    up to 38.1 / 182.8 ft). A pair carrying the step signature
+    (_pair_step_signature) now classifies step/wall by
+    _step_pair_class and is measured on its shared border
+    (_shared_border_length_m), taking precedence over the span
+    and frozen verdicts: those verdicts were recorded in a
+    taxonomy that had no step/wall (Ave148's frozen class for
+    its step pair is valley), so letting them win would keep
+    the classes unmeasurable here exactly as before.
     """
     if not facets:
         return None
@@ -3744,7 +3757,7 @@ def _compute_edge_lengths(
             polygon = max(parts, key=lambda part: part.area)
         polygons.append(polygon)
 
-    totals = {"ridge": 0.0, "hip": 0.0, "valley": 0.0, "eave": 0.0, "rake": 0.0, "pitch_change": 0.0}
+    totals = {"ridge": 0.0, "hip": 0.0, "valley": 0.0, "eave": 0.0, "rake": 0.0, "pitch_change": 0.0, "step": 0.0, "wall": 0.0}
 
     # Shared edges between adjacent facet planes. The true edge is the two
     # planes' intersection line; measuring boundary coincidence instead
@@ -3753,6 +3766,21 @@ def _compute_edge_lengths(
         for j in range(i + 1, len(facets)):
             a_i, b_i, c_i = facets[i]["plane_model"]["z_equals_ax_plus_by_plus_c"]
             a_j, b_j, c_j = facets[j]["plane_model"]["z_equals_ax_plus_by_plus_c"]
+            # D3: a step-signature pair is a step/wall riser, not
+            # an intersection seam — classify and measure it on
+            # its shared border, ahead of the span/frozen verdicts
+            # (see the docstring).
+            plane_i = (a_i, b_i, c_i)
+            plane_j = (a_j, b_j, c_j)
+            if _pair_step_signature(polygons[i], plane_i, polygons[j], plane_j):
+                border_m = _shared_border_length_m(
+                    polygons[i], plane_i, polygons[j], plane_j
+                )
+                if border_m > 0.0:
+                    totals[_step_pair_class(
+                        polygons[i], plane_i, polygons[j], plane_j
+                    )] += border_m * feet_per_meter
+                continue
             span = _shared_edge_span(
                 polygons[i], a_i, b_i, c_i, facets[i]["pitch_degrees"],
                 polygons[j], a_j, b_j, c_j, facets[j]["pitch_degrees"],
@@ -5072,6 +5100,79 @@ def _pair_step_signature(
         if grad > 1e-9 and dz / grad < _STEP_LINE_MIN_DIST_M:
             return False
     return True
+
+
+# D3 (pro-comparison 2026-12-08): a step pair's border is a
+# vertical riser between two offset sections of one slope — a
+# roof-to-wall junction, the only one the facet model can see.
+# Roofers split that junction's flashing by the border's slope:
+# a border running UP the slope is crossed by step flashing; a
+# border running LEVEL along a contour is the base of a wall and
+# takes wall (apron) flashing. "Level" reuses the service's own
+# ridge/hip slope-along threshold (0.14, see _shared_edge_span):
+# a seam whose height changes by at most that share of its plan
+# length reads as level everywhere else in the classifier.
+_STEP_WALL_LEVEL_SLOPE_MAX = 0.14
+
+
+def _step_pair_class(
+    geom_i: Polygon,
+    plane_i: tuple[float, float, float],
+    geom_j: Polygon,
+    plane_j: tuple[float, float, float],
+) -> str:
+    """Step vs wall for a pair _pair_step_signature condemns as a
+    step: the shared border's slope along its longest straight
+    component, read with the two planes' average gradient. A
+    border that climbs (slope along it past
+    _STEP_WALL_LEVEL_SLOPE_MAX) is a `step`; a level border is a
+    `wall`. Falls back to "step" — the signature's own name —
+    when the pair shares no measurable border line."""
+    shared = geom_i.boundary.intersection(geom_j.boundary)
+    components = _line_components(shared) if not shared.is_empty else []
+    if not components:
+        return "step"
+    longest = max(components, key=lambda comp: comp.length)
+    coords = list(longest.coords)
+    if len(coords) < 2:
+        return "step"
+    (x0, y0), (x1, y1) = coords[0], coords[-1]
+    plan = math.hypot(x1 - x0, y1 - y0)
+    if plan <= 1e-9:
+        return "step"
+    ux, uy = (x1 - x0) / plan, (y1 - y0) / plan
+    slope_along = abs(
+        ((plane_i[0] + plane_j[0]) / 2.0) * ux
+        + ((plane_i[1] + plane_j[1]) / 2.0) * uy
+    )
+    return "wall" if slope_along <= _STEP_WALL_LEVEL_SLOPE_MAX else "step"
+
+
+def _shared_border_length_m(
+    geom_i: Polygon,
+    plane_i: tuple[float, float, float],
+    geom_j: Polygon,
+    plane_j: tuple[float, float, float],
+) -> float:
+    """True 3D length (metres) of two polygons' shared border,
+    measured ON the border itself with the two planes' average
+    gradient — the measure a step/wall pair needs, because its
+    planes' intersection line (the span seam _shared_edge_span
+    reports) sits metres away from the border and its length is
+    not the border's length."""
+    shared = geom_i.boundary.intersection(geom_j.boundary)
+    if shared.is_empty:
+        return 0.0
+    total = 0.0
+    for component in _line_components(shared):
+        coords = list(component.coords)
+        for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
+            dz = (
+                ((plane_i[0] + plane_j[0]) / 2.0) * (x1 - x0)
+                + ((plane_i[1] + plane_j[1]) / 2.0) * (y1 - y0)
+            )
+            total += math.hypot(math.hypot(x1 - x0, y1 - y0), dz)
+    return total
 
 
 def _curved_main_part(region: Any, surf: dict[str, Any] | None) -> Any:
@@ -6571,9 +6672,13 @@ def _classify_emitted_pair(
 ) -> str | None:
     """The single geometric classifier for a SHIPPED seam (5j/P3).
 
-    Verdict order: the Phase 5e step signature (a step pair's
-    border is a construction of the tiling, drawn as a pitch
-    change); then the local chord verdict on the emitted
+    Verdict order: the Phase 5e step signature (D3, 2026-12-08:
+    a step pair's border is a roof-to-wall riser and classifies
+    as step or wall by _step_pair_class — the pro reports carry
+    both as their own line items, and folding them into
+    pitch_change, or into the chord class for fitted pairs, is
+    what made edge_lengths_lf deny step/wall at every house);
+    then the local chord verdict on the emitted
     polygons; then — for a valley verdict only — the drainage
     test. A valley is a channel: BOTH facets must drain into the
     seam. Where the chord test reads a seam as a valley but the
@@ -6592,7 +6697,7 @@ def _classify_emitted_pair(
     No Phase-3 gate constant is read or moved here; this is
     classification of geometry that already shipped."""
     if allow_step and _pair_step_signature(geom_i, plane_i, geom_j, plane_j):
-        return "pitch_change"
+        return _step_pair_class(geom_i, plane_i, geom_j, plane_j)
     base = _classify_pair_local_chord(
         geom_i, plane_i, pitch_i, geom_j, plane_j, pitch_j,
         allow_step=False,
@@ -6778,7 +6883,7 @@ def _emitted_edge_totals(
     totals = {
         "ridge": 0.0, "hip": 0.0, "valley": 0.0,
         "eave": 0.0, "rake": 0.0, "pitch_change": 0.0,
-        "cover_junction": 0.0,
+        "cover_junction": 0.0, "step": 0.0, "wall": 0.0,
     }
     neighbours = _segment_neighbours(polygons)
     pairs: set[frozenset] = set()
@@ -6803,14 +6908,23 @@ def _emitted_edge_totals(
                     polygons[i], plane_models[i], pitches[i],
                 )
         else:
+            # D3 (2026-12-08): the step classification is NOT
+            # gated on step_from_index here. That gate protected
+            # the FITTED totals from being rewritten (Phase 5e);
+            # the emitted totals are a separate, later measurement
+            # of the exact rings that ship, and the pro reports'
+            # step/wall line items describe those rings — Ave148's
+            # step pair is a fitted pair, and gating it shipped
+            # the seam as valley with step denied entirely. The
+            # fitted-side gate stays where it belongs: in
+            # _graph_edge_totals and _classify_pair_local_chord's
+            # callers. step_from_index is retained in the
+            # signature for those callers' symmetry and is
+            # deliberately unused below.
             classification = _classify_emitted_pair(
                 polygons[i], plane_models[i], pitches[i],
                 polygons[j], plane_models[j], pitches[j],
-                allow_step=(
-                    step_from_index is None
-                    or i >= step_from_index
-                    or j >= step_from_index
-                ),
+                allow_step=True,
             )
         if classification is not None:
             pair_classes[pair] = classification
@@ -7048,7 +7162,7 @@ def _emitted_totals_and_classes(
 # breaks exact ties, deterministically.
 _SEGMENT_CLASS_PRIORITY = [
     "ridge", "valley", "hip", "pitch_change", "cover_junction",
-    "rake", "eave", "other",
+    "step", "wall", "rake", "eave", "other",
 ]
 
 
@@ -7718,7 +7832,10 @@ def validate_roof_labels(
             once, the service's own measuring rules re-applied to
             the serialized rings — by more than 1 lf;
       (vii) a line type present in the geometry (ridge, hip,
-            valley, eave, rake, pitch_change, cover_junction) is
+            valley, eave, rake, pitch_change, cover_junction,
+            step, wall — step/wall added by D3, 2026-12-08: a
+            drawing that stamps step segments while the totals
+            deny them is the Ave148 failure) is
             missing from the totals or totaled at 0, or a totaled
             class does not exist in the geometry;
       (v)   a facet is missing a pitch or an area label, or a ring
@@ -7963,7 +8080,7 @@ def validate_roof_labels(
     presence: dict[str, Any] = {}
     named_classes = {
         "ridge", "hip", "valley", "eave", "rake",
-        "pitch_change", "cover_junction",
+        "pitch_change", "cover_junction", "step", "wall",
     }
     for cls in sorted(named_classes | set(segment_sums)):
         if cls not in named_classes:
@@ -12709,6 +12826,68 @@ def _drawing_quality(
         return None
 
 
+def _drawing_quality_veto(
+    quality: dict[str, Any] | None,
+) -> list[str]:
+    """D6 (pro-comparison 2026-12-08): the readiness verdict on a
+    measured drawing_quality block — the reasons the drawing must
+    NOT ship as drawing_ready, empty when it may. Until this gate
+    existed, drawing_quality was pure scoring: computed after
+    readiness was decided and read by nothing, so Ave148 shipped
+    ready with 5 of 7 seam chains over the seam gate
+    (seam_mean_worst_m 2.013) and Weston shipped ready with all
+    5 chains over gate (seam_mean_worst_m 3.639, wiggle_max_m
+    4.658). The rule fires on the scorer's own gates, each of
+    which already means "this part of the drawing is not where
+    the evidence puts it":
+
+    * any scored seam chain whose mean deviation from its
+      planes' intersection line exceeds
+      _DRAWING_QUALITY_SEAM_GATE_M (0.30 m) — the drawn seam is
+      not the seam the planes make, so the converter must not
+      trust the drawing enough to skip its own surgery;
+    * any malformed facet ring — a ring that cannot be read
+      cannot be trusted;
+    * any facet whose plane does not explain the points inside
+      its own drawn polygon (median residual over
+      _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M) — the drawn
+      territory is not that plane's roof.
+
+    One breach vetoes: each gate is a per-item verdict, not an
+    average to be diluted (Ave148's worst chain sat 2.013 m off
+    while its facet residuals were clean). Signals WITHOUT a
+    principled gate in the scorer — wiggle, outline offsets —
+    stay diagnostic and do not veto. A missing quality block is
+    no evidence either way and never vetoes: houses the scorer
+    cannot run on keep the partition's own verdict, exactly as
+    before D6."""
+    if not quality:
+        return []
+    reasons: list[str] = []
+    malformed = int(quality.get("facets_malformed") or 0)
+    if malformed > 0:
+        reasons.append(
+            f"{malformed} facet ring(s) are malformed"
+        )
+    over_gate = int(quality.get("seam_chains_over_gate") or 0)
+    if over_gate > 0:
+        worst = quality.get("seam_mean_worst_m")
+        reasons.append(
+            f"{over_gate} seam chain(s) sit over the "
+            f"{_DRAWING_QUALITY_SEAM_GATE_M:.2f} m seam gate"
+            + (f" (worst mean {worst} m)" if worst is not None else "")
+        )
+    unexplained = int(quality.get("facets_unexplained") or 0)
+    if unexplained > 0:
+        worst = quality.get("facet_residual_worst_m")
+        reasons.append(
+            f"{unexplained} facet(s) are not explained by their "
+            "own planes"
+            + (f" (worst residual {worst} m)" if worst is not None else "")
+        )
+    return reasons
+
+
 def _drawing_quality_measured(
     facets: list[dict[str, Any]],
     to_local: Transformer,
@@ -13692,6 +13871,10 @@ def _facets_from_local_points(
     edge_lengths = _compute_edge_lengths(
         raw_facets, frozen_pair_classes=pair_classes
     )
+    # D6: the fitted-geometry totals are the not-ready fallback
+    # (see the quality veto at the end of this function): keep
+    # them untouched by the drawing-path replacements below.
+    fitted_edge_lengths = edge_lengths
     # Serialize the boundary from drawing-conditioned copies of the
     # facet rings (see _condition_polygons_for_emission): the pitches
     # above come from the fitted geometry, and the lat/lon rendering
@@ -14020,13 +14203,134 @@ def _facets_from_local_points(
     _tag_detachable_sections(all_facets)
     # Drawing quality, measured on the exact rings that ship (after
     # conditioning, converter repair and the emitted-totals pass):
-    # the confidence badge's drawing-side evidence. Scoring only —
-    # it reads the finished facets and the point pool and changes
-    # nothing. None when it cannot be measured.
+    # the confidence badge's drawing-side evidence. None when it
+    # cannot be measured.
     drawing_quality = _drawing_quality(
         all_facets, to_local, unique_points, len(raw_facets),
         step_from_index=n_fitted_facets,
     )
+    # D6 (pro-comparison 2026-12-08): the quality verdict gates
+    # readiness. Until now the block above was scoring only —
+    # computed after drawing_ready was decided and read by
+    # nothing — so Ave148 (5 of 7 seam chains over gate, worst
+    # mean 2.013 m) and Weston (all 5 chains over gate, worst
+    # mean 3.639 m) shipped drawing_ready=True on drawings their
+    # own scorer condemned. A vetoed drawing falls back EXACTLY
+    # as a partition-vetoed one does (the _drawing_partition
+    # not-ready path above): the fitted-geometry totals and
+    # areas ship, no per-edge classes are emitted (so
+    # _tag_detachable_sections re-runs to its no-evidence
+    # verdict and nothing splits), and the gutters are
+    # re-measured on the fitted path. The drawing itself still
+    # ships — only the trust flag falls — and the veto reasons
+    # ride in drawing_quality["readiness_veto"] so the payload
+    # says why.
+    # The veto judges the drawing's INTRINSIC quality (its seams
+    # against its own planes, its planes against the points under
+    # its facets), not its placement: a registration translation
+    # is a rigid placement move — the service's contract is that
+    # it moves placement only, never totals, areas or readiness —
+    # but the shipped rings sit (dx, dy) away from the fitted
+    # planes, so scoring them as shipped would let a placement
+    # correction veto an intrinsically sound drawing (and the
+    # unshifted twin of the same drawing would pass). When a
+    # verified shift was applied, the veto is therefore measured
+    # on the rings translated back into the fitted frame, against
+    # the original points; placement itself is judged by the
+    # registration verification above, not by this gate. The
+    # payload's drawing_quality block stays the as-shipped
+    # measurement either way.
+    veto_quality = drawing_quality
+    if drawing_ready and registration and reg_info.get("applied"):
+        _dx = float(reg_info.get("dx_m") or 0.0)
+        _dy = float(reg_info.get("dy_m") or 0.0)
+        if _dx or _dy:
+            try:
+                unshifted_facets = []
+                for facet in all_facets:
+                    ring = []
+                    for lat, lon, *rest in facet["boundary_latlon"]:
+                        x, y = to_local.transform(lon, lat)
+                        ulon, ulat = from_local.transform(x - _dx, y - _dy)
+                        ring.append([round(ulat, 7), round(ulon, 7), *rest])
+                    unshifted_facets.append(
+                        {**facet, "boundary_latlon": ring}
+                    )
+                adjusted_quality = _drawing_quality(
+                    unshifted_facets, to_local, unique_points,
+                    len(raw_facets), step_from_index=n_fitted_facets,
+                )
+                if adjusted_quality is not None:
+                    veto_quality = adjusted_quality
+            except Exception:  # noqa: BLE001 — fall back to the shipped scoring
+                veto_quality = drawing_quality
+    veto_reasons = _drawing_quality_veto(veto_quality) if drawing_ready else []
+    if veto_reasons:
+        drawing_ready = False
+        if drawing_quality is not None:
+            drawing_quality["readiness_veto"] = veto_reasons
+        edge_lengths = fitted_edge_lengths
+        for facet in all_facets:
+            facet["area_sqft"] = facet["area_sqft_fitted"]
+            facet["squares"] = round(facet["area_sqft_fitted"] / 100.0, 3)
+            facet["area_source"] = "fitted_geometry"
+            facet.pop("edge_classes", None)
+            facet.pop("section_reason", None)
+        _tag_detachable_sections(all_facets)
+        # Gutters on the fitted path, as the not-ready branch
+        # above computes them. Serialization popped the raw
+        # facets' boundary_xy, so the gutter engine gets shallow
+        # copies of the finished facets carrying their fitted
+        # areas and their shipped rings in local metres; the
+        # reconciliation below records any difference against
+        # the shipped (fitted) eave, as on that path.
+        try:
+            gutter_facets = []
+            for facet in all_facets:
+                local_ring = [
+                    list(to_local.transform(lon, lat))
+                    for lat, lon, _z in facet["boundary_latlon"]
+                ]
+                gutter_facets.append({
+                    **facet,
+                    "boundary_xy": local_ring,
+                    "area_sqft": facet["area_sqft_fitted"],
+                })
+            gutters = _compute_gutters_from_facets(
+                gutter_facets,
+                frozen_pair_classes=pair_classes,
+                measured_totals=edge_lengths,
+            )
+            if gutters:
+                for downspout in gutters.get("downspouts", []):
+                    lon, lat = from_local.transform(
+                        downspout.pop("x"), downspout.pop("y")
+                    )
+                    downspout["lon"] = round(float(lon), 7)
+                    downspout["lat"] = round(float(lat), 7)
+                shipped_eave = (
+                    float(edge_lengths["eave"])
+                    if edge_lengths and edge_lengths.get("eave") is not None
+                    else None
+                )
+                gutters["shipped_eave_lf"] = shipped_eave
+                if shipped_eave is not None:
+                    gutters["reconciliation_ft"] = round(
+                        gutters["gutter_length_3d_lf"]
+                        + gutters["flat_eave_lf"]
+                        + gutters["head_eave_lf"]
+                        - shipped_eave,
+                        1,
+                    )
+        except Exception:  # noqa: BLE001 — gutters never void a measurement
+            gutters = None
+    # D3 schema stability: whichever totals path produced the
+    # shipped dict (the graph totals carry no step/wall keys —
+    # their key set is golden-pinned), edge_lengths_lf always
+    # carries both keys.
+    if edge_lengths is not None:
+        for _key in ("step", "wall"):
+            edge_lengths.setdefault(_key, 0.0)
     return all_facets, edge_lengths, drawing_ready, gutters, drawing_quality
 
 
