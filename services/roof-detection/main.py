@@ -6692,6 +6692,56 @@ def _facet_across_segment(
     return None
 
 
+def _seam_line_deviation_m(
+    regions: list[Polygon],
+    planes: list[tuple[float, float, float]],
+) -> float:
+    """Length-weighted mean distance (metres) of the regions'
+    shared borders from their facet pairs' plane-intersection
+    lines — the drawing-quality seam gate's measure, read on a
+    candidate tiling in local coordinates. Pairs whose planes
+    make no line (near-parallel: step pairs, whose borders are
+    construction lines, not intersections) are skipped, as are
+    borders under the graph's minimum seam length. A tiling whose
+    seams sit on the lines scores ~0; a traced tiling whose
+    borders wander off the lines scores their wander. Used by the
+    surgery's candidate competition (round 9): the divergent
+    ruler cannot arbitrate there — a traced border coincides with
+    the facet across it by construction and scores a perfect 0.0
+    divergent without being anywhere near the seam."""
+    total_len = 0.0
+    weighted = 0.0
+    for i in range(len(regions)):
+        if regions[i].is_empty:
+            continue
+        for j in range(i + 1, len(regions)):
+            if regions[j].is_empty:
+                continue
+            shared_len = regions[i].boundary.intersection(
+                regions[j].boundary
+            ).length
+            if shared_len < _GRAPH_MIN_SEAM_M:
+                continue
+            line = _plane_intersection_line(planes[i], planes[j])
+            if line is None:
+                continue
+            la, lb, lc = line
+            norm = math.hypot(la, lb)
+            if norm <= 1e-12:
+                continue
+            samples = _shared_border_samples(regions[i], regions[j])
+            if not samples:
+                continue
+            mean_dev = sum(
+                abs(la * x + lb * y + lc) / norm for x, y in samples
+            ) / len(samples)
+            weighted += mean_dev * shared_len
+            total_len += shared_len
+    if total_len <= 0.0:
+        return 0.0
+    return weighted / total_len
+
+
 def _divergent_seam_ft(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -7088,6 +7138,7 @@ def _surgery_partition_boundaries(
     outline: Polygon,
     simplify_tol_m: float = 0.0,
     curved: dict[int, dict[str, Any]] | None = None,
+    reference_areas: list[float] | None = None,
 ) -> tuple[list[Polygon], dict[str, Any]]:
     """Boundary-graph surgery on the partition tiling (see the block
     comment above): shared seams become single straight segments of
@@ -7108,6 +7159,9 @@ def _surgery_partition_boundaries(
     labels = [partition[i] for i in active]
     planes = [plane_models[i] for i in active]
     count = len(active)
+    ref_active: list[float] | None = None
+    if reference_areas is not None and len(reference_areas) == len(partition):
+        ref_active = [float(reference_areas[i]) for i in active]
 
     # Phase 5d: curved facets, translated into active indexing.
     # A curved facet has no plane-intersection line with anything
@@ -7800,9 +7854,13 @@ def _surgery_partition_boundaries(
                 stats.get("junction_repairs", 0) + repairs)
         return targets
 
-    def attempt(clamp_m: float):
+    def attempt(clamp_m: float, use_ref_exception: bool = False):
         """One rebuild at the current snap set. Returns (regions,
-        None) or (None, reason)."""
+        None) or (None, reason). `use_ref_exception` enables the
+        fitted-reference exception in the area-drift check (see
+        below); the standard ladder runs without it, and a
+        with-exception rebuild competes with the ladder's result
+        on the divergent ruler (see the ladder)."""
         targets, moved = solve_targets(clamp_m)
         if jf_targets:
             # Junction-first junctions keep their corroborated
@@ -7937,6 +7995,23 @@ def _surgery_partition_boundaries(
             if regions[i].is_empty:
                 return None, f"facet_{active[i]}_lost_its_face"
             if ratios[i] < 0.6 or ratios[i] > 1.5:
+                # Fitted-reference exception: the ratio band judges
+                # the rebuild against the input tiling, but a tiling
+                # can itself sit far from the fit (the labelling's
+                # territory call is evidence, not ground truth). A
+                # rebuild that fails the band yet lands no further
+                # from the facet's fitted area than the tiling
+                # already was is restoring the fit, not inventing
+                # territory, and stands.
+                if (
+                    use_ref_exception
+                    and ref_active is not None
+                    and ref_active[i] > 0.0
+                ):
+                    if abs(regions[i].area - ref_active[i]) <= abs(
+                        labels[i].area - ref_active[i]
+                    ) + 1e-9:
+                        continue
                 return None, f"facet_{active[i]}_area_drift"
         stats["junctions_moved"] = moved
         stats["clamp_used_m"] = clamp_m
@@ -7965,6 +8040,35 @@ def _surgery_partition_boundaries(
     result = None
     divergent_before = _divergent_seam_ft(labels, planes, outline)
     stats["divergent_before_ft"] = divergent_before
+    # Round 9: a with-exception rebuild of the full snap set (see
+    # attempt()) is a CANDIDATE, never a verdict on its own: the
+    # area band can reject a rebuild that restores the fit
+    # (Weston: the labelled tiling starves a facet the planes give
+    # a third more territory, and the band reads the restoration
+    # as drift), and it can also accept one whose seams land off
+    # their lines (Francisco). The candidate therefore competes
+    # with the standard ladder's result on the seam-line
+    # deviation ruler (_seam_line_deviation_m — the drawing
+    # gate's own measure; the divergent ruler cannot arbitrate
+    # here, since a traced border scores a perfect 0.0 divergent
+    # by construction), and the standard result wins ties: it is
+    # the behaviour every house ships today. The candidate's
+    # stats are snapshotted and only adopted if it wins.
+    exc_candidate = None
+    exc_stats: dict[str, Any] | None = None
+    if ref_active is not None:
+        import copy as _copy
+
+        _saved_stats = _copy.deepcopy(stats)
+        exc_candidate, _exc_reason = attempt(
+            _SURGERY_JUNCTION_CLAMP_M, use_ref_exception=True
+        )
+        if exc_candidate is not None:
+            exc_stats = _copy.deepcopy(stats)
+        else:
+            exc_candidate = None
+        stats.clear()
+        stats.update(_saved_stats)
     while True:
         result, reason = attempt(_SURGERY_JUNCTION_CLAMP_M)
         if result is not None:
@@ -8005,6 +8109,27 @@ def _surgery_partition_boundaries(
         stats["chains_vetoed"] = vetoed
     if attempts:
         stats["earlier_attempts"] = attempts
+    if exc_candidate is not None:
+        exc_div = _seam_line_deviation_m(
+            [exc_candidate[i] for i in active], planes
+        )
+        std_div = (
+            _seam_line_deviation_m(
+                [result[i] for i in active], planes
+            )
+            if result is not None
+            else None
+        )
+        if std_div is None or exc_div < std_div:
+            result = exc_candidate
+            if exc_stats is not None:
+                stats.clear()
+                stats.update(exc_stats)
+            stats["divergent_before_ft"] = divergent_before
+            stats["divergent_after_ft"] = exc_div
+            stats["reference_exception"] = True
+            stats.pop("chains_vetoed", None)
+            stats.pop("earlier_attempts", None)
     if result is None:
         return fallback("attempts_exhausted: " + "; ".join(attempts))
     return [_dedupe_ring_points(polygon) for polygon in result], stats
@@ -15974,6 +16099,129 @@ def _resolve_multipart_regions(
             return regions, reassigned
 
 
+_SLIVER_EXCISE_RADIUS_M = 0.03
+_SLIVER_PROXIMITY_M = 0.06
+_SLIVER_MIN_CONTACT_M = 1.0
+_SLIVER_MIN_AREA_SQM = 0.02
+_SLIVER_MAX_DONOR_SHARE = 0.05
+_SLIVER_MIN_CORE_SEPARATION_M = 0.15
+
+
+def _excise_outline_slivers(
+    regions: list[Polygon], outline: Polygon
+) -> list[Polygon]:
+    """Excise hair-thin outline spikes from labelled regions
+    (round 9).
+
+    A raster-labelled region can carry a spike a centimetre or
+    two wide that runs along the outline on top of a neighbour's
+    territory: the labelling's per-cell call at the eave line.
+    Both of the spike's edges then belong to the donor, so the
+    boundary graph chains the spike's inner edge into the seam
+    chain between the two real facets, and the shipped chain runs
+    metres off the pair's plane line, tracing the outline. The
+    spike is not a seam: deleting it from the donor leaves the
+    neighbour's own edge standing as perimeter there, and the
+    pair's genuine border becomes the only seam chain between
+    them.
+
+    Morphological opening at a small radius isolates everything
+    thinner than twice that radius. A leftover part is excised
+    only when it is a real sliver (area and length floors), runs
+    along the outline on its far side (proximity — the labelled
+    regions share borders only to within a hairline, never
+    exactly), and faces exactly one neighbour across its inner
+    edge over a real contact length. The donor must stay a single
+    polygon and never gives up more than a small share of its
+    area; anything else is left exactly as labelled."""
+    result = list(regions)
+    outline_band = outline.boundary.buffer(_SLIVER_PROXIMITY_M)
+    for i, region in enumerate(result):
+        if region.is_empty or region.geom_type != "Polygon":
+            continue
+        opened = region.buffer(-_SLIVER_EXCISE_RADIUS_M).buffer(
+            _SLIVER_EXCISE_RADIUS_M
+        )
+        if opened.is_empty or opened.geom_type != "Polygon":
+            continue
+        leftover = region.difference(opened)
+        donor_area = region.area
+        lost = 0.0
+        for part in _polygon_parts(leftover):
+            if (
+                part.is_empty
+                or part.geom_type != "Polygon"
+                or part.area < _SLIVER_MIN_AREA_SQM
+            ):
+                continue
+            rect = part.minimum_rotated_rectangle
+            if rect is None or rect.is_empty:
+                continue
+            coords = list(rect.exterior.coords)
+            sides = sorted(
+                math.hypot(
+                    coords[k + 1][0] - coords[k][0],
+                    coords[k + 1][1] - coords[k][1],
+                )
+                for k in range(4)
+            )
+            long_side = sides[-1]
+            if long_side < _SLIVER_MIN_CONTACT_M:
+                continue
+            on_outline = part.boundary.intersection(outline_band).length
+            if on_outline < 0.5 * long_side:
+                continue
+            # Peninsula test: a spike stands OFF its donor's opened
+            # core — the core reaches the outline somewhere else,
+            # and most of the spike's length is separated from the
+            # core by the neighbour's territory it overlays. A
+            # hairline crescent of the donor's own eave edge hugs
+            # the core along its whole length (samples sit within
+            # centimetres of it) and is not a spike, however thin:
+            # deleting one at Hialeah839 (0.13 m2 over two facets)
+            # flipped the drawing arbitration to a tiling whose
+            # ring areas inflated the combined total by eleven
+            # points. The median sample distance to the core must
+            # clear a real separation.
+            samples = _shared_border_samples(part, part, step_m=0.25)
+            if not samples:
+                continue
+            from shapely.geometry import Point as _Point
+
+            distances = sorted(
+                _Point(x, y).distance(opened) for x, y in samples
+            )
+            median_distance = distances[len(distances) // 2]
+            if median_distance < _SLIVER_MIN_CORE_SEPARATION_M:
+                continue
+            contacts = []
+            total_contact = 0.0
+            for j, other in enumerate(result):
+                if j == i or other.is_empty:
+                    continue
+                contact = part.boundary.intersection(
+                    other.boundary.buffer(_SLIVER_PROXIMITY_M)
+                ).length
+                if contact > 0.0:
+                    total_contact += contact
+                    contacts.append((contact, j))
+            if len(contacts) != 1:
+                continue
+            contact, _j = contacts[0]
+            if contact < _SLIVER_MIN_CONTACT_M:
+                continue
+            if contact < 0.8 * total_contact:
+                continue
+            if lost + part.area > _SLIVER_MAX_DONOR_SHARE * donor_area:
+                continue
+            donor_parts = _polygon_parts(result[i].difference(part))
+            if len(donor_parts) != 1:
+                continue
+            result[i] = donor_parts[0]
+            lost += part.area
+    return result
+
+
 def _labelled_attempt_once(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -16089,6 +16337,7 @@ def _labelled_attempt_once(
         outline,
         simplify_tol_m=_LAB_CHAIN_SIMPLIFY_TOL_M,
         curved=curved_map or None,
+        reference_areas=[p.area for p in ext_fitted],
     )
     if surgery_stats.get("fallback_reason"):
         # Phase 5e: a surgery that fell back returns the raw
@@ -16121,6 +16370,12 @@ def _labelled_attempt_once(
         curved=curved_map or None,
         step_from_index=len(fitted_polygons),
     )
+    # Round 9: excise outline-coincident sliver peninsulas before
+    # any total is measured on this tiling (see
+    # _excise_outline_slivers) — a sliver's inner edge is not a
+    # seam and must not enter the graph totals or the shipped
+    # rings.
+    result = _excise_outline_slivers(result, outline)
     totals = _graph_edge_totals(
         result, ext_planes, ext_pitches, outline,
         curved=curved_map or None,
