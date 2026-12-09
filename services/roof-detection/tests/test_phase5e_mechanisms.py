@@ -241,11 +241,18 @@ def test_step_facet_is_discovered_but_not_admitted_into_the_shipped_drawing():
     # inverted junction pair is now jointly re-solved instead of
     # folding, shortening the eave trace 73.9 -> 73.7 and moving
     # the valley total 45.6 -> 45.7.
+    # Re-pinned again 2026-12-09 for crease-verified seam
+    # placement (D6 correction half): two of the shipped drawing's
+    # chains are corrected onto the point-cloud crease under the
+    # dual-ruler acceptance, moving ridge 80.3 -> 79.9, eave
+    # 73.7 -> 73.6 and rake 108.4 -> 107.1. The hold itself is
+    # unchanged: still no discovered facet admitted, facet set
+    # untouched (asserted above).
     assert totals == {
-        "ridge": 80.3,
+        "ridge": 79.9,
         "hip": 0.0,
         "valley": 45.7,
-        "eave": 73.7,
-        "rake": 108.4,
+        "eave": 73.6,
+        "rake": 107.1,
         "pitch_change": 0.0,
     }

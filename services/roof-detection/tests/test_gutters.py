@@ -75,9 +75,21 @@ GOLDEN = {
         {"ridge": 81.2, "hip": 14.4, "valley": 48.2, "eave": 123.1, "rake": 102.6, "pitch_change": 0.0},
         93.2, 93.2, 30.3, 0.0, 4, 9, 1, 1,
     ),
+    # miramar + ave148 totals re-pinned 2026-12-09 for crease-
+    # verified seam placement (D6 correction half): the labelled
+    # tiling's seams are corrected onto the point-cloud crease
+    # under a dual-ruler acceptance (label separation improves
+    # AND the gate's intersection-line deviation does not
+    # worsen), which moves Miramar's 1-7 / 2-8 / 7-8 chains
+    # (hip 283.0 -> 287.9, ridge 65.2 -> 62.3, gutter plan/3d
+    # 244.2/248.2 -> 244.5/248.5) and Ave148's 0-3 /
+    # 2-3 chains (rake 108.4 -> 107.1, ridge 80.3 -> 79.9, eave
+    # 73.7 -> 73.6). Facet sets, areas and the Phase 5e hold are
+    # unchanged; SW139's exact seams are untouched by the guard
+    # (see test_crease_seam_correction.py).
     "miramar": (
-        {"ridge": 65.2, "hip": 283.0, "valley": 0.0, "eave": 248.2, "rake": 36.1, "pitch_change": 12.5},
-        244.2, 248.2, 0.0, 0.0, 6, 12, 0, 0,
+        {"ridge": 62.3, "hip": 287.9, "valley": 0.0, "eave": 248.5, "rake": 36.4, "pitch_change": 12.5},
+        244.5, 248.5, 0.0, 0.0, 6, 12, 0, 0,
     ),
     "maria": (
         {"ridge": 53.6, "hip": 74.8, "valley": 17.5, "eave": 190.5, "rake": 1.1, "pitch_change": 0.0},
@@ -95,7 +107,7 @@ GOLDEN = {
     # mouths are unchanged. The pins move with the geometry change,
     # per the convention in the header above.
     "ave148": (
-        {"ridge": 80.3, "hip": 0.0, "valley": 45.7, "eave": 73.7, "rake": 108.4, "pitch_change": 0.0},
+        {"ridge": 79.9, "hip": 0.0, "valley": 45.7, "eave": 73.6, "rake": 107.1, "pitch_change": 0.0},
         73.7, 73.7, 0.0, 0.0, 5, 9, 3, 0,
     ),
     # West Park has no drawing: the hull fallback path, measured

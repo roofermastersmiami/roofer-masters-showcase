@@ -125,5 +125,11 @@ def test_wider_candidate_set_does_not_change_the_shipped_drawing():
     # The arbitration still ships the Phase 4 facet set: the wing
     # face is a step facet and stays held (Phase 5e rule).
     assert len(extension["discovered"]) == 2
-    assert totals["ridge"] == 65.2
-    assert totals["hip"] == 283.0
+    # Ridge/hip re-pinned 2026-12-09 for crease-verified seam
+    # placement (D6 correction half): the 1-7, 2-8 and 7-8 chains
+    # are corrected onto the point-cloud crease under the
+    # dual-ruler acceptance (ridge 65.2 -> 62.3, hip 283.0 ->
+    # 287.9 through the shared-graph rebuild). The arbitration
+    # and the hold are unchanged.
+    assert totals["ridge"] == 62.3
+    assert totals["hip"] == 287.9

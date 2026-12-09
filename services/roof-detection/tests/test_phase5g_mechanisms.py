@@ -143,8 +143,15 @@ def _replay(slug: str):
         # Maria's totals moved again (all toward her pro split),
         # Ave148's valley fell and its rake rose with the grown
         # perimeter — the pins below are the Phase 5h values.
+        # Ave148 re-pinned 2026-12-09 for crease-verified seam
+        # placement (D6 correction half): the 0-3 / 2-3 chains
+        # are corrected onto the point-cloud crease under the
+        # dual-ruler acceptance (valley 45.6 -> 45.7, eave
+        # 73.9 -> 73.6, rake 108.4 -> 107.1 on this harness's
+        # rounding). Maria's chains offer no acceptable move
+        # and her pins are unchanged.
         ("maria", 17.5, 190.5, 1.1),
-        ("ave148", 45.6, 73.9, 108.4),
+        ("ave148", 45.7, 73.6, 107.1),
     ],
 )
 def test_phantom_seam_removed_on_validation_houses(

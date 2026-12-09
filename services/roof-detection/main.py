@@ -10853,6 +10853,500 @@ def _condition_tiling_for_emission(
 
 
 # ---------------------------------------------------------------------
+# Crease-verified seam placement (D6 correction half, pro comparison
+# round 2, 2026-12-08): a drawn seam answers to the point-cloud
+# crease — the locus where the measured surface stops supporting
+# one plane and starts supporting the other — not to the planes'
+# intersection line and not to the raster border the labelling
+# happened to trace. The merge guard (#459) stopped compromise
+# planes and the gate (#454) vetoes bad drawings honestly, but the
+# seams themselves were still inherited: hull-partition traces and
+# DSM-labelling borders, never corrected against the crease the
+# points themselves mark. This pass makes that correction on the
+# shared boundary graph, in the fitted frame, before totals are
+# measured: for each scored seam chain (the drawing-quality
+# scorer's own set — ridge/hip/valley pairs, no step borders, no
+# curved pairs), the points in a corridor around the chain are
+# labelled by the plane that best explains them; along the chain,
+# in arc-length bins, the offset where the best-plane label flips
+# from one side to the other is the crease's measured position
+# relative to the drawn chain, and the chain is repositioned onto
+# it. The correction is evidence-bounded by construction:
+#
+# * a bin moves only when both sides' points are actually present
+#   in it (at least _CREASE_MIN_BIN_SIDE_POINTS each) and a single
+#   offset threshold separates the two labels cleanly (at most
+#   _CREASE_MAX_BIN_MISCLASSIFY_SHARE mislabelled) — interleaved
+#   or one-sided bins are ambiguous and the seam stays;
+# * a bin whose flip sits further than _CREASE_MAX_MOVE_M from
+#   the drawn chain is not evidence for THIS seam — a crease that
+#   far away belongs to another border (facet territory error,
+#   which seam movement must not paper over), so the bin abstains;
+# * a chain moves only when evidenced bins cover at least
+#   _CREASE_MIN_EVIDENCE_SHARE of its length and the evidenced
+#   move is at least _CREASE_MIN_MOVE_M somewhere — and only when
+#   the corrected chain actually sits closer to its corridor's
+#   evidence points than the drawn one did;
+# * junctions never move (the profile is anchored at offset 0 at
+#   both ends, tapering through the end bins), so a moved seam
+#   cannot tear the tiling at a corner; a long evidence-free gap
+#   (over _CREASE_MAX_GAP_BINS bins) is anchored at 0 too — the
+#   seam stays where it was drawn where the points say nothing.
+# * the move must satisfy BOTH rulers: the corridor's label
+#   separation must improve (the crease evidence) AND the
+#   corrected chain must sit no further from the pair's
+#   plane-intersection line than the drawn chain did, without
+#   lengthening materially (the gate's ruler). The support flip
+#   is a biased crease estimator when a plane's fit is offset
+#   from its surface — measured on the golden captures, unguarded
+#   flip-chasing moved SW139's exact seams off their lines and
+#   over the gate — while the metres-off chains at the complex
+#   houses abstain on evidence (their corridors are owned by
+#   third planes or the flip sits beyond _CREASE_MAX_MOVE_M):
+#   those are plane/territory failures, and this pass honestly
+#   does not rescue them.
+#
+# The rebuild follows _condition_tiling_for_emission's arbitration
+# exactly: corrected chains plus the untouched outline are
+# re-polygonized, every face must land on its original owner, the
+# faces must cover the outline, and every facet's area must move
+# by no more than the evidenced transfers its borders carry — any
+# doubt returns the tiling unchanged. Nothing here loosens a gate: the drawing-quality
+# scorer still judges the shipped rings against the planes, and a
+# seam the crease evidence cannot support keeps its veto.
+_CREASE_CORRIDOR_M = 2.0        # evidence corridor half-width
+_CREASE_BIN_M = 0.75            # arc-length bin along a seam chain
+_CREASE_MIN_BIN_SIDE_POINTS = 3  # points per side for a bin verdict
+_CREASE_MAX_BIN_MISCLASSIFY_SHARE = 0.25
+_CREASE_POINT_RESID_M = 0.30    # a point is explained by a plane
+                                # (the labelling tolerance)
+_CREASE_MIN_EVIDENCE_SHARE = 0.5
+_CREASE_MIN_MOVE_M = 0.10
+_CREASE_MAX_MOVE_M = 2.0
+_CREASE_MAX_GAP_BINS = 2
+
+
+def _crease_correct_seam_tiling(
+    polygons: list[Polygon],
+    planes: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    outline: Polygon,
+    curved: dict[int, Any] | None = None,
+    step_from_index: int | None = None,
+) -> list[Polygon]:
+    """Reposition interior seam chains onto the point-cloud crease
+    (see the block comment above). Returns the corrected tiling, or
+    the input tiling unchanged when no chain carries correctable
+    evidence or the rebuild cannot be arbitrated. Never raises."""
+    try:
+        return _crease_correct_seam_tiling_inner(
+            polygons, planes, pitches, points, outline,
+            curved or {}, step_from_index,
+        )
+    except Exception:  # noqa: BLE001 — correction must never break a drawing
+        return polygons
+
+
+def _crease_correct_seam_tiling_inner(
+    polygons: list[Polygon],
+    planes: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    outline: Polygon,
+    curved: dict[int, Any],
+    step_from_index: int | None,
+) -> list[Polygon]:
+    from shapely import STRtree
+    from shapely.ops import polygonize, unary_union
+
+    if (
+        points is None
+        or len(points) == 0
+        or len(polygons) < 2
+        or len(planes) != len(polygons)
+        or outline is None
+        or outline.is_empty
+    ):
+        return polygons
+    graph = _boundary_chains(polygons, outline)
+    chains = graph["chains"]
+    expected_delta = [0.0] * len(polygons)
+    point_geoms = [Point(float(p[0]), float(p[1])) for p in points]
+    tree = STRtree(point_geoms)
+
+    def chain_tangent(
+        verts: list[tuple[float, float]], arc: float, cum: list[float]
+    ) -> tuple[float, float]:
+        for k in range(len(verts) - 1):
+            if cum[k] <= arc <= cum[k + 1] or k == len(verts) - 2:
+                dx = verts[k + 1][0] - verts[k][0]
+                dy = verts[k + 1][1] - verts[k][1]
+                norm = math.hypot(dx, dy)
+                if norm > 1e-9:
+                    return dx / norm, dy / norm
+        return 1.0, 0.0
+
+    changed = False
+    for chain in chains:
+        verts = [tuple(v) for v in chain["verts"]]
+        pair = chain["pair"]
+        if (
+            len(pair) != 2
+            or -1 in pair
+            or len(verts) < 2
+            or verts[0] == verts[-1]
+        ):
+            continue
+        i, j = sorted(pair)
+        if i in curved or j in curved:
+            continue
+        if _pair_step_signature(
+            polygons[i], planes[i], polygons[j], planes[j]
+        ):
+            continue
+        pair_class = _classify_pair_local_chord(
+            polygons[i], planes[i], pitches[i],
+            polygons[j], planes[j], pitches[j],
+            allow_step=(
+                step_from_index is not None
+                and (i >= step_from_index or j >= step_from_index)
+            ),
+        )
+        if pair_class not in ("ridge", "hip", "valley"):
+            continue
+        line_str = LineString(verts)
+        length = line_str.length
+        if length < _GRAPH_MIN_SEAM_M:
+            continue
+        cum = [0.0]
+        for a, b in zip(verts, verts[1:]):
+            cum.append(cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+        # Corridor evidence: points near the chain, labelled by the
+        # plane that best explains them (over ALL planes — a bin
+        # owned by a third plane is territory evidence, and it
+        # abstains below by simply not voting for either side).
+        idx = tree.query(
+            line_str.buffer(_CREASE_CORRIDOR_M), predicate="contains"
+        )
+        if len(idx) == 0:
+            continue
+        near = points[np.unique(idx)]
+        residuals = np.column_stack([
+            np.abs(
+                near[:, 2]
+                - (a * near[:, 0] + b * near[:, 1] + c)
+            )
+            for a, b, c in planes
+        ])
+        best = np.argmin(residuals, axis=1)
+        best_resid = residuals[np.arange(len(near)), best]
+        explained = best_resid <= _CREASE_POINT_RESID_M
+        votes = explained & ((best == i) | (best == j))
+        if int(explained.sum()) == 0 or int(votes.sum()) == 0:
+            continue
+        # The pair must own the corridor's explained points: when a
+        # third plane explains most of them, the border between
+        # these two territories is not the crease here at all.
+        if int(votes.sum()) < 0.5 * int(explained.sum()):
+            continue
+        ev = near[votes]
+        ev_best = best[votes]
+        arcs = np.array([line_str.project(Point(p[0], p[1])) for p in ev])
+        # Signed perpendicular offset from the drawn chain, with
+        # the normal oriented toward facet j's side.
+        offsets = np.zeros(len(ev))
+        for k, p in enumerate(ev):
+            arc = float(arcs[k])
+            base = line_str.interpolate(arc)
+            tx, ty = chain_tangent(verts, arc, cum)
+            nx, ny = -ty, tx
+            probe = Point(base.x + 0.05 * nx, base.y + 0.05 * ny)
+            if not polygons[j].covers(probe):
+                nx, ny = -nx, -ny
+            offsets[k] = (p[0] - base.x) * nx + (p[1] - base.y) * ny
+        n_bins = max(1, int(math.ceil(length / _CREASE_BIN_M)))
+        bin_of = np.minimum(
+            (arcs / _CREASE_BIN_M).astype(int), n_bins - 1
+        )
+        # Per-bin crease offset: the threshold that best separates
+        # the i-labelled offsets (expected negative side) from the
+        # j-labelled ones (positive side).
+        evidence: dict[int, float] = {}
+        for bidx in range(n_bins):
+            in_bin = bin_of == bidx
+            off_i = offsets[in_bin & (ev_best == i)]
+            off_j = offsets[in_bin & (ev_best == j)]
+            if (
+                len(off_i) < _CREASE_MIN_BIN_SIDE_POINTS
+                or len(off_j) < _CREASE_MIN_BIN_SIDE_POINTS
+            ):
+                continue
+            cand = np.unique(np.concatenate([off_i, off_j]))
+            if len(cand) < 2:
+                continue
+            thresholds = (cand[:-1] + cand[1:]) / 2.0
+            errors = [
+                float((off_i > t).sum() + (off_j <= t).sum())
+                / (len(off_i) + len(off_j))
+                for t in thresholds
+            ]
+            best_err = min(errors)
+            # Among the thresholds that separate best, take the
+            # middle one and centre it in the gap between the two
+            # label clouds it separates: the crease sits between
+            # the last point one plane explains and the first
+            # point the other does, not on either cloud's edge.
+            good = [
+                float(t)
+                for t, err in zip(thresholds, errors)
+                if err <= best_err + 1e-9
+            ]
+            mid_t = good[len(good) // 2]
+            below_i = off_i[off_i <= mid_t]
+            above_j = off_j[off_j > mid_t]
+            if len(below_i) and len(above_j):
+                best_t = float(
+                    (below_i.max() + above_j.min()) / 2.0
+                )
+            else:
+                best_t = mid_t
+            if (
+                best_t is None
+                or best_err is None
+                or best_err > _CREASE_MAX_BIN_MISCLASSIFY_SHARE
+                or abs(best_t) > _CREASE_MAX_MOVE_M
+            ):
+                continue
+            evidence[bidx] = best_t
+        if not evidence:
+            continue
+        if len(evidence) / n_bins < _CREASE_MIN_EVIDENCE_SHARE:
+            continue
+        if max(abs(t) for t in evidence.values()) < _CREASE_MIN_MOVE_M:
+            continue
+        # Offset profile over arc length: junctions anchored at 0,
+        # evidence bin centres at their measured offset, long
+        # evidence-free gaps anchored at 0 (the seam stays).
+        profile: list[tuple[float, float]] = [(0.0, 0.0)]
+        ordered = sorted(evidence)
+        prev = None
+        for bidx in ordered:
+            centre = (bidx + 0.5) * _CREASE_BIN_M
+            if (
+                prev is not None
+                and bidx - prev > _CREASE_MAX_GAP_BINS + 1
+            ):
+                gap_mid = (prev + 0.5 + bidx + 0.5) / 2.0 * _CREASE_BIN_M
+                profile.append((gap_mid, 0.0))
+            profile.append((centre, evidence[bidx]))
+            prev = bidx
+        profile.append((length, 0.0))
+        profile.sort()
+
+        def offset_at(arc: float) -> float:
+            if arc <= profile[0][0]:
+                return profile[0][1]
+            for (a0, t0), (a1, t1) in zip(profile, profile[1:]):
+                if a0 <= arc <= a1:
+                    if a1 - a0 < 1e-9:
+                        return t1
+                    frac = (arc - a0) / (a1 - a0)
+                    return t0 + frac * (t1 - t0)
+            return profile[-1][1]
+
+        def moved_point(arc: float) -> tuple[float, float]:
+            base = line_str.interpolate(arc)
+            tx, ty = chain_tangent(verts, arc, cum)
+            nx, ny = -ty, tx
+            probe = Point(base.x + 0.05 * nx, base.y + 0.05 * ny)
+            if not polygons[j].covers(probe):
+                nx, ny = -nx, -ny
+            t = offset_at(arc)
+            return (base.x + t * nx, base.y + t * ny)
+
+        new_verts: list[tuple[float, float]] = [verts[0]]
+        samples: list[tuple[float, tuple[float, float]]] = []
+        for k, v in enumerate(verts[1:-1], start=1):
+            samples.append((cum[k], moved_point(cum[k])))
+        for bidx in ordered:
+            centre = min((bidx + 0.5) * _CREASE_BIN_M, length)
+            samples.append((centre, moved_point(centre)))
+        samples.sort(key=lambda item: item[0])
+        for _arc, point in samples:
+            if math.hypot(
+                point[0] - new_verts[-1][0], point[1] - new_verts[-1][1]
+            ) > 0.05:
+                new_verts.append(point)
+        new_verts.append(verts[-1])
+        if len(new_verts) == len(verts) and all(
+            math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9
+            for a, b in zip(new_verts, verts)
+        ):
+            continue
+        # The corrected chain must separate its own evidence
+        # points better than the drawn chain did: a corridor point
+        # belongs on the side of the seam whose plane explains it,
+        # and moving the seam is only an improvement when more of
+        # the points land on their own plane's side.
+        def separation_accuracy(target: LineString) -> float:
+            jx, jy = polygons[j].centroid.coords[0]
+            correct = 0
+            for p, label in zip(ev, ev_best):
+                pt = Point(float(p[0]), float(p[1]))
+                arc = target.project(pt)
+                base = target.interpolate(arc)
+                ahead = target.interpolate(
+                    min(target.length, arc + 0.05)
+                )
+                behind = target.interpolate(max(0.0, arc - 0.05))
+                tx, ty = ahead.x - behind.x, ahead.y - behind.y
+                norm = math.hypot(tx, ty)
+                if norm < 1e-9:
+                    continue
+                nx, ny = -ty / norm, tx / norm
+                if (jx - base.x) * nx + (jy - base.y) * ny < 0:
+                    nx, ny = -nx, -ny
+                side_j = (
+                    (p[0] - base.x) * nx + (p[1] - base.y) * ny
+                ) > 0
+                if side_j == bool(label == j):
+                    correct += 1
+            return correct / max(1, len(ev))
+
+        if not (
+            separation_accuracy(LineString(new_verts))
+            > separation_accuracy(line_str)
+        ):
+            continue
+        # Dual-ruler acceptance (measured necessity, fix round 2):
+        # the support flip is a BIASED crease estimator when one
+        # plane's fit is offset from the surface it names — the
+        # flip then sits inside the neighbour's territory, and
+        # chasing it drags the seam off the line its own planes
+        # make. Measured on the golden captures before this guard:
+        # SW139's 3-5 chain sat 0.013 m from its intersection line
+        # and the flip-chasing move put it 0.248 m off (and swung
+        # the house's eave total by 25 ft through the rebuild);
+        # Ave148's 0-4 ridge went 0.280 -> 0.743 m and lengthened
+        # 4.5 -> 7.8 m. For honest planes the crease and the
+        # intersection coincide, so a credible crease move must
+        # ALSO satisfy the gate's own ruler: the corrected chain
+        # sits no further from the pair's intersection line (the
+        # drawing-quality scorer's deviation, same sampling) than
+        # the drawn chain did, and it does not lengthen beyond
+        # what its own evidenced move explains — the anchored end
+        # tapers cost sqrt(taper^2 + offset^2) - taper at each
+        # end, plus a tenth of the drawn length for bin-to-bin
+        # profile grain; length past that is the chain wandering
+        # after flip noise, not following a crease.
+        inter = _plane_intersection_line(planes[i], planes[j])
+        if inter is None:
+            continue
+        la, lb, lc = inter
+        lnorm = math.hypot(la, lb)
+        if lnorm < 1e-9:
+            continue
+
+        def mean_line_deviation(target: LineString) -> float:
+            n = max(2, int(target.length / 0.1) + 1)
+            total = 0.0
+            for s in range(n):
+                x, y = target.interpolate(
+                    s / (n - 1), normalized=True
+                ).coords[0]
+                total += abs(la * x + lb * y + lc) / lnorm
+            return total / n
+
+        corrected_str = LineString(new_verts)
+        first_bin, last_bin = ordered[0], ordered[-1]
+        taper_head = (first_bin + 0.5) * _CREASE_BIN_M
+        taper_tail = length - (last_bin + 0.5) * _CREASE_BIN_M
+        length_allowance = (
+            math.hypot(taper_head, evidence[first_bin]) - taper_head
+            + math.hypot(taper_tail, evidence[last_bin]) - taper_tail
+            + 0.10 * length
+        )
+        if (
+            mean_line_deviation(corrected_str)
+            > mean_line_deviation(line_str) + 1e-9
+            or corrected_str.length > length + length_allowance
+        ):
+            continue
+        # The evidenced territory transfer this chain carries
+        # (signed: positive offset toward j hands j's strip to i),
+        # integrated over the offset profile — the rebuild guard
+        # below checks each facet's area change against the sum of
+        # its chains' transfers, so an evidence move may change a
+        # facet's area by exactly what the evidence measured, and
+        # no more.
+        transfer = 0.0
+        for (a0, t0), (a1, t1) in zip(profile, profile[1:]):
+            transfer += 0.5 * (t0 + t1) * (a1 - a0)
+        expected_delta[i] += transfer
+        expected_delta[j] -= transfer
+        chain["verts"] = new_verts
+        changed = True
+    if not changed:
+        return polygons
+    # Rebuild on the shared graph, arbitrated exactly as in
+    # _condition_tiling_for_emission: faces must cover the outline,
+    # every face must land on its original owner, and every facet
+    # must keep its area within the emission limits.
+    linework = [
+        LineString(chain["verts"])
+        for chain in chains
+        if len(chain["verts"]) >= 2
+    ]
+    faces = [
+        face
+        for face in polygonize(
+            unary_union(linework + [outline.boundary])
+        )
+        if face.area > 1e-9
+        and outline.covers(face.representative_point())
+    ]
+    if sum(face.area for face in faces) < 0.99 * outline.area:
+        return polygons
+    buckets: list[list[Polygon]] = [[] for _ in polygons]
+    for face in faces:
+        owner = _tiling_side_label(face.representative_point(), polygons)
+        if owner < 0:
+            return polygons
+        buckets[owner].append(face)
+    corrected_polygons: list[Polygon] = []
+    for index, bucket in enumerate(buckets):
+        if not bucket:
+            return polygons
+        region = unary_union(bucket)
+        parts = _polygon_parts(region)
+        if len(parts) != 1:
+            return polygons
+        candidate = _dedupe_ring_points(parts[0])
+        original = polygons[index]
+        if (
+            candidate.is_empty
+            or not candidate.is_valid
+            or candidate.area
+            < MIN_FACET_REMAINING_FRACTION * original.area - 1e-9
+            # The facet's area may move by the evidenced transfer
+            # its borders carry (see expected_delta) — a seam
+            # correction IS a territory transfer — but by no more
+            # than that plus the rebuild fidelity tolerance the
+            # emission guard uses.
+            or abs(
+                candidate.area
+                - (original.area + expected_delta[index])
+            )
+            > 0.10 * original.area + 0.25
+            or len(_ring_coords(candidate)) > EMISSION_MAX_RING_POINTS
+        ):
+            return polygons
+        corrected_polygons.append(candidate)
+    return corrected_polygons
+
+
+# ---------------------------------------------------------------------
 # DSM-residual labelling (Phase 4): build the drawing tiling from the
 # LiDAR point cloud's own evidence instead of the fitted facets'
 # convex hulls. Phase 1 proved the worst sketches are wrong because
@@ -14201,6 +14695,16 @@ def _labelled_attempt_once(
             # different facet set than the areas do.
             return None
         result.append(region)
+    # Crease-verified seam placement (D6 correction half): move the
+    # surgery's seams onto the point-cloud crease where the points
+    # support it, on the shared graph, before any total is measured
+    # on this tiling — the totals, gutters and divergent score
+    # below then all describe the corrected drawing.
+    result = _crease_correct_seam_tiling(
+        result, ext_planes, ext_pitches, points, outline,
+        curved=curved_map or None,
+        step_from_index=len(fitted_polygons),
+    )
     totals = _graph_edge_totals(
         result, ext_planes, ext_pitches, outline,
         curved=curved_map or None,
