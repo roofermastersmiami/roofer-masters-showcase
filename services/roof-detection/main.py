@@ -5716,6 +5716,8 @@ def _pair_step_signature(
     plane_i: tuple[float, float, float],
     geom_j: Polygon,
     plane_j: tuple[float, float, float],
+    *,
+    slope_family_cap: float | None = _STEP_PAIR_GRAD_MAX,
 ) -> bool:
     """True when the pair's shared border is a STEP (Phase 5e, see
     the constants block): near-parallel planes whose height
@@ -5724,12 +5726,24 @@ def _pair_step_signature(
     intersection line far from every border sample. A border the
     line crosses, or where the offset pinches below
     _STEP_OFFSET_MIN_M, is an ordinary intersection seam and
-    returns False."""
+    returns False.
+
+    ``slope_family_cap`` is the |Δgradient| ceiling for "the same
+    slope family". Production classification keeps the calibrated
+    cap (it separates real pairs like Maria's 0.0645 from stepped
+    slopes). The drawing-quality scorer passes None: its question
+    is purely geometric — do these planes meet anywhere near this
+    border at all — and a border the planes disown on the two
+    direct tests (offset at EVERY sample, line at least
+    _STEP_LINE_MIN_DIST_M from EVERY sample) is a step/wall
+    junction whatever the two pitches are. A border the planes do
+    meet along can never pass the direct tests, cap or no cap, so
+    dropping the cap in the scorer cannot excuse a real seam."""
     la = plane_i[0] - plane_j[0]
     lb = plane_i[1] - plane_j[1]
     lc = plane_i[2] - plane_j[2]
     grad = math.hypot(la, lb)
-    if grad > _STEP_PAIR_GRAD_MAX:
+    if slope_family_cap is not None and grad > slope_family_cap:
         return False
     shared = geom_i.boundary.intersection(geom_j.boundary)
     if shared.is_empty or shared.length < _GRAPH_MIN_SEAM_M:
@@ -14214,6 +14228,10 @@ _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M = 0.30  # a plane missing its own
 _DRAWING_QUALITY_FACET_EROSION_M = 0.30
 _DRAWING_QUALITY_MIN_FACET_POINTS = 10
 _DRAWING_QUALITY_EAVE_PLANE_TOL_M = 0.35
+_DRAWING_QUALITY_PAIR_MAJORITY_MIN = 0.8  # a chain is re-paired to
+# its length-majority adjacency pair only when that pair separates
+# it along at least this share of its length (see the pairing
+# resolution in _drawing_quality_measured)
 
 
 def _drawing_quality(
@@ -14295,6 +14313,69 @@ def _drawing_quality_veto(
             + (f" (worst residual {worst} m)" if worst is not None else "")
         )
     return reasons
+
+
+def _chain_majority_pair(
+    verts: list[tuple[float, float]],
+    polygons: list[Polygon],
+    outline: Polygon,
+) -> tuple[frozenset, float]:
+    """The pair a boundary chain PHYSICALLY separates, resolved
+    from the chain's actual adjacency along its whole length —
+    and the share of samples voting for it.
+
+    _boundary_chains labels each atomic segment from probes 1 cm
+    off its MIDPOINT only. That mislabels a seam whose two sides
+    are drawn as near-coincident double traces (each facet's ring
+    traces its own edge a hairline apart, the Phase 5i double
+    trace): each trace's midpoint probes land in its OWN facet on
+    both sides, the chain is attributed a singleton pair, and the
+    scorer silently never scores a real seam (Maria's facet 0~2
+    border: two traces of 5.35 m / 5.46 m, both singleton-labelled,
+    majority-adjacent to facets 0 and 2 along 100% of their
+    length; the same shape at Ave148 and Heron). Sampling both
+    sides along the chain's whole length and taking the majority
+    pair recovers the physical pairing. A probe outside the
+    outline is the outside (-1) by definition — the same rule
+    _boundary_chains' on-outline case applies — because the side
+    labeler's hairline fallback would otherwise assign a probe a
+    couple of centimetres outside the eave to whichever facet
+    happens to touch the outline there, inventing a seam pair on
+    a perimeter chain (Heron's east eave, where two facets' rings
+    both end on the outline). Returns (frozenset(), 0.0) when no
+    sample could be labelled."""
+    from collections import Counter
+
+    line_str = LineString(verts)
+    if line_str.length <= 1e-9:
+        return frozenset(), 0.0
+    n_samples = max(4, int(line_str.length / 0.1) + 1)
+    votes: Counter = Counter()
+    labelled = 0
+    for s in range(n_samples):
+        t = s / (n_samples - 1)
+        p = line_str.interpolate(t, normalized=True)
+        p_prev = line_str.interpolate(max(0.0, t - 0.02), normalized=True)
+        p_next = line_str.interpolate(min(1.0, t + 0.02), normalized=True)
+        dx, dy = p_next.x - p_prev.x, p_next.y - p_prev.y
+        norm = math.hypot(dx, dy)
+        if norm < 1e-9:
+            continue
+        nx, ny = -dy / norm * 0.02, dx / norm * 0.02
+        sides = []
+        for sign in (1.0, -1.0):
+            probe = Point(p.x + sign * nx, p.y + sign * ny)
+            sides.append(
+                _tiling_side_label(probe, polygons)
+                if outline.covers(probe)
+                else -1
+            )
+        votes[frozenset(sides)] += 1
+        labelled += 1
+    if not labelled:
+        return frozenset(), 0.0
+    best, count = votes.most_common(1)[0]
+    return best, count / labelled
 
 
 def _drawing_quality_measured(
@@ -14419,6 +14500,30 @@ def _drawing_quality_measured(
         if line_str.length < _GRAPH_MIN_SEAM_M:
             continue
         pair = chain["pair"]
+        # Pairing resolution (N4, pro-comparison-fix round 2): the
+        # graph's pair comes from segment-midpoint probes only,
+        # which misattribute chains whose physical pairing differs
+        # from what one midpoint sees — near-coincident double
+        # traces label as singletons and their seams go unscored.
+        # When the chain's length-majority adjacency is a clean
+        # two-facet pair along essentially the WHOLE chain (at
+        # least _DRAWING_QUALITY_PAIR_MAJORITY_MIN of the samples;
+        # the remainder is junction/end noise), that physical pair
+        # is the pair scored. Anything weaker keeps the graph's
+        # attribution untouched: a chain that is a seam along only
+        # part of its length (Heron's east traces run part seam,
+        # part perimeter — 60/40 sample split) is not one seam,
+        # and a split vote must not invent one.
+        majority_pair, majority_share = _chain_majority_pair(
+            verts, polygons, outline
+        )
+        if (
+            len(majority_pair) == 2
+            and -1 not in majority_pair
+            and majority_share >= _DRAWING_QUALITY_PAIR_MAJORITY_MIN
+            and majority_pair != pair
+        ):
+            pair = majority_pair
         if -1 in pair:
             # Perimeter: eave chains carry the outline-alignment
             # evidence (the point-supported surface extent vs the
@@ -14495,10 +14600,30 @@ def _drawing_quality_measured(
             # ruler nor the straightness ruler applies to it.
             unscored_chains += 1
             continue
-        if _pair_step_signature(polygons[i], planes[i], polygons[j], planes[j]):
+        if _pair_step_signature(
+            polygons[i], planes[i], polygons[j], planes[j]
+        ) or _pair_step_signature(
+            polygons[i], planes[i], polygons[j], planes[j],
+            slope_family_cap=None,
+        ):
             # A step border is drawn on the tiling border by design;
             # the two planes never meet along it, so there is no
-            # intersection line to score it against.
+            # intersection line to score it against. The second call
+            # is the scorer's disowned-border test: the production
+            # signature's slope-family cap exists to keep real
+            # pairs (Maria's 0.0645) classified as seams for the
+            # TOTALS, but a border whose planes stay offset along
+            # its whole length with their intersection line metres
+            # away is a step/wall junction at any pitch difference
+            # — NW60's scout-extended section sits ~1.09 m below
+            # the main slope along the whole junction (Δgradient
+            # 0.066, just over the cap), and scoring its 0.69 m
+            # junction chain against the planes' intersection line
+            # 16.4 m away reported seam_mean_worst_m 16.428 for a
+            # border that is not a seam at all. The deviation math
+            # and the 0.30 m gate are untouched: a border the
+            # planes meet along (offset pinching to ~0, line
+            # nearby) fails both calls and is scored as before.
             step_chains += 1
             continue
         # Straightness is class-agnostic (a drawn border should be
