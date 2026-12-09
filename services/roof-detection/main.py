@@ -277,6 +277,25 @@ EMISSION_CHAIN_SIMPLIFY_TOL_M = float(
 EMISSION_STAIRCASE_MAX_SEG_M = float(
     os.getenv("EMISSION_STAIRCASE_MAX_SEG_M", "1.5")
 )
+# Raster-staircase straightening (see _straighten_staircase_chains):
+# a seam chain polygonized from the DSM label raster carries a
+# recognisable signature — axis-aligned segments whose lengths are
+# whole multiples of the raster cell. The cell is density-driven
+# (0.30-0.50 m on the validation tiles); the range below adds margin
+# for coarser rasters while staying well under a real feature's
+# segment length. A staircase corner can sit at most one cell
+# diagonal off the crease the trace follows, so the straightening
+# verification band is that diagonal plus slack for the boundary
+# graph's micro-segment contraction, which can move a traced vertex
+# by up to half a micro-segment at a step's end.
+EMISSION_STAIRCASE_CELL_MIN_M = float(
+    os.getenv("EMISSION_STAIRCASE_CELL_MIN_M", "0.15")
+)
+EMISSION_STAIRCASE_CELL_MAX_M = float(
+    os.getenv("EMISSION_STAIRCASE_CELL_MAX_M", "0.75")
+)
+EMISSION_STAIRCASE_AXIS_SHARE = 0.7
+EMISSION_STAIRCASE_BAND_SLACK_M = 0.10
 # Final disjointness margin: the last conditioning operation subtracts
 # each facet against its neighbours' ground buffered by this much, so
 # the hairline gap absorbs the centimetre-scale displacement the
@@ -9563,6 +9582,277 @@ def _simplify_tiling_chains(
     return changed
 
 
+def _staircase_cell_m(
+    verts: list[tuple[float, float]],
+) -> float | None:
+    """The DSM cell size a seam chain's trace was polygonized on, or
+    None when the chain does not carry the raster-staircase
+    signature: at least EMISSION_STAIRCASE_AXIS_SHARE of its segments
+    axis-aligned (the polygonize step emits cell edges, axis-parallel
+    in the local frame), and those segments' lengths whole multiples
+    — within 3 cm — of one cell in the DSM range. The cell is
+    estimated from the segment lengths themselves: the smallest
+    in-range length whose multiples explain the rest, refined by the
+    mean of length/multiplicity so serialization rounding cannot
+    bias it. Genuine geometry — hull borders, surgery output, a bent
+    seam of long segments — has no such cell and is refused: this
+    estimator is what keeps the straightener below from ever
+    touching a drawn line that is not a raster trace."""
+    components: list[float] = []
+    segments = 0
+    for (x0, y0), (x1, y1) in zip(verts, verts[1:]):
+        dx, dy = x1 - x0, y1 - y0
+        length = math.hypot(dx, dy)
+        if length < 1e-9:
+            continue
+        segments += 1
+        if min(abs(dx), abs(dy)) <= 0.02 * length:
+            components.append(max(abs(dx), abs(dy)))
+    if segments == 0 or len(components) < (
+        EMISSION_STAIRCASE_AXIS_SHARE * segments
+    ):
+        return None
+    candidates = sorted({
+        round(c, 2)
+        for c in components
+        if EMISSION_STAIRCASE_CELL_MIN_M
+        <= c
+        <= EMISSION_STAIRCASE_CELL_MAX_M
+    })
+    for cell in candidates:
+        ks = [max(1, round(c / cell)) for c in components]
+        explained = sum(
+            1
+            for c, k in zip(components, ks)
+            if abs(c - k * cell) <= 0.03
+        )
+        if explained < 0.9 * len(components):
+            continue
+        refined = (
+            sum(c / k for c, k in zip(components, ks)) / len(components)
+        )
+        if (
+            EMISSION_STAIRCASE_CELL_MIN_M
+            <= refined
+            <= EMISSION_STAIRCASE_CELL_MAX_M
+        ):
+            return refined
+    return None
+
+
+def _straighten_staircase_chains(
+    chains: list[dict[str, Any]],
+) -> bool:
+    """Straighten raster-staircase SEAM chains on the shared graph,
+    in place; True when any chain changed (defect D2, pro comparison
+    2026-12-08: the drawing polygons produced by _drawing_partition
+    carry raster-trace chains instead of single straight segments
+    per seam — Francisco's facets 4/5 share an 18-vertex chain of
+    0.39 m grid steps, Heron's facets 1/3 a 27-vertex chain of
+    0.50 m steps).
+
+    The Douglas-Peucker pass above cannot do this: its tolerance
+    (0.30 m) is a guarantee about the DRAWN trace, and a staircase
+    corner sits up to a cell diagonal (0.55-0.71 m at these
+    densities) off the crease the trace follows, so the recursion
+    keeps the corners; on Heron the small thinning it did achieve
+    was then discarded wholesale because the polygonize rebuild did
+    not reduce the total vertex count. The surgery's Phase 5
+    straightening works on the same traces but is per-chain
+    vetoable — a vetoed chain ships its raw trace, and until now
+    nothing at the emission gate caught it.
+
+    A chain qualifies only with the polygonize signature
+    (_staircase_cell_m). It is then verified against the crease
+    evidence the trace itself carries: the trace is the DSM's
+    residual-crossing border — where the point cloud stops
+    supporting one plane and starts supporting the other — so a
+    total-least-squares line through the trace's own vertices (the
+    _tls_line fit, with its outlier trimming and isotropy refusal)
+    is a fit to that evidence, and a piece ships as one straight
+    segment only when every traced vertex sits within one cell
+    diagonal of the fit. The pair's plane-intersection line is
+    deliberately NOT the target: per playbook §6 a drawn seam
+    answers to the point-cloud crease, not to the planes, and the
+    D6 crease correction moves seams upstream of here — this pass
+    keeps the chain's own junction vertices exactly where the
+    tiling put them (junctions never move at emission) and only
+    removes the raster vertices between them, projecting an
+    interior split point onto its piece's fitted line when it sits
+    within the band of it, so the shipped segment follows the
+    trace's trend rather than the chord between two opposite
+    staircase teeth (the chord's systematic area bias is what the
+    projection removes — measured on Heron's shipped tiling, the
+    raw chord moved 8.4 m^2 between facets, the projected segment
+    1.2 m^2). A piece that fits no line, or deviates beyond the
+    band, is split at its worst chord deviation and retried; a
+    genuine bend — a corner where the trend changes — therefore
+    keeps its vertex, and a piece that still fits nothing keeps
+    its traced vertices. Perimeter chains are not seams and are
+    never touched (the outline is other work's geometry), and
+    smooth arcs keep every vertex, as in _simplify_tiling_chains.
+    The rebuild and its guards in _condition_tiling_for_emission
+    arbitrate the result exactly as for the DP pass."""
+    changed = False
+    for chain in chains:
+        verts = chain["verts"]
+        pair = chain["pair"]
+        if (
+            len(pair) != 2
+            or -1 in pair
+            or len(verts) < 5
+            or verts[0] == verts[-1]
+            or _chain_is_smooth_arc(verts)
+        ):
+            continue
+        cell = _staircase_cell_m(verts)
+        if cell is None:
+            continue
+        band = math.sqrt(2.0) * cell + EMISSION_STAIRCASE_BAND_SLACK_M
+
+        def deviation(
+            point: tuple[float, float],
+            line: tuple[float, float, float],
+        ) -> float:
+            la, lb, lc = line
+            return (
+                abs(la * point[0] + lb * point[1] + lc)
+                / math.hypot(la, lb)
+            )
+
+        def project(
+            point: tuple[float, float],
+            line: tuple[float, float, float],
+        ) -> tuple[float, float]:
+            la, lb, lc = line
+            t = -(la * point[0] + lb * point[1] + lc) / (la * la + lb * lb)
+            return (point[0] + la * t, point[1] + lb * t)
+
+        def pieces_for(
+            piece_verts: list[tuple[float, float]], depth: int
+        ) -> list[tuple[list[tuple[float, float]], Any]]:
+            if len(piece_verts) <= 2:
+                return [(piece_verts, None)]
+            traced = LineString(piece_verts).length
+            chord = math.hypot(
+                piece_verts[-1][0] - piece_verts[0][0],
+                piece_verts[-1][1] - piece_verts[0][1],
+            )
+            line = None
+            if traced > 0 and chord >= 0.5 * traced:
+                line = _tls_line(piece_verts)
+            if line is not None and max(
+                deviation(v, line) for v in piece_verts
+            ) <= band:
+                # The trend fits — but the shipped segment runs
+                # between the piece's endpoints (junctions do not
+                # move), so the chord must not stray from the
+                # evidence either: a short sharp corner can sit
+                # close to its own least-squares line while standing
+                # far off its chord, and straightening it would cut
+                # a real corner. The chord bound is the surgery's
+                # own straightening limit — the same deviation
+                # _straighten_chain_pieces already accepts on this
+                # path's traces.
+                (x0, y0), (x1, y1) = piece_verts[0], piece_verts[-1]
+                dx, dy = x1 - x0, y1 - y0
+                chord_dev = max(
+                    abs(dx * (y - y0) - dy * (x - x0)) / chord
+                    for x, y in piece_verts
+                )
+                if chord_dev <= max(band, _SURGERY_STRAIGHTEN_MAX_DEV_M):
+                    return [(piece_verts, line)]
+            (x0, y0), (x1, y1) = piece_verts[0], piece_verts[-1]
+            dx, dy = x1 - x0, y1 - y0
+            split_at, worst = -1, 0.0
+            for k in range(1, len(piece_verts) - 1):
+                x, y = piece_verts[k]
+                dev = (
+                    abs(dx * (y - y0) - dy * (x - x0)) / chord
+                    if chord > 1e-9
+                    else 0.0
+                )
+                if dev > worst:
+                    split_at, worst = k, dev
+            if (
+                depth >= 3
+                or len(piece_verts) < 4
+                or split_at < 0
+                or worst <= band
+            ):
+                return [(piece_verts, None)]
+            return (
+                pieces_for(piece_verts[: split_at + 1], depth + 1)
+                + pieces_for(piece_verts[split_at:], depth + 1)
+            )
+
+        pieces = pieces_for(verts, 0)
+        if not any(line is not None for _pv, line in pieces):
+            continue
+        # A boundary between two straightened pieces whose fitted
+        # trends differ materially is a genuine bend in the seam:
+        # the shared vertex is the corner where the crease turns,
+        # and neither side may project it onto its own line (the
+        # projection would drag the corner along the other trend).
+        bend_boundaries: set[int] = set()
+        for idx in range(1, len(pieces)):
+            prev_line, line = pieces[idx - 1][1], pieces[idx][1]
+            if prev_line is None or line is None:
+                continue
+            d_prev = (-prev_line[1], prev_line[0])
+            d_cur = (-line[1], line[0])
+            dot = abs(
+                d_prev[0] * d_cur[0] + d_prev[1] * d_cur[1]
+            ) / (
+                math.hypot(*d_prev) * math.hypot(*d_cur)
+            )
+            if math.degrees(math.acos(min(1.0, dot))) > 10.0:
+                bend_boundaries.add(idx)
+        out: list[tuple[float, float]] = []
+        for idx, (piece_verts, line) in enumerate(pieces):
+            if line is None:
+                seg = list(piece_verts)
+            else:
+                a, b = piece_verts[0], piece_verts[-1]
+                if (
+                    idx > 0
+                    and idx not in bend_boundaries
+                    and deviation(a, line) <= band
+                ):
+                    a = project(a, line)
+                if (
+                    idx < len(pieces) - 1
+                    and idx + 1 not in bend_boundaries
+                    and deviation(b, line) <= band
+                ):
+                    b = project(b, line)
+                seg = [a, b]
+            if not out:
+                out = seg
+                continue
+            # The vertex shared by two pieces: each straightened
+            # piece may carry its own projection of it. Prefer a
+            # projection over the traced point (a projection is the
+            # trend-corrected position); when both pieces projected
+            # it, the longer piece's trend wins.
+            traced_shared = piece_verts[0]
+            prev_end, cur_start = out[-1], seg[0]
+            if cur_start != traced_shared and prev_end == traced_shared:
+                out[-1] = cur_start
+            elif (
+                cur_start != traced_shared
+                and prev_end != traced_shared
+                and LineString(piece_verts).length
+                >= LineString(pieces[idx - 1][0]).length
+            ):
+                out[-1] = cur_start
+            out.extend(seg[1:])
+        if len(out) < len(verts):
+            chain["verts"] = out
+            changed = True
+    return changed
+
+
 def _condition_tiling_for_emission(
     polygons: list[Polygon],
 ) -> list[Polygon] | None:
@@ -9575,12 +9865,13 @@ def _condition_tiling_for_emission(
     would re-introduce the divergent traces the surgery removed.
     What remains is validity repair (a no-op on polygonized faces),
     the same per-facet destruction guard the legacy path applies,
-    and shared-graph ring simplification (see _simplify_tiling_chains):
-    raster tilings arrive with a staircase vertex every DSM cell
-    along every seam, and the rings ship that staircase to the sketch
-    — the simplification drops it on the shared graph, so both facets
-    see the same straightened line and the tiling stays exact. When
-    no chain changes, the tiling ships exactly as repaired. Returns
+    and shared-graph ring simplification (see _simplify_tiling_chains
+    and _straighten_staircase_chains): raster tilings arrive with a
+    staircase vertex every DSM cell along every seam, and the rings
+    ship that staircase to the sketch — the simplification drops it
+    on the shared graph, so both facets see the same straightened
+    line and the tiling stays exact. When no chain changes, the
+    tiling ships exactly as repaired. Returns
     None when the tiling cannot be conditioned without breaking
     coincidence; the caller then falls back to the legacy
     conditioning, today's behaviour."""
@@ -9627,7 +9918,8 @@ def _condition_tiling_for_emission(
         return True
 
     # Ring simplification on the shared graph (see
-    # _simplify_tiling_chains). When no chain changes, the tiling
+    # _simplify_tiling_chains and _straighten_staircase_chains).
+    # When no chain changes, the tiling
     # ships exactly as repaired — the rebuild below is only attempted
     # on a changed graph, and its guards (face coverage, owner
     # assignment, per-facet area limits, final within_limits) decide
@@ -9642,7 +9934,11 @@ def _condition_tiling_for_emission(
     if outline is None:
         return None
     graph = _boundary_chains(repaired, outline)
-    if not _simplify_tiling_chains(graph["chains"], EMISSION_CHAIN_SIMPLIFY_TOL_M):
+    straightened = _straighten_staircase_chains(graph["chains"])
+    thinned = _simplify_tiling_chains(
+        graph["chains"], EMISSION_CHAIN_SIMPLIFY_TOL_M
+    )
+    if not straightened and not thinned:
         return repaired
     linework = [
         LineString(chain["verts"])
