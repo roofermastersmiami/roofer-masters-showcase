@@ -162,6 +162,9 @@ describe("SketchEditor Draw sample mode", () => {
   it("undo removes the last stroke and clear-all asks first", () => {
     const { container } = renderWithSamples();
     fireEvent.click(screen.getByRole("button", { name: "Draw sample" }));
+    // The sample tools now open on Point to point; this test draws
+    // drag strokes, so pick Freehand explicitly.
+    fireEvent.click(screen.getByRole("button", { name: "Freehand" }));
     const svg = container.querySelector('svg[aria-label^="Roof sketch"]')!;
     pointer(svg, "pointerdown", 1, { clientX: 100, clientY: 100 });
     pointer(svg, "pointermove", 1, { clientX: 300, clientY: 100 });

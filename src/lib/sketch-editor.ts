@@ -325,12 +325,13 @@ export function moveVertex(
 }
 
 /**
- * 90 Mode snapping: rotate the candidate point around `anchor` so
+ * Angle snapping: rotate the candidate point around `anchor` so
  * the segment anchor→point makes an angle with the incoming segment
  * (referenceFrom→anchor) that is a multiple of `stepDegrees`
- * (45° family, which includes right angles). Segment length is
- * preserved. With no incoming segment, the angle is snapped to
- * absolute multiples of the step.
+ * (the editor's Right-angle snap uses a strict 90° step for new
+ * point-to-point lines and the 45° family for dragged corners).
+ * Segment length is preserved. With no incoming segment, the angle
+ * is snapped to absolute multiples of the step.
  */
 export function snapSegmentPoint(
   anchor: { x: number; z: number },
@@ -352,7 +353,8 @@ export function snapSegmentPoint(
 }
 
 /** Snap a dragged corner of a facet: the segment from the previous
- * corner is snapped against the segment before it (90 Mode). */
+ * corner is snapped against the segment before it (Right-angle
+ * snap, 45° family). */
 export function snapVertexPosition(
   plane: RoofPlane,
   vertexIndex: number,
