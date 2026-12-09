@@ -81,7 +81,8 @@ describe("SketchEditor", () => {
     for (const label of ["Draw", "Edges", "Facets", "Pins", "Back", "Save", "Help"]) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }
-    expect(screen.getByRole("switch", { name: "90 Mode" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Right-angle snap" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Angle snap while dragging" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Line Length" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Line Labels" })).toBeTruthy();
     expect(screen.getByText("Edge Actions")).toBeTruthy();
@@ -140,7 +141,7 @@ describe("SketchEditor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Pins" }));
     expect(screen.getByText(/Pins mark penetrations/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Draw" }));
-    expect(screen.getByText("Draw Facet")).toBeTruthy();
+    expect(screen.getByText("Draw — point to point")).toBeTruthy();
     expect(
       (screen.getByRole("button", { name: "Finish facet" }) as HTMLButtonElement).disabled,
     ).toBe(true);

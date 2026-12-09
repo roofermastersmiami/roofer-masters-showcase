@@ -292,3 +292,83 @@ describe("two-point line labelling (Fredy's ridge line)", () => {
     expect(line!.b.x - line!.a.x).toBeCloseTo(expectedB.x - expectedA.x, 6);
   });
 });
+
+describe("point to point — Right-angle snap (Fredy's 90° drawing)", () => {
+  /** A diagonal pair of clicks well inside the facet, derived
+   * from its centroid so neither lands near an existing corner or
+   * edge (geometry snap must not be what moves the point). */
+  function diagonalClicks(container: HTMLElement) {
+    const map = screenMap(container);
+    const a = { px: map.centroid.px - 60, py: map.centroid.py - 40 };
+    const b = { px: map.centroid.px + 60, py: map.centroid.py + 40 };
+    return { map, a, b };
+  }
+
+  function drawDiagonalAndSave(container: HTMLElement, altSecond: boolean = false) {
+    fireEvent.click(screen.getByRole("button", { name: "Draw" }));
+    const { map, a, b } = diagonalClicks(container);
+    canvasClick(container, a.px, a.py);
+    if (altSecond) {
+      const svg = canvas(container);
+      pointer(svg, "pointerdown", { clientX: b.px, clientY: b.py, altKey: true });
+      pointer(svg, "pointerup", { clientX: b.px, clientY: b.py, altKey: true });
+    } else {
+      canvasClick(container, b.px, b.py);
+    }
+    expect(screen.getByText("Label this line")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Ridge" }));
+    return { map, a, b };
+  }
+
+  it("is ON by default, and a diagonal second click lands axis-aligned at exactly 90° family", () => {
+    const { container, onDone } = renderEditor();
+    const toggle = screen.getByRole("switch", { name: "Right-angle snap" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    const { map, a, b } = drawDiagonalAndSave(container);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
+    const line = next.sketch_lines?.[0];
+    if (!line) throw new Error("line not saved");
+    const rawA = map.fromScreen(a.px, a.py);
+    const rawB = map.fromScreen(b.px, b.py);
+    expect(line.a.x).toBeCloseTo(rawA.x, 4);
+    expect(line.a.z).toBeCloseTo(rawA.z, 4);
+    // The raw click ran down-right (~10.4 ft over, ~6.1 ft down);
+    // the snapped segment is horizontal — same z as the anchor,
+    // length preserved.
+    expect(line.b.z).toBeCloseTo(line.a.z, 6);
+    expect(Math.hypot(line.b.x - line.a.x, line.b.z - line.a.z)).toBeCloseTo(
+      Math.hypot(rawB.x - rawA.x, rawB.z - rawA.z),
+      4,
+    );
+    expect(line.b.x).toBeGreaterThan(line.a.x);
+  });
+
+  it("turned OFF, the same diagonal click keeps its free angle", () => {
+    const { container, onDone } = renderEditor();
+    fireEvent.click(screen.getByRole("switch", { name: "Right-angle snap" }));
+    const { map, a, b } = drawDiagonalAndSave(container);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
+    const line = next.sketch_lines?.[0];
+    if (!line) throw new Error("line not saved");
+    const rawB = map.fromScreen(b.px, b.py);
+    expect(line.b.x).toBeCloseTo(rawB.x, 4);
+    expect(line.b.z).toBeCloseTo(rawB.z, 4);
+    expect(Math.abs(line.b.x - line.a.x)).toBeGreaterThan(1);
+    expect(Math.abs(line.b.z - line.a.z)).toBeGreaterThan(1);
+    void a;
+  });
+
+  it("Alt held on the second click suspends the snap for that point", () => {
+    const { container, onDone } = renderEditor();
+    const { map, b } = drawDiagonalAndSave(container, true);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const [next] = onDone.mock.calls[0] as [RoofDrawing, boolean];
+    const line = next.sketch_lines?.[0];
+    if (!line) throw new Error("line not saved");
+    const rawB = map.fromScreen(b.px, b.py);
+    expect(line.b.x).toBeCloseTo(rawB.x, 4);
+    expect(line.b.z).toBeCloseTo(rawB.z, 4);
+  });
+});

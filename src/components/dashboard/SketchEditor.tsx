@@ -237,7 +237,13 @@ export function SketchEditor({
   const [selectedEdge, setSelectedEdge] = useState<SelectedEdge | null>(null);
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
-  const [ninetyMode, setNinetyMode] = useState(false);
+  const [drawRightAngleSnap, setDrawRightAngleSnap] = useState(true);
+  /* Drag angle snap is a SEPARATE switch with the opposite
+     default: it predates the draw snap (the old "90 Mode") and was
+     off by default, because an exact drag must land exactly where
+     the roofer puts it — reshaping and alignment work depend on
+     that contract. It stays available, off unless asked for. */
+  const [dragAngleSnap, setDragAngleSnap] = useState(false);
   const [showLengths, setShowLengths] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
   const [draftPoints, setDraftPoints] = useState<Point[]>([]);
@@ -264,7 +270,11 @@ export function SketchEditor({
      hand-edit, or the editor's own undo history. */
   const [sampleStrokes, setSampleStrokes] = useState<SampleStroke[]>([]);
   const [sampleType, setSampleType] = useState<SampleEdgeType>("ridge");
-  const [sampleTool, setSampleTool] = useState<SampleDrawTool>("freehand");
+  /* The studio opens on the precision tool, not freehand (Fredy,
+     2026-12-08): freehand is too imprecise for roof work, so Point
+     to point — click a corner, click the next, exact 90° turns —
+     is the default hand; freehand stays one tap away. */
+  const [sampleTool, setSampleTool] = useState<SampleDrawTool>("points");
   /* Save feedback for the studio header's Save button: after a
      save it reads "Saved" (or "Save failed") briefly instead of
      failing or succeeding silently. */
@@ -443,19 +453,32 @@ export function SketchEditor({
 
   /** Draw mode (main editor): resolve where a click at (px, py)
    * would place the next draft corner — geometry snap first (the
-   * yellow ring), then 90 Mode — shared by the click itself and by
-   * the hover preview, so the rubber band and its live length
-   * readout always match the click that follows. */
-  function resolveDraftPoint(px: number, py: number): { point: Point; hit: SnapHit | null } {
+   * yellow ring), then Right-angle snap — shared by the click
+   * itself and by the hover preview, so the rubber band and its
+   * live length readout always match the click that follows.
+   * Right-angle snap is ON by default (Fredy, 2026-12-08: the old
+   * "90 Mode" was off by default, buried in Drawing Options, and
+   * snapped to the 45° family — his point-to-point clicks landed
+   * at raw angles and the snap read as "not working"). Draft
+   * placement now snaps at a strict 90° step: click one point,
+   * click the next, and the line turns at exactly 90°. Holding Alt
+   * suspends the snap for that point. (Dragging existing corners
+   * has its own separate angle snap — off by default, because an
+   * exact drag must land exactly where it is put.) */
+  function resolveDraftPoint(
+    px: number,
+    py: number,
+    freeAngle: boolean = false,
+  ): { point: Point; hit: SnapHit | null } {
     const raw = unproject(px, py, baseElevation());
     const exclusions = draftPointExclusions();
     const hit = computeSnap(px, py, drawing, exclusions.skipPoint, exclusions.skipSegment);
     if (hit) return { point: unproject(hit.px, hit.py, baseElevation()), hit };
     let placed = { x: raw.x, z: raw.z };
-    if (ninetyMode && draftPoints.length >= 1) {
+    if (drawRightAngleSnap && !freeAngle && draftPoints.length >= 1) {
       const anchor = draftPoints[draftPoints.length - 1]!;
       const before = draftPoints.length >= 2 ? draftPoints[draftPoints.length - 2]! : null;
-      placed = snapSegmentPoint(anchor, before, raw);
+      placed = snapSegmentPoint(anchor, before, raw, 90);
     }
     return { point: { ...raw, x: placed.x, z: placed.z }, hit: null };
   }
@@ -859,12 +882,12 @@ export function SketchEditor({
     const exclusions = vertexDragExclusions(source, drag.planeId, drag.vertexIndex);
     const hit = computeSnap(px, py, source, exclusions.skipPoint, exclusions.skipSegment);
     setSnapIndicatorIfChanged(hit);
-    // Snap wins over 90 Mode: a corner landing exactly on existing
-    // geometry is the precise move; the angle snap is the fallback
-    // when nothing is near.
+    // Geometry snap wins over angle snap: a corner landing exactly
+    // on existing geometry is the precise move; the angle snap is
+    // the fallback when nothing is near.
     const point = hit ? unproject(hit.px, hit.py, current.y) : unproject(px, py, current.y);
     const snapped =
-      !hit && ninetyMode
+      !hit && dragAngleSnap
         ? snapVertexPosition(plane, drag.vertexIndex, point.x, point.z)
         : { x: point.x, z: point.z };
     transientSmooth(moveVertex(source, drag.planeId, drag.vertexIndex, snapped.x, snapped.z));
@@ -883,10 +906,11 @@ export function SketchEditor({
     const hit = computeSnap(px, py, source, exclusions.skipPoint, exclusions.skipSegment);
     setSnapIndicatorIfChanged(hit);
     const point = hit ? unproject(hit.px, hit.py, current.y) : unproject(px, py, current.y);
-    // 90 Mode snaps the dragged end against the fixed end, so the
-    // line lands on a 45°-family angle like a dragged facet corner.
+    // Angle snap while dragging (its own switch, off by default)
+    // snaps the dragged end against the fixed end, so the line
+    // lands on a 45°-family angle like a dragged facet corner.
     const snapped =
-      !hit && ninetyMode ? snapSegmentPoint(other, null, point) : { x: point.x, z: point.z };
+      !hit && dragAngleSnap ? snapSegmentPoint(other, null, point) : { x: point.x, z: point.z };
     transientSmooth(moveSketchLineEndpoint(source, drag.lineId, drag.which, snapped.x, snapped.z));
   }
 
@@ -1134,7 +1158,7 @@ export function SketchEditor({
       // resolution is shared with the hover rubber band
       // (resolveDraftPoint), so the click lands where the preview
       // and its length readout said it would.
-      const { point } = resolveDraftPoint(px, py);
+      const { point } = resolveDraftPoint(px, py, event.altKey);
       setSnapIndicatorIfChanged(null);
       setDraftPoints((points) => [...points, point]);
       setDraftCursor(point);
@@ -1654,7 +1678,7 @@ export function SketchEditor({
       // Rubber band: once a corner is placed, the next segment and
       // its live length readout follow the pointer, resolved
       // through the same snapping the click will use.
-      setDraftCursor(draftPoints.length ? resolveDraftPoint(px, py).point : null);
+      setDraftCursor(draftPoints.length ? resolveDraftPoint(px, py, event.altKey).point : null);
       return;
     }
     const pan = panRef.current;
@@ -2067,7 +2091,7 @@ export function SketchEditor({
   }
 
   const hints: Record<SketchMode, string> = {
-    draw: "Click two points for a line — pick its type right away — or three or more corners for a facet, then click the first corner to close it. Points snap to existing corners and edges: the yellow ring shows where the next click will land. Drag the map to pan; scroll to zoom.",
+    draw: "Draw point to point: click one point, then the next — straight lines that turn at exactly 90° (Right-angle snap, on by default; hold Alt for a free angle), with the length live on every segment. Two points make a line — pick its type right away — or click three or more corners for a facet, then click the first corner to close it. Points also snap to existing corners and edges: the yellow ring shows where the next click will land. Drag the map to pan; scroll to zoom.",
     edges:
       "Click an edge or a line to select it, then assign its type or delete it in Edge Actions. Drag green corners to reshape — they snap to existing points and edges; drag a line's body to move the whole line. On a phone, drag with your finger: the handles have large touch targets.",
     facets:
@@ -3435,12 +3459,27 @@ export function SketchEditor({
             <h3 className="mb-2 text-sm font-semibold text-primary">Drawing Options</h3>
             {(
               [
-                [
-                  "90 Mode",
-                  ninetyMode,
-                  setNinetyMode,
-                  "Snap new and dragged segments to right-angle / 45° family angles",
-                ],
+                // The draw-mode Right-angle snap governs Edit Sketch
+                // drawing only; the sample panel (studio or inline)
+                // has its own Right-angle snap switch for the chain
+                // tool, and two same-named switches would collide.
+                // While sampling, this row is simply not offered.
+                ...(sampleStudio || mode === "sample"
+                  ? []
+                  : [
+                      [
+                        "Right-angle snap",
+                        drawRightAngleSnap,
+                        setDrawRightAngleSnap,
+                        "Point-to-point lines turn at exactly 90° while you draw (on by default; hold Alt for one free angle).",
+                      ] as const,
+                      [
+                        "Angle snap while dragging",
+                        dragAngleSnap,
+                        setDragAngleSnap,
+                        "Dragged corners and line ends snap to the 45° family of angles. Off by default, so a drag lands exactly where you put it.",
+                      ] as const,
+                    ]),
                 [
                   "Line Length",
                   showLengths,
@@ -3729,12 +3768,18 @@ export function SketchEditor({
 
           {mode === "draw" && (
             <section>
-              <h3 className="mb-2 text-sm font-semibold text-primary">Draw Facet</h3>
+              <h3 className="mb-2 text-sm font-semibold text-primary">Draw — point to point</h3>
               <p className="text-xs text-muted-foreground">
-                Click two points for a single line, or corners around one roof facet.{" "}
-                {draftPoints.length} corner
+                Click one point, then the next: straight lines with exact 90° turns and the length
+                live on every segment. Two points make a single line; more corners draw one roof
+                facet. {draftPoints.length} corner
                 {draftPoints.length === 1 ? "" : "s"} placed
                 {draftPoints.length >= 3 ? " — click the first (yellow) corner to close it." : "."}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {drawRightAngleSnap
+                  ? "Right-angle snap is ON — new lines turn at exactly 90°. Hold Alt for one free angle, or turn it off in Drawing Options."
+                  : "Right-angle snap is OFF — clicks land at free angles. Turn it on in Drawing Options to draw at exact 90° turns."}
               </p>
               {/* Two points is a line, not a facet: the type picker
                 appears immediately — draw → pick type → done. Picking
@@ -4304,7 +4349,8 @@ export function SketchEditor({
               zoom. Save the sample with a name — samples are stored with the measurement and never
               change the measured drawing. Saved samples can be viewed over the aerial and
               downloaded as a PNG over the aerial, a lines-only PNG, or a one-page PDF. Auto trace
-              proposes the roof outline and the strongest seams it can see in the aerial — check and
+              finds this job's house in the aerial and proposes only that house — its outline corner
+              to corner and the seams inside it, never lines on neighbouring houses; check and
               adjust its lines; they land as ordinary strokes you can re-type, undo or delete.
             </p>
             <p>
@@ -4327,9 +4373,11 @@ export function SketchEditor({
               Drag green corners to reshape. Drag a line by its body to move it, or by a green end
               to move just that end. Drag the map to pan and scroll to zoom — including with a Magic
               Mouse. On a phone, drag with your finger: the corner and line handles have large touch
-              targets and the canvas will not scroll while you drag. 90 Mode snaps segments to
-              right-angle and 45° angles; points also snap to existing corners and edges, shown by
-              the yellow ring. Save saves a new revision and marks the drawing unreviewed.
+              targets and the canvas will not scroll while you drag. Right-angle snap (on by
+              default) turns new point-to-point lines at exactly 90°; a separate Angle snap while
+              dragging switch (off by default) snaps dragged segments to the 45° family. Points also
+              snap to existing corners and edges, shown by the yellow ring. Save saves a new
+              revision and marks the drawing unreviewed.
             </p>
             <p>
               <strong>Keyboard</strong> — Delete (⌫) removes the selected edge, line, facet or pin.

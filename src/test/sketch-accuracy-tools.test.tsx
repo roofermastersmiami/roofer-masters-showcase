@@ -97,6 +97,20 @@ function click(svg: Element, x: number, y: number) {
 }
 
 describe("Draw sample — point to point with right-angle snap", () => {
+  it("the studio opens on Point to point, not freehand (the precision tool is the default)", () => {
+    renderStudio();
+    expect(
+      screen.getByRole("button", { name: "Point to point" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByRole("button", { name: "Freehand" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    // And its Right-angle snap starts on.
+    expect(
+      screen.getByRole("switch", { name: "Right-angle snap" }).getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
   it("clicks corners into straight segments, snaps turns to 90°, finishes with Enter and saves segment strokes", async () => {
     const { svg, onSave } = renderStudio();
     fireEvent.click(screen.getByRole("button", { name: "Point to point" }));
