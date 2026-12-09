@@ -92,8 +92,8 @@ import {
   PDF_ZOOM_FIT,
   PDF_ZOOM_MAX,
   PDF_ZOOM_MIN,
-  clampZoom,
   touchDistance,
+  zoomForPinch,
   zoomIn,
   zoomOut,
 } from "@/lib/pdf-zoom";
@@ -1234,7 +1234,9 @@ export function StudioViewer({
       const column = columnRef.current;
       if (column) column.style.transform = "";
       pendingAnchorRef.current = { fx: pinch.fx, fy: pinch.fy, mid: pinch.lastMid };
-      setZoom(clampZoom(pinch.startZoom * pinch.lastRatio));
+      // Snap to the shared 25% grid (pdf-zoom's contract) so a pinch
+      // lands on the same zoom values the buttons and Ctrl+scroll use.
+      setZoom(zoomForPinch(pinch.startZoom, 1, pinch.lastRatio));
     };
     const midpointOf = (a: Touch, b: Touch) => ({
       x: (a.clientX + b.clientX) / 2,
@@ -1664,6 +1666,11 @@ function ExportPanel({ doc }: PanelProps) {
   const { busy, error, run } = useRun();
   const [note, setNote] = useState("");
   const [text, setText] = useState("");
+  useEffect(() => {
+    // Export notes and extracted text belong to the previous document.
+    setNote("");
+    setText("");
+  }, [doc]);
   return (
     <PanelShell error={error} needsDoc doc={doc}>
       <div className="flex flex-wrap gap-2">
@@ -1822,7 +1829,7 @@ function TextStyleControls({
   );
 }
 
-function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps) {
+function EditPanel({ doc, pageIndex, onResult, openDoc, registerInteraction }: PanelProps) {
   const { busy, error, run } = useRun();
   const [edits, setEdits] = useState<PdfTextEdit[]>([]);
   const [text, setText] = useState("");
@@ -1940,6 +1947,7 @@ function EditPanel({ doc, pageIndex, onResult, registerInteraction }: PanelProps
           onClick={() =>
             run(async () => {
               const bytes = await editPdfText(doc!.bytes, edits);
+              openDoc({ bytes, name: `${baseName(doc!.name)}-edited.pdf` });
               onResult({ bytes, name: `${baseName(doc!.name)}-edited.pdf` });
             })
           }
@@ -2450,7 +2458,14 @@ function EditTextPanel({ doc, pageIndex, openDoc, registerInteraction, onSelectT
         width: Math.abs(end.x - start.x),
         height: Math.abs(end.y - start.y),
       };
-      if (rect.width < 6 || (kind !== "line" && rect.height < 6)) {
+      // A line is sized by its length: a vertical line has ~zero width
+      // and a horizontal line ~zero height, so gating lines on either
+      // dimension alone makes straight up/down lines impossible to draw.
+      const tooSmall =
+        kind === "line"
+          ? Math.hypot(rect.width, rect.height) < 6
+          : rect.width < 6 || rect.height < 6;
+      if (tooSmall) {
         setNotice("Press on the page, pull to size the shape, then let go.");
         return;
       }
@@ -4274,6 +4289,11 @@ function OcrPanel({ doc, onResult, openDoc }: PanelProps) {
   const { busy, error, run } = useRun();
   const [progress, setProgress] = useState("");
   const [text, setText] = useState("");
+  useEffect(() => {
+    // Recognized text belongs to the document it was read from.
+    setText("");
+    setProgress("");
+  }, [doc]);
   return (
     <PanelShell error={error} doc={doc}>
       <div className="flex flex-wrap items-center gap-2">
@@ -4325,12 +4345,15 @@ function OcrPanel({ doc, onResult, openDoc }: PanelProps) {
   );
 }
 
-function ProtectPanel({ doc, onResult }: PanelProps) {
+function ProtectPanel({ doc, onResult, openDoc }: PanelProps) {
   const { busy, error, run } = useRun();
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [encrypted, setEncrypted] = useState<boolean | null>(null);
   useEffect(() => {
+    // A password typed for one document must never carry over to the next.
+    setPassword("");
+    setConfirm("");
     setEncrypted(null);
     if (!doc) return;
     let cancelled = false;
@@ -4376,6 +4399,7 @@ function ProtectPanel({ doc, onResult }: PanelProps) {
         onClick={() =>
           run(async () => {
             const bytes = await protectPdf(doc!.bytes, password);
+            openDoc({ bytes, name: `${baseName(doc!.name)}-protected.pdf` });
             onResult({ bytes, name: `${baseName(doc!.name)}-protected.pdf` });
           })
         }
@@ -4624,7 +4648,7 @@ function FormPanel({ doc, onResult, openDoc, registerInteraction }: PanelProps) 
   );
 }
 
-function SignPanel({ doc, onResult, registerInteraction }: PanelProps) {
+function SignPanel({ doc, onResult, openDoc, registerInteraction }: PanelProps) {
   const { busy, error, run } = useRun();
   const [fields, setFields] = useState<FormFieldInfo[]>([]);
   const [values, setValues] = useState<Record<string, string | boolean>>({});
@@ -4662,6 +4686,10 @@ function SignPanel({ doc, onResult, registerInteraction }: PanelProps) {
     }
     setSignPoint(null);
     setValues({});
+    // The printed name and the drawn signature belong to the previous
+    // document's signer — never carry them into a different document.
+    setPrintedName("");
+    signaturePad.current?.clear();
     listFormFields(doc.bytes)
       .then(setFields)
       .catch(() => setFields([]));
@@ -4769,6 +4797,7 @@ function SignPanel({ doc, onResult, registerInteraction }: PanelProps) {
               bytes = await signPdf(bytes, signatureBytes, placement);
             }
             if (bytes === doc!.bytes) throw new Error("Fill a field or place a signature first.");
+            openDoc({ bytes, name: `${baseName(doc!.name)}-signed.pdf` });
             onResult({ bytes, name: `${baseName(doc!.name)}-signed.pdf` });
           })
         }
