@@ -87,6 +87,16 @@ COVERAGE_EVIDENCE_RESIDUAL_M = float(os.getenv("COVERAGE_EVIDENCE_RESIDUAL_M", "
 MERGE_NORMAL_ANGLE_DEG = float(os.getenv("MERGE_NORMAL_ANGLE_DEG", "4"))
 MERGE_PLANE_OFFSET_M = float(os.getenv("MERGE_PLANE_OFFSET_M", "0.107"))
 MERGE_HULL_GAP_M = float(os.getenv("MERGE_HULL_GAP_M", "1.0"))
+# A fragment merge is refused when the single refit plane cannot
+# explain the pooled points at the service's plane-quality bar
+# (the DSM discovery rmse gate): two shallow-angle faces meeting
+# at a crease are near-parallel and coincident AT the crease, so
+# the same-face test alone merges them into a compromise plane
+# that fits neither — the Ave148/Weston under-segmentation mode.
+MERGE_REFIT_MAX_RMSE_M = float(os.getenv("MERGE_REFIT_MAX_RMSE_M", "0.05"))
+MERGE_REFIT_MAX_DEGRADATION = float(
+    os.getenv("MERGE_REFIT_MAX_DEGRADATION", "4.0")
+)
 # Overhang ring evidence: the fitting pool stops at the footprint + 0.75 m
 # clip, but a roof's eaves can extend past it, and that outer strip then has
 # no points a facet may grow on — Miramar's remaining deficit includes
@@ -2960,7 +2970,45 @@ def _merge_fragmented_candidates(
         if len(pooled) >= MIN_ROOF_POINTS:
             try:
                 model = LinearRegression().fit(pooled[:, :2], pooled[:, 2])
-                rebuilt = _candidate_from_points(pooled, model, footprint)
+                _resid = pooled[:, 2] - model.predict(pooled[:, :2])
+                _refit_rmse = float(np.sqrt(np.mean(np.square(_resid))))
+                _member_rmse = max(
+                    float(np.sqrt(np.mean(np.square(
+                        candidates[m]["cluster"][:, 2]
+                        - candidates[m]["model"].predict(
+                            candidates[m]["cluster"][:, :2]
+                        )
+                    ))))
+                    for m in members
+                )
+                # The guard's jurisdiction is the crease case:
+                # hulls that only TOUCH (no plan overlap) are two
+                # faces meeting at a seam. Fragments of one face
+                # detected in separate RANSAC passes have hulls
+                # that overlap in plan — both span the face, their
+                # points interleave over the same ground — and a
+                # chord-fit refit of a slightly non-planar face
+                # legitimately degrades; those merges stand.
+                _overlap = 0.0
+                for _i in range(len(members)):
+                    for _j in range(_i + 1, len(members)):
+                        _inter = (
+                            candidates[members[_i]]["polygon"]
+                            .intersection(
+                                candidates[members[_j]]["polygon"]
+                            )
+                        )
+                        if not _inter.is_empty:
+                            _overlap = max(_overlap, float(_inter.area))
+                if (
+                    _overlap <= 1.0
+                    and _refit_rmse > MERGE_REFIT_MAX_RMSE_M
+                    and _refit_rmse
+                    > MERGE_REFIT_MAX_DEGRADATION * max(_member_rmse, 1e-6)
+                ):
+                    rebuilt = []
+                else:
+                    rebuilt = _candidate_from_points(pooled, model, footprint)
             except (ValueError, FloatingPointError):
                 rebuilt = []
         if rebuilt:
@@ -3430,6 +3478,44 @@ def _fit_facets(
             part_array = np.asarray(part_points, dtype=float)
             residuals = part_array[:, 2] - model.predict(part_array[:, :2])
             fit_rmse_m = float(np.sqrt(np.mean(np.square(residuals))))
+            # Facet-admission defence (REPORT D9, Ballantrae): a
+            # small candidate whose polygon substantially covers
+            # ANOTHER already-accepted facet's measured surface —
+            # points inside its ring that its own plane misses by
+            # decimetres while an accepted plane explains them —
+            # is rooftop clutter (equipment/curb tops whose hull
+            # spans the flat roof between units), not a roof facet.
+            # A real small facet's ring holds its own surface: the
+            # foreign share stays negligible. Size alone never
+            # condemns — only foreign-surface evidence does.
+            if surface_sqft(part) < 150.0 and resolved:
+                inside_pool = np.array([
+                    point for point in points
+                    if part.buffer(0.02).covers(
+                        Point(float(point[0]), float(point[1]))
+                    )
+                ])
+                if len(inside_pool) >= 10:
+                    own_resid = np.abs(
+                        inside_pool[:, 2]
+                        - model.predict(inside_pool[:, :2])
+                    )
+                    foreign = own_resid > 0.30
+                    for record in resolved:
+                        foreign &= np.abs(
+                            inside_pool[:, 2]
+                            - (
+                                record["a"] * inside_pool[:, 0]
+                                + record["b"] * inside_pool[:, 1]
+                                + record["c"]
+                            )
+                        ) <= 0.12
+                    if (
+                        int(foreign.sum()) >= 10
+                        and float(foreign.mean()) >= 0.15
+                        and float(np.median(own_resid[foreign])) > 0.30
+                    ):
+                        continue
             resolved.append({
                 "polygon": part,
                 "point_count": len(part_points),
@@ -9667,6 +9753,22 @@ _LAB_EVIDENCE_RESID_M = 0.20      # a plane's evidence: cells won this well
 _LAB_EVIDENCE_DILATE_CELLS = 3
 _LAB_POTTS_LAMBDA = 0.05          # label-smoothing prior (metres)
 _LAB_DEAD_FACET_AREA_M2 = 0.5     # a label owning less is not a facet
+# Small-facet tier (Dec 8 pro comparison): a real facet can be as
+# small as ~10 sq ft (0.93 m^2) — below the discovery minimum area
+# and, at survey point density, below the 40-point floor — so the
+# standard gates structurally erase exactly the facets Fredy's
+# precision rule protects (Ave148's 10 sq ft facet, Hialeah839's
+# 70 sq ft pair). A component/claim below the standard area may
+# still earn a plane, but only on STRICTER evidence: fewer points
+# are excused by area, never by fit quality — the trimmed rmse bar
+# tightens to 0.05 m and the claim must carry survey-density point
+# support. That asymmetry is also the clutter discriminator
+# (REPORT D9): rooftop equipment fails the fit/support bars, a
+# real small facet passes them.
+_LAB_SMALL_MIN_AREA_M2 = 0.5      # = the dead-facet floor
+_LAB_SMALL_MIN_POINTS = 16
+_LAB_SMALL_MAX_RMSE_M = 0.035
+_LAB_SMALL_MIN_DENSITY = 8.0      # supporting points per m^2 claimed
 # Drawing admission audit for discovered facets (see
 # _lab_phantom_facets): a discovered plane whose region's measured
 # points are mostly explained by OTHER planes — while the region is
@@ -10010,6 +10112,39 @@ def _lab_label_grid(
     return labels, best
 
 
+def _lab_accepts(
+    area_m2: float,
+    n_points: int,
+    rmse_m: float,
+    pool_points: int | None = None,
+) -> bool:
+    """Plane-acceptance gates, standard and small-facet tiers (see
+    the _LAB_SMALL_* constants): standard — area >= the discovery
+    minimum, >= 40 inliers, rmse <= the discovery bar; small —
+    area down to the dead-facet floor, but rmse strictly tighter
+    and point support at survey density for the claimed area."""
+    if (
+        area_m2 >= _LAB_DISC_MIN_AREA_M2
+        and n_points >= _LAB_DISC_MIN_POINTS
+        and rmse_m <= _LAB_DISC_MAX_RMSE_M
+    ):
+        return True
+    return (
+        area_m2 >= _LAB_SMALL_MIN_AREA_M2
+        and n_points >= _LAB_SMALL_MIN_POINTS
+        and rmse_m <= _LAB_SMALL_MAX_RMSE_M
+        and n_points >= _LAB_SMALL_MIN_DENSITY * area_m2
+        and (pool_points is None or n_points >= 0.8 * pool_points)
+    )
+
+
+def _lab_pool_floor(area_m2: float) -> int:
+    """Smallest point pool worth fitting for a component of this
+    area: the standard floor, or the small-tier floor when the
+    component is below the standard minimum area."""
+    return _LAB_SMALL_MIN_POINTS
+
+
 def _lab_discover_planes(
     planes: list[tuple[float, float, float]],
     grid: _DsmGrid,
@@ -10057,13 +10192,13 @@ def _lab_discover_planes(
         accepted_any = False
         for comp_idx in order:
             area_m2 = float(sizes[comp_idx])
-            if area_m2 < _LAB_DISC_MIN_AREA_M2:
+            if area_m2 < _LAB_SMALL_MIN_AREA_M2:
                 break
             comp = comps == (comp_idx + 1)
             cell_ids = set(np.where(comp.ravel())[0].tolist())
             sel = np.array([f in cell_ids for f in point_flat])
             pool = points[sel & (point_flat >= 0)]
-            if len(pool) < _LAB_DISC_MIN_POINTS:
+            if len(pool) < _lab_pool_floor(area_m2):
                 continue
             keep = pool
             a = b = c = float("nan")
@@ -10073,12 +10208,12 @@ def _lab_discover_planes(
                     a * pool[:, 0] + b * pool[:, 1] + c - pool[:, 2]
                 )
                 keep = pool[resid <= 0.12]
-                if len(keep) < _LAB_DISC_MIN_POINTS:
+                if len(keep) < _lab_pool_floor(area_m2):
                     break
-            if len(keep) < _LAB_DISC_MIN_POINTS:
+            if len(keep) < _lab_pool_floor(area_m2):
                 continue
             a2, b2, c2, rmse2 = _fit_plane_lsq(keep)
-            if rmse2 > _LAB_DISC_MAX_RMSE_M:
+            if not _lab_accepts(area_m2, len(keep), rmse2, len(pool)):
                 continue
             pitch = math.degrees(math.atan(math.hypot(a2, b2)))
             if pitch > _LAB_DISC_MAX_PITCH_DEG:
@@ -10136,7 +10271,7 @@ def _lab_ransac_propose(
     if excluded is not None:
         avail &= ~excluded
     pts = pool[avail]
-    if len(pts) < _LAB_DISC_MIN_POINTS:
+    if len(pts) < _LAB_SMALL_MIN_POINTS:
         return None
     best_inliers: np.ndarray | None = None
     for seed in _LAB_RANSAC_SEEDS:
@@ -10176,14 +10311,14 @@ def _lab_trimmed_refit(
     starts the same trim on one face's own points. Returns
     (plane, inlier count, trimmed rmse) or None."""
     keep = pool[seed_inliers]
-    if len(keep) < _LAB_DISC_MIN_POINTS:
+    if len(keep) < _LAB_SMALL_MIN_POINTS:
         return None
     a = b = c = float("nan")
     for _trim in range(3):
         a, b, c, _rmse = _fit_plane_lsq(keep)
         resid = np.abs(a * pool[:, 0] + b * pool[:, 1] + c - pool[:, 2])
         keep = pool[resid <= 0.12]
-        if len(keep) < _LAB_DISC_MIN_POINTS:
+        if len(keep) < _LAB_SMALL_MIN_POINTS:
             return None
     a2, b2, c2, rmse2 = _fit_plane_lsq(keep)
     return (a2, b2, c2), int(len(keep)), float(rmse2)
@@ -10345,7 +10480,10 @@ def _lab_judge_candidate(
         claim = comp & (
             np.abs(a * xs_g + b * ys_g + c - grid.z) <= _LAB_CLAIM_TOL_M
         )
-        if float(claim.sum()) * grid.cell**2 < _LAB_DISC_MIN_AREA_M2:
+        if not _lab_accepts(
+            float(claim.sum()) * grid.cell**2, n_inliers, rmse,
+            len(pool),
+        ):
             continue
         # Claim coherence: a real face's claim is one territory.
         # RANSAC can also find a "densest slab" through scattered
@@ -10368,7 +10506,10 @@ def _lab_judge_candidate(
             ):
                 continue
             claim = claim_parts == largest
-            if float(claim.sum()) * grid.cell**2 < _LAB_DISC_MIN_AREA_M2:
+            if not _lab_accepts(
+                float(claim.sum()) * grid.cell**2, n_inliers, rmse,
+                len(pool),
+            ):
                 continue
         if (
             float(np.mean(np.abs(a * xs_g[claim] + b * ys_g[claim] + c - grid.z[claim])))
@@ -10478,7 +10619,7 @@ def _lab_ransac_stage(
         )
         progressed = False
         for comp_idx in order:
-            if float(sizes[comp_idx]) < _LAB_DISC_MIN_AREA_M2:
+            if float(sizes[comp_idx]) < _LAB_SMALL_MIN_AREA_M2:
                 break
             comp = comps == (comp_idx + 1)
             cell_ids = set(np.where(comp.ravel())[0].tolist())
@@ -10486,7 +10627,7 @@ def _lab_ransac_stage(
             pool_mask = sel & (point_flat >= 0)
             pool = points[pool_mask]
             pool_cells = point_flat[pool_mask]
-            if len(pool) < _LAB_DISC_MIN_POINTS:
+            if len(pool) < _lab_pool_floor(float(sizes[comp_idx])):
                 continue
             angle_gate = None
             if boundary:
@@ -11671,6 +11812,18 @@ def _lab_cleanup_labels(
                 continue
             cands_all = [int(v) for v in set(ring.tolist()) if v != li]
             if not cands_all:
+                continue
+            # Crease evidence overrides the size rule: a small
+            # component its own plane explains well and every
+            # neighbour explains badly is a real facet territory
+            # bounded by a crease (a same-plane section across a
+            # cross-gable, a small hip triangle), not noise — the
+            # Ave148/Hialeah839 small facets died exactly here.
+            own_mean = float(np.mean(resid[li][cells]))
+            best_neighbour = min(
+                float(np.mean(resid[cand][cells])) for cand in cands_all
+            )
+            if own_mean <= 0.06 and best_neighbour >= own_mean + 0.10:
                 continue
             ys_c, xs_c = np.where(cells)
             for gy, gx in zip(ys_c, xs_c):

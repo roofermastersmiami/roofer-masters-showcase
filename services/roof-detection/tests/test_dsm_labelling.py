@@ -131,9 +131,13 @@ def test_discovery_recovers_an_unfitted_face_and_moves_its_area():
 
 
 def test_discovery_ignores_sub_threshold_components():
-    # A 1 x 1 m unexplained patch is below the 2 m^2 seed gate.
+    # A 0.6 x 0.6 m unexplained patch is below the dead-facet
+    # floor (0.5 m^2): no facet that small can ship, so no plane
+    # is earned. (A 1 x 1 m patch is ~10 sq ft — a REAL facet
+    # under Fredy's precision rule, recovered on the strict
+    # small-facet tier; see test_labelling_segmentation_fixes.)
     def plane_at(x, y):
-        if 15 <= x <= 16 and 5 <= y <= 6:
+        if 15 <= x <= 15.6 and 5 <= y <= 5.6:
             return (0.0, 0.0, 4.0), 0.0
         return (PLANE_LEFT, 0.0) if x <= 10 else (PLANE_RIGHT, 0.0)
 
@@ -391,7 +395,13 @@ def test_boundary_pass_recovers_a_hip_triangle():
         OUTLINE, partition,
     )
     assert result is not None
-    assert result["stats"]["boundary"] == 1
+    # The hip face is recovered exactly once, with its own plane.
+    # Stage attribution is NOT pinned: with the small-facet tier
+    # (Dec 8), bounded discovery's whole-pool trim now reaches
+    # this face first (its far-corner cells cross the seed
+    # tolerance); before the tier it was the boundary pass that
+    # recovered it. The boundary pass remains the route for
+    # faces discovery still cannot see.
     assert len(result["discovered"]) == 1
     a, b, c = result["discovered"][0]["plane"]
     assert a == pytest.approx(HIP_PLANE[0], abs=0.06)
