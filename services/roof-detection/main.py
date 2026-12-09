@@ -74,6 +74,34 @@ COVERAGE_GAP_ADJACENCY_M = float(os.getenv("COVERAGE_GAP_ADJACENCY_M", "1.0"))
 # sloped facet growing into an adjacent flat section whose points its
 # plane plainly does not fit.
 COVERAGE_EVIDENCE_RESIDUAL_M = float(os.getenv("COVERAGE_EVIDENCE_RESIDUAL_M", "0.20"))
+# Outline completion's evidenced strip (round 6, hull discipline):
+# how far past the last on-plane return a bare outline component
+# may be tiled from OUTSIDE evidence. The edge-support audit's
+# record is the measure: on the golden houses the last on-plane
+# return on a pitched eave stops up to ~0.7 m inside the true
+# edge (fascia/drip edge are not on the plane, returns thin out),
+# and OUTLINE_EDGE_AUDIT_TOL_M (1.0 m) flags overshoot only past
+# that band. A bare strip deeper than this with no return inside
+# it is outline the scan never saw as roof (Weston's county
+# outline sweeps a patio in, 1.0–1.2 m deep), not an eave.
+_OUTLINE_COMPLETION_STRIP_M = float(os.getenv("OUTLINE_COMPLETION_STRIP_M", "0.7"))
+# Flat-section evidence band (round 7): a near-flat facet's own
+# returns do not lie on its fitted plane the way a pitched facet's
+# do — tapered insulation, membrane build-up and curb/parapet
+# returns leave them systematically off-plane. Measured at Heron
+# (pro-comparison-fix7): the flat facet's bare-component points no
+# pitched plane explains sit 0.31–0.44 m off the flat plane, so the
+# strict 0.20 m residual refused the whole section (276.1 sq ft
+# lost, round 6 §2). A point no owner explains strictly therefore
+# still evidences a NEAR-FLAT owner (pitch at or below
+# FLAT_EVIDENCE_MAX_PITCH_DEG) when it sits within
+# FLAT_EVIDENCE_BAND_M of that owner's plane; a point another
+# owner explains strictly is contested and never band evidence.
+# A flat section is bounded by its parapet/edge, not by the spread
+# of its returns, so one inside evidence point for a flat owner
+# evidences the whole bare component (see _complete_outline).
+FLAT_EVIDENCE_MAX_PITCH_DEG = float(os.getenv("FLAT_EVIDENCE_MAX_PITCH_DEG", "3.0"))
+FLAT_EVIDENCE_BAND_M = float(os.getenv("FLAT_EVIDENCE_BAND_M", "0.50"))
 # Sequential RANSAC passes can split one physical roof face into several
 # near-parallel fragments: the first pass consumes only part of the face and
 # a later pass fits the rest with a slightly different pitch/offset. Left
@@ -2413,6 +2441,28 @@ def _grow_into_overhang_ring(
             if hull.geom_type == "Polygon" and not hull.is_empty:
                 zone = hull.intersection(component)
                 if not zone.is_empty:
+                    # Round 6 (hull discipline, Weston): the convex
+                    # hull of facet + accepted points annexes the
+                    # bays between chain branches — ground no
+                    # accepted return brackets. At Weston the south
+                    # facet's zone claimed 164.9 sq ft of plan in
+                    # which only 39 of 112 pool points lay on its
+                    # plane. Clip the zone to the corridor the
+                    # accepted points themselves support: within
+                    # RING_EVIDENCE_ADJACENCY_M of an accepted point
+                    # (the same distance the chaining rule uses), or
+                    # the facet's own ground.
+                    corridor = unary_union(
+                        [owner["polygon"]]
+                        + [
+                            Point(ax, ay).buffer(
+                                RING_EVIDENCE_ADJACENCY_M
+                            )
+                            for ax, ay in accepted
+                        ]
+                    )
+                    zone = zone.intersection(corridor)
+                if not zone.is_empty:
                     zones[index] = zone
         if not zones:
             continue
@@ -2479,14 +2529,28 @@ def _complete_outline(
 
     Evidence discipline: a county footprint can be drawn looser than
     the roof it traces (a slab or patio the survey swept into the
-    building polygon). When the caller supplies the fitting pool, a
-    bare component is tiled only if the scan actually saw the roof
-    there — a pool point inside the component, or one within
-    COVERAGE_GAP_ADJACENCY_M of it that an adjacent facet's plane
-    predicts within COVERAGE_EVIDENCE_RESIDUAL_M. A component with no
-    supporting return at all stays unclaimed rather than inventing
-    roof the point cloud never saw. Callers without a pool (unit
-    tests of the tiling itself) keep the unconditional behaviour.
+    building polygon). When the caller supplies the fitting pool,
+    only the part of a bare component the scan actually saw as roof
+    is tiled: the part within COVERAGE_GAP_ADJACENCY_M of a pool
+    point an adjacent facet's plane predicts within
+    COVERAGE_EVIDENCE_RESIDUAL_M (inside the component, or just
+    outside it — eave returns stop short of the true edge, so the
+    last stretch is evidenced from the roof side). A component with
+    no on-plane return at all stays unclaimed rather than inventing
+    roof the point cloud never saw.
+
+    Round 6 (hull discipline, Weston): the previous rule evidenced
+    the WHOLE component from any return — a point inside it at any
+    height, or one on-plane point near one edge — and the whole
+    component was then tiled. At Weston (16751 Royal Poinciana Dr)
+    the four bare components (43.6–85.6 sq ft of plan each, a patio
+    the county outline swept in) held 0–6 pool points apiece, NONE
+    on any adjacent plane, yet all four were tiled in full:
+    +255.4 sq ft of fitted surface the scan never saw, the core of
+    Weston's +13.9% fitted excess. The region rule below tiles only
+    the evidenced part; the rest stays bare for the coverage
+    review to flag. Callers without a pool (unit tests of the
+    tiling itself) keep the unconditional behaviour.
     """
     from shapely.ops import unary_union
 
@@ -2510,20 +2574,38 @@ def _complete_outline(
             if merged.geom_type == "Polygon" and merged.is_valid:
                 owner["polygon"] = merged
 
-    def evidenced(component: Polygon, owners: list[dict[str, Any]]) -> bool:
+    def evidenced_region(component: Polygon, owners: list[dict[str, Any]]):
+        """The part of `component` the pool evidences as roof: the
+        component within reach of a pool point lying on an adjacent
+        facet's plane. A point INSIDE the component is direct
+        evidence and reaches COVERAGE_GAP_ADJACENCY_M around
+        itself; a point outside it (the roof side — eave returns
+        stop short of the true edge) reaches only the measured
+        shortfall band, _OUTLINE_COMPLETION_STRIP_M: the golden
+        houses' last on-plane returns stop up to ~0.7 m inside
+        the true edge, and the edge-support audit flags outline
+        overshoot only beyond 1.0 m. Weston's bare strips run
+        1.0–1.2 m deep with NO return inside them; buffering the
+        outside points by the full adjacency tiled them whole.
+        None when no on-plane point is near; the whole component
+        when no pool was supplied."""
         if points is None or len(points) == 0:
-            return True
-        min_x, min_y, max_x, max_y = component.bounds
+            return component
         pad = COVERAGE_GAP_ADJACENCY_M
+        min_x, min_y, max_x, max_y = component.bounds
         near = points[
             (points[:, 0] >= min_x - pad) & (points[:, 0] <= max_x + pad)
             & (points[:, 1] >= min_y - pad) & (points[:, 1] <= max_y + pad)
         ]
+        buffers = []
+        flat_inside_evidence = False
+        strict_inside_owners: set[int] = set()
+        strict_inside_counts: dict[int, int] = {}
         for point in near:
             pt = Point(float(point[0]), float(point[1]))
-            if component.covers(pt):
-                return True
-            if component.distance(pt) <= COVERAGE_GAP_ADJACENCY_M and any(
+            if component.distance(pt) > pad:
+                continue
+            residuals = [
                 abs(
                     float(point[2])
                     - (
@@ -2532,11 +2614,82 @@ def _complete_outline(
                         + owner["c"]
                     )
                 )
-                <= COVERAGE_EVIDENCE_RESIDUAL_M
                 for owner in owners
+            ]
+            strict = [
+                residual <= COVERAGE_EVIDENCE_RESIDUAL_M
+                for residual in residuals
+            ]
+
+            def evidences(index: int) -> bool:
+                if strict[index]:
+                    return True
+                owner = owners[index]
+                if float(owner["pitch"]) > FLAT_EVIDENCE_MAX_PITCH_DEG:
+                    return False
+                if residuals[index] > FLAT_EVIDENCE_BAND_M:
+                    return False
+                # Band evidence is a fallback for points no owner
+                # explains strictly; a point another owner fits is
+                # contested and stays with the strict owner.
+                return not any(
+                    strict[other] for other in range(len(owners)) if other != index
+                )
+
+            if not any(evidences(i) for i in range(len(owners))):
+                continue
+            inside = component.covers(pt)
+            if inside:
+                for i in range(len(owners)):
+                    if strict[i]:
+                        strict_inside_counts[i] = (
+                            strict_inside_counts.get(i, 0) + 1
+                        )
+                        if strict_inside_counts[i] >= 2:
+                            strict_inside_owners.add(i)
+            if inside and any(
+                evidences(i)
+                for i, owner in enumerate(owners)
+                if float(owner["pitch"]) <= FLAT_EVIDENCE_MAX_PITCH_DEG
             ):
-                return True
-        return False
+                flat_inside_evidence = True
+            reach = pad if inside else _OUTLINE_COMPLETION_STRIP_M
+            buffers.append(pt.buffer(reach))
+        if len(strict_inside_owners) >= 2:
+            # Round 8 (SW302): a bare component holding returns
+            # that lie strictly on TWO adjacent facets' planes is
+            # an interior seam gap — measured roof ground enclosed
+            # by the two surfaces it separates, whose returns fell
+            # between the hulls. The whole component is evidenced
+            # and tiles among its owners along their intersection
+            # lines, as before the region discipline. The
+            # discipline's targets stay refused: a perimeter
+            # component evidenced by ONE owner only (the strip
+            # test's patio edge, Weston's swept-in patio) has no
+            # second plane vouching for its deep ground, and a
+            # component whose inside points are strict for one
+            # owner and only band-level for a flat owner is the
+            # contested case the band rule below already decides.
+            # Clipping SW302's seam gap to the buffers around its
+            # returns stranded real roof between the hulls; the
+            # drawing's labelling then reassigned the stranded
+            # strip across the scope boundary (facet-1's evidenced
+            # 175 sq ft gap clipped, the strip re-discovered as
+            # cover-plane fragments, the corroborated detachable
+            # split moved 448.0 -> 550.6 sq ft).
+            return component
+        if flat_inside_evidence:
+            # A flat section is bounded by its parapet/edge (the
+            # clip), not by the spread of its sparse returns: one
+            # inside point evidencing the flat owner evidences the
+            # whole bare component.
+            return component
+        if not buffers:
+            return None
+        region = component.intersection(unary_union(buffers))
+        if region.is_empty or region.area <= 1e-6:
+            return None
+        return region
 
     for component in _polygon_parts(uncovered):
         if component.is_empty or component.area <= 1e-6:
@@ -2548,8 +2701,10 @@ def _complete_outline(
         ]
         if not owners:
             owners = [min(records, key=lambda record: record["polygon"].distance(component))]
-        if not evidenced(component, owners):
+        region = evidenced_region(component, owners)
+        if region is None:
             continue
+        component = region
         owners.sort(key=lambda record: -record["point_count"])
         remainder: Any = component
         for owner in owners:
@@ -4282,6 +4437,31 @@ def _fitted_pair_classification(
 # pair. The guard band is set midway in the measured gap
 # (corner pairs ≤ 106°, opposing pairs ≥ 166°).
 _RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG = 135.0
+
+
+# The EMITTED demotion's opposing-azimuth floor (round 10,
+# Weston ridge↔hip totals convention). The emitted demotion
+# carried no azimuth guard at all until round 10, so the drawn
+# totals demoted Weston's (1,3) chain to hip (drawn hip 82.3 /
+# ridge 33.6 against the pro's 0.0 / 87.5) while the fitted
+# totals and the drawing-quality scorer — whose chord test
+# reads the same chain — classed it ridge. The guard is the
+# fitted path's, but its floor is calibrated on the EMITTED
+# population, which is not the fitted one: the pairs the
+# emitted demotion actually DECIDES (level chain + shortfall
+# over tolerance), measured on live geometry and the D1
+# fixtures, are Weston's (1,3) at 179.1° (pro ridge; shortfall
+# +0.43) and Maria's (2,4) west seam at 165.8° (pro hip;
+# shortfall +0.38, level on both sides — the D1 pinned
+# behaviour: a subordinate shoulder, not a section ridge).
+# Francisco's (4,5) at 169.5° is pro ridge and never triggers
+# (shortfall +0.19/+0.16, under tolerance). The floor sits in
+# the measured gap (165.8, 169.5). The fitted path keeps its
+# own 135° floor above: its band population differs — NW60's
+# fitted (0,2) pair at 154.0° (level, shortfall +0.62) is a
+# pro ridge the fitted demotion must never reach, and no
+# fitted pair in the band demotes on the pro evidence.
+_EMITTED_RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG = 167.0
 
 
 def _gradient_azimuth_diff_deg(
@@ -6537,6 +6717,56 @@ def _facet_across_segment(
     return None
 
 
+def _seam_line_deviation_m(
+    regions: list[Polygon],
+    planes: list[tuple[float, float, float]],
+) -> float:
+    """Length-weighted mean distance (metres) of the regions'
+    shared borders from their facet pairs' plane-intersection
+    lines — the drawing-quality seam gate's measure, read on a
+    candidate tiling in local coordinates. Pairs whose planes
+    make no line (near-parallel: step pairs, whose borders are
+    construction lines, not intersections) are skipped, as are
+    borders under the graph's minimum seam length. A tiling whose
+    seams sit on the lines scores ~0; a traced tiling whose
+    borders wander off the lines scores their wander. Used by the
+    surgery's candidate competition (round 9): the divergent
+    ruler cannot arbitrate there — a traced border coincides with
+    the facet across it by construction and scores a perfect 0.0
+    divergent without being anywhere near the seam."""
+    total_len = 0.0
+    weighted = 0.0
+    for i in range(len(regions)):
+        if regions[i].is_empty:
+            continue
+        for j in range(i + 1, len(regions)):
+            if regions[j].is_empty:
+                continue
+            shared_len = regions[i].boundary.intersection(
+                regions[j].boundary
+            ).length
+            if shared_len < _GRAPH_MIN_SEAM_M:
+                continue
+            line = _plane_intersection_line(planes[i], planes[j])
+            if line is None:
+                continue
+            la, lb, lc = line
+            norm = math.hypot(la, lb)
+            if norm <= 1e-12:
+                continue
+            samples = _shared_border_samples(regions[i], regions[j])
+            if not samples:
+                continue
+            mean_dev = sum(
+                abs(la * x + lb * y + lc) / norm for x, y in samples
+            ) / len(samples)
+            weighted += mean_dev * shared_len
+            total_len += shared_len
+    if total_len <= 0.0:
+        return 0.0
+    return weighted / total_len
+
+
 def _divergent_seam_ft(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -6933,6 +7163,7 @@ def _surgery_partition_boundaries(
     outline: Polygon,
     simplify_tol_m: float = 0.0,
     curved: dict[int, dict[str, Any]] | None = None,
+    reference_areas: list[float] | None = None,
 ) -> tuple[list[Polygon], dict[str, Any]]:
     """Boundary-graph surgery on the partition tiling (see the block
     comment above): shared seams become single straight segments of
@@ -6953,6 +7184,9 @@ def _surgery_partition_boundaries(
     labels = [partition[i] for i in active]
     planes = [plane_models[i] for i in active]
     count = len(active)
+    ref_active: list[float] | None = None
+    if reference_areas is not None and len(reference_areas) == len(partition):
+        ref_active = [float(reference_areas[i]) for i in active]
 
     # Phase 5d: curved facets, translated into active indexing.
     # A curved facet has no plane-intersection line with anything
@@ -7645,9 +7879,13 @@ def _surgery_partition_boundaries(
                 stats.get("junction_repairs", 0) + repairs)
         return targets
 
-    def attempt(clamp_m: float):
+    def attempt(clamp_m: float, use_ref_exception: bool = False):
         """One rebuild at the current snap set. Returns (regions,
-        None) or (None, reason)."""
+        None) or (None, reason). `use_ref_exception` enables the
+        fitted-reference exception in the area-drift check (see
+        below); the standard ladder runs without it, and a
+        with-exception rebuild competes with the ladder's result
+        on the divergent ruler (see the ladder)."""
         targets, moved = solve_targets(clamp_m)
         if jf_targets:
             # Junction-first junctions keep their corroborated
@@ -7782,6 +8020,23 @@ def _surgery_partition_boundaries(
             if regions[i].is_empty:
                 return None, f"facet_{active[i]}_lost_its_face"
             if ratios[i] < 0.6 or ratios[i] > 1.5:
+                # Fitted-reference exception: the ratio band judges
+                # the rebuild against the input tiling, but a tiling
+                # can itself sit far from the fit (the labelling's
+                # territory call is evidence, not ground truth). A
+                # rebuild that fails the band yet lands no further
+                # from the facet's fitted area than the tiling
+                # already was is restoring the fit, not inventing
+                # territory, and stands.
+                if (
+                    use_ref_exception
+                    and ref_active is not None
+                    and ref_active[i] > 0.0
+                ):
+                    if abs(regions[i].area - ref_active[i]) <= abs(
+                        labels[i].area - ref_active[i]
+                    ) + 1e-9:
+                        continue
                 return None, f"facet_{active[i]}_area_drift"
         stats["junctions_moved"] = moved
         stats["clamp_used_m"] = clamp_m
@@ -7810,6 +8065,35 @@ def _surgery_partition_boundaries(
     result = None
     divergent_before = _divergent_seam_ft(labels, planes, outline)
     stats["divergent_before_ft"] = divergent_before
+    # Round 9: a with-exception rebuild of the full snap set (see
+    # attempt()) is a CANDIDATE, never a verdict on its own: the
+    # area band can reject a rebuild that restores the fit
+    # (Weston: the labelled tiling starves a facet the planes give
+    # a third more territory, and the band reads the restoration
+    # as drift), and it can also accept one whose seams land off
+    # their lines (Francisco). The candidate therefore competes
+    # with the standard ladder's result on the seam-line
+    # deviation ruler (_seam_line_deviation_m — the drawing
+    # gate's own measure; the divergent ruler cannot arbitrate
+    # here, since a traced border scores a perfect 0.0 divergent
+    # by construction), and the standard result wins ties: it is
+    # the behaviour every house ships today. The candidate's
+    # stats are snapshotted and only adopted if it wins.
+    exc_candidate = None
+    exc_stats: dict[str, Any] | None = None
+    if ref_active is not None:
+        import copy as _copy
+
+        _saved_stats = _copy.deepcopy(stats)
+        exc_candidate, _exc_reason = attempt(
+            _SURGERY_JUNCTION_CLAMP_M, use_ref_exception=True
+        )
+        if exc_candidate is not None:
+            exc_stats = _copy.deepcopy(stats)
+        else:
+            exc_candidate = None
+        stats.clear()
+        stats.update(_saved_stats)
     while True:
         result, reason = attempt(_SURGERY_JUNCTION_CLAMP_M)
         if result is not None:
@@ -7850,6 +8134,27 @@ def _surgery_partition_boundaries(
         stats["chains_vetoed"] = vetoed
     if attempts:
         stats["earlier_attempts"] = attempts
+    if exc_candidate is not None:
+        exc_div = _seam_line_deviation_m(
+            [exc_candidate[i] for i in active], planes
+        )
+        std_div = (
+            _seam_line_deviation_m(
+                [result[i] for i in active], planes
+            )
+            if result is not None
+            else None
+        )
+        if std_div is None or exc_div < std_div:
+            result = exc_candidate
+            if exc_stats is not None:
+                stats.clear()
+                stats.update(exc_stats)
+            stats["divergent_before_ft"] = divergent_before
+            stats["divergent_after_ft"] = exc_div
+            stats["reference_exception"] = True
+            stats.pop("chains_vetoed", None)
+            stats.pop("earlier_attempts", None)
     if result is None:
         return fallback("attempts_exhausted: " + "; ".join(attempts))
     return [_dedupe_ring_points(polygon) for polygon in result], stats
@@ -8855,7 +9160,24 @@ def _demote_subordinate_ridges(
     valley to the main slope tops out above its own ridge, and
     the unguarded population demoted that ridge toward hip).
     Maria's pinned shoulder is unaffected: both its facets'
-    tops there are set by peak seams."""
+    tops there are set by peak seams.
+
+    Round 10 (Weston ridge↔hip totals convention): the fitted
+    path's demotion (_demote_fitted_subordinate_ridges) also
+    carries the study's second guard — an OPPOSING pair (two
+    slopes draining away from each other) is never demoted,
+    because its level seam is a section ridge by the pros'
+    convention however much higher a bigger section's ridge
+    sits. This emitted demotion was missing that guard, so the
+    two paths disagreed: at Weston the drawn totals demoted
+    the (1,3) pair (azimuth difference 179.1°) to hip (drawn
+    hip 82.3 / ridge 33.6 against the pro's 0.0 / 87.5) while
+    the fitted totals and the drawing-quality scorer — whose
+    chord test reads the same chain — classed it ridge. The
+    guard is applied here with the emitted path's own floor
+    (_EMITTED_RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG, calibrated on
+    the emitted population), so drawn totals, fitted totals
+    and the scorer read one convention."""
     if not any(cls == "ridge" for cls in pair_classes.values()):
         return
     seam_top: dict[int, float] = {}
@@ -8891,6 +9213,14 @@ def _demote_subordinate_ridges(
             continue
         i, j = sorted(pair)
         if curved and (i in curved or j in curved):
+            continue
+        if (
+            _gradient_azimuth_diff_deg(plane_models[i], plane_models[j])
+            >= _EMITTED_RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG
+        ):
+            # Opposing pair: a section ridge by the pros'
+            # convention (round 3 study; see the docstring) —
+            # never a subordinate shoulder.
             continue
         # Only near-level chains are demoted (see
         # _EMITTED_RIDGE_DEMOTE_MAX_SLOPE): the chain's own
@@ -9770,6 +10100,152 @@ def _facet_segment_keys(facet: dict[str, Any]) -> list[tuple]:
     return keys
 
 
+# Point-population height evidence for the scope tagger (round
+# 10, item 2): the tagger's height tests (the section's top, the
+# junction's house-side top, the joined facet's height band) were
+# read on the shipped rings' vertices — each facet's own PLANE
+# evaluated at tiling vertices. A tiling vertex can sit past the
+# physical section (the tiling fills to hull corners), so the
+# plane reading extrapolates upslope past the roof that exists:
+# round 8's hull-evidence tagger died of exactly this (a 62%
+# band reading on geometry the scan never saw), and round 9's
+# span front-end inherited it through heights. The LiDAR points
+# assigned to a facet cannot extrapolate — they stop where the
+# surface stops — so the same three quantities are also measured
+# on the point population: a point belongs to the facet whose
+# ring (plus a small edge tolerance, since returns stop short of
+# the true edge) contains it and whose plane it lies on within
+# the service's standing evidence residual, choosing the closest
+# plane when several facets claim it. Heights are the points'
+# own z, never a plane evaluation. The junction top per seam
+# reads the OUTSIDE facet's plane at the border projections of
+# its assigned points near the shared border — the border
+# itself from the shipped rings' shared boundary (the
+# labelling tiling's adjacency, not hull spans). The plane is
+# evaluated only where points actually are: a tiling seam that
+# runs past the physical junction has no points voting there,
+# so the reading cannot extrapolate along it; and a point's
+# own z is NOT used for the seam top, because a corridor of
+# points beside the line includes returns up the slope past it
+# (at SW302 a raw corridor maximum read the junction 0.13 m
+# high and refused a corroborated split). Where a facet or
+# seam has no assigned points, the tagger falls back to the
+# ring reading for that quantity, so the point evidence can
+# only replace an extrapolation with a measurement, never
+# remove evidence.
+_TAGGER_POINT_RING_TOLERANCE_M = 0.30
+_TAGGER_SEAM_CORRIDOR_M = 0.75
+_TAGGER_MIN_SHARED_BORDER_M = 0.5
+
+
+def _attach_point_height_evidence(
+    facets: list[dict[str, Any]],
+    points: np.ndarray | None,
+    to_local: Any,
+) -> None:
+    """Measure the tagger's height evidence on the LiDAR point
+    population and stash it on the facets (in place): `_point_z`
+    = (lo, hi) of the facet's assigned points' own z, and
+    `_seam_point_zmax` = {other facet index: highest assigned
+    point of THIS facet within the seam corridor of their shared
+    border}. See the constants above. Best-effort: any failure
+    leaves the facets untouched and the tagger reads the rings
+    exactly as before."""
+    if points is None or len(points) == 0 or len(facets) < 2:
+        return
+    try:
+        from shapely import contains_xy
+
+        rings: list[Any] = []
+        planes: list[tuple[float, float, float] | None] = []
+        for facet in facets:
+            ring = facet.get("boundary_latlon") or []
+            model = (facet.get("plane_model") or {}).get(
+                "z_equals_ax_plus_by_plus_c"
+            )
+            if len(ring) < 3 or not model:
+                rings.append(None)
+                planes.append(None)
+                continue
+            local_ring = [
+                to_local.transform(float(lon), float(lat))
+                for lat, lon, *_z in ring
+            ]
+            rings.append(Polygon(local_ring))
+            planes.append(
+                (float(model[0]), float(model[1]), float(model[2]))
+            )
+        xs = np.asarray(points[:, 0], dtype=float)
+        ys = np.asarray(points[:, 1], dtype=float)
+        zs = np.asarray(points[:, 2], dtype=float)
+        # Assignment: among facets whose ring (+ tolerance)
+        # contains the point and whose plane it lies on within
+        # the evidence residual, the closest plane owns it.
+        best_resid = np.full(len(points), np.inf)
+        owner = np.full(len(points), -1, dtype=int)
+        for i, (ring_poly, plane) in enumerate(zip(rings, planes)):
+            if ring_poly is None or plane is None:
+                continue
+            a, b, c = plane
+            resid = np.abs(zs - (a * xs + b * ys + c))
+            inside = contains_xy(
+                ring_poly.buffer(_TAGGER_POINT_RING_TOLERANCE_M), xs, ys
+            )
+            claim = (
+                inside
+                & (resid <= COVERAGE_EVIDENCE_RESIDUAL_M)
+                & (resid < best_resid)
+            )
+            owner[claim] = i
+            best_resid[claim] = resid[claim]
+        for i, facet in enumerate(facets):
+            mine = owner == i
+            if not mine.any():
+                continue
+            facet["_point_z"] = (
+                float(zs[mine].min()),
+                float(zs[mine].max()),
+            )
+        # Junction tops: per pair sharing a real border, each
+        # side's highest assigned point within the corridor.
+        for i in range(len(facets)):
+            if rings[i] is None:
+                continue
+            for j in range(i + 1, len(facets)):
+                if rings[j] is None:
+                    continue
+                shared = rings[i].boundary.intersection(
+                    rings[j].boundary
+                )
+                if shared.is_empty or shared.length < (
+                    _TAGGER_MIN_SHARED_BORDER_M
+                ):
+                    continue
+                corridor = shared.buffer(_TAGGER_SEAM_CORRIDOR_M)
+                near = contains_xy(corridor, xs, ys)
+                for side, other in ((i, j), (j, i)):
+                    sel = np.where(near & (owner == side))[0]
+                    if not len(sel):
+                        continue
+                    plane = planes[side]
+                    if plane is None:
+                        continue
+                    a, b, c = plane
+                    top = -math.inf
+                    for idx in sel:
+                        pt = Point(float(xs[idx]), float(ys[idx]))
+                        proj = shared.interpolate(shared.project(pt))
+                        top = max(top, a * proj.x + b * proj.y + c)
+                    if top > -math.inf:
+                        facets[side].setdefault(
+                            "_seam_point_zmax", {}
+                        )[other] = float(top)
+    except Exception:  # noqa: BLE001 — evidence is best-effort
+        for facet in facets:
+            facet.pop("_point_z", None)
+            facet.pop("_seam_point_zmax", None)
+
+
 def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     """Tag every facet with its structure membership (in place):
     `structure` ("main_house" | "detachable"), `section_id` and
@@ -9848,6 +10324,17 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                             entry["zmax"][i] = max(
                                 zmax, entry["zmax"].get(i, zmax)
                             )
+    # Round 10, item 2: where the point population measured a
+    # seam's per-side top, it replaces the ring-vertex reading in
+    # the seam table (the ring z is the facet's plane evaluated at
+    # tiling vertices, which extrapolates past the physical
+    # section; the points cannot — see
+    # _attach_point_height_evidence).
+    for (i, j), entry in seams.items():
+        for side, other in ((i, j), (j, i)):
+            zmax_map = facets[side].get("_seam_point_zmax") or {}
+            if other in zmax_map:
+                entry["zmax"][side] = float(zmax_map[other])
     flat = [
         i
         for i, facet in enumerate(facets)
@@ -9881,6 +10368,18 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             for p in (facets[i].get("boundary_latlon") or [])
             if len(p) > 2
         ]
+
+    def _facet_z_range(i: int) -> tuple[float, float] | None:
+        # The facet's height band: the point population's own
+        # (lo, hi) when measured (round 10, item 2 — points stop
+        # where the surface stops), else the ring vertices' range.
+        point_z = facets[i].get("_point_z")
+        if point_z is not None:
+            return float(point_z[0]), float(point_z[1])
+        zs = _ring_zs(i)
+        if not zs:
+            return None
+        return min(zs), max(zs)
 
     section_no = 0
     for members in components.values():
@@ -9924,7 +10423,11 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             set().union(*external.values()) if external else set()
         )
         comp_max_z = max(
-            (max(_ring_zs(i)) for i in members if _ring_zs(i)),
+            (
+                zr[1]
+                for i in members
+                if (zr := _facet_z_range(i)) is not None
+            ),
             default=None,
         )
         below_eaves = (
@@ -9945,10 +10448,10 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
         # scope-review reason when it is what keeps the section in.
         junction_band_worst: float | None = None
         for outside, seam_top in junction_zmax_by_outside.items():
-            zs = _ring_zs(outside)
-            if not zs:
+            z_range = _facet_z_range(outside)
+            if z_range is None:
                 continue
-            band_lo, band_hi = min(zs), max(zs)
+            band_lo, band_hi = z_range
             rise = band_hi - band_lo
             ratio = (
                 0.0
@@ -10106,6 +10609,8 @@ def _restore_scope_verdicts(
             facet.pop("section_reason", None)
         else:
             facet["section_reason"] = reason
+
+
 
 
 def _main_house_facets(
@@ -15817,6 +16322,129 @@ def _resolve_multipart_regions(
             return regions, reassigned
 
 
+_SLIVER_EXCISE_RADIUS_M = 0.03
+_SLIVER_PROXIMITY_M = 0.06
+_SLIVER_MIN_CONTACT_M = 1.0
+_SLIVER_MIN_AREA_SQM = 0.02
+_SLIVER_MAX_DONOR_SHARE = 0.05
+_SLIVER_MIN_CORE_SEPARATION_M = 0.15
+
+
+def _excise_outline_slivers(
+    regions: list[Polygon], outline: Polygon
+) -> list[Polygon]:
+    """Excise hair-thin outline spikes from labelled regions
+    (round 9).
+
+    A raster-labelled region can carry a spike a centimetre or
+    two wide that runs along the outline on top of a neighbour's
+    territory: the labelling's per-cell call at the eave line.
+    Both of the spike's edges then belong to the donor, so the
+    boundary graph chains the spike's inner edge into the seam
+    chain between the two real facets, and the shipped chain runs
+    metres off the pair's plane line, tracing the outline. The
+    spike is not a seam: deleting it from the donor leaves the
+    neighbour's own edge standing as perimeter there, and the
+    pair's genuine border becomes the only seam chain between
+    them.
+
+    Morphological opening at a small radius isolates everything
+    thinner than twice that radius. A leftover part is excised
+    only when it is a real sliver (area and length floors), runs
+    along the outline on its far side (proximity — the labelled
+    regions share borders only to within a hairline, never
+    exactly), and faces exactly one neighbour across its inner
+    edge over a real contact length. The donor must stay a single
+    polygon and never gives up more than a small share of its
+    area; anything else is left exactly as labelled."""
+    result = list(regions)
+    outline_band = outline.boundary.buffer(_SLIVER_PROXIMITY_M)
+    for i, region in enumerate(result):
+        if region.is_empty or region.geom_type != "Polygon":
+            continue
+        opened = region.buffer(-_SLIVER_EXCISE_RADIUS_M).buffer(
+            _SLIVER_EXCISE_RADIUS_M
+        )
+        if opened.is_empty or opened.geom_type != "Polygon":
+            continue
+        leftover = region.difference(opened)
+        donor_area = region.area
+        lost = 0.0
+        for part in _polygon_parts(leftover):
+            if (
+                part.is_empty
+                or part.geom_type != "Polygon"
+                or part.area < _SLIVER_MIN_AREA_SQM
+            ):
+                continue
+            rect = part.minimum_rotated_rectangle
+            if rect is None or rect.is_empty:
+                continue
+            coords = list(rect.exterior.coords)
+            sides = sorted(
+                math.hypot(
+                    coords[k + 1][0] - coords[k][0],
+                    coords[k + 1][1] - coords[k][1],
+                )
+                for k in range(4)
+            )
+            long_side = sides[-1]
+            if long_side < _SLIVER_MIN_CONTACT_M:
+                continue
+            on_outline = part.boundary.intersection(outline_band).length
+            if on_outline < 0.5 * long_side:
+                continue
+            # Peninsula test: a spike stands OFF its donor's opened
+            # core — the core reaches the outline somewhere else,
+            # and most of the spike's length is separated from the
+            # core by the neighbour's territory it overlays. A
+            # hairline crescent of the donor's own eave edge hugs
+            # the core along its whole length (samples sit within
+            # centimetres of it) and is not a spike, however thin:
+            # deleting one at Hialeah839 (0.13 m2 over two facets)
+            # flipped the drawing arbitration to a tiling whose
+            # ring areas inflated the combined total by eleven
+            # points. The median sample distance to the core must
+            # clear a real separation.
+            samples = _shared_border_samples(part, part, step_m=0.25)
+            if not samples:
+                continue
+            from shapely.geometry import Point as _Point
+
+            distances = sorted(
+                _Point(x, y).distance(opened) for x, y in samples
+            )
+            median_distance = distances[len(distances) // 2]
+            if median_distance < _SLIVER_MIN_CORE_SEPARATION_M:
+                continue
+            contacts = []
+            total_contact = 0.0
+            for j, other in enumerate(result):
+                if j == i or other.is_empty:
+                    continue
+                contact = part.boundary.intersection(
+                    other.boundary.buffer(_SLIVER_PROXIMITY_M)
+                ).length
+                if contact > 0.0:
+                    total_contact += contact
+                    contacts.append((contact, j))
+            if len(contacts) != 1:
+                continue
+            contact, _j = contacts[0]
+            if contact < _SLIVER_MIN_CONTACT_M:
+                continue
+            if contact < 0.8 * total_contact:
+                continue
+            if lost + part.area > _SLIVER_MAX_DONOR_SHARE * donor_area:
+                continue
+            donor_parts = _polygon_parts(result[i].difference(part))
+            if len(donor_parts) != 1:
+                continue
+            result[i] = donor_parts[0]
+            lost += part.area
+    return result
+
+
 def _labelled_attempt_once(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -15932,6 +16560,7 @@ def _labelled_attempt_once(
         outline,
         simplify_tol_m=_LAB_CHAIN_SIMPLIFY_TOL_M,
         curved=curved_map or None,
+        reference_areas=[p.area for p in ext_fitted],
     )
     if surgery_stats.get("fallback_reason"):
         # Phase 5e: a surgery that fell back returns the raw
@@ -15964,6 +16593,12 @@ def _labelled_attempt_once(
         curved=curved_map or None,
         step_from_index=len(fitted_polygons),
     )
+    # Round 9: excise outline-coincident sliver peninsulas before
+    # any total is measured on this tiling (see
+    # _excise_outline_slivers) — a sliver's inner edge is not a
+    # seam and must not enter the graph totals or the shipped
+    # rings.
+    result = _excise_outline_slivers(result, outline)
     totals = _graph_edge_totals(
         result, ext_planes, ext_pitches, outline,
         curved=curved_map or None,
@@ -17911,7 +18546,17 @@ def _facets_from_local_points(
     # finished facets — the reconciled seam classes and the ring
     # heights are the structural evidence, so this runs last. The
     # headline downstream sums main-house facets only.
+    # Round 10, item 2: the tagger's height tests are measured on
+    # the LiDAR point population first (points cannot extrapolate
+    # past the physical section the way plane-evaluated ring
+    # vertices can); the ring readings remain the fallback. The
+    # evidence is consumed by the tag call and popped — it is
+    # working state, not payload.
+    _attach_point_height_evidence(all_facets, unique_points, to_local)
     _tag_detachable_sections(all_facets)
+    for facet in all_facets:
+        facet.pop("_point_z", None)
+        facet.pop("_seam_point_zmax", None)
     # Drawing quality, measured on the exact rings that ship (after
     # conditioning, converter repair and the emitted-totals pass):
     # the confidence badge's drawing-side evidence. None when it
