@@ -2599,6 +2599,8 @@ def _complete_outline(
         ]
         buffers = []
         flat_inside_evidence = False
+        strict_inside_owners: set[int] = set()
+        strict_inside_counts: dict[int, int] = {}
         for point in near:
             pt = Point(float(point[0]), float(point[1]))
             if component.distance(pt) > pad:
@@ -2637,6 +2639,14 @@ def _complete_outline(
             if not any(evidences(i) for i in range(len(owners))):
                 continue
             inside = component.covers(pt)
+            if inside:
+                for i in range(len(owners)):
+                    if strict[i]:
+                        strict_inside_counts[i] = (
+                            strict_inside_counts.get(i, 0) + 1
+                        )
+                        if strict_inside_counts[i] >= 2:
+                            strict_inside_owners.add(i)
             if inside and any(
                 evidences(i)
                 for i, owner in enumerate(owners)
@@ -2645,6 +2655,29 @@ def _complete_outline(
                 flat_inside_evidence = True
             reach = pad if inside else _OUTLINE_COMPLETION_STRIP_M
             buffers.append(pt.buffer(reach))
+        if len(strict_inside_owners) >= 2:
+            # Round 8 (SW302): a bare component holding returns
+            # that lie strictly on TWO adjacent facets' planes is
+            # an interior seam gap — measured roof ground enclosed
+            # by the two surfaces it separates, whose returns fell
+            # between the hulls. The whole component is evidenced
+            # and tiles among its owners along their intersection
+            # lines, as before the region discipline. The
+            # discipline's targets stay refused: a perimeter
+            # component evidenced by ONE owner only (the strip
+            # test's patio edge, Weston's swept-in patio) has no
+            # second plane vouching for its deep ground, and a
+            # component whose inside points are strict for one
+            # owner and only band-level for a flat owner is the
+            # contested case the band rule below already decides.
+            # Clipping SW302's seam gap to the buffers around its
+            # returns stranded real roof between the hulls; the
+            # drawing's labelling then reassigned the stranded
+            # strip across the scope boundary (facet-1's evidenced
+            # 175 sq ft gap clipped, the strip re-discovered as
+            # cover-plane fragments, the corroborated detachable
+            # split moved 448.0 -> 550.6 sq ft).
+            return component
         if flat_inside_evidence:
             # A flat section is bounded by its parapet/edge (the
             # clip), not by the spread of its sparse returns: one
@@ -10228,6 +10261,8 @@ def _restore_scope_verdicts(
             facet.pop("section_reason", None)
         else:
             facet["section_reason"] = reason
+
+
 
 
 def _main_house_facets(
