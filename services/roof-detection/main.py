@@ -74,6 +74,17 @@ COVERAGE_GAP_ADJACENCY_M = float(os.getenv("COVERAGE_GAP_ADJACENCY_M", "1.0"))
 # sloped facet growing into an adjacent flat section whose points its
 # plane plainly does not fit.
 COVERAGE_EVIDENCE_RESIDUAL_M = float(os.getenv("COVERAGE_EVIDENCE_RESIDUAL_M", "0.20"))
+# Outline completion's evidenced strip (round 6, hull discipline):
+# how far past the last on-plane return a bare outline component
+# may be tiled from OUTSIDE evidence. The edge-support audit's
+# record is the measure: on the golden houses the last on-plane
+# return on a pitched eave stops up to ~0.7 m inside the true
+# edge (fascia/drip edge are not on the plane, returns thin out),
+# and OUTLINE_EDGE_AUDIT_TOL_M (1.0 m) flags overshoot only past
+# that band. A bare strip deeper than this with no return inside
+# it is outline the scan never saw as roof (Weston's county
+# outline sweeps a patio in, 1.0–1.2 m deep), not an eave.
+_OUTLINE_COMPLETION_STRIP_M = float(os.getenv("OUTLINE_COMPLETION_STRIP_M", "0.7"))
 # Sequential RANSAC passes can split one physical roof face into several
 # near-parallel fragments: the first pass consumes only part of the face and
 # a later pass fits the rest with a slightly different pitch/offset. Left
@@ -2413,6 +2424,28 @@ def _grow_into_overhang_ring(
             if hull.geom_type == "Polygon" and not hull.is_empty:
                 zone = hull.intersection(component)
                 if not zone.is_empty:
+                    # Round 6 (hull discipline, Weston): the convex
+                    # hull of facet + accepted points annexes the
+                    # bays between chain branches — ground no
+                    # accepted return brackets. At Weston the south
+                    # facet's zone claimed 164.9 sq ft of plan in
+                    # which only 39 of 112 pool points lay on its
+                    # plane. Clip the zone to the corridor the
+                    # accepted points themselves support: within
+                    # RING_EVIDENCE_ADJACENCY_M of an accepted point
+                    # (the same distance the chaining rule uses), or
+                    # the facet's own ground.
+                    corridor = unary_union(
+                        [owner["polygon"]]
+                        + [
+                            Point(ax, ay).buffer(
+                                RING_EVIDENCE_ADJACENCY_M
+                            )
+                            for ax, ay in accepted
+                        ]
+                    )
+                    zone = zone.intersection(corridor)
+                if not zone.is_empty:
                     zones[index] = zone
         if not zones:
             continue
@@ -2479,14 +2512,28 @@ def _complete_outline(
 
     Evidence discipline: a county footprint can be drawn looser than
     the roof it traces (a slab or patio the survey swept into the
-    building polygon). When the caller supplies the fitting pool, a
-    bare component is tiled only if the scan actually saw the roof
-    there — a pool point inside the component, or one within
-    COVERAGE_GAP_ADJACENCY_M of it that an adjacent facet's plane
-    predicts within COVERAGE_EVIDENCE_RESIDUAL_M. A component with no
-    supporting return at all stays unclaimed rather than inventing
-    roof the point cloud never saw. Callers without a pool (unit
-    tests of the tiling itself) keep the unconditional behaviour.
+    building polygon). When the caller supplies the fitting pool,
+    only the part of a bare component the scan actually saw as roof
+    is tiled: the part within COVERAGE_GAP_ADJACENCY_M of a pool
+    point an adjacent facet's plane predicts within
+    COVERAGE_EVIDENCE_RESIDUAL_M (inside the component, or just
+    outside it — eave returns stop short of the true edge, so the
+    last stretch is evidenced from the roof side). A component with
+    no on-plane return at all stays unclaimed rather than inventing
+    roof the point cloud never saw.
+
+    Round 6 (hull discipline, Weston): the previous rule evidenced
+    the WHOLE component from any return — a point inside it at any
+    height, or one on-plane point near one edge — and the whole
+    component was then tiled. At Weston (16751 Royal Poinciana Dr)
+    the four bare components (43.6–85.6 sq ft of plan each, a patio
+    the county outline swept in) held 0–6 pool points apiece, NONE
+    on any adjacent plane, yet all four were tiled in full:
+    +255.4 sq ft of fitted surface the scan never saw, the core of
+    Weston's +13.9% fitted excess. The region rule below tiles only
+    the evidenced part; the rest stays bare for the coverage
+    review to flag. Callers without a pool (unit tests of the
+    tiling itself) keep the unconditional behaviour.
     """
     from shapely.ops import unary_union
 
@@ -2510,20 +2557,35 @@ def _complete_outline(
             if merged.geom_type == "Polygon" and merged.is_valid:
                 owner["polygon"] = merged
 
-    def evidenced(component: Polygon, owners: list[dict[str, Any]]) -> bool:
+    def evidenced_region(component: Polygon, owners: list[dict[str, Any]]):
+        """The part of `component` the pool evidences as roof: the
+        component within reach of a pool point lying on an adjacent
+        facet's plane. A point INSIDE the component is direct
+        evidence and reaches COVERAGE_GAP_ADJACENCY_M around
+        itself; a point outside it (the roof side — eave returns
+        stop short of the true edge) reaches only the measured
+        shortfall band, _OUTLINE_COMPLETION_STRIP_M: the golden
+        houses' last on-plane returns stop up to ~0.7 m inside
+        the true edge, and the edge-support audit flags outline
+        overshoot only beyond 1.0 m. Weston's bare strips run
+        1.0–1.2 m deep with NO return inside them; buffering the
+        outside points by the full adjacency tiled them whole.
+        None when no on-plane point is near; the whole component
+        when no pool was supplied."""
         if points is None or len(points) == 0:
-            return True
-        min_x, min_y, max_x, max_y = component.bounds
+            return component
         pad = COVERAGE_GAP_ADJACENCY_M
+        min_x, min_y, max_x, max_y = component.bounds
         near = points[
             (points[:, 0] >= min_x - pad) & (points[:, 0] <= max_x + pad)
             & (points[:, 1] >= min_y - pad) & (points[:, 1] <= max_y + pad)
         ]
+        buffers = []
         for point in near:
             pt = Point(float(point[0]), float(point[1]))
-            if component.covers(pt):
-                return True
-            if component.distance(pt) <= COVERAGE_GAP_ADJACENCY_M and any(
+            if component.distance(pt) > pad:
+                continue
+            if any(
                 abs(
                     float(point[2])
                     - (
@@ -2535,8 +2597,18 @@ def _complete_outline(
                 <= COVERAGE_EVIDENCE_RESIDUAL_M
                 for owner in owners
             ):
-                return True
-        return False
+                reach = (
+                    pad
+                    if component.covers(pt)
+                    else _OUTLINE_COMPLETION_STRIP_M
+                )
+                buffers.append(pt.buffer(reach))
+        if not buffers:
+            return None
+        region = component.intersection(unary_union(buffers))
+        if region.is_empty or region.area <= 1e-6:
+            return None
+        return region
 
     for component in _polygon_parts(uncovered):
         if component.is_empty or component.area <= 1e-6:
@@ -2548,8 +2620,10 @@ def _complete_outline(
         ]
         if not owners:
             owners = [min(records, key=lambda record: record["polygon"].distance(component))]
-        if not evidenced(component, owners):
+        region = evidenced_region(component, owners)
+        if region is None:
             continue
+        component = region
         owners.sort(key=lambda record: -record["point_count"])
         remainder: Any = component
         for owner in owners:
