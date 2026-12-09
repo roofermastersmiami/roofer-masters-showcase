@@ -295,13 +295,27 @@ export function parseGoCardlessAccessToken(
  * Dec 7, 2026: roofers connect THEIR Stripe accounts through the
  * CRM, the way other platforms' clients do, with the platform
  * taking an application fee). Settled choices (Fredy delegated,
- * same day): EXPRESS accounts — Stripe carries onboarding, identity
- * verification, compliance and payouts, the fastest path for a
- * roofer to get connected. Onboarding is Stripe-hosted via Account
- * Links (return/refresh routes under /stripe-connect); status is
- * kept current by `account.updated` events on the Connect webhook
+ * same day): Stripe carries onboarding, identity verification,
+ * compliance and payouts, the fastest path for a roofer to get
+ * connected. Onboarding is Stripe-hosted via Account Links
+ * (return/refresh routes under /stripe-connect); status is kept
+ * current by `account.updated` events on the Connect webhook
  * endpoint and by an on-demand refresh in settings. Records live in
  * crm_company_stripe_accounts (migration 0113).
+ *
+ * Accounts v2 (Dec 8, 2026): Stripe retired v1 account creation for
+ * this platform's risk model — creating with the legacy `type`
+ * field is rejected when Stripe (not the platform) collects losses.
+ * New accounts are created through the Accounts v2 API
+ * (POST /v2/core/accounts) with the merchant configuration,
+ * dashboard "full" (v2 reserves the Express dashboard for accounts
+ * whose platform collects fees and losses — the opposite of the
+ * platform's elections), and responsibilities fees_collector and
+ * losses_collector both "stripe", matching the elections above.
+ * accountType records which API created the account ("v2" for every
+ * account created since; "express" only for legacy rows). v2
+ * accounts keep sending v1 snapshot events, so the Connect
+ * webhook's account.updated sync works for both shapes.
  *
  * Charge model — DIRECT charges (decided Dec 8, 2026, when Fredy
  * confirmed the platform's elections in the Stripe dashboard:
@@ -345,7 +359,9 @@ export type StripeConnectState = (typeof STRIPE_CONNECT_STATES)[number];
 /** One company's connected-account record for one environment. */
 export interface StripeConnectRecord {
   stripeAccountId: string;
-  accountType: "express";
+  /** Which Stripe API created the account: Accounts v2, or the
+   * legacy v1 Express flow (pre-Dec 8, 2026 rows only). */
+  accountType: "express" | "v2";
   chargesEnabled: boolean;
   payoutsEnabled: boolean;
   detailsSubmitted: boolean;

@@ -15,18 +15,18 @@ const replayWorkflow = readFileSync(
 );
 
 describe("drawing samples migration 0118", () => {
-  it("registers migration 0118 after 0117 and bumps the replay counts to 120", () => {
+  it("registers migration 0118 after 0117 and bumps the replay counts to 121", () => {
     const entry = journal.entries.find((item) => item.idx === 117);
     const previous = journal.entries.find((item) => item.idx === 116);
     expect(entry).toMatchObject({ idx: 117, tag: "0118_drawing_samples" });
     expect(previous).toMatchObject({ idx: 116, tag: "0117_financing_settings" });
     expect(entry!.when).toBeGreaterThan(previous!.when);
-    expect(journal.entries).toHaveLength(120);
-    expect(replayWorkflow).toContain("journal.entries.length !== 120");
-    expect(replayWorkflow).toContain("Expected 120 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 120");
+    expect(journal.entries).toHaveLength(121);
+    expect(replayWorkflow).toContain("journal.entries.length !== 121");
+    expect(replayWorkflow).toContain("Expected 121 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 121");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 120",
+      "max(sequence_no) FROM public.migration_replay_history) <> 121",
     );
     expect(replayWorkflow).toContain("Verify drawing samples (0118)");
   });

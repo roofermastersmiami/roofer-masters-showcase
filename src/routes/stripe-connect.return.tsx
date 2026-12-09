@@ -15,7 +15,7 @@ import {
 } from "@/lib/payments/stripe-connect.functions";
 
 /**
- * Where Stripe sends the owner back after hosted Express
+ * Where Stripe sends the owner back after hosted
  * onboarding (the account link's return_url). The page re-reads
  * the account from Stripe through the role-checked server function
  * — the company is re-derived from the signed-in caller, never
