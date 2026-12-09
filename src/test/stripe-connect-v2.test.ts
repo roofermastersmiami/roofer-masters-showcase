@@ -22,7 +22,9 @@ vi.mock("@/integrations/supabase/client.server", () => ({
 
 import {
   deriveStripeConnectState,
+  isStripeHostedUrl,
   isStripeRedirectUrl,
+  urlHost,
   type StripeConnectRecord,
 } from "@/lib/payments/provider";
 import {
@@ -220,5 +222,62 @@ describe("isStripeRedirectUrl", () => {
     expect(isStripeRedirectUrl("/stripe-connect/return")).toBe(false);
     expect(isStripeRedirectUrl("http://connect.stripe.com/setup")).toBe(false);
     expect(isStripeRedirectUrl(42)).toBe(false);
+  });
+});
+
+describe("isStripeHostedUrl", () => {
+  it("accepts the addresses Stripe serves Connect flows from", () => {
+    expect(isStripeHostedUrl("https://connect.stripe.com/setup/c/acct_test/token")).toBe(true);
+    expect(isStripeHostedUrl("https://dashboard.stripe.com/")).toBe(true);
+    expect(isStripeHostedUrl("https://dashboard.stripe.com/acct_test")).toBe(true);
+  });
+
+  it("rejects the CRM's own domain — the link that met a CRM login wall in Safari", () => {
+    // Fredy, Dec 8, 2026 (round 8): a handed-out link must never
+    // resolve to the app itself; its pages demand a CRM session
+    // the owner may not have in the browser he pastes it into.
+    expect(
+      isStripeHostedUrl("https://roofer-masters-crm.lovable.app/stripe-connect/refresh?env=live"),
+    ).toBe(false);
+    expect(
+      isStripeHostedUrl("https://roofer-masters-crm.lovable.app/stripe-connect/return?env=sandbox"),
+    ).toBe(false);
+    expect(
+      isStripeHostedUrl("https://connector-gateway.lovable.dev/stripe/v2/core/account_links"),
+    ).toBe(false);
+  });
+
+  it("rejects lookalike hosts, subdomains and userinfo tricks", () => {
+    expect(isStripeHostedUrl("https://connect.stripe.com.evil.example/setup")).toBe(false);
+    expect(isStripeHostedUrl("https://evil-connect.stripe.com/setup")).toBe(false);
+    expect(isStripeHostedUrl("https://connect.stripe.com@evil.example/setup")).toBe(false);
+    expect(isStripeHostedUrl("https://stripe.com/setup")).toBe(false);
+  });
+
+  it("rejects everything isStripeRedirectUrl rejects", () => {
+    expect(isStripeHostedUrl(undefined)).toBe(false);
+    expect(isStripeHostedUrl(null)).toBe(false);
+    expect(isStripeHostedUrl("")).toBe(false);
+    expect(isStripeHostedUrl("http://connect.stripe.com/setup")).toBe(false);
+    expect(isStripeHostedUrl("/stripe-connect/return")).toBe(false);
+    expect(isStripeHostedUrl(42)).toBe(false);
+  });
+});
+
+describe("urlHost", () => {
+  it("names only the host — never the single-use token in the path", () => {
+    expect(urlHost("https://connect.stripe.com/setup/c/acct_test/secret-token")).toBe(
+      "connect.stripe.com",
+    );
+    expect(urlHost("https://roofer-masters-crm.lovable.app/stripe-connect/refresh?env=live")).toBe(
+      "roofer-masters-crm.lovable.app",
+    );
+  });
+
+  it("returns null for values that are not URLs", () => {
+    expect(urlHost(undefined)).toBeNull();
+    expect(urlHost("")).toBeNull();
+    expect(urlHost("not a url")).toBeNull();
+    expect(urlHost(42)).toBeNull();
   });
 });

@@ -22,7 +22,7 @@ import {
   availableRails,
   formatFeePercent,
   GOCARDLESS_CONNECT,
-  isStripeRedirectUrl,
+  isStripeHostedUrl,
   parseGoCardlessAccessToken,
   railBlocker,
   stripeRequirementLabels,
@@ -417,6 +417,16 @@ export function PaymentSettings() {
  * screen wondering what happened (Dec 8, 2026). Status is
  * Stripe's own report — synced by the Connect webhook and by the
  * Check status button — never the CRM's guess.
+ *
+ * An onboarding Account Link is SINGLE-USE: visiting it spends it,
+ * and Stripe then bounces any later visit to the link's refresh
+ * URL — the CRM's own /stripe-connect/refresh page, which can only
+ * mint a replacement for a signed-in owner. So the panel's advice
+ * is copy FIRST, open in a real browser, and the Open button hands
+ * off in a new tab instead of navigating this page away: the
+ * earlier wording ("open it, and if it's blank copy it into
+ * Safari") walked the owner into the spent-link bounce and a CRM
+ * login wall in the other browser (Fredy, Dec 8, 2026, round 8).
  */
 function StripeConnectSection() {
   const qc = useQueryClient();
@@ -438,7 +448,12 @@ function StripeConnectSection() {
   // it when ready, can copy it, and — if Stripe's page opens blank
   // inside an app's built-in browser — can paste it into a real
   // browser instead. The browser is never handed a navigation the
-  // page hasn't validated and explained first.
+  // page hasn't validated and explained first. The link shown is
+  // asserted Stripe-hosted (the server asserts it too): it is
+  // Stripe's own connect.stripe.com address, carries its own
+  // authorization, and needs no CRM session in the browser that
+  // opens it. Because an onboarding link is single-use, the panel
+  // tells the owner to copy it BEFORE opening it anywhere.
   const [readyLink, setReadyLink] = useState<{
     url: string;
     mode: "onboarding" | "login";
@@ -452,7 +467,7 @@ function StripeConnectSection() {
       const { url } = await createLink({
         data: { environment, mode, origin: window.location.origin },
       });
-      if (!isStripeRedirectUrl(url))
+      if (!isStripeHostedUrl(url))
         throw new Error(
           "Stripe didn't return a usable link. Try again — if it keeps happening, note the time and contact support.",
         );
@@ -542,23 +557,44 @@ function StripeConnectSection() {
       {readyLink && (
         <div className="mt-3 rounded-xl border border-border bg-background p-3">
           <p className="text-sm font-medium">Your Stripe link is ready</p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {readyLink.mode === "login"
-              ? "Open your Stripe dashboard with the button below."
-              : "Continue your Stripe setup with the button below."}{" "}
-            If the Stripe page opens blank — that can happen inside an app's built-in browser — copy
-            this link and paste it into Safari or Chrome instead:
-          </p>
+          {readyLink.mode === "login" ? (
+            <p className="mt-1 text-sm text-muted-foreground">
+              Open your Stripe dashboard with the button below — it opens on Stripe&rsquo;s own
+              site, in a new tab.
+            </p>
+          ) : (
+            <p className="mt-1 text-sm text-muted-foreground">
+              This setup link works <strong>only once</strong> — opening it anywhere uses it up. The
+              reliable way: tap <strong>Copy link</strong> first, paste it into Safari or Chrome,
+              and finish your Stripe setup there. The link is Stripe&rsquo;s own address and needs
+              no CRM sign-in. If you open it here first, Stripe&rsquo;s page can come up blank
+              inside an app&rsquo;s built-in browser — and the link is then already used, so pasting
+              it elsewhere just lands back here. If that happens, tap Dismiss and then the setup
+              button again: you&rsquo;ll get a fresh link.
+            </p>
+          )}
           <p className="mt-2 break-all rounded bg-muted px-2 py-1 text-xs">{readyLink.url}</p>
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button asChild>
-              <a href={readyLink.url}>
+            {readyLink.mode === "onboarding" && (
+              <Button type="button" size="sm" onClick={() => void copyReadyLink()}>
+                Copy link
+              </Button>
+            )}
+            <Button asChild variant={readyLink.mode === "onboarding" ? "outline" : "default"}>
+              <a href={readyLink.url} target="_blank" rel="noreferrer">
                 {readyLink.mode === "login" ? "Open Stripe dashboard" : "Open Stripe setup"}
               </a>
             </Button>
-            <Button type="button" variant="outline" size="sm" onClick={() => void copyReadyLink()}>
-              Copy link
-            </Button>
+            {readyLink.mode === "login" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void copyReadyLink()}
+              >
+                Copy link
+              </Button>
+            )}
             <Button type="button" variant="ghost" size="sm" onClick={() => setReadyLink(null)}>
               Dismiss
             </Button>

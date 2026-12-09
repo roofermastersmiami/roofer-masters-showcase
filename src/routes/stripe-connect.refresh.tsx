@@ -5,7 +5,7 @@ import { z } from "zod";
 import { CrmLogo } from "@/components/site/CrmLogo";
 import { Button } from "@/components/ui/button";
 import type { PaymentEnvironment } from "@/lib/payments/provider";
-import { isStripeRedirectUrl } from "@/lib/payments/provider";
+import { isStripeHostedUrl } from "@/lib/payments/provider";
 import { createMyStripeConnectLink } from "@/lib/payments/stripe-connect.functions";
 
 /**
@@ -39,11 +39,13 @@ function StripeConnectRefresh() {
     })
       .then((result) => {
         if (cancelled) return;
-        // Never hand the browser a missing or malformed URL: that
-        // navigation lands on a blank page with no way back (the
-        // Dec 8, 2026 white screen). A bad link is just a failed
-        // refresh — show the error page instead.
-        if (isStripeRedirectUrl(result.url)) window.location.href = result.url;
+        // Never hand the browser a missing, malformed or
+        // non-Stripe URL: that navigation lands on a blank page
+        // with no way back (the Dec 8, 2026 white screen). The
+        // minted link must be Stripe's own address — anything else
+        // is just a failed refresh, and the error page below is
+        // shown instead.
+        if (isStripeHostedUrl(result.url)) window.location.href = result.url;
         else setFailed(true);
       })
       .catch(() => {
@@ -62,8 +64,10 @@ function StripeConnectRefresh() {
         {failed ? (
           <>
             <p className="mt-3 text-sm text-muted-foreground">
-              That setup link expired and a fresh one couldn't be created just now. Start again from
-              Plan &amp; billing — nothing you already entered is lost.
+              That setup link expired and a fresh one couldn&rsquo;t be created just now. A fresh
+              link can only be minted for a signed-in owner — so if this browser isn&rsquo;t signed
+              in to the CRM, sign in first. Then tap Continue Stripe setup in Plan &amp; billing and
+              you&rsquo;ll get a fresh link. Nothing you already entered is lost.
             </p>
             <Button asChild className="mt-6">
               <Link to="/dashboard/billing">Back to Plan &amp; billing</Link>
