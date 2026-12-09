@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  anchorTraceToHouse,
+  convexHullPx,
   detectTraceSegments,
   distanceToPolylines,
   grayscaleValues,
+  pointInPolygonPx,
   sobelEdgeMagnitude,
   type RgbImageData,
+  type TracedSegment,
 } from "@/lib/drawing-sample-autotrace";
 import {
   planProject,
@@ -142,6 +146,129 @@ const sample: DrawingSample = {
   strokes,
   createdAt: "2026-12-08T12:45:00Z",
 };
+
+/** A street scene: the job's house (bright outline + one seam),
+ * a NEIGHBOUR's house just as bright, and a long driveway line.
+ * Raw detection sees all of it; the anchored trace must propose
+ * only the job's house. */
+function syntheticStreet(): RgbImageData {
+  const width = 480;
+  const height = 360;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const set = (x: number, y: number, v: number) => {
+    const offset = (y * width + x) * 4;
+    data[offset] = v;
+    data[offset + 1] = v;
+    data[offset + 2] = v;
+    data[offset + 3] = 255;
+  };
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) set(x, y, 20);
+  const rect = (x0: number, y0: number, x1: number, y1: number, seamX: number) => {
+    for (let x = x0; x <= x1; x++)
+      for (const y of [y0, y0 + 1, y0 + 2, y1 - 2, y1 - 1, y1]) set(x, y, 235);
+    for (let y = y0; y <= y1; y++) {
+      for (const x of [x0, x0 + 1, x0 + 2, x1 - 2, x1 - 1, x1]) set(x, y, 235);
+      set(seamX, y, 235);
+      set(seamX + 1, y, 235);
+    }
+  };
+  rect(40, 40, 200, 160, 120); // the job's house
+  rect(300, 180, 440, 300, 370); // the neighbour's house
+  for (let x = 20; x <= 460; x++) for (const y of [328, 329, 330]) set(x, y, 235); // driveway
+  return { data, width, height };
+}
+
+const midpoint = (s: TracedSegment) => ({ x: (s.x1 + s.x2) / 2, y: (s.y1 + s.y2) / 2 });
+const TARGET = [
+  { x: 40, y: 40 },
+  { x: 200, y: 40 },
+  { x: 200, y: 160 },
+  { x: 40, y: 160 },
+];
+
+describe("auto trace house anchoring (Fredy, 2026-12-08)", () => {
+  it("raw detection really does see the whole street — the spray the anchor must tame", () => {
+    const segments = detectTraceSegments(syntheticStreet(), { minLengthPx: 40 });
+    // A long segment on the NEIGHBOUR's house exists in the raw set.
+    expect(segments.some((s) => midpoint(s).x > 280 && midpoint(s).y > 170)).toBe(true);
+    // And one along the driveway.
+    expect(segments.some((s) => Math.abs(midpoint(s).y - 329) <= 5 && s.lengthPx > 200)).toBe(true);
+  });
+
+  it("with a measurement footprint, only the job house's lines and corners come back", () => {
+    const segments = detectTraceSegments(syntheticStreet(), { minLengthPx: 40 });
+    const anchored = anchorTraceToHouse(segments, {
+      footprintsPx: [TARGET],
+      marginPx: 8,
+      cornerSnapPx: 16,
+    });
+    const all = [...anchored.outline, ...anchored.interior];
+    expect(all.length).toBeGreaterThanOrEqual(3);
+    // Nothing proposed belongs to the neighbour or the driveway.
+    for (const segment of all) {
+      const mid = midpoint(segment);
+      expect(mid.x).toBeLessThan(240);
+      expect(mid.y).toBeLessThan(200);
+    }
+    // The interior seam of the job house is found.
+    expect(
+      anchored.interior.some((s) => Math.abs(s.x1 - 120) <= 5 && Math.abs(s.x2 - 120) <= 5),
+    ).toBe(true);
+    // Corners: the house's own four corners, near the true ones.
+    expect(anchored.corners).toHaveLength(4);
+    for (const corner of TARGET) {
+      expect(anchored.corners.some((c) => Math.hypot(c.x - corner.x, c.y - corner.y) <= 8)).toBe(
+        true,
+      );
+    }
+  });
+
+  it("with only the geocoded address point, the building around it is segmented — the neighbour is still excluded", () => {
+    const segments = detectTraceSegments(syntheticStreet(), { minLengthPx: 40 });
+    const anchored = anchorTraceToHouse(segments, {
+      addressPx: { x: 120, y: 100 },
+      radiusPx: 150,
+      marginPx: 8,
+      cornerSnapPx: 20,
+    });
+    const all = [...anchored.outline, ...anchored.interior];
+    expect(all.length).toBeGreaterThanOrEqual(3);
+    for (const segment of all) {
+      const mid = midpoint(segment);
+      expect(mid.x).toBeLessThan(240);
+      expect(mid.y).toBeLessThan(200);
+    }
+    expect(anchored.corners.length).toBeGreaterThanOrEqual(4);
+    for (const corner of TARGET) {
+      expect(anchored.corners.some((c) => Math.hypot(c.x - corner.x, c.y - corner.y) <= 12)).toBe(
+        true,
+      );
+    }
+  });
+
+  it("with no anchor at all, nothing is proposed", () => {
+    const segments = detectTraceSegments(syntheticStreet(), { minLengthPx: 40 });
+    expect(anchorTraceToHouse(segments, {})).toEqual({
+      outline: [],
+      interior: [],
+      corners: [],
+      ring: [],
+    });
+  });
+
+  it("point-in-polygon and hull basics", () => {
+    expect(pointInPolygonPx({ x: 120, y: 100 }, TARGET)).toBe(true);
+    expect(pointInPolygonPx({ x: 370, y: 240 }, TARGET)).toBe(false);
+    const hull = convexHullPx([
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+      { x: 0, y: 10 },
+      { x: 5, y: 5 },
+    ]);
+    expect(hull).toHaveLength(4);
+  });
+});
 
 describe("sample export helpers", () => {
   it("fits the drawing + strokes into the plan view with margin", () => {

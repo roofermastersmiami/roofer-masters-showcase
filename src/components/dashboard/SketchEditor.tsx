@@ -116,7 +116,11 @@ import {
   type SampleStrokeTool,
 } from "@/lib/drawing-samples";
 import { rulerTicks } from "@/lib/sketch-ruler";
-import { detectTraceSegments, distanceToPolylines } from "@/lib/drawing-sample-autotrace";
+import {
+  anchorTraceToHouse,
+  detectTraceSegments,
+  type PxPoint,
+} from "@/lib/drawing-sample-autotrace";
 
 const Scene = lazy(() => import("./RoofScene"));
 
@@ -1449,10 +1453,19 @@ export function SketchEditor({
   }
 
   /** Auto trace: propose strokes from the aerial in the current
-   * view. The outline defaults to eave; other strong lines take
-   * the picker's current class. Everything lands as ordinary
-   * draft strokes — re-typable, undoable, deletable — because the
-   * trace PROPOSES and the roofer disposes. */
+   * view — FOR THIS JOB'S HOUSE ONLY (Fredy, 2026-12-08: the old
+   * trace "draws lines everywhere"). Detection reads the whole
+   * viewport, so every detected segment is anchored before it can
+   * land: when the job has a measured drawing, its footprint is
+   * the anchor and the trace proposes that footprint's outline
+   * corner-to-corner (corners refined onto detected edges) plus
+   * the detected seams INSIDE the footprint; when there is no
+   * measurement yet, the geocoded address point anchors a search
+   * region and the trace segments the building around it. Lines
+   * belonging to neighbouring houses, driveways, trees or shadows
+   * are dropped, never drawn. Everything that lands is an
+   * ordinary draft stroke — re-typable, undoable, deletable —
+   * because the trace PROPOSES and the roofer disposes. */
   async function runAutoTrace() {
     if (!geoRef || traceBusy) return;
     setTraceBusy(true);
@@ -1463,38 +1476,83 @@ export function SketchEditor({
         setError("Auto trace could not read the satellite image in this view.");
         return;
       }
-      const segments = detectTraceSegments(image, { minLengthPx: 36, maxSegments: 28 });
-      const outline = outerBoundaryPolylines(drawing);
-      const additions: SampleStroke[] = [];
-      let outlineCovered = false;
-      for (const segment of segments) {
-        const a = unprojectBase(segment.x1, segment.y1, baseElevation());
-        const b = unprojectBase(segment.x2, segment.y2, baseElevation());
+      // Detection looks wider than the old 28-segment cap: the
+      // anchor below drops every off-house line anyway, and at the
+      // old cap the target house's own seams lost the length race
+      // against streets and neighbours before the anchor ever saw
+      // them (acceptance runs: Maria kept 5 of 28 at cap 28, 11 at
+      // cap 64; Francisco 1 → 6).
+      const segments = detectTraceSegments(image, { minLengthPx: 36, maxSegments: 64 });
+
+      // The anchor, in the same image pixels the capture uses
+      // (projectBase — the capture composites the unrotated tile
+      // view, exactly like the old trace's unprojectBase calls).
+      const pxPerFoot = screenPxPerFoot();
+      const toPxPoint = (point: { x: number; z: number }): PxPoint => {
+        const projected = projectBase(point);
+        return { x: projected.px, y: projected.py };
+      };
+      const footprintsPx: PxPoint[][] = outerBoundaryPolylines(drawing)
+        .filter((line) => line.length >= 3)
+        .map((line) => line.map(toPxPoint));
+      const addressPlan = latLonToDrawingPoint(
+        geoRef.addressLatitude,
+        geoRef.addressLongitude,
+        geoRef,
+        0,
+      );
+      const addressPx = toPxPoint(addressPlan);
+      const anchored = anchorTraceToHouse(segments, {
+        footprintsPx,
+        addressPx,
+        radiusPx: Math.min(size.w, size.h) * 0.45,
+        marginPx: Math.max(6, 4 * pxPerFoot),
+        cornerSnapPx: Math.max(10, 6 * pxPerFoot),
+      });
+
+      const toStroke = (aPx: PxPoint, bPx: PxPoint, type: SampleEdgeType): SampleStroke | null => {
+        const a = unprojectBase(aPx.x, aPx.y, baseElevation());
+        const b = unprojectBase(bPx.x, bPx.y, baseElevation());
         const pa: SampleStrokePoint = { x: a.x, z: a.z };
         const pb: SampleStrokePoint = { x: b.x, z: b.z };
-        if (Math.hypot(pb.x - pa.x, pb.z - pa.z) < 3) continue;
-        const onOutline =
-          distanceToPolylines(pa, outline) <= 5 && distanceToPolylines(pb, outline) <= 5;
-        if (onOutline) outlineCovered = true;
-        additions.push({
-          id: newStrokeId(),
-          type: onOutline ? "eave" : sampleType,
-          tool: "segment",
-          points: [pa, pb],
-        });
-      }
-      if (!outlineCovered) {
-        // The outline is the minimum promise: when the imagery
-        // detection missed it, propose the drawing's own outer
-        // boundary as eave strokes instead.
-        for (const line of outline) {
-          if (line.length >= 2)
-            additions.push({ id: newStrokeId(), type: "eave", tool: "freehand", points: line });
+        if (Math.hypot(pb.x - pa.x, pb.z - pa.z) < 3) return null;
+        return { id: newStrokeId(), type, tool: "segment", points: [pa, pb] };
+      };
+
+      const additions: SampleStroke[] = [];
+      // The outline is drawn corner-to-corner from the identified
+      // corners of THIS house — never as raw viewport segments.
+      if (anchored.corners.length >= 3) {
+        for (let i = 0; i < anchored.corners.length; i++) {
+          const stroke = toStroke(
+            anchored.corners[i]!,
+            anchored.corners[(i + 1) % anchored.corners.length]!,
+            "eave",
+          );
+          if (stroke) additions.push(stroke);
         }
+      } else {
+        for (const segment of anchored.outline) {
+          const stroke = toStroke(
+            { x: segment.x1, y: segment.y1 },
+            { x: segment.x2, y: segment.y2 },
+            "eave",
+          );
+          if (stroke) additions.push(stroke);
+        }
+      }
+      // The seams inside the house take the picker's current class.
+      for (const segment of anchored.interior) {
+        const stroke = toStroke(
+          { x: segment.x1, y: segment.y1 },
+          { x: segment.x2, y: segment.y2 },
+          sampleType,
+        );
+        if (stroke) additions.push(stroke);
       }
       if (!additions.length) {
         setError(
-          "Auto trace found no confident lines in this view — zoom in on the roof and try again.",
+          "Auto trace found no lines on this house in this view — zoom in on the roof and try again.",
         );
         return;
       }
@@ -3988,9 +4046,10 @@ export function SketchEditor({
                   <ScanLine /> {traceBusy ? "Tracing…" : "Auto trace"}
                 </Button>
                 <p className="mt-1.5 text-[11px] text-muted-foreground">
-                  Auto trace — check and adjust the lines. It proposes the roof outline (as eaves)
-                  and the strongest seams it can see in the aerial; every traced line lands as a
-                  normal stroke you can re-type, undo or delete.
+                  Auto trace — check and adjust the lines. It finds THIS job's house in the aerial
+                  and proposes only that house: its outline corner to corner (as eaves) and the
+                  seams inside it. Nothing is drawn on neighbouring houses. Every traced line lands
+                  as a normal stroke you can re-type, undo or delete.
                   {!geoRef
                     ? " Auto trace needs a satellite reference — this drawing has none."
                     : ""}
