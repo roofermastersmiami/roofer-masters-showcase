@@ -170,6 +170,17 @@ SCOUT_APPENDAGE_MIN_INLIER_SHARE = float(
 SCOUT_APPENDAGE_MIN_INTERIOR_POINTS = int(
     os.getenv("SCOUT_APPENDAGE_MIN_INTERIOR_POINTS", "25")
 )
+# The sliver must also be a substantial share of the in-footprint
+# points, not a trace: a truncated appendage attaches along a
+# whole edge, so its sliver is a real strip of the roof (SW302's
+# cover: 248 of 1,515 in-footprint points, 16%). A plane with
+# only a trace inside (Hialeah 839: 34 of 2,766, 1.2% — a minor
+# surface on a complex roof) is not a truncated appendage, and
+# extending the footprint for it refits — and can re-segment —
+# a roof that was already measured correctly.
+SCOUT_APPENDAGE_MIN_SUPPORT_SHARE = float(
+    os.getenv("SCOUT_APPENDAGE_MIN_SUPPORT_SHARE", "0.05")
+)
 # Phase 5h outline policy (prototype): the drawing outline starts
 # from _drawing_outline's result, then each of its edges is shifted
 # outward by the extent the fit pool itself measures along that
@@ -4614,8 +4625,11 @@ def _scout_appendage_planes(
       such plane);
     - the same plane is supported INSIDE the footprint by at
       least SCOUT_APPENDAGE_MIN_INTERIOR_POINTS fit points the
-      fitted planes do not explain (the appendage's in-footprint
-      sliver; a neighbour's roof, however coplanar, has none).
+      fitted planes do not explain, and those points are at
+      least SCOUT_APPENDAGE_MIN_SUPPORT_SHARE of all in-footprint
+      fit points (the appendage's in-footprint sliver; a
+      neighbour's roof, however coplanar, has none, and a minor
+      surface's trace is not a sliver).
 
     Returns (plane, interior_support_centroid_xy) pairs.
     """
@@ -4701,6 +4715,10 @@ def _scout_appendage_planes(
                     > COVERAGE_EVIDENCE_RESIDUAL_M
                 )
             if int(support.sum()) < SCOUT_APPENDAGE_MIN_INTERIOR_POINTS:
+                continue
+            if int(support.sum()) < (
+                SCOUT_APPENDAGE_MIN_SUPPORT_SHARE * len(inside_fit)
+            ):
                 continue
             support_centroid = inside_fit[support][:, :2].mean(axis=0)
             found.append(

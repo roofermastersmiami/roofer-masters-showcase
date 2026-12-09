@@ -64,6 +64,23 @@ def test_detects_truncated_cover_plane():
     assert abs(c - COVER[2]) < 0.15
 
 
+def test_trace_sliver_no_plane():
+    # Hialeah 839's configuration: the appendage plane has a
+    # real but tiny in-footprint trace (a minor surface on a big
+    # roof — support well above the absolute floor but a small
+    # share of the in-footprint points). Extending the footprint
+    # for it would refit a roof that already measures correctly.
+    south = _grid(0.5, 19.5, 0.5, 6.5, 0.35, GABLE_PLANES[0])
+    north = _grid(0.5, 19.5, 7.5, 13.5, 0.35, GABLE_PLANES[1])
+    sliver = _grid(4.0, 14.0, 0.2, 0.9, 0.35, COVER)
+    fit = np.vstack([south, north, sliver])
+    out = _cover_out_points()
+    found = _scout_appendage_planes(
+        FOOTPRINT, fit, out[:40], out[40:], GABLE_PLANES
+    )
+    assert found == []
+
+
 def test_no_sliver_no_plane():
     fit = _house_fit_points(with_sliver=False)
     out = _cover_out_points()
