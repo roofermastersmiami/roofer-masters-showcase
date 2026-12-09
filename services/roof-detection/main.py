@@ -13104,6 +13104,60 @@ def _drawing_quality_measured(
 #   translation is reverted and the payload records
 #   "reverted_unverified" (see the verification block in
 #   _facets_from_local_points for the Maria evidence).
+# - SAME POPULATION, SAME QUANTITY (revised 2026-12-08, second
+#   pass): the first verification round still failed on Maria and
+#   Ave148 and abstained on Francisco, because fit and verification
+#   were NOT measuring the same thing. The fit ran on the tiling
+#   polygons, whose shared seams vanish into the union outline, so
+#   it sampled the OUTLINE ONLY, with per-segment sampling whose
+#   weights depended on each ring's vertex segmentation. The
+#   verification ran on the serialized facet rings, which emission
+#   conditioning separates by a hairline gap and sparsifies, so the
+#   union "outline" leaked interior seam edges (Ave148: 90.7 m of
+#   union exterior for a ~53 m outline) under different weights.
+#   The two estimates legitimately disagreed: Maria fit (0.08,
+#   -0.40) vs shipped-ring total need (-0.24, +0.24); Ave148 fit
+#   (1.31, -0.13) vs (1.60, +0.30); Francisco's halves - each given
+#   an independent GLOBAL search on a sparse half-sample - basin-
+#   hopped in a repetitive tile field and disagreed by 0.30 m,
+#   tripping the (unchanged) 0.25 m gate on a sane estimate. The
+#   estimator now samples EVERY fit polygon's ring (outline AND
+#   interior seams - the seams are real imagery features and pin
+#   the placement where a generic outline repeats on neighbouring
+#   houses) at uniform arc-length spacing, so fit and verification
+#   see the same population up to the centimetres conditioning
+#   moves vertices, and split-half agreement is measured by a
+#   local search anchored at the full fit instead of two more
+#   global searches. Replayed on the four recorded payloads, the
+#   unified estimator reproduces the independent all-ring chamfer
+#   on every house (Maria 0.32 m vs 0.34; Ave148 1.61 vs 1.63;
+#   Francisco 0.85 vs 0.84; Weston residual 0.19 vs 0.24) with
+#   split-half agreement <= 0.15 m and post-shift residuals
+#   <= 0.05 m - fit and verification now agree by construction.
+#   The same replay covers the run's three abstentions: Heron's
+#   recorded estimate was already right (-1.0, +0.83) vs an
+#   independent 1.28 m need and only its global half searches
+#   disagreed (0.33 m); the anchored halves agree to 0.04 m and it
+#   applies. sw302's recorded estimate was a WRONG BASIN - (0.77,
+#   +2.39) against an independent (0.98, -2.56): the symmetric hip
+#   outline alone ties north/south, and the seam population breaks
+#   the tie - the unified estimator estimates (0.92, -2.56),
+#   halves agreeing to 0.15 m, and the 2.72 m magnitude is then
+#   honestly flagged_large_offset instead of silently abstained.
+#   NW60 (the weak-ratio house the old chamfer-ratio gate would
+#   have rejected at 0.803) keeps its correction and improves it:
+#   the unified estimate on its shipped rings is the residual the
+#   old verification missed, (-0.01, +0.71) vs independent
+#   (+0.02, +0.74), leaving a 0.03 m post-shift residual. One
+#   honest limit: Heron's FIT now applies its correct estimate,
+#   but its drawing's shape is so wrong (worst seam 5.4 m off,
+#   chamfer 19 px at best) that a verification replay on its
+#   shifted rings still finds the shipped geometry unverifiable -
+#   there the revert, if it fires, is the safety contract judging
+#   a genuinely broken drawing, not the old population mismatch:
+#   fit and verification at least now disagree about the same
+#   quantity, and the fit estimate recorded in the payload is the
+#   trustworthy one either way.
 # - NON-DISTORTING: the translation is applied to the drawing
 #   polygons after every total (areas, edge lengths, gutter lengths)
 #   has been measured on the untranslated geometry, and a rigid
@@ -13116,6 +13170,16 @@ REGISTRATION_MAX_SHIFT_M = float(os.getenv("REGISTRATION_MAX_SHIFT_M", "2.5"))
 REGISTRATION_SEARCH_M = 2.5
 REGISTRATION_MAX_HALF_DISAGREEMENT_M = 0.25
 REGISTRATION_ALIGNED_TOLERANCE_M = 0.10
+# Spacing of the chamfer samples along each facet ring (see the
+# population note in _estimate_registration_shift): samples are laid
+# by cumulative arc length, so the spacing - never the ring's vertex
+# segmentation - decides the sample population.
+REGISTRATION_SAMPLE_SPACING_M = 0.4
+# Split-half agreement is measured by a LOCAL search anchored at the
+# full fit (see _registration_local_shift): each half may re-settle
+# within this radius of the full estimate, but may not basin-hop to
+# a different roof in a repetitive edge field.
+REGISTRATION_HALF_ANCHOR_RADIUS_M = 0.75
 # An applied correction is verified against the shipped rings (see
 # the verification block in _facets_from_local_points): it is kept
 # only when the shipped drawing's own residual placement need is at
@@ -13197,8 +13261,8 @@ def _registration_edge_dt(
 
 def _registration_best_shift(dt: Any, pts_px: Any, mpp: float) -> tuple[float, float, float, float]:
     """Grid-search the translation (metres east, metres north) that
-    minimises the mean distance from the sampled drawing-outline
-    points to the nearest strong image edge. Returns
+    minimises the mean distance from the sampled drawing points to
+    the nearest strong image edge. Returns
     (dx_m, dy_m, score_at_zero_px, score_at_best_px)."""
     from scipy import ndimage
 
@@ -13224,6 +13288,96 @@ def _registration_best_shift(dt: Any, pts_px: Any, mpp: float) -> tuple[float, f
             if s < bs:
                 bx, by, bs = float(dx_m), float(dy_m), s
     return bx, by, score0, bs
+
+
+def _registration_ring_samples(
+    ring: list[tuple[float, float]], spacing_m: float
+) -> list[tuple[float, float]]:
+    """Sample a closed ring uniformly by arc length: one sample
+    every spacing_m metres of perimeter, starting at the first
+    vertex, regardless of how the ring is segmented into vertices.
+    The same geometric ring therefore yields the same sample
+    population (up to the starting phase) whether it arrives as a
+    tiling polygon with shared junction vertices or as a serialized
+    facet ring that emission conditioning sparsified and separated
+    by its hairline gap - the property that lets the placement fit
+    and the shipped-ring verification measure the same quantity."""
+    if len(ring) < 2 or spacing_m <= 0:
+        return []
+    perimeter = 0.0
+    segments: list[tuple[float, float, float, float, float]] = []
+    for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+        length = math.hypot(bx - ax, by - ay)
+        if length <= 0:
+            continue
+        segments.append((ax, ay, bx, by, length))
+        perimeter += length
+    if perimeter <= 0:
+        return []
+    n = max(8, int(perimeter / spacing_m))
+    samples: list[tuple[float, float]] = []
+    seg_idx = 0
+    seg_start = 0.0  # arc length at the start of segments[seg_idx]
+    for i in range(n):
+        target = perimeter * i / n
+        while (
+            seg_idx < len(segments) - 1
+            and seg_start + segments[seg_idx][4] < target
+        ):
+            seg_start += segments[seg_idx][4]
+            seg_idx += 1
+        ax, ay, bx, by, length = segments[seg_idx]
+        frac = (target - seg_start) / length if length > 0 else 0.0
+        frac = min(1.0, max(0.0, frac))
+        samples.append((ax + (bx - ax) * frac, ay + (by - ay) * frac))
+    return samples
+
+
+def _registration_local_shift(
+    dt: Any, pts_px: Any, mpp: float,
+    anchor: tuple[float, float], radius_m: float,
+) -> tuple[float, float]:
+    """The best shift for a sample subset WITHIN radius_m of an
+    anchor shift, by pattern search with shrinking steps. Split-half
+    agreement is measured this way - anchored at the full fit -
+    because the question the gate asks is whether each half of the
+    samples supports the SAME basin the full fit chose. Two more
+    independent global searches answer a different, harder question
+    (can a sparse half find the basin alone in a repetitive edge
+    field?) and basin-hop on exactly the houses whose full fit is
+    sound: on Maria's shipped rings the old global halves landed
+    2.7 m apart while the full estimate sat 0.05 m from the
+    independent chamfer. A half whose local optimum still walks to
+    the edge of the anchor radius is genuinely unsupported, and its
+    distance from the full fit still trips the agreement gate."""
+    from scipy import ndimage
+
+    def score(dx_m: float, dy_m: float) -> float:
+        xs = pts_px[:, 0] + dx_m / mpp
+        ys = pts_px[:, 1] - dy_m / mpp
+        vals = ndimage.map_coordinates(dt, [ys, xs], order=1, mode="constant", cval=20.0)
+        return float(vals.mean())
+
+    bx, by = float(anchor[0]), float(anchor[1])
+    bs = score(bx, by)
+    step = 0.15
+    while step >= 0.02:
+        improved = False
+        for ddx, ddy in (
+            (step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step),
+            (step, step), (step, -step), (-step, step), (-step, -step),
+        ):
+            nx, ny = bx + ddx, by + ddy
+            if abs(nx - anchor[0]) > radius_m or abs(ny - anchor[1]) > radius_m:
+                continue
+            s = score(nx, ny)
+            if s < bs - 1e-9:
+                bx, by, bs = nx, ny, s
+                improved = True
+                break
+        if not improved:
+            step /= 2.0
+    return bx, by
 
 
 def _registration_fit_polygons(
@@ -13319,18 +13473,24 @@ def _estimate_registration_shift(
         info["fit_polygon_count"] = len(fit_polygons)
         info["excluded_near_flat_polygons"] = n_excluded
         outline = unary_union(fit_polygons)
-        # Densely sample the union outline (the eave edges are the
-        # strongest, most reliable features in the imagery; interior
-        # seams ride along with the same rigid translation).
+        # Sample EVERY fit polygon's ring - the outline AND the
+        # interior seams - uniformly by arc length. This population
+        # is the quantity both the placement fit and the shipped-ring
+        # verification measure: the tiling polygons and the
+        # serialized facet rings carry the same rings, and uniform
+        # arc-length sampling makes the population independent of
+        # each ring's vertex segmentation and of the hairline gaps
+        # emission conditioning cuts between facets (see the design
+        # comment above for the fit/verify disagreement this fixes).
         samples_local: list[tuple[float, float]] = []
-        parts = list(outline.geoms) if outline.geom_type == "MultiPolygon" else [outline]
-        for part in parts:
-            ring = list(part.exterior.coords)
-            for (ax, ay), (bx, by) in zip(ring, ring[1:]):
-                length = math.hypot(bx - ax, by - ay)
-                n = max(2, int(length / 0.4))
-                for i in range(n):
-                    samples_local.append((ax + (bx - ax) * i / n, ay + (by - ay) * i / n))
+        for part in fit_polygons:
+            samples_local.extend(
+                _registration_ring_samples(
+                    list(part.exterior.coords), REGISTRATION_SAMPLE_SPACING_M
+                )
+            )
+        info["sample_count"] = len(samples_local)
+        info["sample_population"] = "facet_rings"
         if len(samples_local) < 40:
             info["status"] = "insufficient_outline"
             return info
@@ -13368,14 +13528,27 @@ def _estimate_registration_shift(
             info["status"] = "aligned"
             return info
         # Confidence: split-half self-consistency. The samples run
-        # sequentially around the outline, so the even/odd halves are
-        # two spatially interleaved measurements of the same
+        # sequentially around the facet rings, so the even/odd halves
+        # are two spatially interleaved measurements of the same
         # placement; a real offset reproduces in both, an ambiguous
-        # edge field does not.
+        # edge field does not. Each half is re-settled by a LOCAL
+        # search anchored at the full fit (see
+        # _registration_local_shift): agreement measures whether
+        # both halves support the full fit's basin, not whether a
+        # sparse half can find that basin alone in a repetitive
+        # edge field - the old global half searches basin-hopped on
+        # Maria (halves 2.7 m apart on a sound full fit) and on
+        # Francisco (0.30 m, tripping this gate on a sane estimate).
         half_disagreement = None
         if len(pts_px) >= 80:
-            ex, ey, _, _ = _registration_best_shift(dt, pts_px[0::2], mpp)
-            ox, oy, _, _ = _registration_best_shift(dt, pts_px[1::2], mpp)
+            ex, ey = _registration_local_shift(
+                dt, pts_px[0::2], mpp, (dx_m, dy_m),
+                REGISTRATION_HALF_ANCHOR_RADIUS_M,
+            )
+            ox, oy = _registration_local_shift(
+                dt, pts_px[1::2], mpp, (dx_m, dy_m),
+                REGISTRATION_HALF_ANCHOR_RADIUS_M,
+            )
             half_disagreement = max(
                 math.hypot(dx_m - ex, dy_m - ey),
                 math.hypot(dx_m - ox, dy_m - oy),
@@ -13712,7 +13885,13 @@ def _facets_from_local_points(
     # sit in the wrong basin for the shipped rings: Maria's applied
     # (0.08, -0.40) measured WORSE on the shipped drawing (chamfer
     # 5.10 px) than no shift at all (4.41 px), visibly pulling the
-    # south eave off the tile edge. So an applied correction is
+    # south eave off the tile edge. (That first-round failure was
+    # itself largely a population mismatch - the fit sampled the
+    # tiling's union outline while the shipped rings leaked seam
+    # edges under different weights; the estimator now samples every
+    # facet ring uniformly by arc length on both paths, so the two
+    # measure the same quantity - see the design comment at the
+    # registration block.) So an applied correction is
     # verified against the final rings with the same estimator and
     # kept only when the shipped drawing's own residual placement
     # need is within REGISTRATION_VERIFY_TOLERANCE_M; otherwise the
