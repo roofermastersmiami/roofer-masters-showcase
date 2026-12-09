@@ -34,12 +34,14 @@ import { resolve } from "node:path";
 import postgres from "postgres";
 
 const baseUrl = (
-  process.env.STAGING_APP_BASE_URL || "https://roofer-masters-crm-staging.workers.dev"
+  process.env.STAGING_APP_BASE_URL || "https://roofer-masters-crm-staging.roofermasters.workers.dev"
 ).replace(/\/+$/, "");
 
 export function cronSql(origin) {
-  return `-- pg_cron jobs for the staging app — run once in the Supabase SQL
--- editor (Database -> SQL) AFTER the staging Worker is deployed.
+  return `-- pg_cron jobs for the staging app — applied by
+-- scripts/bootstrap-staging-db.mjs against the staging database
+-- (kept here verbatim for the record / manual re-use in the
+-- Supabase SQL editor).
 -- Source: the live-only steps documented in migrations 0091/0093
 -- (roof-finisher-tick), 0104 (invoice-email-tick) and 0095
 -- (crm-nightly-data-export), with the app origin repointed from
@@ -209,7 +211,21 @@ try {
     process.exit(1);
   }
 
-  console.log("\n--- pg_cron recreation SQL (run in the Supabase SQL editor) ---\n");
+  // Schedule the three pg_cron jobs against the staging app origin.
+  // cron.schedule replaces a job of the same name, so this is safe to
+  // re-run; the jobs read their shared secrets from the settings tables
+  // the migrations created. (Originally a manual SQL-editor step — the
+  // editor automation proved unreliable, and this script already holds
+  // the one connection that should make the change.)
+  try {
+    await db.unsafe(cronSql(baseUrl));
+    console.log(`pg_cron jobs scheduled against ${baseUrl}: roof-finisher-tick, invoice-email-tick, crm-nightly-data-export`);
+  } catch (e) {
+    console.error(`pg_cron scheduling FAILED: ${e.message}`);
+    process.exit(1);
+  }
+
+  console.log("\n--- pg_cron recreation SQL (applied above; kept for the record) ---\n");
   console.log(cronSql(baseUrl));
 } finally {
   await db.end({ timeout: 5 });

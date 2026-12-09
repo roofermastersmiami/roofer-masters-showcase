@@ -17,12 +17,20 @@ on:
       app_base_url:
         description: "Public origin of the staging Worker (used in the printed pg_cron SQL)"
         required: false
-        default: "https://roofer-masters-crm-staging.workers.dev"
+        default: "https://roofer-masters-crm-staging.roofermasters.workers.dev"
       seed_demo:
         description: "Also seed the synthetic demo company/data after bootstrapping"
         type: boolean
         required: false
         default: false
+  # TEMPORARY one-time trigger (Stage 2 cron run): workflow_dispatch is
+  # unavailable until this workflow exists on the default branch, so this
+  # run fires on a push that touches this file. Removed in the follow-up
+  # commit once the run lands.
+  push:
+    branches: [feat/independence-staging]
+    paths:
+      - ".github/workflows/bootstrap-staging-db.yml"
 
 permissions:
   contents: read
