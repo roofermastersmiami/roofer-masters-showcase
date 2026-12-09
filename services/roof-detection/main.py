@@ -1525,6 +1525,7 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
     # adding its own latency after theirs; it is awaited at the same
     # point in the flow as before and its result is used identically.
     parcel_task: asyncio.Task | None = None
+    fallback_parcel_task: asyncio.Task | None = None
     if street_address and re.search(r"\bMIRAMAR\b", street_address, re.IGNORECASE):
         parcel_task = asyncio.ensure_future(resolve_miramar_parcel(lat, lon))
     elif street_address and re.search(
@@ -1551,8 +1552,14 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         # query and changes nothing. (Found by round 7's live
         # double-run: the address run bounded Ballantrae to its
         # parcel share, the coordinates run — no address text —
-        # measured the whole strip.)
-        parcel_task = asyncio.ensure_future(resolve_miami_dade_parcel(lat, lon))
+        # measured the whole strip.) Kept in a separate variable:
+        # the locate early-exit below is gated on the
+        # address-dispatched lookup only — a fallback parcel still
+        # joins the selection assembly (within the deadline budget,
+        # like any parcel), but it must not hold up the Locate
+        # button's early answer, whose pin the full measurement
+        # re-checks anyway.
+        fallback_parcel_task = asyncio.ensure_future(resolve_miami_dade_parcel(lat, lon))
 
     # The four footprint providers are independent lookups against the
     # same point. They used to run strictly sequentially, so the total
@@ -1805,6 +1812,10 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
 
     # Parcel membership is corroborating evidence only; parcels may contain
     # multiple buildings and cannot independently establish the primary roof.
+    if parcel_task is None:
+        # The geographic fallback parcel (round 7) joins the same
+        # assembly; only the locate early-exit above distinguishes it.
+        parcel_task = fallback_parcel_task
     parcel_metadata: dict[str, Any] = {"status": "not_applicable"}
     parcel_polygon: Polygon | None = None
     if parcel_task is not None:
