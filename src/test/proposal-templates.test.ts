@@ -444,3 +444,85 @@ describe("findUnresolvedPlaceholders", () => {
     }
   });
 });
+
+describe("fillProposalFromTemplate — detachable structures (Fredy's scope rule)", () => {
+  const withDetachable = fill("Metal Roof", {
+    detachable_sections: [{ label: "Patio cover", area_sqft: 159 }],
+  });
+
+  it("emits the detachable structure as its own section with its own subtotal", () => {
+    // 159 sq ft = 1.59 squares × the metal midpoint $1,300/square,
+    // rounded to the nearest $100 like the main suggested total.
+    expect(withDetachable.detachable_sections).toEqual([
+      { label: "Patio cover", area_sqft: 159, squares: 1.59, subtotal_cents: 206700 },
+    ]);
+    expect(withDetachable.detachable_total_cents).toBe(206700);
+    const section = withDetachable.sections.find((s) => s.detachable);
+    expect(section?.title).toBe("Patio cover — detachable structure");
+    expect(section?.subtotal_cents).toBe(206700);
+    expect(section?.lines).toEqual([]);
+  });
+
+  it("keeps the detachable subtotal OUT of the main-house totals", () => {
+    const plain = fill("Metal Roof");
+    expect(withDetachable.materials_cents).toBe(plain.materials_cents);
+    expect(withDetachable.suggested_total_cents).toBe(plain.suggested_total_cents);
+    expect(withDetachable.amount_cents).toBe(plain.amount_cents);
+    expect(withDetachable.rate_range_cents).toEqual(plain.rate_range_cents);
+  });
+
+  it("flags the split in the scope text and the warnings — never silent", () => {
+    expect(withDetachable.scope_text).toContain("main house only");
+    expect(withDetachable.scope_text).toContain("Patio cover — detachable structure");
+    expect(withDetachable.scope_text).toContain("NOT included in the proposal total");
+    expect(withDetachable.scope_text).not.toContain("$");
+    expect(
+      withDetachable.rate_check.warnings.some((w) => w.includes("detachable structure")),
+    ).toBe(true);
+  });
+
+  it("sums multiple detachable sections into the detachable total", () => {
+    const filled = fill("Metal Roof", {
+      detachable_sections: [
+        { label: "Patio cover", area_sqft: 159 },
+        { label: "Shed", area_sqft: 100 },
+      ],
+    });
+    expect(filled.detachable_sections).toHaveLength(2);
+    // 1.59 sq × $1,300 → $2,067 → $2,100 rounded; 1.00 sq × $1,300 → $1,300.
+    expect(filled.detachable_total_cents).toBe(206700 + 130000);
+  });
+
+  it("without a rate the structure is still listed, unpriced, never dropped", () => {
+    const template = resolveSeedTemplate(proposalTemplateSeedFor("Metal Roof"), catalog);
+    const filled = fillProposalFromTemplate({
+      system: "Metal Roof",
+      template,
+      catalog,
+      measurement: {
+        ...measurement,
+        detachable_sections: [{ label: "Patio cover", area_sqft: 159 }],
+      },
+      rate: null,
+    });
+    expect(filled.detachable_sections).toEqual([
+      { label: "Patio cover", area_sqft: 159, squares: 1.59, subtotal_cents: null },
+    ]);
+    expect(filled.detachable_total_cents).toBeNull();
+    expect(filled.sections.some((s) => s.detachable)).toBe(true);
+  });
+
+  it("ignores blank labels and zero-area rows, and defaults to no detachables", () => {
+    const filled = fill("Metal Roof", {
+      detachable_sections: [
+        { label: "  ", area_sqft: 100 },
+        { label: "Shed", area_sqft: 0 },
+      ],
+    });
+    expect(filled.detachable_sections).toEqual([]);
+    expect(filled.detachable_total_cents).toBeNull();
+    const plain = fill("Metal Roof");
+    expect(plain.detachable_sections).toEqual([]);
+    expect(plain.sections.some((s) => s.detachable)).toBe(false);
+  });
+});
