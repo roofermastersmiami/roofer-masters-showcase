@@ -11,11 +11,15 @@ instead of on the crease. Points are sampled on the TRUE surface,
 so the evidence says the seam belongs at x = 0.
 """
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 from shapely.geometry import Polygon
 
-import main as svc
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import main as svc  # noqa: E402
 
 PLANE_A = (0.3, 0.0, 10.0)   # rises toward +x, owns the west side
 PLANE_B = (-0.3, 0.0, 10.0)  # rises toward -x, owns the east side
