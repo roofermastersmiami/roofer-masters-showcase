@@ -93,7 +93,10 @@ GOLDEN = {
     # on the fitted hulls with the facet mirror (see
     # _compute_gutters_from_facets). Totals are _compute_edge_lengths'.
     "westpark": (
-        {"ridge": 22.8, "hip": 0.0, "valley": 0.0, "eave": 117.6, "rake": 122.8, "pitch_change": 0.0},
+        # D3 (2026-12-08): _compute_edge_lengths now also carries
+        # step/wall (0.0 here — West Park's only shared pair is
+        # not a step pair); the key set grows, the values don't.
+        {"ridge": 22.8, "hip": 0.0, "valley": 0.0, "eave": 117.6, "rake": 122.8, "pitch_change": 0.0, "step": 0.0, "wall": 0.0},
         86.4, 86.6, 0.0, 31.0, 8, 11, 0, 0,
     ),
     "sw139": (

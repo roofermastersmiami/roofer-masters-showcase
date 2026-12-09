@@ -14046,7 +14046,46 @@ def _facets_from_local_points(
     # ships — only the trust flag falls — and the veto reasons
     # ride in drawing_quality["readiness_veto"] so the payload
     # says why.
-    veto_reasons = _drawing_quality_veto(drawing_quality) if drawing_ready else []
+    # The veto judges the drawing's INTRINSIC quality (its seams
+    # against its own planes, its planes against the points under
+    # its facets), not its placement: a registration translation
+    # is a rigid placement move — the service's contract is that
+    # it moves placement only, never totals, areas or readiness —
+    # but the shipped rings sit (dx, dy) away from the fitted
+    # planes, so scoring them as shipped would let a placement
+    # correction veto an intrinsically sound drawing (and the
+    # unshifted twin of the same drawing would pass). When a
+    # verified shift was applied, the veto is therefore measured
+    # on the rings translated back into the fitted frame, against
+    # the original points; placement itself is judged by the
+    # registration verification above, not by this gate. The
+    # payload's drawing_quality block stays the as-shipped
+    # measurement either way.
+    veto_quality = drawing_quality
+    if drawing_ready and registration and reg_info.get("applied"):
+        _dx = float(reg_info.get("dx_m") or 0.0)
+        _dy = float(reg_info.get("dy_m") or 0.0)
+        if _dx or _dy:
+            try:
+                unshifted_facets = []
+                for facet in all_facets:
+                    ring = []
+                    for lat, lon, *rest in facet["boundary_latlon"]:
+                        x, y = to_local.transform(lon, lat)
+                        ulon, ulat = from_local.transform(x - _dx, y - _dy)
+                        ring.append([round(ulat, 7), round(ulon, 7), *rest])
+                    unshifted_facets.append(
+                        {**facet, "boundary_latlon": ring}
+                    )
+                adjusted_quality = _drawing_quality(
+                    unshifted_facets, to_local, unique_points,
+                    len(raw_facets), step_from_index=n_fitted_facets,
+                )
+                if adjusted_quality is not None:
+                    veto_quality = adjusted_quality
+            except Exception:  # noqa: BLE001 — fall back to the shipped scoring
+                veto_quality = drawing_quality
+    veto_reasons = _drawing_quality_veto(veto_quality) if drawing_ready else []
     if veto_reasons:
         drawing_ready = False
         if drawing_quality is not None:
