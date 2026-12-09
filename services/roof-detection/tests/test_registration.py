@@ -385,6 +385,54 @@ def test_verification_keeps_shift_that_verifies(monkeypatch):
     )
 
 
+def test_fit_is_estimated_on_the_shipped_rings(monkeypatch):
+    # N3 (Maria, 2026-12-09): the placement fit must judge the exact
+    # rings that ship — the serialized, conditioned, converter-
+    # repaired facet rings — not the pre-conditioning tiling. The
+    # scripted estimator records the polygons of its FIRST call (the
+    # fit); they must be the unregistered run's shipped rings,
+    # rebuilt in the local frame, facet for facet.
+    to_local, from_local = _transformers()
+    polygon = _footprint_polygon(to_local)
+    points = _gable_points()
+    base_facets, _e, _r, _, _ = svc._facets_from_local_points(
+        points, polygon, to_local, from_local
+    )
+    assert base_facets
+    seen: dict = {}
+
+    def fake(polys, _fl, **_kw):
+        if "fit" not in seen:
+            seen["fit"] = list(polys)
+        return {"status": "aligned", "applied": False, "dx_m": 0.0,
+                "dy_m": 0.0, "magnitude_m": 0.0, "warning": None,
+                "estimated_dx_m": 0.0, "estimated_dy_m": 0.0,
+                "estimated_magnitude_m": 0.0}
+
+    monkeypatch.setattr(svc, "_estimate_registration_shift", fake)
+    out: dict = {}
+    svc._facets_from_local_points(
+        points, polygon, to_local, from_local,
+        registration=True, registration_out=out,
+    )
+    assert out["status"] == "aligned"
+    fit_polys = seen["fit"]
+    shipped = []
+    for facet in base_facets:
+        ring_xy = [
+            to_local.transform(float(p[1]), float(p[0]))
+            for p in facet["boundary_latlon"]
+            if len(p) >= 2
+        ]
+        if len(ring_xy) >= 3:
+            shipped.append(Polygon(ring_xy))
+    assert len(fit_polys) == len(shipped)
+    for fit_poly, shipped_poly in zip(fit_polys, shipped):
+        assert fit_poly.symmetric_difference(shipped_poly).area < 0.01 * max(
+            shipped_poly.area, 1.0
+        )
+
+
 def test_revert_translation_round_trips_serialized_facets():
     # _revert_registration_translation undoes exactly the placement
     # shift on the emitted lat/lon rings and downspout positions,

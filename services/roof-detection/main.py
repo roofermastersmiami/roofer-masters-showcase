@@ -14810,13 +14810,19 @@ def _drawing_quality_measured(
 #   the main house alone fits (-0.54, -0.24) with split-half
 #   agreement of 0.02 m. Excluded polygons are still translated
 #   rigidly with the house; only the estimate ignores them.
-# - VERIFIED ON THE SHIPPED RINGS: an applied correction is
-#   re-estimated against the final serialized rings before the
-#   payload is built; if the shipped drawing's own residual
-#   placement need exceeds REGISTRATION_VERIFY_TOLERANCE_M, the
-#   translation is reverted and the payload records
-#   "reverted_unverified" (see the verification block in
-#   _facets_from_local_points for the Maria evidence).
+# - FIT AND VERIFIED ON THE SHIPPED RINGS (revised 2026-12-09,
+#   N3): the fit itself now runs on the final serialized rings —
+#   the exact geometry that ships — not on the pre-conditioning
+#   tiling, and an applied correction is re-estimated against
+#   those same rings (translated) before the payload is built; if
+#   the shipped drawing's own residual placement need exceeds
+#   REGISTRATION_VERIFY_TOLERANCE_M, the translation is reverted
+#   and the payload records "reverted_unverified" (see the
+#   registration block in _facets_from_local_points for the Maria
+#   stage-by-stage evidence: conditioning's simplification changed
+#   the sample population enough to move the optimum 0.8 m on
+#   Maria's near-flat chamfer surface, so a tiling fit could never
+#   verify on the rings that ship).
 # - SAME POPULATION, SAME QUANTITY (revised 2026-12-08, second
 #   pass): the first verification round still failed on Maria and
 #   Ave148 and abstained on Francisco, because fit and verification
@@ -15333,6 +15339,45 @@ def _translate_drawing_geometry(
     return moved
 
 
+def _shift_serialized_facets(
+    all_facets: list[dict[str, Any]],
+    gutters: dict[str, Any] | None,
+    to_local: Transformer,
+    from_local: Transformer,
+    dx: float,
+    dy: float,
+) -> None:
+    """Rigidly shift the SERIALIZED facets by (dx, dy) local metres:
+    every emitted lat/lon ring and gutter downspout position moves,
+    elevations, areas and totals are untouched — a rigid translation
+    never changes them. This is the only translation the shipped
+    drawing ever receives: registration is estimated on these rings
+    (see the registration block in _facets_from_local_points), so
+    the geometry the estimator judges and the geometry that ships
+    are the same rings, before and after this shift."""
+
+    def shift(lat: float, lon: float) -> tuple[float, float]:
+        x, y = to_local.transform(lon, lat)
+        nlon, nlat = from_local.transform(x + dx, y + dy)
+        return round(float(nlat), 7), round(float(nlon), 7)
+
+    for facet in all_facets:
+        ring = facet.get("boundary_latlon") or []
+        shifted = []
+        for point in ring:
+            nlat, nlon = shift(float(point[0]), float(point[1]))
+            shifted.append([nlat, nlon, *point[2:]])
+        facet["boundary_latlon"] = shifted
+    if gutters:
+        for downspout in gutters.get("downspouts", []):
+            if "lat" in downspout and "lon" in downspout:
+                nlat, nlon = shift(
+                    float(downspout["lat"]), float(downspout["lon"])
+                )
+                downspout["lat"] = nlat
+                downspout["lon"] = nlon
+
+
 def _revert_registration_translation(
     all_facets: list[dict[str, Any]],
     gutters: dict[str, Any] | None,
@@ -15346,27 +15391,7 @@ def _revert_registration_translation(
     metres, gutter downspout positions included. Elevations, areas
     and totals are untouched - a rigid translation never changed
     them, and neither does its reversal."""
-
-    def shift_back(lat: float, lon: float) -> tuple[float, float]:
-        x, y = to_local.transform(lon, lat)
-        nlon, nlat = from_local.transform(x - dx, y - dy)
-        return round(float(nlat), 7), round(float(nlon), 7)
-
-    for facet in all_facets:
-        ring = facet.get("boundary_latlon") or []
-        reverted = []
-        for point in ring:
-            nlat, nlon = shift_back(float(point[0]), float(point[1]))
-            reverted.append([nlat, nlon, *point[2:]])
-        facet["boundary_latlon"] = reverted
-    if gutters:
-        for downspout in gutters.get("downspouts", []):
-            if "lat" in downspout and "lon" in downspout:
-                nlat, nlon = shift_back(
-                    float(downspout["lat"]), float(downspout["lon"])
-                )
-                downspout["lat"] = nlat
-                downspout["lon"] = nlon
+    _shift_serialized_facets(all_facets, gutters, to_local, from_local, -dx, -dy)
 
 
 def _facets_from_local_points(
@@ -15514,37 +15539,24 @@ def _facets_from_local_points(
     )
     if drawing_ready and drawing_totals:
         edge_lengths = drawing_totals
-    # Registration: estimate the drawing's placement offset against
-    # the aerial imagery and, when a bounded confident correction
-    # exists, translate the drawing geometry before emission. Every
-    # total above was measured on the untranslated geometry, and the
-    # translation is rigid, so no area, length or pitch can move.
+    # Registration is DEFERRED until after emission conditioning,
+    # serialization and the converter-frame repair (see the
+    # registration block below): the fit must judge the exact rings
+    # that ship. Estimating here, on the pre-conditioning tiling,
+    # judged a different sample population than the shipped rings —
+    # conditioning's shared-graph simplification cuts corners on
+    # some facets (Maria: facet perimeters 35.85→33.44 m and
+    # 21.91→18.48 m, individual ring samples displaced up to
+    # 1.58 m, 386→368 samples), and on Maria's near-flat chamfer
+    # surface that population change alone moved the estimator's
+    # optimum by (−0.54, −0.57) m: the tiling fit applied
+    # (−0.19, +0.20) while the shipped rings still needed
+    # (−0.92, −0.17), so verification reverted the correction and
+    # the payload shipped 0.95 m off. Every total above was measured
+    # on the untranslated geometry, and the translation applied
+    # below is rigid, so no area, length or pitch can move.
     reg_dt_cache: dict[str, Any] = {}
-    if registration:
-        # Polygon pitches in drawing-polygons order (fitted facets
-        # first, discovered facets appended by the partition in the
-        # same order they are serialized below): the registration
-        # fit excludes near-flat appendage polygons so a detachable
-        # cover cannot drag the main house's placement (see
-        # _registration_fit_polygons). A length mismatch makes the
-        # estimator ignore the pitches and fit everything.
-        polygon_pitches = [
-            float(facet.get("pitch_degrees") or 0.0) for facet in raw_facets
-        ] + [
-            float(desc.get("pitch_degrees") or 0.0)
-            for desc in drawing_extension.get("discovered", [])
-        ]
-        reg_info = _estimate_registration_shift(
-            drawing_polygons, from_local, polygon_pitches=polygon_pitches,
-            dt_cache=reg_dt_cache,
-        )
-        if registration_out is not None:
-            registration_out.update(reg_info)
-        if reg_info.get("applied"):
-            drawing_polygons = _translate_drawing_geometry(
-                drawing_polygons, raw_facets, drawing_extension,
-                drawing_gutters, float(reg_info["dx_m"]), float(reg_info["dy_m"]),
-            )
+    reg_info: dict[str, Any] = {}
     if drawing_extension:
         # Phase 4 upgrade accepted: apply the discovery area
         # transfers to the carved facets and serialize the
@@ -15658,36 +15670,44 @@ def _facets_from_local_points(
         float(polygon.centroid.x),
         to_local,
     )
-    # Registration verification (2026-12-08): the estimate above was
-    # fitted on the pre-emission tiling, but the drawing that ships
-    # is these serialized rings. On houses whose imagery edge field
-    # is weak or repetitive - Maria in Coral Gables is the measured
-    # case: a small tile roof among near-identical tile roofs, tree
-    # shadow on two sides - the chamfer surface has several
-    # near-equal minima, and a correction that fits the tiling can
-    # sit in the wrong basin for the shipped rings: Maria's applied
-    # (0.08, -0.40) measured WORSE on the shipped drawing (chamfer
-    # 5.10 px) than no shift at all (4.41 px), visibly pulling the
-    # south eave off the tile edge. (That first-round failure was
-    # itself largely a population mismatch - the fit sampled the
-    # tiling's union outline while the shipped rings leaked seam
-    # edges under different weights; the estimator now samples every
-    # facet ring uniformly by arc length on both paths, so the two
-    # measure the same quantity - see the design comment at the
-    # registration block.) So an applied correction is
-    # verified against the final rings with the same estimator and
-    # kept only when the shipped drawing's own residual placement
-    # need is within REGISTRATION_VERIFY_TOLERANCE_M; otherwise the
-    # translation is reverted - the measurement ships unshifted,
-    # exactly as it would have without registration - and the
-    # payload records status "reverted_unverified" with the
-    # verification estimate for diagnosis. Strong houses verify
-    # trivially (2602's residual on its shipped rings: 0.00 m).
-    if registration and reg_info.get("applied"):
-        verify_info: dict[str, Any] | None = None
-        try:
-            verify_polygons: list[Polygon] = []
-            verify_pitches: list[float] = []
+    # Registration (2026-12-09, N3 fix): estimate, apply and verify
+    # against the FINAL serialized rings — the exact geometry that
+    # ships. Until now the fit ran on the pre-conditioning tiling
+    # and only the verification saw the shipped rings; the two
+    # populations legitimately disagreed at Maria (measured
+    # stage-by-stage on the round-1 code): emission conditioning's
+    # shared-graph simplification moved the union centroid only
+    # 0.041 m, but it cut corners on individual facets — facet
+    # perimeters 35.85→33.44 m and 21.91→18.48 m, ring samples
+    # displaced up to 1.03 m and 1.58 m, sample count 386→368 —
+    # and Maria's chamfer surface is near-flat (best-vs-zero margin
+    # 0.08–0.22 px on a repetitive tile field), so that population
+    # change alone moved the optimum by (−0.54, −0.57) m: the
+    # tiling fit applied (−0.19, +0.20), verification on the
+    # shipped rings then estimated a further (−0.73, −0.37)
+    # residual, the correction was reverted as unverified, and the
+    # payload shipped with 0.95 m of placement need still in it
+    # (round 0: 0.34 m). The converter-frame repair and the lat/lon
+    # round trip were measured innocent (centroid moves of
+    # 0.011 m and 0.001 m; the optimum is unchanged across them).
+    # Estimating HERE makes fit and verification judge the same
+    # rings by construction: the fit's population is the shipped
+    # population, an applied shift translates these serialized
+    # facets rigidly, and verification re-estimates on the
+    # translated rings — kept only when the shipped drawing's own
+    # residual placement need is within
+    # REGISTRATION_VERIFY_TOLERANCE_M; otherwise the translation is
+    # reverted, the measurement ships unshifted exactly as it would
+    # have without registration, and the payload records status
+    # "reverted_unverified" with the verification estimate for
+    # diagnosis. All gates are unchanged (split-half 0.25 m, verify
+    # tolerance, max shift). Polygon pitches come from the finished
+    # facets in shipped order, so the fit still excludes near-flat
+    # appendage polygons (see _registration_fit_polygons).
+    if registration:
+        def _shipped_ring_polygons() -> tuple[list[Polygon], list[float]]:
+            polygons: list[Polygon] = []
+            pitches: list[float] = []
             for facet in all_facets:
                 ring_xy = [
                     to_local.transform(float(p[1]), float(p[0]))
@@ -15695,47 +15715,64 @@ def _facets_from_local_points(
                     if len(p) >= 2
                 ]
                 if len(ring_xy) >= 3:
-                    verify_polygons.append(Polygon(ring_xy))
-                    verify_pitches.append(
+                    polygons.append(Polygon(ring_xy))
+                    pitches.append(
                         float(facet.get("pitch_degrees") or 0.0)
                     )
-            verify_info = _estimate_registration_shift(
-                verify_polygons, from_local,
-                polygon_pitches=verify_pitches, dt_cache=reg_dt_cache,
-            )
-        except Exception:  # noqa: BLE001 - verification must never break a measurement
-            verify_info = None
-        reg_info["verification"] = (
-            None
-            if verify_info is None
-            else {
-                "status": verify_info.get("status"),
-                "estimated_dx_m": verify_info.get("estimated_dx_m"),
-                "estimated_dy_m": verify_info.get("estimated_dy_m"),
-                "estimated_magnitude_m": verify_info.get(
-                    "estimated_magnitude_m"
-                ),
-                "half_disagreement_m": verify_info.get("half_disagreement_m"),
-            }
+            return polygons, pitches
+
+        fit_polygons, fit_pitches = _shipped_ring_polygons()
+        reg_info = _estimate_registration_shift(
+            fit_polygons, from_local,
+            polygon_pitches=fit_pitches, dt_cache=reg_dt_cache,
         )
-        verified = (
-            verify_info is not None
-            and verify_info.get("status") in ("applied", "aligned")
-            and float(verify_info.get("estimated_magnitude_m") or 0.0)
-            <= REGISTRATION_VERIFY_TOLERANCE_M
-        )
-        if not verified:
-            _revert_registration_translation(
+        if registration_out is not None:
+            registration_out.update(reg_info)
+        if reg_info.get("applied"):
+            _shift_serialized_facets(
                 all_facets, gutters, to_local, from_local,
                 float(reg_info["dx_m"]), float(reg_info["dy_m"]),
             )
-            reg_info["status"] = "reverted_unverified"
-            reg_info["applied"] = False
-            reg_info["dx_m"] = 0.0
-            reg_info["dy_m"] = 0.0
-            reg_info["magnitude_m"] = 0.0
-        if registration_out is not None:
-            registration_out.update(reg_info)
+            verify_info: dict[str, Any] | None = None
+            try:
+                verify_polygons, verify_pitches = _shipped_ring_polygons()
+                verify_info = _estimate_registration_shift(
+                    verify_polygons, from_local,
+                    polygon_pitches=verify_pitches, dt_cache=reg_dt_cache,
+                )
+            except Exception:  # noqa: BLE001 - verification must never break a measurement
+                verify_info = None
+            reg_info["verification"] = (
+                None
+                if verify_info is None
+                else {
+                    "status": verify_info.get("status"),
+                    "estimated_dx_m": verify_info.get("estimated_dx_m"),
+                    "estimated_dy_m": verify_info.get("estimated_dy_m"),
+                    "estimated_magnitude_m": verify_info.get(
+                        "estimated_magnitude_m"
+                    ),
+                    "half_disagreement_m": verify_info.get("half_disagreement_m"),
+                }
+            )
+            verified = (
+                verify_info is not None
+                and verify_info.get("status") in ("applied", "aligned")
+                and float(verify_info.get("estimated_magnitude_m") or 0.0)
+                <= REGISTRATION_VERIFY_TOLERANCE_M
+            )
+            if not verified:
+                _revert_registration_translation(
+                    all_facets, gutters, to_local, from_local,
+                    float(reg_info["dx_m"]), float(reg_info["dy_m"]),
+                )
+                reg_info["status"] = "reverted_unverified"
+                reg_info["applied"] = False
+                reg_info["dx_m"] = 0.0
+                reg_info["dy_m"] = 0.0
+                reg_info["magnitude_m"] = 0.0
+            if registration_out is not None:
+                registration_out.update(reg_info)
     # Fix (b) — headline from the emitted rings (baseline audit
     # 2026-12-07): when the drawing partition is ready and covers
     # every facet, each facet's reported area is recomputed from
