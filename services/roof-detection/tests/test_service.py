@@ -1717,6 +1717,16 @@ def test_ring_growth_refuses_to_cross_valley():
 
 
 def test_frozen_pair_classes_override_live_classification():
+    # N2 (fix round 2, 2026-12-08): this test previously pinned the
+    # frozen verdict WINNING over the live one. That behaviour is
+    # the Maria defect: the freeze is recorded with the
+    # representative-point chord test on pre-outline geometry, and
+    # at Maria four pairs frozen "pitch_change" shipped 72.7 ft of
+    # pitch_change against a pro 0.0 while every live classifier
+    # read hip. The frozen verdict now survives only as a fallback
+    # for a pair the live classifier cannot read; a live verdict
+    # wins. Renamed in substance, kept under its old name so the
+    # history of the pin stays findable.
     from main import _compute_edge_lengths
 
     # The gable pair from the ridge test: live classification is ridge.
@@ -1728,12 +1738,12 @@ def test_frozen_pair_classes_override_live_classification():
     assert live is not None and live["ridge"] > 0.0
 
     # A classification frozen when the facet structure was established
-    # wins over the live verdict for that pair, at the pair's live
-    # length (see _classify_record_pairs).
+    # does NOT win over the live verdict for that pair (see
+    # _fitted_pair_classification).
     frozen = _compute_edge_lengths(facets, frozen_pair_classes={(0, 1): "valley"})
     assert frozen is not None
-    assert frozen["ridge"] == 0.0
-    assert frozen["valley"] == pytest.approx(live["ridge"], rel=0.02)
+    assert frozen["valley"] == 0.0
+    assert frozen["ridge"] == pytest.approx(live["ridge"], rel=0.02)
 
 
 def test_fit_facets_reports_frozen_pair_classes():

@@ -4013,6 +4013,107 @@ def _valley_seams(
     return zones
 
 
+def _fitted_pair_classification(
+    geom_i: Polygon,
+    plane_i: tuple[float, float, float],
+    pitch_i: float,
+    geom_j: Polygon,
+    plane_j: tuple[float, float, float],
+    pitch_j: float,
+    span: tuple[float, str, Any] | None,
+    frozen_class: str | None,
+) -> str | None:
+    """Classification of one fitted facet pair (N2, pro-comparison
+    fix round 2, 2026-12-08): the EMITTED path's semantics applied
+    to fitted hulls — _classify_emitted_pair, i.e. the local chord
+    test (_classify_pair_local_chord: perpendicular probes at the
+    seam midpoint, never a polygon's representative point), the
+    _peak_class ridge/hip split inside it, and its valley drainage
+    refinement (a seam only one side drains into is a cover
+    junction or a pitch change, not a valley).
+
+    The frozen verdict does NOT override the live verdict here.
+    The freeze (_classify_record_pairs) was recorded with
+    _shared_edge_span's representative-point chord test on the
+    pre-outline-completion geometry, as a guard against that
+    test's shape sensitivity; the local chord test is shape-stable
+    by construction, so the guard is unnecessary — and measured
+    harmful: at Maria (608 Mendoza Ave, fix-round-1 fresh run)
+    four of the seven spanned pairs were frozen "pitch_change"
+    while the live span verdict, the local chord test and the
+    emitted classifier all read "hip" on the final geometry,
+    shipping pitch_change 72.7 ft against a pro 0.0 and hip 31.7
+    against a pro 97.0. The frozen verdict survives only as the
+    fallback for a pair the live classifier cannot read at all
+    (it returns None only when the pair shares no span, in which
+    case there is no length to classify either). Step pairs never
+    reach this helper: both callers classify them first, by the
+    D3 step/wall precedence."""
+    if span is None:
+        return None
+    live = _classify_emitted_pair(
+        geom_i, plane_i, pitch_i, geom_j, plane_j, pitch_j,
+        allow_step=False,
+    )
+    if live is not None:
+        return live
+    if frozen_class is not None:
+        return frozen_class
+    return span[1]
+
+
+def _demote_fitted_subordinate_ridges(
+    seam_records: list[dict[str, Any]],
+    planes: list[tuple[float, float, float]],
+) -> None:
+    """In-place ridge→hip demotion for the fitted path (N2): the
+    fitted analogue of _demote_subordinate_ridges, which today
+    runs only on the emitted path. A ridge is the top edge of
+    BOTH facets it separates; a near-level seam chain that falls
+    short of either facet's own seam top (by more than
+    _EMITTED_RIDGE_TOP_TOL_M) is a subordinate peak — a hip
+    shoulder. Heights and levelness are read on each facet's own
+    plane at the span seam's endpoints, the fitted path's seam
+    geometry, with the emitted path's constants and level gate
+    (_EMITTED_RIDGE_DEMOTE_MAX_SLOPE) unchanged."""
+    if not any(rec["classification"] == "ridge" for rec in seam_records):
+        return
+    seam_top: dict[int, float] = {}
+    for rec in seam_records:
+        seam = rec["seam"]
+        if seam is None or seam.is_empty or seam.geom_type != "LineString":
+            continue
+        (x0, y0), (x1, y1) = seam.coords[0], seam.coords[-1]
+        for facet in (rec["i"], rec["j"]):
+            a, b, c = planes[facet]
+            top = max(a * x0 + b * y0 + c, a * x1 + b * y1 + c)
+            if top > seam_top.get(facet, -math.inf):
+                seam_top[facet] = top
+    for rec in seam_records:
+        if rec["classification"] != "ridge":
+            continue
+        seam = rec["seam"]
+        if seam is None or seam.is_empty or seam.geom_type != "LineString":
+            continue
+        (x0, y0), (x1, y1) = seam.coords[0], seam.coords[-1]
+        plan_len = math.hypot(x1 - x0, y1 - y0)
+        if plan_len <= 1e-9:
+            continue
+        demote = False
+        for facet in (rec["i"], rec["j"]):
+            a, b, c = planes[facet]
+            z0, z1 = a * x0 + b * y0 + c, a * x1 + b * y1 + c
+            if abs(z1 - z0) / plan_len > _EMITTED_RIDGE_DEMOTE_MAX_SLOPE:
+                demote = False
+                break
+            if seam_top.get(facet, max(z0, z1)) - max(z0, z1) > (
+                _EMITTED_RIDGE_TOP_TOL_M
+            ):
+                demote = True
+        if demote:
+            rec["classification"] = "hip"
+
+
 def _compute_edge_lengths(
     facets: list[dict[str, Any]],
     frozen_pair_classes: dict[tuple[int, int], str] | None = None,
@@ -4028,10 +4129,21 @@ def _compute_edge_lengths(
     the facet planes, in feet.
 
     `frozen_pair_classes` carries the classifications _fit_facets froze
-    when the facet structure was established (see _classify_record_pairs):
-    for a pair present in the map, the frozen classification is used with
-    the pair's current span length; pairs absent from the map (adjacent
-    only after the later geometry passes) are classified live.
+    when the facet structure was established (see _classify_record_pairs).
+    N2 (fix round 2, 2026-12-08): the frozen verdict no longer
+    overrides the live one — pair classification goes through
+    _fitted_pair_classification (the emitted path's local-chord
+    semantics, with its drainage refinement), subordinate ridges
+    are demoted exactly as on the emitted path
+    (_demote_fitted_subordinate_ridges), and the totals carry the
+    emitted taxonomy's cover_junction key. The freeze itself was
+    a measured divergence source (see _fitted_pair_classification);
+    it survives only as the fallback for a pair the live
+    classifier cannot read. The on-outline rule of the emitted
+    path has its analogue here in the perimeter loop below: a
+    boundary stretch another facet claims is not perimeter, and
+    the drainage refinement is what keeps a seam lying along the
+    outline-side cover border from shipping as a valley.
 
     D3 (REPORT.md, 2026-12-08): this fitted path initialised its
     totals with exactly six classes and no code path added step
@@ -4063,11 +4175,12 @@ def _compute_edge_lengths(
             polygon = max(parts, key=lambda part: part.area)
         polygons.append(polygon)
 
-    totals = {"ridge": 0.0, "hip": 0.0, "valley": 0.0, "eave": 0.0, "rake": 0.0, "pitch_change": 0.0, "step": 0.0, "wall": 0.0}
+    totals = {"ridge": 0.0, "hip": 0.0, "valley": 0.0, "eave": 0.0, "rake": 0.0, "pitch_change": 0.0, "cover_junction": 0.0, "step": 0.0, "wall": 0.0}
 
     # Shared edges between adjacent facet planes. The true edge is the two
     # planes' intersection line; measuring boundary coincidence instead
     # over-counts wherever a third boundary passes near a corner.
+    seam_records: list[dict[str, Any]] = []
     for i in range(len(facets)):
         for j in range(i + 1, len(facets)):
             a_i, b_i, c_i = facets[i]["plane_model"]["z_equals_ax_plus_by_plus_c"]
@@ -4093,10 +4206,28 @@ def _compute_edge_lengths(
             )
             if span is None:
                 continue
-            length_m, classification, _seam = span
-            if frozen_pair_classes:
-                classification = frozen_pair_classes.get((i, j), classification)
-            totals[classification] += length_m * feet_per_meter
+            length_m, _live_class, seam = span
+            classification = _fitted_pair_classification(
+                polygons[i], plane_i, facets[i]["pitch_degrees"],
+                polygons[j], plane_j, facets[j]["pitch_degrees"],
+                span,
+                (frozen_pair_classes or {}).get((i, j)),
+            )
+            if classification is None:
+                continue
+            seam_records.append({
+                "i": i, "j": j, "length_m": length_m,
+                "classification": classification, "seam": seam,
+            })
+    _demote_fitted_subordinate_ridges(
+        seam_records,
+        [
+            tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
+            for facet in facets
+        ],
+    )
+    for rec in seam_records:
+        totals[rec["classification"]] += rec["length_m"] * feet_per_meter
 
     # Unshared boundary is roof perimeter: eaves run across the slope,
     # rakes run along it.
@@ -9614,8 +9745,9 @@ def _compute_gutters_from_facets(
     keeps the segments instead of summing them, so its eave
     partition reconciles against the _compute_edge_lengths
     totals the hull path ships by construction. Shared edges
-    come from _shared_edge_span with the same frozen pair
-    classes _compute_edge_lengths uses, so a valley mouth here
+    come from _shared_edge_span with the same fitted pair
+    classification _compute_edge_lengths uses
+    (_fitted_pair_classification), so a valley mouth here
     is the same valley the totals count.
 
     Eave segments are chained into runs by endpoint
@@ -9672,11 +9804,20 @@ def _compute_gutters_from_facets(
             )
             if span is None:
                 continue
-            _length_m, classification, seam = span
-            if frozen_pair_classes:
-                classification = frozen_pair_classes.get(
-                    (i, j), classification
-                )
+            _length_m, _live_class, seam = span
+            # N2: the same fitted classification the totals use
+            # (_fitted_pair_classification), so a valley mouth here
+            # is the same valley the totals count — the frozen
+            # verdict no longer overrides the live one on either
+            # path.
+            classification = _fitted_pair_classification(
+                polygons[i], planes[i], pitches[i],
+                polygons[j], planes[j], pitches[j],
+                span,
+                (frozen_pair_classes or {}).get((i, j)),
+            )
+            if classification is None:
+                continue
             for component in _line_components(seam):
                 coords = list(component.coords)
                 if len(coords) < 2:
@@ -15476,6 +15617,27 @@ def _facets_from_local_points(
                 public["radius_m"] = round(float(surf["radius_m"]), 2)
                 raw_facets[-1]["curved"] = public
                 raw_facets[-1]["_surface"] = surf
+    if drawing_extension.get("discovered"):
+        # N2 (fix round 2): the fitted totals above were measured
+        # before the drawing partition appended its discovered
+        # facets, so every seam and perimeter stretch involving a
+        # discovered facet was invisible to them — and on a vetoed
+        # drawing those totals are what ships. Measured on the
+        # fix-round-1 fresh runs: Francisco fitted only 3 of its 6
+        # shipped facets (hip 0.0 shipped against a pro 56.5 — the
+        # hip seams all touch discovered facets) and SW302 only 2
+        # of 5 (valley 0.0 against a pro 26.5). Re-measure the
+        # fitted fallback over the full facet set (fitted +
+        # discovered, the discovered ones on their region rings
+        # and planes, exactly as the gutter mirror already reads
+        # them); the drawing-ready path keeps its own totals.
+        _refitted = _compute_edge_lengths(
+            raw_facets, frozen_pair_classes=pair_classes
+        )
+        if _refitted is not None:
+            fitted_edge_lengths = _refitted
+            if not drawing_ready:
+                edge_lengths = _refitted
     # Gutters: the drawing's own when one shipped, else the fitted
     # hulls' (the hull path ships _compute_edge_lengths totals, so
     # its gutters reconcile against those, not against graph
