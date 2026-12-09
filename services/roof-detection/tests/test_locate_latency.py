@@ -478,6 +478,11 @@ def _parity_client_class(post_handler=None):
             return FakeResponse(broward)
         if "BuildingFootprint2D_gdb" in url:
             return FakeResponse(miamidade)
+        if "Parcelpoly_gdb" in url:
+            # The geographic parcel fallback (round 7) queries the
+            # county parcel layer for points in the county extent;
+            # this fixture point has no parcel record.
+            return FakeResponse({"features": []})
         raise AssertionError(f"Unexpected provider URL: {url}")
 
     async def default_post_handler(url):

@@ -749,6 +749,11 @@ def test_broward_county_footprints_are_used_when_nationwide_provider_has_no_matc
                 return FakeResponse({"features": [feature]})
             if "BuildingFootprint2D_gdb" in url:
                 return FakeResponse({"features": []})
+            if "Parcelpoly_gdb" in url:
+                # The geographic parcel fallback (round 7) queries
+                # the county parcel layer for address-less points in
+                # the county extent; this point has no parcel record.
+                return FakeResponse({"features": []})
             raise AssertionError(f"Unexpected provider URL: {url}")
 
         async def post(self, *args, **kwargs):
@@ -881,6 +886,11 @@ def test_miami_dade_county_footprints_are_used_when_other_providers_have_no_matc
                 return FakeResponse({"features": []})
             if "BuildingFootprint2D_gdb" in url:
                 return FakeResponse({"features": [feature]})
+            if "Parcelpoly_gdb" in url:
+                # The geographic parcel fallback (round 7) queries
+                # the county parcel layer for address-less points in
+                # the county extent; this point has no parcel record.
+                return FakeResponse({"features": []})
             raise AssertionError(f"Unexpected provider URL: {url}")
 
         async def post(self, *args, **kwargs):
