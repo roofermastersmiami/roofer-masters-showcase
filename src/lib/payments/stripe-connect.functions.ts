@@ -11,6 +11,19 @@
 // and refresh URLs point at the CRM's own /stripe-connect routes and
 // carry only the environment, never a company id: the company is
 // re-derived from the signed-in caller when the browser comes back.
+//
+// Accounts v2 (Dec 8, 2026): new accounts are created through the
+// Accounts v2 API (POST /v2/core/accounts) — Stripe rejects v1
+// creation (the legacy `type` field) for platforms whose losses
+// collector is Stripe, which is this platform's election. The v2
+// shape that matches those elections: merchant configuration with
+// card_payments requested, dashboard "full" (v2 allows the Express
+// dashboard only when the PLATFORM collects fees and losses),
+// responsibilities fees_collector + losses_collector both
+// "stripe". Onboarding stays Stripe-hosted, via v2 Account Links.
+// Legacy "express" records (none are expected — v1 creation was
+// already being rejected — but the rows are cheap to keep working)
+// still use the v1 link/login/retrieve calls.
 import { createServerFn } from "@tanstack/react-start";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
@@ -23,10 +36,12 @@ import {
   type StripeConnectState,
 } from "./provider";
 import {
+  loadCompanyConnectProfile,
   loadStripeConnectRecord,
   platformFeeBps,
   saveStripeConnectRecord,
   stripeConnectRecordFromAccount,
+  stripeConnectRecordFromV2Account,
   stripeGatewayConfigured,
 } from "./provider.server";
 
@@ -97,13 +112,21 @@ const linkSchema = z.object({
 
 /**
  * Create the Stripe-hosted link the settings page sends the owner
- * to: an Account Link for Express onboarding (creating the account
- * first when the company has none), or a login link into the
- * Express dashboard for a company that finished onboarding. The
- * link itself is single-use and short-lived; nothing about it is
+ * to: an Account Link for hosted onboarding (creating the account
+ * first when the company has none), or the account's Stripe
+ * dashboard for a company that finished onboarding. The link
+ * itself is single-use and short-lived; nothing about it is
  * stored. If the platform's Stripe account does not have Connect
  * activated yet, Stripe rejects the call and the owner sees
  * Stripe's own reason — the CRM never fakes a link.
+ *
+ * New accounts are Accounts v2 (see the module header): created
+ * with the merchant configuration and Stripe collecting fees and
+ * losses, then onboarded through a v2 Account Link. A v2 account
+ * carries the FULL Stripe dashboard, which its owner signs into
+ * directly at Stripe — there is no login link to mint for it, so
+ * "login" returns the dashboard address itself. Legacy express
+ * records keep the v1 calls.
  */
 export const createMyStripeConnectLink = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -123,31 +146,61 @@ export const createMyStripeConnectLink = createServerFn({ method: "POST" })
           throw new Error(
             "Finish the Stripe setup first — the dashboard opens once setup is done.",
           );
+        if (record.accountType === "v2") return { url: "https://dashboard.stripe.com/" };
         const login = await stripe.accounts.createLoginLink(record.stripeAccountId);
         return { url: login.url };
       }
       if (!record) {
-        const account = await stripe.accounts.create({
-          type: "express",
-          capabilities: {
-            card_payments: { requested: true },
-            transfers: { requested: true },
+        const profile = await loadCompanyConnectProfile(companyId, context.userId);
+        if (!profile.email)
+          throw new Error(
+            "Stripe needs an email address for the account contact — add one to your sign-in and try again.",
+          );
+        const account = await stripe.v2.core.accounts.create({
+          contact_email: profile.email,
+          ...(profile.name ? { display_name: profile.name } : {}),
+          dashboard: "full",
+          identity: { country: "us" },
+          defaults: {
+            currency: "usd",
+            responsibilities: { fees_collector: "stripe", losses_collector: "stripe" },
+          },
+          configuration: {
+            merchant: { capabilities: { card_payments: { requested: true } } },
           },
           metadata: { crm_company_id: companyId },
+          include: ["configuration.merchant", "requirements"],
         });
-        record = stripeConnectRecordFromAccount(account);
+        record = stripeConnectRecordFromV2Account(account);
         await saveStripeConnectRecord(companyId, data.environment, record);
+      }
+      const refreshUrl = `${data.origin}/stripe-connect/refresh?env=${data.environment}`;
+      const returnUrl = `${data.origin}/stripe-connect/return?env=${data.environment}`;
+      if (record.accountType === "v2") {
+        const link = await stripe.v2.core.accountLinks.create({
+          account: record.stripeAccountId,
+          use_case: {
+            type: "account_onboarding",
+            account_onboarding: {
+              configurations: ["merchant"],
+              refresh_url: refreshUrl,
+              return_url: returnUrl,
+            },
+          },
+        });
+        return { url: link.url };
       }
       const link = await stripe.accountLinks.create({
         account: record.stripeAccountId,
-        refresh_url: `${data.origin}/stripe-connect/refresh?env=${data.environment}`,
-        return_url: `${data.origin}/stripe-connect/return?env=${data.environment}`,
+        refresh_url: refreshUrl,
+        return_url: returnUrl,
         type: "account_onboarding",
       });
       return { url: link.url };
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Finish the Stripe setup"))
         throw error;
+      if (error instanceof Error && error.message.startsWith("Stripe needs an email")) throw error;
       throw new Error(getStripeErrorMessage(error));
     }
   });
@@ -171,12 +224,23 @@ export const refreshMyStripeConnectStatus = createServerFn({ method: "POST" })
       const { createStripeClient, getStripeErrorMessage } = await import("@/lib/stripe.server");
       try {
         const stripe = createStripeClient(data.environment);
-        const account = await stripe.accounts.retrieve(record.stripeAccountId);
-        await saveStripeConnectRecord(
-          companyId,
-          data.environment,
-          stripeConnectRecordFromAccount(account),
-        );
+        if (record.accountType === "v2") {
+          const account = await stripe.v2.core.accounts.retrieve(record.stripeAccountId, {
+            include: ["configuration.merchant", "requirements"],
+          });
+          await saveStripeConnectRecord(
+            companyId,
+            data.environment,
+            stripeConnectRecordFromV2Account(account),
+          );
+        } else {
+          const account = await stripe.accounts.retrieve(record.stripeAccountId);
+          await saveStripeConnectRecord(
+            companyId,
+            data.environment,
+            stripeConnectRecordFromAccount(account),
+          );
+        }
       } catch (error) {
         throw new Error(getStripeErrorMessage(error));
       }

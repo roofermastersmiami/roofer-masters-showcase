@@ -163,8 +163,125 @@ export function stripeConnectRecordFromAccount(
   };
 }
 
+/** The structural slice of an Accounts v2 account object the CRM
+ * stores (GET /v2/core/accounts/:id with include=
+ * configuration.merchant,requirements). v2 has no charges_enabled /
+ * details_submitted flags: capability statuses on the merchant
+ * configuration carry the truth, and requirement entries say who
+ * still owes what. */
+export interface StripeV2AccountSnapshot {
+  id: string;
+  closed?: boolean | null;
+  configuration?: {
+    merchant?: {
+      capabilities?: {
+        card_payments?: { status?: string | null } | null;
+        stripe_balance?: {
+          payouts?: { status?: string | null } | null;
+        } | null;
+      } | null;
+    } | null;
+  } | null;
+  requirements?: {
+    entries?: Array<{
+      description?: string | null;
+      awaiting_action_from?: string | null;
+      minimum_deadline?: { status?: string | null } | null;
+      errors?: Array<{ code?: string | null }> | null;
+    }> | null;
+  } | null;
+}
+
+/**
+ * Map an Accounts v2 account object onto the stored record.
+ * - charges/payouts enabled = the matching merchant capability is
+ *   "active" (Stripe's own status tracking: active means no
+ *   outstanding requirements; pending means Stripe is verifying).
+ * - requirementsDue = the entries the ACCOUNT still owes (awaiting
+ *   action from the user, currently or past due) — the same list
+ *   the settings page renders; Stripe's hosted flow enumerates the
+ *   specifics when the owner goes back in.
+ * - detailsSubmitted has no v2 flag; it is derived the way the
+ *   state machine uses it ("the owner has nothing left to hand
+ *   over"): true when nothing is owed by the user, or when Stripe
+ *   already holds material it is verifying (a capability pending or
+ *   active) or has sent back with errors — all states where the
+ *   hosted flow was completed at least once.
+ * - disabledReason = the first verification error code Stripe put
+ *   on an entry, "account_closed" for a closed account, or a
+ *   capability-unsupported marker; the settings page only reads
+ *   its presence.
+ */
+export function stripeConnectRecordFromV2Account(
+  account: StripeV2AccountSnapshot,
+): StripeConnectRecord {
+  const capabilities = account.configuration?.merchant?.capabilities;
+  const cardStatus = capabilities?.card_payments?.status ?? null;
+  const payoutsStatus = capabilities?.stripe_balance?.payouts?.status ?? null;
+  const entries = account.requirements?.entries ?? [];
+  const requirementsDue = entries
+    .filter(
+      (entry) =>
+        entry.awaiting_action_from === "user" &&
+        (entry.minimum_deadline?.status === "currently_due" ||
+          entry.minimum_deadline?.status === "past_due"),
+    )
+    .map((entry) => entry.description ?? "")
+    .filter((description) => description.length > 0);
+  const firstErrorCode =
+    entries.flatMap((entry) => entry.errors ?? []).find((error) => error?.code)?.code ?? null;
+  const verifying =
+    cardStatus === "pending" ||
+    cardStatus === "active" ||
+    payoutsStatus === "pending" ||
+    payoutsStatus === "active";
+  return {
+    stripeAccountId: account.id,
+    accountType: "v2",
+    chargesEnabled: cardStatus === "active",
+    payoutsEnabled: payoutsStatus === "active",
+    detailsSubmitted: requirementsDue.length === 0 || firstErrorCode !== null || verifying,
+    requirementsDue,
+    disabledReason:
+      account.closed === true
+        ? "account_closed"
+        : (firstErrorCode ??
+          (cardStatus === "unsupported" ? "capability_unsupported: card_payments" : null)),
+  };
+}
+
+/** The company name + the connecting user's email, for prefilling
+ * a v2 account (contact_email is required when an account takes
+ * the merchant configuration). Read server-side only; the email is
+ * handed to Stripe as the account contact, never rendered back. */
+export async function loadCompanyConnectProfile(
+  companyId: string,
+  userId: string,
+): Promise<{ name: string | null; email: string | null }> {
+  let name: string | null = null;
+  try {
+    const { data } = await admin
+      .from("crm_companies")
+      .select("name")
+      .eq("id", companyId)
+      .maybeSingle();
+    name = (data as { name?: string } | null)?.name ?? null;
+  } catch {
+    name = null;
+  }
+  let email: string | null = null;
+  try {
+    const { data } = await supabaseAdmin.auth.admin.getUserById(userId);
+    email = data?.user?.email ?? null;
+  } catch {
+    email = null;
+  }
+  return { name, email };
+}
+
 interface StripeConnectRow {
   stripe_account_id: string;
+  account_type: string;
   charges_enabled: boolean;
   payouts_enabled: boolean;
   details_submitted: boolean;
@@ -175,7 +292,7 @@ interface StripeConnectRow {
 function rowToConnectRecord(row: StripeConnectRow): StripeConnectRecord {
   return {
     stripeAccountId: row.stripe_account_id,
-    accountType: "express",
+    accountType: row.account_type === "v2" ? "v2" : "express",
     chargesEnabled: row.charges_enabled === true,
     payoutsEnabled: row.payouts_enabled === true,
     detailsSubmitted: row.details_submitted === true,
@@ -198,7 +315,7 @@ export async function loadStripeConnectRecord(
     const { data, error } = await admin
       .from("crm_company_stripe_accounts")
       .select(
-        "stripe_account_id,charges_enabled,payouts_enabled,details_submitted,requirements_due,disabled_reason",
+        "stripe_account_id,account_type,charges_enabled,payouts_enabled,details_submitted,requirements_due,disabled_reason",
       )
       .eq("company_id", companyId)
       .eq("environment", environment)

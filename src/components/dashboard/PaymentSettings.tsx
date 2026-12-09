@@ -56,7 +56,7 @@ import {
  *   exist.
  * - Stripe Connect (the section inside the card card): the
  *   company's OWN Stripe account, connected through Stripe-hosted
- *   Express onboarding. Card payments for a connected company run
+ *   onboarding (Accounts v2). Card payments for a connected company run
  *   as direct charges on its account — the company is the merchant
  *   of record and the money settles straight to it (platform
  *   application fee configured platform-side, default 0). Every state the
@@ -409,7 +409,7 @@ export function PaymentSettings() {
  * (deriveStripeConnectState) for the selected environment: every
  * state shows its real next step, and every button mints a real
  * Stripe-hosted link through the server function (onboarding
- * Account Link, or the Express dashboard login link). Status is
+ * Account Link, or the account's own Stripe dashboard). Status is
  * Stripe's own report — synced by the Connect webhook and by the
  * Check status button — never the CRM's guess.
  */

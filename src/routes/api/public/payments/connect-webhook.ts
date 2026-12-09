@@ -22,6 +22,13 @@ import { createFileRoute } from "@tanstack/react-router";
  *
  * Handled events:
  *   - account.updated: sync charges/payouts/details/requirements.
+ *     Accounts v2 accounts keep sending v1 snapshot events (per
+ *     Stripe's Accounts v2 migration guide, merchant-configuration
+ *     updates emit account.updated in the v1 structure), so this
+ *     endpoint remains the push half for BOTH account generations;
+ *     the handler still maps defensively by object shape in case a
+ *     v2-shaped object ever arrives. The payment events below are
+ *     account-generation-agnostic and unchanged by v2.
  *   - account.application.deauthorized: the company disconnected
  *     its account from the platform — drop the record so charges
  *     immediately stop routing to it.
@@ -42,6 +49,8 @@ import { createFileRoute } from "@tanstack/react-router";
  * Connect status sync; settings' on-demand refresh is the pull
  * half (src/lib/payments/stripe-connect.functions.ts).
  */
+import type { StripeV2AccountSnapshot } from "@/lib/payments/provider.server";
+
 export const Route = createFileRoute("/api/public/payments/connect-webhook")({
   server: {
     handlers: {
@@ -68,15 +77,19 @@ export const Route = createFileRoute("/api/public/payments/connect-webhook")({
             findStripeConnectCompany,
             saveStripeConnectRecord,
             stripeConnectRecordFromAccount,
+            stripeConnectRecordFromV2Account,
           } = await import("@/lib/payments/provider.server");
           if (event.type === "account.updated") {
             const account = event.data.object;
             const owner = await findStripeConnectCompany(account.id);
             if (owner && owner.environment === environment) {
+              const snapshot = account as { object?: string };
               await saveStripeConnectRecord(
                 owner.companyId,
                 owner.environment,
-                stripeConnectRecordFromAccount(account),
+                snapshot.object === "v2.core.account"
+                  ? stripeConnectRecordFromV2Account(account as unknown as StripeV2AccountSnapshot)
+                  : stripeConnectRecordFromAccount(account),
               );
             }
           }

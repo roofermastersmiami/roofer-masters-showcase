@@ -841,6 +841,13 @@
       "when": 1798056000024,
       "tag": "0120_site_content_write_lockdown",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1798056000025,
+      "tag": "0121_stripe_connect_accounts_v2",
+      "breakpoints": true
     }
   ]
 }
