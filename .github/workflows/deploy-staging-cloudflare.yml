@@ -19,6 +19,10 @@ name: Deploy CRM staging to Cloudflare
 # report for the exact list. Runtime secrets (service-role key, Stripe
 # keys, webhook secrets) are set on the Worker with `wrangler secret
 # put`, never through this workflow.
+#
+# First live run: Dec 9, 2026 — Cloudflare secrets + STAGING_VITE_*
+# variables configured in the repository, so the deploy job now performs
+# the real staging deploy instead of the loud-graceful warning path.
 
 on:
   push:

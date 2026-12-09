@@ -23,6 +23,14 @@ on:
         type: boolean
         required: false
         default: false
+  # TEMPORARY one-time trigger (Stage 2 first run): workflow_dispatch is
+  # unavailable until this workflow exists on the default branch, so the
+  # first bootstrap fires on a push that touches this file. Removed in the
+  # follow-up commit once the run lands.
+  push:
+    branches: [feat/independence-staging]
+    paths:
+      - ".github/workflows/bootstrap-staging-db.yml"
 
 permissions:
   contents: read
@@ -67,7 +75,7 @@ jobs:
             exit 0
           fi
           node scripts/bootstrap-staging-db.mjs 2>&1 | tee /tmp/bootstrap.log
-          if [ "${{ inputs.seed_demo }}" = "true" ]; then
+          if [ "${{ inputs.seed_demo }}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
             echo "Seeding the synthetic demo data..."
             node scripts/seed-staging-demo.mjs 2>&1 | tee /tmp/seed.log
           fi
