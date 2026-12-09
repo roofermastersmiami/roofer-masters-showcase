@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 120) throw new Error(`Expected 120 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 121) throw new Error(`Expected 121 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/120: ${item.tag}`);
+            console.log(`Applying ${item.index}/121: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/120: ${item.tag}`);
+            console.log(`Applying ${item.index}/121: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 120 migrations and Permitting schema/security
+      - name: Verify all 121 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 120 THEN
-              RAISE EXCEPTION 'Expected 120 applied migrations, found %', applied_count;
+            IF applied_count <> 121 THEN
+              RAISE EXCEPTION 'Expected 121 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 120 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 121 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 120 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 121 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -1550,6 +1550,40 @@ jobs:
           RESET ROLE;
 
           DELETE FROM public.site_content WHERE key = 'lockdown_probe';
+          SQL
+
+      - name: Verify Stripe Connect Accounts v2 account types (0121)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_v2$
+          DECLARE
+            definition text;
+            column_default text;
+          BEGIN
+            -- The account_type CHECK must allow BOTH generations:
+            -- legacy 'express' rows and Accounts v2 rows.
+            SELECT pg_get_constraintdef(oid) INTO definition
+            FROM pg_constraint
+            WHERE conname = 'crm_company_stripe_accounts_account_type_check'
+              AND conrelid = 'public.crm_company_stripe_accounts'::regclass;
+            IF definition IS NULL
+               OR position('v2' IN definition) = 0
+               OR position('express' IN definition) = 0 THEN
+              RAISE EXCEPTION 'account_type CHECK must allow express and v2 (0121), found: %', definition;
+            END IF;
+            SELECT columns.column_default INTO column_default
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'crm_company_stripe_accounts'
+              AND column_name = 'account_type';
+            IF column_default IS NULL OR position('v2' IN column_default) = 0 THEN
+              RAISE EXCEPTION 'account_type default must be v2 (0121), found: %', column_default;
+            END IF;
+            RAISE NOTICE 'Verified Stripe Connect Accounts v2 (0121): account_type allows express+v2, default v2.';
+          END
+          $verify_v2$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline
