@@ -62,9 +62,18 @@ PRODUCTION_AREA_SQFT = {
 # Per house: replay totals, gutter plan/3D, flat, head, runs,
 # downspouts, valley mouths, unmatched mouths.
 GOLDEN = {
+    # annel gutter pins re-measured 2026-12-08 with the
+    # outline-growth chaining fix (fix/outline-edge-support):
+    # _point_cloud_outline now counts only supporters chained to
+    # the roof edge, so Annel's growth strip shrinks by 1.2 m2 of
+    # gap-jumped territory; the eave trace lengthens by 0.4 lf
+    # through the re-tiled seams and the gutter run by 0.3 lf.
+    # Facet areas, runs, downspouts and mouths are unchanged. The
+    # pins move with the geometry change, per the convention in
+    # the header above.
     "annel": (
         {"ridge": 81.2, "hip": 14.4, "valley": 48.2, "eave": 123.1, "rake": 102.6, "pitch_change": 0.0},
-        92.9, 92.9, 30.3, 0.0, 4, 9, 1, 1,
+        93.2, 93.2, 30.3, 0.0, 4, 9, 1, 1,
     ),
     "miramar": (
         {"ridge": 65.2, "hip": 283.0, "valley": 0.0, "eave": 248.2, "rake": 36.1, "pitch_change": 12.5},

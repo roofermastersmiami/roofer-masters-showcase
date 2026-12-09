@@ -118,6 +118,28 @@ MERGE_REFIT_MAX_DEGRADATION = float(
 # does not count). The ring therefore defaults to 1.5 m and is gated per
 # footprint provider in _fit_facets, not per deployment.
 OVERHANG_RING_M = float(os.getenv("OVERHANG_RING_M", "1.5"))
+# Scout ring (fix/outline-edge-support, NW60): the gathering paths
+# read building points only out to OVERHANG_RING_M past the selected
+# footprint — a hard universe. When the county polygon itself is
+# truncated (NW60, 2280 NW 60th St: the Miami-Dade polygon, last
+# updated 2015, is ~3.6 m / ~350 sq ft short of the house's south
+# end; widths agree to 0.2 m, the length does not), the missing
+# section's points are never even read, no facet can be fitted
+# there, and the drawing stops at the ring no matter what the
+# downstream passes do (the run's only under-measurement, -18.5%).
+# Both gathering paths therefore also read a SCOUT pool out to
+# SCOUT_RING_M. Scout points never enter fitting directly: in
+# _facets_from_local_points, scout points that chain back to the
+# fit/ring pool in steps of at most RING_EVIDENCE_ADJACENCY_M (the
+# same continuity standard as ring growth) and number at least
+# MIN_ROOF_POINTS extend the working footprint to cover their
+# patch (see _scout_footprint_extension), and the pools are
+# re-split against the extended footprint. A detached neighbour
+# across a point-free gap cannot chain, so the scout cannot
+# annex another building.
+SCOUT_RING_M = float(os.getenv("SCOUT_RING_M", "4.0"))
+SCOUT_MIN_PATCH_AREA_M2 = float(os.getenv("SCOUT_MIN_PATCH_AREA_M2", "3.0"))
+SCOUT_MAX_AREA_RATIO = float(os.getenv("SCOUT_MAX_AREA_RATIO", "1.75"))
 # Phase 5h outline policy (prototype): the drawing outline starts
 # from _drawing_outline's result, then each of its edges is shifted
 # outward by the extent the fit pool itself measures along that
@@ -155,6 +177,34 @@ OUTLINE_SUPPORT_INNER_M = float(os.getenv("OUTLINE_SUPPORT_INNER_M", "0.35"))
 OUTLINE_SUPPORT_SHARE = float(os.getenv("OUTLINE_SUPPORT_SHARE", "0.25"))
 OUTLINE_MIN_OFFSET_M = float(os.getenv("OUTLINE_MIN_OFFSET_M", "0.05"))
 OUTLINE_SAMPLE_STEP_M = 0.25
+# Edge-support audit (fix/outline-edge-support): the growth above is
+# not the only way a shipped outline can outrun the LiDAR edge — a
+# wall provider's base outline is an area-matched uniform buffer, so
+# it distributes its offset along edges whose points end at the wall
+# too. The audit re-measures every outline segment against the
+# chained on-plane support (the same evidence standard as the
+# growth) and FLAGS a segment in the drawing_quality block when the
+# median supported extent falls short of the line by more than
+# OUTLINE_EDGE_AUDIT_TOL_M. It never moves geometry: applying the
+# correction through the only available re-tiling path was
+# measured on Ave148 to scramble the shipped seam graph (valley
+# total 45.7 -> 132.5 ft on a -1.2 m2 outline pull), so — like
+# _footprint_coverage_review — the audit reports the overshoot for
+# review and the drawing stands. The tolerance is deliberately
+# large: on pitched eaves the last on-plane return systematically
+# stops well inside the true edge (fascia/drip edge are not on the
+# roof plane, and the farthest-return ruler under-reads where
+# returns thin), and the golden validation houses read median
+# shortfalls up to ~0.7 m on individual segments. Only a shortfall
+# beyond that systematic band is unambiguous overshoot (a buffer
+# or growth runaway), so the audit is an egregious-overshoot
+# guard, not an edge tracer. Segments without corridor evidence
+# are not flagged: no evidence, no claim. The audit is part of
+# the cloud outline policy — ROOF_OUTLINE_POLICY=off or
+# ROOF_OUTLINE_EDGE_AUDIT=off disables it.
+OUTLINE_EDGE_AUDIT = os.getenv("ROOF_OUTLINE_EDGE_AUDIT", "on") != "off"
+OUTLINE_EDGE_AUDIT_TOL_M = float(os.getenv("OUTLINE_EDGE_AUDIT_TOL_M", "1.0"))
+OUTLINE_EDGE_AUDIT_SHARE = float(os.getenv("OUTLINE_EDGE_AUDIT_SHARE", "0.5"))
 RING_EVIDENCE_ADJACENCY_M = float(os.getenv("RING_EVIDENCE_ADJACENCY_M", "1.0"))
 RING_EVIDENCE_Z_CAP_M = float(os.getenv("RING_EVIDENCE_Z_CAP_M", "0.25"))
 # Competing planes: largest-first resolution drops a candidate that keeps
@@ -4129,6 +4179,192 @@ def _drawing_outline(
                 high = mid
     return best
 
+def _chained_supporter_mask(
+    sup_xy: np.ndarray, sup_perp: np.ndarray
+) -> np.ndarray:
+    """Boolean mask of the corridor supporters that belong to the
+    roof surface at the outline line: seeded by the supporters at
+    or inside the line (perp <= OUTLINE_SUPPORT_INNER_M) and grown
+    outward in steps of at most RING_EVIDENCE_ADJACENCY_M — the
+    same continuity standard _grow_into_overhang_ring applies to
+    ring evidence. A detached coplanar surface beyond a wider
+    point-free gap (a patio cover, a neighbouring section) never
+    joins the chain, so it cannot evidence this edge's extent,
+    however densely it populates the corridor."""
+    accepted = sup_perp <= OUTLINE_SUPPORT_INNER_M
+    if not accepted.any():
+        return accepted
+    while True:
+        pending = np.where(~accepted)[0]
+        if len(pending) == 0:
+            return accepted
+        diffs = sup_xy[pending][:, None, :] - sup_xy[accepted][None, :, :]
+        nearest = np.sqrt((diffs * diffs).sum(axis=2)).min(axis=1)
+        joined = pending[nearest <= RING_EVIDENCE_ADJACENCY_M]
+        if len(joined) == 0:
+            return accepted
+        accepted[joined] = True
+
+
+def _scout_footprint_extension(
+    footprint: Polygon,
+    fit_points: np.ndarray,
+    ring_points: np.ndarray | None,
+    scout_points: np.ndarray | None,
+    planes: list[tuple[float, float, float]],
+) -> tuple[Polygon, np.ndarray] | None:
+    """Extend a truncated footprint over an evidenced scout patch.
+
+    The gathering paths read a scout pool out to SCOUT_RING_M past
+    the footprint (see the SCOUT_RING_M constants comment — the
+    NW60 truncated-footprint case). Scout points are the raw
+    elevated/building pool: at NW60 they include the tree canopy
+    that overhangs the whole street, and plan-view chaining alone
+    accepts the entire canopy web (measured: 947 of 947 points,
+    hull 287 m² for a 176 m² footprint). The evidence standard is
+    therefore the coverage completion standard, not proximity: a
+    scout point counts only when it lies ON one of the fitted
+    planes (residual within COVERAGE_EVIDENCE_RESIDUAL_M — the
+    missing section at NW60 is the same two gable planes running
+    on south) AND chains back to the fit/ring pool in plan steps
+    of at most RING_EVIDENCE_ADJACENCY_M. Canopy points sit on no
+    roof plane; a coplanar neighbour across a point-free gap has
+    no on-plane returns to chain through. The patch must hold at
+    least MIN_ROOF_POINTS accepted points and
+    SCOUT_MIN_PATCH_AREA_M2 of hull area, and the extended
+    footprint may not exceed SCOUT_MAX_AREA_RATIO times the
+    selected footprint (a runaway guard, not a fit). Returns
+    (effective_footprint, accepted_scout_points) or None."""
+    try:
+        if scout_points is None or len(scout_points) < MIN_ROOF_POINTS:
+            return None
+        if not planes:
+            return None
+        pool_parts = [p[:, :2] for p in (fit_points, ring_points) if p is not None and len(p)]
+        if not pool_parts:
+            return None
+        from scipy.spatial import cKDTree
+
+        scout = np.asarray(scout_points, dtype=float)
+        on_plane = np.zeros(len(scout), dtype=bool)
+        for a, b, c in planes:
+            residual = np.abs(
+                scout[:, 2] - (a * scout[:, 0] + b * scout[:, 1] + c)
+            )
+            on_plane |= residual <= COVERAGE_EVIDENCE_RESIDUAL_M
+        if int(on_plane.sum()) < MIN_ROOF_POINTS:
+            return None
+        scout_xy = scout[on_plane][:, :2]
+        pool_xy = np.vstack(pool_parts)
+        accepted = np.zeros(len(scout_xy), dtype=bool)
+        frontier_tree = cKDTree(pool_xy)
+        pending = np.arange(len(scout_xy))
+        while len(pending):
+            dist, _ = frontier_tree.query(scout_xy[pending], k=1)
+            joined = pending[dist <= RING_EVIDENCE_ADJACENCY_M]
+            if not len(joined):
+                break
+            accepted[joined] = True
+            pending = np.array([i for i in pending if not accepted[i]])
+            if not len(pending):
+                break
+            frontier_tree = cKDTree(scout_xy[accepted])
+        if int(accepted.sum()) < MIN_ROOF_POINTS:
+            return None
+        accepted_points = scout[on_plane][accepted]
+        # The chain can reach more than one patch (at NW60 it also
+        # reaches the neighbour's near-coplanar slope through a
+        # canopy bridge in the ring pool). Patches are judged
+        # separately: cluster the accepted points by the same
+        # adjacency (a sparse on-plane trail through canopy does
+        # not survive the density floor), and only a cluster with
+        # facet-scale evidence — at least MIN_ROOF_POINTS points
+        # and SCOUT_MIN_PATCH_AREA_M2 of hull — may extend the
+        # footprint. The neighbour's 28 on-plane points fail the
+        # count where the missing section's 134 pass it.
+        labels = DBSCAN(
+            eps=RING_EVIDENCE_ADJACENCY_M, min_samples=3
+        ).fit_predict(accepted_points[:, :2])
+        patches: list[Polygon] = []
+        kept: list[np.ndarray] = []
+        for label in sorted(set(labels.tolist())):
+            if label < 0:
+                continue
+            cluster = accepted_points[labels == label]
+            if len(cluster) < MIN_ROOF_POINTS:
+                continue
+            hull = MultiPoint(
+                [tuple(xy) for xy in cluster[:, :2]]
+            ).convex_hull
+            if hull.geom_type != "Polygon" or hull.is_empty:
+                continue
+            patch = hull.buffer(0.5)
+            if patch.area < SCOUT_MIN_PATCH_AREA_M2:
+                continue
+            patches.append(patch)
+            kept.append(cluster)
+        if not patches:
+            return None
+        accepted_points = np.vstack(kept)
+        from shapely.ops import unary_union
+
+        # Bridge: the territory between the footprint and a patch
+        # is the truncated section's own ground — the ring points
+        # there are what the chain climbed. When the ring buffers
+        # overlap (gap ≤ ring) their lens is the bridge; for a
+        # wider gap the bridge reaches across from both sides
+        # inside the straight corridor between the polygons.
+        # Wider unconditioned bridges were tried and rejected on
+        # NW60's real tile: the convex-hull span clipped only by
+        # the 4 m scout ring annexed an ~45 m² triangle of side
+        # yard along the whole east edge (the patch sits at the
+        # house's diagonal south-east end), the hull clipped to
+        # ring distance of either polygon still wedged ~36 m²
+        # along the slanted edges, and the unclipped two-sided
+        # reach added ~7 m² of lateral taper over the lens.
+        bridges: list[Any] = []
+        for patch in patches:
+            gap = footprint.distance(patch)
+            if gap <= OVERHANG_RING_M:
+                # The ring buffers overlap across the whole gap:
+                # their lens is the tightest connector.
+                bridges.append(
+                    footprint.buffer(OVERHANG_RING_M).intersection(
+                        patch.buffer(OVERHANG_RING_M)
+                    )
+                )
+                continue
+            # Wider gap (the section's first point row is missing,
+            # e.g. eave shadow): reach across from both sides, but
+            # keep the reach inside the straight corridor so the
+            # lateral taper cannot annex the side yards.
+            reach = gap + OVERHANG_RING_M
+            corridor = unary_union([footprint, patch]).convex_hull
+            bridges.append(
+                footprint.buffer(OVERHANG_RING_M)
+                .intersection(patch.buffer(reach))
+                .intersection(corridor)
+            )
+            bridges.append(
+                patch.buffer(OVERHANG_RING_M)
+                .intersection(footprint.buffer(reach))
+                .intersection(corridor)
+            )
+        bridge = unary_union(bridges)
+        effective = _largest_polygon_part(
+            unary_union([footprint, *patches, bridge])
+        )
+        if effective is None or effective.is_empty:
+            return None
+        if effective.area <= footprint.area + 0.5:
+            return None
+        if effective.area > footprint.area * SCOUT_MAX_AREA_RATIO:
+            return None
+        return effective, accepted_points
+    except Exception:  # noqa: BLE001 — scouting must never break a measurement
+        return None
+
+
 def _point_cloud_outline(
     base_outline: Polygon,
     base_partition: list[Polygon],
@@ -4149,17 +4385,19 @@ def _point_cloud_outline(
     the owner's plane within tolerance in a corridor ±0.75 m
     along the edge and up to 2 m out, counted only with at least
     OUTLINE_SUPPORT_MIN_POINTS supporters and some supporter
-    within OUTLINE_SUPPORT_INNER_M of the line. Known
-    limitation, measured in Phase 5h: the supporter test cannot
-    distinguish a detached surface that happens to lie on the
-    owner's exact plane inside the corridor from this roof's own
-    overhang — no validation house exhibits one (the fit pool is
-    scoped to the building, and an exactly-coplanar neighbour
-    within 2 m is the contrived case), and a stricter no-gap
-    continuity chain was tried and rejected: real scans stripe
-    along flight lines, and it cost Maria and sw139 their
-    eave/rake verdicts without buying anything the gate could
-    measure (results-phase5h/summary.md §3).
+    within OUTLINE_SUPPORT_INNER_M of the line. Supporters must
+    additionally chain back to the line in steps of at most
+    RING_EVIDENCE_ADJACENCY_M (see _chained_supporter_mask): the
+    Phase 5h percentile over the raw corridor population could
+    not distinguish a detached surface lying on the owner's exact
+    plane beyond a point-free gap from this roof's own overhang,
+    and such a cluster — denser in the corridor than the thin
+    interior slice — dragged the extent out to itself. The chain
+    is gap-tolerant (flight-line stripes gap by less than the
+    adjacency step), unlike the no-gap chain Phase 5h rejected
+    (results-phase5h/summary.md §3); a coplanar surface that
+    actually TOUCHES this roof's surface stays indistinguishable,
+    as before.
     Each ring segment's shift is the median of its samples'
     extents (unsupported samples count 0), gated on the
     supported share, capped at OVERHANG_RING_M; under-sampled
@@ -4232,11 +4470,21 @@ def _point_cloud_outline(
                 len(sup) >= OUTLINE_SUPPORT_MIN_POINTS
                 and float(sup.min()) <= OUTLINE_SUPPORT_INNER_M
             ):
-                extent = min(
-                    float(np.percentile(sup, 90)), OVERHANG_RING_M
-                )
-                extents[seg][-1] = extent
-                supported[seg] = supported.get(seg, 0) + 1
+                # Only supporters chained to the line count (see
+                # _chained_supporter_mask): the percentile over the
+                # raw corridor population let a detached coplanar
+                # surface beyond a point-free gap — denser in the
+                # corridor than the thin interior slice — drag the
+                # extent, and the whole segment with it, out to
+                # itself (up to the ring cap).
+                chained = _chained_supporter_mask(pts_xy[mask], sup)
+                if chained.any():
+                    extent = min(
+                        float(np.percentile(sup[chained], 90)),
+                        OVERHANG_RING_M,
+                    )
+                    extents[seg][-1] = extent
+                    supported[seg] = supported.get(seg, 0) + 1
             d += step
         offsets: dict[int, float] = {}
         for seg, values in extents.items():
@@ -4310,6 +4558,143 @@ def _point_cloud_outline(
         return grown, strip
     except Exception:  # noqa: BLE001 — the outline must never break a drawing
         return base_outline, empty
+
+
+def _outline_edge_support_review(
+    outline: Polygon,
+    partition: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    points: np.ndarray | None,
+) -> dict[str, Any] | None:
+    """Flag outline stretches the LiDAR edge does not support.
+
+    The shipped outline has two sources — the base outline (the
+    county footprint, or a wall provider's area-matched uniform
+    buffer) and the point-cloud growth — and the buffer source in
+    particular places every edge by AREA, not by edge evidence: it
+    puts the same offset along an edge whose points end at the
+    wall as along one whose points run past it. This audit
+    re-measures each outline segment with the growth's own
+    evidence standard: sample the segment every
+    OUTLINE_SAMPLE_STEP_M; a sample is evidenced when at least
+    OUTLINE_SUPPORT_MIN_POINTS points lie on the fronting facet's
+    plane within tolerance in its corridor, and its supported
+    extent is the farthest CHAINED supporter (see
+    _chained_supporter_mask). A segment is flagged when at least
+    OUTLINE_EDGE_AUDIT_SHARE of its samples are evidenced and
+    their median extent falls short of the line by more than
+    OUTLINE_EDGE_AUDIT_TOL_M. Returns a review dict for the
+    drawing_quality block, or None when no segment is flagged.
+
+    The audit never moves geometry. Applying the correction
+    through the only available re-tiling path was measured on
+    Ave148 to scramble the shipped seam graph (valley total
+    45.7 -> 132.5 ft on a -1.2 m2 outline pull): the re-tiled
+    partition is not the surgery path's partition, so a small
+    outline correction re-draws every seam. Like
+    _footprint_coverage_review, the audit therefore reports the
+    overshoot for review and the drawing stands. Unevidenced
+    segments are never flagged — no evidence, no claim. Any doubt
+    returns None."""
+    try:
+        if (
+            points is None
+            or len(points) == 0
+            or outline.is_empty
+            or outline.geom_type != "Polygon"
+        ):
+            return None
+        ring = list(outline.exterior.coords)
+        if len(ring) < 4:
+            return None
+        n_seg = len(ring) - 1
+        seg_lens = [
+            math.hypot(x1 - x0, y1 - y0)
+            for (x0, y0), (x1, y1) in zip(ring, ring[1:])
+        ]
+        if any(length <= 1e-9 for length in seg_lens):
+            return None
+        seg_start = np.concatenate([[0.0], np.cumsum(seg_lens)])
+        line = outline.boundary
+        total = float(line.length)
+        pts_xy = points[:, :2]
+        pts_z = points[:, 2]
+        seg_samples: dict[int, int] = {}
+        seg_extents: dict[int, list[float]] = {}
+        step = OUTLINE_SAMPLE_STEP_M
+        d = step / 2.0
+        while d < total:
+            seg = int(np.searchsorted(seg_start, d, side="right") - 1)
+            seg = min(max(seg, 0), n_seg - 1)
+            seg_samples[seg] = seg_samples.get(seg, 0) + 1
+            mid = line.interpolate(d)
+            ahead = line.interpolate(min(d + 0.05, total))
+            behind = line.interpolate(max(d - 0.05, 0.0))
+            ux, uy = ahead.x - behind.x, ahead.y - behind.y
+            norm = math.hypot(ux, uy)
+            if norm <= 1e-9:
+                d += step
+                continue
+            ux, uy = ux / norm, uy / norm
+            probe = _outline_interior_probe(outline, line, d)
+            owner = _tiling_side_label(probe, partition)
+            if owner < 0 or owner >= len(plane_models):
+                d += step
+                continue
+            a, b, c = plane_models[owner]
+            nx, ny = _outward_normal(outline, mid.x, mid.y, ux, uy)
+            rel = pts_xy - np.array([mid.x, mid.y])
+            along = rel @ np.array([ux, uy])
+            perp = rel @ np.array([nx, ny])
+            plane_z = a * pts_xy[:, 0] + b * pts_xy[:, 1] + c
+            mask = (
+                (np.abs(along) <= 0.75)
+                & (perp >= -1.5)
+                & (perp <= 1.0)
+                & (np.abs(pts_z - plane_z) <= OUTLINE_SUPPORT_TOL_M)
+            )
+            sup = perp[mask]
+            if len(sup) >= OUTLINE_SUPPORT_MIN_POINTS:
+                chained = _chained_supporter_mask(pts_xy[mask], sup)
+                if chained.any():
+                    seg_extents.setdefault(seg, []).append(
+                        float(sup[chained].max())
+                    )
+            d += step
+        flagged: list[tuple[int, float]] = []
+        for seg, supported_values in seg_extents.items():
+            if seg_samples.get(seg, 0) < 3:
+                continue
+            share = len(supported_values) / max(seg_samples[seg], 1)
+            if share < OUTLINE_EDGE_AUDIT_SHARE:
+                continue
+            median = float(np.median(supported_values))
+            if median < -OUTLINE_EDGE_AUDIT_TOL_M:
+                flagged.append((seg, -median))
+        if not flagged:
+            return None
+        unsupported_m = sum(seg_lens[seg] for seg, _s in flagged)
+        worst_m = max(shortfall for _seg, shortfall in flagged)
+        return {
+            "segments_flagged": len(flagged),
+            "unsupported_length_m": round(unsupported_m, 1),
+            "max_shortfall_m": round(worst_m, 2),
+            "reason": (
+                "Part of the drawn outline runs ahead of the "
+                "LiDAR-supported roof edge: "
+                f"{len(flagged)} outline segment(s) totalling "
+                f"{unsupported_m:.0f} m have chained on-plane "
+                f"support ending a median of up to {worst_m:.1f} m "
+                "inside the line, beyond the band where real eave "
+                "returns stop short of the edge — the outline "
+                "source (a wall outline placed by area, or a "
+                "growth runaway) may overshoot the real edge "
+                "there. Flagged for outline review; the drawing "
+                "was not moved on this evidence alone."
+            ),
+        }
+    except Exception:  # noqa: BLE001 — the audit must never break a drawing
+        return None
 
 
 def _grown_partition(
@@ -13019,6 +13404,7 @@ def _drawing_partition(
     facet_areas_sqft: list[float] | None = None,
     extension_out: dict[str, Any] | None = None,
     gutters_out: dict[str, Any] | None = None,
+    edge_review_out: dict[str, Any] | None = None,
 ) -> tuple[list[Polygon], bool]:
     """The drawing's facet geometry: the fitted facets re-rendered as
     an exact partition of the roof outline whose shared seams are the
@@ -13255,6 +13641,20 @@ def _drawing_partition(
                         grown_partition,
                         grown_strip,
                     )
+        # Edge-support audit: whichever source produced the outline
+        # (county footprint, area-matched buffer, point-cloud
+        # growth), a stretch the chained on-plane points do not
+        # support past the egregious-overshoot tolerance is flagged
+        # for the caller (see _outline_edge_support_review), which
+        # surfaces it in the payload's drawing_quality block. The
+        # audit never moves the outline: the re-tile a pull would
+        # need was measured to scramble the shipped seam graph.
+        if points is not None and OUTLINE_POLICY_CLOUD and OUTLINE_EDGE_AUDIT:
+            edge_review = _outline_edge_support_review(
+                outline, partition, plane_models, points
+            )
+            if edge_review is not None and edge_review_out is not None:
+                edge_review_out.update(edge_review)
         if pitches is None:
             pitches = [
                 math.degrees(math.atan(math.hypot(a, b)))
@@ -14815,6 +15215,8 @@ def _facets_from_local_points(
     footprint_provider: str | None = None,
     registration: bool = False,
     registration_out: dict[str, Any] | None = None,
+    scout_points: np.ndarray | None = None,
+    scout_out: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, float] | None, bool, dict[str, Any] | None, dict[str, Any] | None]:
     """Fit roof planes to deduplicated local-metric points and express each
     facet boundary back in lat/lon with modeled elevations. Ring points
@@ -14833,6 +15235,68 @@ def _facets_from_local_points(
         footprint_provider=footprint_provider,
         pair_classes_out=pair_classes,
     )
+    # Scout extension (NW60): the first fit's planes are the
+    # evidence standard for the scout pool (see
+    # _scout_footprint_extension). When they evidence a truncated
+    # footprint, the working footprint extends over the patch, the
+    # pools are re-split against it — fit pool inside extended
+    # + 0.75 m, ring pool out to extended + 1.5 m, exactly the
+    # split the gathering paths apply to an untruncated footprint
+    # — and the fit is redone on the extended footprint. Everything
+    # downstream (drawing partition, registration, gutters) then
+    # works on the extended footprint and pools. Unaccepted scout
+    # points never join either pool.
+    if scout_points is not None and len(scout_points) and raw_facets:
+        planes = [
+            tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
+            for facet in raw_facets
+        ]
+        extension = _scout_footprint_extension(
+            footprint_local, unique_points, ring_points, scout_points,
+            planes,
+        )
+        if extension is not None:
+            effective, accepted_scout = extension
+            parts = [
+                part
+                for part in (unique_points, ring_points, accepted_scout)
+                if part is not None and len(part)
+            ]
+            combined = _deduplicate_lidar_points(np.vstack(parts))
+            fit_mask = contains_xy(
+                effective.buffer(0.75), combined[:, 0], combined[:, 1]
+            )
+            ring_mask = contains_xy(
+                effective.buffer(OVERHANG_RING_M),
+                combined[:, 0],
+                combined[:, 1],
+            ) & ~fit_mask
+            if fit_mask.any():
+                if scout_out is not None:
+                    scout_out.update({
+                        "extended": True,
+                        "patch_area_sqft": round(
+                            (effective.area - footprint_local.area)
+                            * _SQFT_PER_SQM,
+                            1,
+                        ),
+                        "accepted_points": int(len(accepted_scout)),
+                        "footprint_area_sqft": round(
+                            footprint_local.area * _SQFT_PER_SQM, 1
+                        ),
+                        "effective_area_sqft": round(
+                            effective.area * _SQFT_PER_SQM, 1
+                        ),
+                    })
+                footprint_local = effective
+                unique_points = combined[fit_mask]
+                ring_points = combined[ring_mask]
+                pair_classes = {}
+                raw_facets = _fit_facets(
+                    unique_points, footprint_local, ring_points=ring_points,
+                    footprint_provider=footprint_provider,
+                    pair_classes_out=pair_classes,
+                )
     # Phase 5j: the emitted-totals engine's step gate indexes the
     # final facet list exactly as the drawing attempts indexed
     # theirs — fitted facets first, discovered facets appended —
@@ -14868,6 +15332,7 @@ def _facets_from_local_points(
     drawing_totals: dict[str, float] = {}
     drawing_extension: dict[str, Any] = {}
     drawing_gutters: dict[str, Any] = {}
+    drawing_edge_review: dict[str, Any] = {}
     drawing_polygons, drawing_ready = _drawing_partition(
         fitted_polygons,
         [
@@ -14882,6 +15347,7 @@ def _facets_from_local_points(
         facet_areas_sqft=[float(facet["area_sqft"]) for facet in raw_facets],
         extension_out=drawing_extension,
         gutters_out=drawing_gutters,
+        edge_review_out=drawing_edge_review,
     )
     if drawing_ready and drawing_totals:
         edge_lengths = drawing_totals
@@ -15180,6 +15646,12 @@ def _facets_from_local_points(
         all_facets, to_local, unique_points, len(raw_facets),
         step_from_index=n_fitted_facets,
     )
+    if drawing_edge_review and drawing_quality is not None:
+        # The edge-support audit's flag (see
+        # _outline_edge_support_review): outline stretches the
+        # chained on-plane points do not support, surfaced with
+        # the drawing's other quality evidence.
+        drawing_quality["outline_edge_support_review"] = drawing_edge_review
     # D6 (pro-comparison 2026-12-08): the quality verdict gates
     # readiness. Until now the block above was scoring only —
     # computed after drawing_ready was decided and read by
@@ -15760,6 +16232,7 @@ def _read_lidar_facets(
     from_local = Transformer.from_crs(local_crs, "EPSG:4326", always_xy=True)
     tile_points: list[np.ndarray] = []
     tile_ring_points: list[np.ndarray] = []
+    tile_scout_points: list[np.ndarray] = []
     used_items = 0
     used_tile_ids: list[str] = []
     raw_point_count = 0
@@ -15781,6 +16254,7 @@ def _read_lidar_facets(
         # too, but kept apart: they never enter fitting and only evidence
         # overhang growth (see _grow_into_overhang_ring).
         lidar_query_polygon = projected_polygon.buffer(OVERHANG_RING_M / meters_per_unit)
+        scout_polygon = projected_polygon.buffer(SCOUT_RING_M / meters_per_unit)
         fit_polygon = projected_polygon.buffer(0.75 / meters_per_unit)
         asset = item.assets.get("data") or item.assets.get("copc") or next(
             (candidate for candidate in item.assets.values() if "copc" in candidate.href.lower() or candidate.href.lower().endswith(".laz")),
@@ -15789,7 +16263,7 @@ def _read_lidar_facets(
         if asset is None:
             continue
         href = planetary_computer.sign(asset.href)
-        minx, miny, maxx, maxy = lidar_query_polygon.bounds
+        minx, miny, maxx, maxy = scout_polygon.bounds
         try:
             with laspy.CopcReader.open(href) as reader:
                 z_to_meters = _vertical_unit_to_meters(reader.header)
@@ -15814,11 +16288,13 @@ def _read_lidar_facets(
             if not mask.any():
                 continue
             coords = np.column_stack((x[mask], y[mask], z[mask]))
-            inside = np.array([lidar_query_polygon.covers(Point(px, py)) for px, py in coords[:, :2]])
+            inside = np.array([scout_polygon.covers(Point(px, py)) for px, py in coords[:, :2]])
             coords = coords[inside]
             in_fit = np.array([fit_polygon.covers(Point(px, py)) for px, py in coords[:, :2]])
+            in_query = np.array([lidar_query_polygon.covers(Point(px, py)) for px, py in coords[:, :2]])
             fit_coords = coords[in_fit]
-            ring_coords = coords[~in_fit]
+            ring_coords = coords[in_query & ~in_fit]
+            scout_coords = coords[~in_query]
             if len(fit_coords) < MIN_ROOF_POINTS:
                 continue
 
@@ -15833,6 +16309,10 @@ def _read_lidar_facets(
                 ring_lon, ring_lat = to_wgs84.transform(ring_coords[:, 0], ring_coords[:, 1])
                 ring_x, ring_y = to_local.transform(ring_lon, ring_lat)
                 tile_ring_points.append(np.column_stack((ring_x, ring_y, ring_coords[:, 2])))
+            if len(scout_coords):
+                scout_lon, scout_lat = to_wgs84.transform(scout_coords[:, 0], scout_coords[:, 1])
+                scout_x, scout_y = to_local.transform(scout_lon, scout_lat)
+                tile_scout_points.append(np.column_stack((scout_x, scout_y, scout_coords[:, 2])))
             raw_point_count += len(fit_coords)
             used_items += 1
             used_tile_ids.append(str(item.id))
@@ -15855,11 +16335,18 @@ def _read_lidar_facets(
         if tile_ring_points
         else np.empty((0, 3))
     )
+    unique_scout_points = (
+        _deduplicate_lidar_points(np.vstack(tile_scout_points))
+        if tile_scout_points
+        else np.empty((0, 3))
+    )
     registration_info: dict[str, Any] = {}
+    scout_info: dict[str, Any] = {}
     all_facets, edge_lengths, drawing_ready, gutters, drawing_quality = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
         registration=True, registration_out=registration_info,
+        scout_points=unique_scout_points, scout_out=scout_info,
     )
 
     return all_facets, {
@@ -15871,6 +16358,8 @@ def _read_lidar_facets(
         "footprint_provider": footprint_provider,
         "roof_outline_footprint": footprint_provider in ROOF_OUTLINE_PROVIDERS,
         "overhang_ring_m": OVERHANG_RING_M,
+        "scout_points": len(unique_scout_points),
+        "footprint_scout_extension": scout_info or None,
         "stac_items": len(items),
         "tiles_used": used_items,
         "tile_ids_used": used_tile_ids,
@@ -16221,6 +16710,7 @@ def _tnm_points_local(
     from_local = Transformer.from_crs(local_crs, "EPSG:4326", always_xy=True)
     tile_points: list[np.ndarray] = []
     tile_ring_points: list[np.ndarray] = []
+    tile_scout_points: list[np.ndarray] = []
     used_items = 0
     used_tile_ids: list[str] = []
     raw_point_count = 0
@@ -16247,12 +16737,17 @@ def _tnm_points_local(
                     continue
                 to_tile = Transformer.from_crs("EPSG:4326", tile_crs, always_xy=True)
                 projected_polygon = _transform_polygon(polygon, to_tile)
-                # The read window reaches out to the overhang ring; the
-                # fitting pool still ends at the footprint + 0.75 m clip
-                # and ring returns are split off after selection.
+                # The read window reaches out to the scout ring (see
+                # SCOUT_RING_M): the fitting pool still ends at the
+                # footprint + 0.75 m clip, ring returns stop at
+                # +OVERHANG_RING_M, and returns beyond that are kept
+                # apart as the scout pool — they can only extend a
+                # truncated footprint through the chaining test in
+                # _facets_from_local_points, never fit directly.
                 query_polygon = projected_polygon.buffer(OVERHANG_RING_M / meters_per_unit)
+                scout_polygon = projected_polygon.buffer(SCOUT_RING_M / meters_per_unit)
                 fit_polygon = projected_polygon.buffer(0.75 / meters_per_unit)
-                q_minx, q_miny, q_maxx, q_maxy = query_polygon.bounds
+                q_minx, q_miny, q_maxx, q_maxy = scout_polygon.bounds
                 ground_polygon = projected_polygon.buffer(10.0 / meters_per_unit)
                 g_minx, g_miny, g_maxx, g_maxy = ground_polygon.bounds
                 kept: list[np.ndarray] = []
@@ -16283,7 +16778,7 @@ def _tnm_points_local(
                     if not mask.any():
                         continue
                     xs, ys, zs = x[mask], y[mask], z[mask]
-                    inside = contains_xy(query_polygon, xs, ys)
+                    inside = contains_xy(scout_polygon, xs, ys)
                     if not inside.any():
                         continue
                     kept.append(np.column_stack((xs[inside], ys[inside], zs[inside])))
@@ -16301,8 +16796,10 @@ def _tnm_points_local(
             if source is None or len(coords) < MIN_ROOF_POINTS:
                 continue
             in_fit = contains_xy(fit_polygon, coords[:, 0], coords[:, 1])
+            in_query = contains_xy(query_polygon, coords[:, 0], coords[:, 1])
             fit_coords = coords[in_fit]
-            ring_coords = coords[~in_fit]
+            ring_coords = coords[in_query & ~in_fit]
+            scout_coords = coords[~in_query]
             if len(fit_coords) < MIN_ROOF_POINTS:
                 continue
             point_sources.add(source)
@@ -16314,6 +16811,10 @@ def _tnm_points_local(
                 ring_lon, ring_lat = to_wgs84.transform(ring_coords[:, 0], ring_coords[:, 1])
                 ring_x, ring_y = to_local.transform(ring_lon, ring_lat)
                 tile_ring_points.append(np.column_stack((ring_x, ring_y, ring_coords[:, 2])))
+            if len(scout_coords):
+                scout_lon, scout_lat = to_wgs84.transform(scout_coords[:, 0], scout_coords[:, 1])
+                scout_x, scout_y = to_local.transform(scout_lon, scout_lat)
+                tile_scout_points.append(np.column_stack((scout_x, scout_y, scout_coords[:, 2])))
             raw_point_count += len(fit_coords)
             used_items += 1
             used_tile_ids.append(path.name)
@@ -16336,11 +16837,18 @@ def _tnm_points_local(
         if tile_ring_points
         else np.empty((0, 3))
     )
+    unique_scout_points = (
+        _deduplicate_lidar_points(np.vstack(tile_scout_points))
+        if tile_scout_points
+        else np.empty((0, 3))
+    )
     registration_info: dict[str, Any] = {}
+    scout_info: dict[str, Any] = {}
     all_facets, edge_lengths, drawing_ready, gutters, drawing_quality = _facets_from_local_points(
         unique_points, polygon, to_local, from_local,
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
         registration=True, registration_out=registration_info,
+        scout_points=unique_scout_points, scout_out=scout_info,
     )
     return all_facets, {
         "edge_lengths_lf": edge_lengths,
@@ -16351,6 +16859,8 @@ def _tnm_points_local(
         "footprint_provider": footprint_provider,
         "roof_outline_footprint": footprint_provider in ROOF_OUTLINE_PROVIDERS,
         "overhang_ring_m": OVERHANG_RING_M,
+        "scout_points": len(unique_scout_points),
+        "footprint_scout_extension": scout_info or None,
         "tiles_used": used_items,
         "tile_ids_used": used_tile_ids,
         "building_class_points": len(unique_points),
