@@ -223,28 +223,33 @@ def test_estimator_applies_when_ratio_weak_but_halves_agree(monkeypatch):
 
 
 def test_estimator_abstains_when_halves_disagree(monkeypatch):
-    # Gate wiring: when the two interleaved halves of the outline
+    # Gate wiring: when the two interleaved halves of the samples
     # cannot agree on the placement, the estimate is ambiguous and
     # nothing is applied, however good the full-set score looks.
+    # The halves are re-settled by the anchored local search, so the
+    # stub makes each half's local optimum land 0.8 m from the full
+    # fit in opposite directions.
     to_local, from_local = _transformers()
     square = Polygon([(-5, -4), (5, -4), (5, 4), (-5, 4)])
     monkeypatch.setattr(
         svc, "_registration_edge_dt",
         lambda *a: (np.zeros((10, 10)), 0.0, 0.0, 0.1),
     )
+    monkeypatch.setattr(
+        svc, "_registration_best_shift",
+        lambda dt, pts_px, mpp: (0.8, 0.0, 10.0, 5.0),
+    )
     calls = {"n": 0}
 
-    def fake_best_shift(dt, pts_px, mpp):
+    def fake_local_shift(dt, pts_px, mpp, anchor, radius_m):
         calls["n"] += 1
-        if len(pts_px) > 60:  # the full sample set
-            return 0.8, 0.0, 10.0, 5.0
-        return -0.8, 0.0, 10.0, 5.0  # both halves land elsewhere
+        return (anchor[0] - 0.8, anchor[1]) if calls["n"] == 1 else (anchor[0] + 0.8, anchor[1])
 
-    monkeypatch.setattr(svc, "_registration_best_shift", fake_best_shift)
+    monkeypatch.setattr(svc, "_registration_local_shift", fake_local_shift)
     info = svc._estimate_registration_shift([square], from_local)
     assert info["status"] == "no_confident_match"
     assert info["applied"] is False
-    assert info["half_disagreement_m"] == pytest.approx(1.6, abs=0.01)
+    assert info["half_disagreement_m"] == pytest.approx(0.8, abs=0.01)
 
 
 def test_estimator_excludes_near_flat_appendage(monkeypatch):
@@ -434,3 +439,211 @@ def test_registration_dt_cache_reuses_same_house_fetch(monkeypatch):
     assert first == second and calls["n"] == 1
     svc._registration_fetch_dt("t", 20, 26.1, -80.5, 30.0, cache)
     assert calls["n"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Estimator population / agreement regression tests (2026-12-08 second
+# pass). The recorded failures these pin:
+# - Maria: fit (tiling, outline-only samples) estimated (0.08, -0.40)
+#   while the shipped rings' total need was (-0.24, +0.24); the
+#   verification reverted and the drawing shipped unshifted.
+# - Ave148: fit (1.31, -0.13) vs shipped-ring total (1.57, +0.22);
+#   verification residual 0.44 m > tolerance -> reverted_unverified.
+# - Francisco: split-half disagreement 0.301 m > the 0.25 m gate on a
+#   sane estimate -> no_confident_match, nothing applied.
+# Root cause: fit and verification sampled different populations
+# (union outline of exactly-tiling polygons, weighted by vertex
+# segmentation, vs serialized facet rings whose conditioning gaps
+# leak seam edges into the union exterior), and the split-half check
+# ran two more GLOBAL searches whose sparse halves basin-hopped in
+# repetitive imagery. The fix samples every facet ring uniformly by
+# arc length on both paths and anchors the half searches at the
+# full fit. The gates themselves are unchanged.
+# ---------------------------------------------------------------------------
+
+
+def _stub_house_dt(monkeypatch, shift_east_m, shift_north_m, seam=True,
+                   neighbour_dx_m=None):
+    """Synthetic z21 DT for a 10x8 m two-facet house centred on
+    LAT/LON: outline edges (and optionally the interior seam at
+    x = -5/3 m) sit at (shift_east_m, shift_north_m) from the drawn
+    position, so the correct registration estimate is that shift.
+    neighbour_dx_m adds a second, seam-less copy of the outline
+    offset by that many metres east - a neighbouring identical
+    house whose outline alone ties with the true one."""
+    mpp = 156543.03392 * np.cos(np.radians(LAT)) / (2 ** 21)
+    size = 1400
+    img = np.zeros((size, size))
+    cx, cy = size // 2, size // 2
+    hx, hy = int(5 / mpp), int(4 / mpp)
+
+    def draw_rect(centre_east_m):
+        ex = int(round(centre_east_m / mpp))
+        ey = int(round(shift_north_m / mpp))
+        img[cy - hy - ey:cy + hy - ey, cx - hx + ex] = 1
+        img[cy - hy - ey:cy + hy - ey, cx + hx + ex] = 1
+        img[cy - hy - ey, cx - hx + ex:cx + hx + ex] = 1
+        img[cy + hy - ey, cx - hx + ex:cx + hx + ex] = 1
+        return ex, ey
+
+    ex, ey = draw_rect(shift_east_m)
+    if seam:
+        sx = cx + ex + int(round((-5.0 / 3.0) / mpp))
+        img[cy - hy - ey:cy + hy - ey, sx] = 1
+    if neighbour_dx_m is not None:
+        draw_rect(shift_east_m + neighbour_dx_m)
+    dt = ndimage.distance_transform_edt(img == 0)
+    gx, gy = svc._mercator_global_px(LON, LAT, 21)
+    monkeypatch.setattr(
+        svc, "_registration_edge_dt",
+        lambda template, zoom, lat, lon, half_m: (dt, gx - cx, gy - cy, mpp),
+    )
+
+
+def _two_facet_house():
+    """Two polygons tiling the 10x8 m square, split at x = -5/3."""
+    left = Polygon([(-5, -4), (-5.0 / 3.0, -4), (-5.0 / 3.0, 4), (-5, 4)])
+    right = Polygon([(-5.0 / 3.0, -4), (5, -4), (5, 4), (-5.0 / 3.0, 4)])
+    return [left, right]
+
+
+def test_ring_samples_uniform_regardless_of_segmentation():
+    # The same geometric ring, once plain and once with collinear
+    # vertices inserted every metre, must yield the same number of
+    # samples at (nearly) the same arc-length positions: the sample
+    # population is a property of the geometry, not the vertex list.
+    plain = [(0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0), (0.0, 0.0)]
+    dense = []
+    for (ax, ay), (bx, by) in zip(plain, plain[1:]):
+        length = float(np.hypot(bx - ax, by - ay))
+        steps = int(length)
+        for i in range(steps):
+            dense.append((ax + (bx - ax) * i / steps, ay + (by - ay) * i / steps))
+    dense.append(plain[0])
+    a = svc._registration_ring_samples(plain, 0.4)
+    b = svc._registration_ring_samples(dense, 0.4)
+    assert len(a) == len(b) and len(a) >= 80
+    for (ax, ay), (bx, by) in zip(a, b):
+        assert abs(ax - bx) < 0.05 and abs(ay - by) < 0.05
+
+
+def test_estimator_fit_and_verify_populations_agree(monkeypatch):
+    # Fit population (exact tiling polygons) vs verification
+    # population (the same facets as serialized rings: a hairline
+    # gap cut between them and extra collinear vertices, as emission
+    # conditioning produces). Both must recover the known shift and
+    # agree with each other - the Maria/Ave148 failure was the two
+    # populations legitimately estimating different quantities.
+    from shapely.affinity import translate
+
+    to_local, from_local = _transformers()
+    _stub_house_dt(monkeypatch, 0.8, -0.5)
+    tiling = _two_facet_house()
+    fit = svc._estimate_registration_shift(tiling, from_local)
+    assert fit["status"] == "applied"
+    assert fit["dx_m"] == pytest.approx(0.8, abs=0.1)
+    assert fit["dy_m"] == pytest.approx(-0.5, abs=0.1)
+    assert fit["sample_population"] == "facet_rings"
+    # Serialized-style rings: gap between the facets, densified
+    # vertices, and the fit's shift already applied (as the shipped
+    # drawing would carry it) - the verification estimate on them
+    # must then be ~zero, i.e. the correction verifies and is kept.
+    serialized = [
+        translate(tiling[0], xoff=fit["dx_m"] - 0.015, yoff=fit["dy_m"]),
+        translate(tiling[1], xoff=fit["dx_m"] + 0.015, yoff=fit["dy_m"]),
+    ]
+    serialized = [p.segmentize(1.0) for p in serialized]
+    verify = svc._estimate_registration_shift(serialized, from_local)
+    assert verify["status"] in ("applied", "aligned")
+    assert verify["estimated_magnitude_m"] <= svc.REGISTRATION_VERIFY_TOLERANCE_M
+
+
+def test_estimator_seam_pins_placement_when_outlines_repeat(monkeypatch):
+    # Maria's field: an identical neighbouring outline 2.2 m west
+    # whose edges tie with the true house on outline samples alone.
+    # The interior seam exists only on the true house, so the
+    # all-rings population must pick the true basin - and both
+    # anchored halves must support it.
+    to_local, from_local = _transformers()
+    _stub_house_dt(monkeypatch, 0.8, -0.5, seam=True, neighbour_dx_m=-2.2)
+    info = svc._estimate_registration_shift(_two_facet_house(), from_local)
+    assert info["status"] == "applied"
+    assert info["dx_m"] == pytest.approx(0.8, abs=0.1)
+    assert info["dy_m"] == pytest.approx(-0.5, abs=0.1)
+    assert info["half_disagreement_m"] <= svc.REGISTRATION_MAX_HALF_DISAGREEMENT_M
+    # The seam is in the sample population: the two facet rings
+    # total 52 m of ring against the outline's 36 m, so an
+    # outline-only sample count (~90) cannot reach this count.
+    assert info["sample_count"] >= 120
+
+
+def test_local_shift_stays_in_anchor_basin():
+    # The anchored half search must not basin-hop: with two equal
+    # basins 2 m apart, a search anchored at one stays within its
+    # radius of that anchor even though the other basin scores the
+    # same.
+    mpp = 0.1
+    img = np.zeros((400, 400))
+    for cx in (150, 170):  # two vertical edge lines, 2 m apart
+        img[100:300, cx] = 1
+    dt = ndimage.distance_transform_edt(img == 0)
+    pts = np.array([(150.0, y) for y in range(100, 300, 4)], dtype=float)
+    # Anchor on the second line (x=170 px == +2.0 m from the pts).
+    bx, by = svc._registration_local_shift(dt, pts, mpp, (2.0, 0.0), 0.75)
+    assert abs(bx - 2.0) <= 0.75 and abs(by) <= 0.75
+    # And it does move when the anchor basin is genuinely off: pts
+    # sit 0.4 m east of the anchor's line, so the local optimum is
+    # 0.4 m west of the anchor.
+    bx, by = svc._registration_local_shift(dt, pts, mpp, (2.4, 0.0), 0.75)
+    assert bx == pytest.approx(2.0, abs=0.06)
+
+
+
+def test_estimator_seam_breaks_north_south_outline_symmetry(monkeypatch):
+    # sw302's failure: a hip-style outline is symmetric north/south,
+    # so outline samples alone tie between the true placement and
+    # its mirror 3.6 m away - the old estimator landed in the mirror
+    # basin (dy +2.39 against a true -2.56) and its halves then
+    # disagreed. Here the mirror is scanned FIRST by the grid, so an
+    # outline-only estimator picks it; the horizontal seam near the
+    # north edge exists only on the true house, and the all-rings
+    # population must pick the true basin.
+    mpp = 156543.03392 * np.cos(np.radians(LAT)) / (2 ** 21)
+    size = 1400
+    img = np.zeros((size, size))
+    cx, cy = size // 2, size // 2
+    hx, hy = int(5 / mpp), int(4 / mpp)
+    ex = int(round(0.3 / mpp))
+    ey = int(round(1.8 / mpp))
+
+    def draw_rect(north_m):
+        oy = int(round(north_m / mpp))
+        img[cy - hy - oy:cy + hy - oy, cx - hx + ex] = 1
+        img[cy - hy - oy:cy + hy - oy, cx + hx + ex] = 1
+        img[cy - hy - oy, cx - hx + ex:cx + hx + ex] = 1
+        img[cy + hy - oy, cx - hx + ex:cx + hx + ex] = 1
+        return oy
+
+    oy = draw_rect(1.8)  # true house, seam near its north edge
+    seam_row = cy - oy - int(round(2.0 / mpp))
+    img[seam_row, cx - hx + ex:cx + hx + ex] = 1
+    # Mirror house, outline only. Its -1.75 m offset sits exactly on
+    # the search grid while the true +1.8 m sits between grid
+    # points, so on outline samples alone the mirror scores strictly
+    # better and an outline-only estimator deterministically picks
+    # it; only the seam population can break the tie correctly.
+    draw_rect(-1.75)
+    dt = ndimage.distance_transform_edt(img == 0)
+    gx, gy = svc._mercator_global_px(LON, LAT, 21)
+    monkeypatch.setattr(
+        svc, "_registration_edge_dt",
+        lambda template, zoom, lat, lon, half_m: (dt, gx - cx, gy - cy, mpp),
+    )
+    to_local, from_local = _transformers()
+    main_facet = Polygon([(-5, -4), (5, -4), (5, 2), (-5, 2)])
+    top_facet = Polygon([(-5, 2), (5, 2), (5, 4), (-5, 4)])
+    info = svc._estimate_registration_shift([main_facet, top_facet], from_local)
+    assert info["status"] == "applied"
+    assert info["dx_m"] == pytest.approx(0.3, abs=0.1)
+    assert info["dy_m"] == pytest.approx(1.8, abs=0.1)
+    assert info["half_disagreement_m"] <= svc.REGISTRATION_MAX_HALF_DISAGREEMENT_M
