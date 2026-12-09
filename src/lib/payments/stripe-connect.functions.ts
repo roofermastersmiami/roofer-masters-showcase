@@ -31,6 +31,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { resolveCompanyContext } from "@/lib/company-context";
 import {
   deriveStripeConnectState,
+  isStripeRedirectUrl,
   type PaymentEnvironment,
   type StripeConnectRecord,
   type StripeConnectState,
@@ -148,6 +149,10 @@ export const createMyStripeConnectLink = createServerFn({ method: "POST" })
           );
         if (record.accountType === "v2") return { url: "https://dashboard.stripe.com/" };
         const login = await stripe.accounts.createLoginLink(record.stripeAccountId);
+        if (!isStripeRedirectUrl(login.url))
+          throw new Error(
+            "Stripe didn't return a dashboard link. Try again — if it keeps happening, note the time and contact support.",
+          );
         return { url: login.url };
       }
       if (!record) {
@@ -188,6 +193,10 @@ export const createMyStripeConnectLink = createServerFn({ method: "POST" })
             },
           },
         });
+        if (!isStripeRedirectUrl(link.url))
+          throw new Error(
+            "Stripe didn't return a setup link. Try again — if it keeps happening, note the time and contact support.",
+          );
         return { url: link.url };
       }
       const link = await stripe.accountLinks.create({
@@ -196,11 +205,16 @@ export const createMyStripeConnectLink = createServerFn({ method: "POST" })
         return_url: returnUrl,
         type: "account_onboarding",
       });
+      if (!isStripeRedirectUrl(link.url))
+        throw new Error(
+          "Stripe didn't return a setup link. Try again — if it keeps happening, note the time and contact support.",
+        );
       return { url: link.url };
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Finish the Stripe setup"))
         throw error;
       if (error instanceof Error && error.message.startsWith("Stripe needs an email")) throw error;
+      if (error instanceof Error && error.message.startsWith("Stripe didn't return")) throw error;
       throw new Error(getStripeErrorMessage(error));
     }
   });

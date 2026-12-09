@@ -5,6 +5,7 @@ import { z } from "zod";
 import { CrmLogo } from "@/components/site/CrmLogo";
 import { Button } from "@/components/ui/button";
 import type { PaymentEnvironment } from "@/lib/payments/provider";
+import { isStripeRedirectUrl } from "@/lib/payments/provider";
 import { createMyStripeConnectLink } from "@/lib/payments/stripe-connect.functions";
 
 /**
@@ -37,7 +38,13 @@ function StripeConnectRefresh() {
       data: { environment, mode: "onboarding", origin: window.location.origin },
     })
       .then((result) => {
-        if (!cancelled) window.location.href = result.url;
+        if (cancelled) return;
+        // Never hand the browser a missing or malformed URL: that
+        // navigation lands on a blank page with no way back (the
+        // Dec 8, 2026 white screen). A bad link is just a failed
+        // refresh — show the error page instead.
+        if (isStripeRedirectUrl(result.url)) window.location.href = result.url;
+        else setFailed(true);
       })
       .catch(() => {
         if (!cancelled) setFailed(true);

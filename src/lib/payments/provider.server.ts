@@ -250,6 +250,28 @@ export function stripeConnectRecordFromV2Account(
   };
 }
 
+/**
+ * Keep a freshly mapped record on the account generation the
+ * stored record was created with. Stripe delivers account.updated
+ * for Accounts v2 accounts in the V1 snapshot shape, so the webhook
+ * maps those events with stripeConnectRecordFromAccount — which
+ * labels everything "express". Saving that label verbatim (the
+ * Dec 8, 2026 bug) silently reroutes the company to the v1 link,
+ * login and retrieve calls, which cannot serve a v2 account: the
+ * owner's "Continue Stripe setup" then mints the wrong kind of
+ * link. The stored record is the authority on how the account was
+ * created — Stripe's status fields are adopted, its generation
+ * never is. A different account id is a different account and is
+ * never relabelled.
+ */
+export function withStoredAccountType(
+  mapped: StripeConnectRecord,
+  stored: StripeConnectRecord | null,
+): StripeConnectRecord {
+  if (!stored || stored.stripeAccountId !== mapped.stripeAccountId) return mapped;
+  return { ...mapped, accountType: stored.accountType };
+}
+
 /** The company name + the connecting user's email, for prefilling
  * a v2 account (contact_email is required when an account takes
  * the merchant configuration). Read server-side only; the email is

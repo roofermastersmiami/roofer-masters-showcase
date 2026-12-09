@@ -22,6 +22,7 @@ import {
   availableRails,
   formatFeePercent,
   GOCARDLESS_CONNECT,
+  isStripeRedirectUrl,
   parseGoCardlessAccessToken,
   railBlocker,
   stripeRequirementLabels,
@@ -409,7 +410,11 @@ export function PaymentSettings() {
  * (deriveStripeConnectState) for the selected environment: every
  * state shows its real next step, and every button mints a real
  * Stripe-hosted link through the server function (onboarding
- * Account Link, or the account's own Stripe dashboard). Status is
+ * Account Link, or the account's own Stripe dashboard). The minted
+ * link is shown in the page — never an automatic redirect — with
+ * its URL visible and copyable, and a failed mint shows Stripe's
+ * own error in the page: an owner must never be left on a blank
+ * screen wondering what happened (Dec 8, 2026). Status is
  * Stripe's own report — synced by the Connect webhook and by the
  * Check status button — never the CRM's guess.
  */
@@ -424,28 +429,64 @@ function StripeConnectSection() {
   });
   const [environment, setEnvironment] = useState<PaymentEnvironment>("live");
   const [busy, setBusy] = useState<string | null>(null);
+  // A failed Stripe action says so HERE, in the page, with Stripe's
+  // own words — a toast alone is gone in seconds and left an owner
+  // staring at a screen with no way to know what happened (Fredy's
+  // Dec 8, 2026 white-screen report).
+  const [linkError, setLinkError] = useState<string | null>(null);
+  // A minted Stripe link is SHOWN, not auto-opened: the owner taps
+  // it when ready, can copy it, and — if Stripe's page opens blank
+  // inside an app's built-in browser — can paste it into a real
+  // browser instead. The browser is never handed a navigation the
+  // page hasn't validated and explained first.
+  const [readyLink, setReadyLink] = useState<{
+    url: string;
+    mode: "onboarding" | "login";
+  } | null>(null);
 
   async function goToStripe(mode: "onboarding" | "login") {
     setBusy(mode);
+    setLinkError(null);
+    setReadyLink(null);
     try {
       const { url } = await createLink({
         data: { environment, mode, origin: window.location.origin },
       });
-      window.location.href = url;
+      if (!isStripeRedirectUrl(url))
+        throw new Error(
+          "Stripe didn't return a usable link. Try again — if it keeps happening, note the time and contact support.",
+        );
+      setReadyLink({ url, mode });
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not reach Stripe");
+      const message = e instanceof Error ? e.message : "Could not reach Stripe";
+      setLinkError(message);
+      toast.error(message);
+    } finally {
       setBusy(null);
+    }
+  }
+
+  async function copyReadyLink() {
+    if (!readyLink) return;
+    try {
+      await navigator.clipboard.writeText(readyLink.url);
+      toast.success("Stripe link copied");
+    } catch {
+      toast.error("Copy didn't work here — long-press the link text to copy it");
     }
   }
 
   async function onCheckStatus() {
     setBusy("refresh");
+    setLinkError(null);
     try {
       const view = await refreshStatus({ data: { environment } });
       qc.setQueryData<StripeConnectStatusView>(["my-stripe-connect-status"], view);
       toast.success("Stripe status updated");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not refresh Stripe status");
+      const message = e instanceof Error ? e.message : "Could not refresh Stripe status";
+      setLinkError(message);
+      toast.error(message);
     } finally {
       setBusy(null);
     }
@@ -480,13 +521,50 @@ function StripeConnectSection() {
                   ? "bg-primary text-primary-foreground"
                   : "bg-card text-muted-foreground"
               }`}
-              onClick={() => setEnvironment(envOption)}
+              onClick={() => {
+                setEnvironment(envOption);
+                setLinkError(null);
+                setReadyLink(null);
+              }}
             >
               {envOption === "live" ? "Live" : "Test (sandbox)"}
             </button>
           ))}
         </div>
       </div>
+
+      {linkError && (
+        <p role="alert" className="mt-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
+          {linkError} Nothing was changed — you can try again right here.
+        </p>
+      )}
+
+      {readyLink && (
+        <div className="mt-3 rounded-xl border border-border bg-background p-3">
+          <p className="text-sm font-medium">Your Stripe link is ready</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {readyLink.mode === "login"
+              ? "Open your Stripe dashboard with the button below."
+              : "Continue your Stripe setup with the button below."}{" "}
+            If the Stripe page opens blank — that can happen inside an app's built-in browser — copy
+            this link and paste it into Safari or Chrome instead:
+          </p>
+          <p className="mt-2 break-all rounded bg-muted px-2 py-1 text-xs">{readyLink.url}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button asChild>
+              <a href={readyLink.url}>
+                {readyLink.mode === "login" ? "Open Stripe dashboard" : "Open Stripe setup"}
+              </a>
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => void copyReadyLink()}>
+              Copy link
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setReadyLink(null)}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
 
       {query.isPending ? (
         <p className="mt-1 text-sm text-muted-foreground">Loading Stripe connection…</p>
