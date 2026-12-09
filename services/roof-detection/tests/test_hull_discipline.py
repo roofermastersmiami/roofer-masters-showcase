@@ -126,3 +126,72 @@ def test_ring_growth_zone_follows_the_evidence_chains():
     assert grown.covers(Point(2.0, 8.0))  # on the west chain
     assert grown.covers(Point(8.0, 8.0))  # on the east chain
     assert not grown.covers(Point(5.0, 8.5))  # the un-evidenced bay
+
+
+# ----------------------------------------------------------------
+# Flat-section evidence band (round 7, item 2): a near-flat facet's
+# returns sit systematically off its fitted plane (Heron: the flat
+# section's unexplained points at 0.31–0.44 m), so the strict
+# residual refused whole flat sections. Points no owner explains
+# strictly evidence a near-flat owner within FLAT_EVIDENCE_BAND_M,
+# and one inside flat-evidence point tiles the whole bare
+# component — a flat section is bounded by its edge, not by the
+# spread of its returns. Pitched owners get no band, and a point
+# another owner explains strictly is contested, never band
+# evidence.
+# ----------------------------------------------------------------
+
+
+def _flat_record(polygon, point_count=500):
+    return {
+        "polygon": polygon,
+        "a": 0.0,
+        "b": 0.0,
+        "c": 5.0,
+        "point_count": point_count,
+        "pitch": 1.0,
+        "azimuth": 20.0,
+    }
+
+
+def test_outline_flat_component_tiles_on_band_evidence():
+    record = _flat_record(_LEFT)
+    # Returns inside the bare component sit 0.35 m off the flat
+    # plane — beyond the strict residual, inside the flat band.
+    points = np.array([[15.0, 5.0, 5.35], [15.0, 15.0, 5.35]], dtype=float)
+    _complete_outline([record], _FOOTPRINT, points)
+    assert record["polygon"].area == 400.0
+
+
+def test_outline_pitched_component_gets_no_band():
+    record = _record(_LEFT)  # pitch 16.7 degrees, plane b=0.3
+    # The same 0.35 m offset from a PITCHED plane: no band applies,
+    # no strict evidence exists, the component stays bare.
+    points = np.array(
+        [[15.0, 5.0, 0.3 * 5.0 + 5.0 + 0.35], [15.0, 15.0, 0.3 * 15.0 + 5.0 + 0.35]],
+        dtype=float,
+    )
+    _complete_outline([record], _FOOTPRINT, points)
+    assert record["polygon"].area == 200.0
+
+
+def test_outline_band_yields_to_a_strict_competing_plane():
+    flat = _flat_record(_LEFT)
+    pitched = {
+        "polygon": Polygon([(10, 15), (20, 15), (20, 20), (10, 20)]),
+        "a": 0.35,
+        "b": 0.0,
+        "c": 0.05,
+        "point_count": 400,
+        "pitch": 19.3,
+        "azimuth": 90.0,
+    }
+    # Points inside the bare component lie exactly on the pitched
+    # plane (z = 0.35x + 0.05 = 5.30 at x=15) and 0.30 m off the
+    # flat plane — inside the flat band, but contested: the strict
+    # owner claims them, so the flat facet must not swallow the
+    # whole component on band evidence.
+    points = np.array([[15.0, 5.0, 5.30], [15.0, 10.0, 5.30]], dtype=float)
+    _complete_outline([flat, pitched], _FOOTPRINT, points)
+    assert flat["polygon"].area < 260.0
+    assert not flat["polygon"].covers(Point(19.0, 1.0))
