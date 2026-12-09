@@ -8667,6 +8667,44 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 facets[i]["section_reason"] = reason
 
 
+def _scope_verdict_snapshot(
+    facets: list[dict[str, Any]],
+) -> list[tuple[str, str, str, str | None]]:
+    """The per-facet scope verdicts _tag_detachable_sections reached
+    (structure, section_id, section_label, section_reason), in facet
+    order — captured so a later fallback that strips the evidence
+    the verdicts rest on (the emitted edge classes) can restore
+    them instead of re-deciding without evidence."""
+    return [
+        (
+            str(facet.get("structure") or "main_house"),
+            str(facet.get("section_id") or "main"),
+            str(facet.get("section_label") or "Main house"),
+            facet.get("section_reason"),
+        )
+        for facet in facets
+    ]
+
+
+def _restore_scope_verdicts(
+    facets: list[dict[str, Any]],
+    snapshot: list[tuple[str, str, str, str | None]],
+) -> None:
+    """Restore verdicts captured by _scope_verdict_snapshot (same
+    facet order). A facet whose snapshot carries no reason loses
+    any reason a no-evidence re-tag invented."""
+    for facet, (structure, section_id, section_label, reason) in zip(
+        facets, snapshot
+    ):
+        facet["structure"] = structure
+        facet["section_id"] = section_id
+        facet["section_label"] = section_label
+        if reason is None:
+            facet.pop("section_reason", None)
+        else:
+            facet["section_reason"] = reason
+
+
 def _main_house_facets(
     facets: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -15661,13 +15699,20 @@ def _facets_from_local_points(
     # own scorer condemned. A vetoed drawing falls back EXACTLY
     # as a partition-vetoed one does (the _drawing_partition
     # not-ready path above): the fitted-geometry totals and
-    # areas ship, no per-edge classes are emitted (so
-    # _tag_detachable_sections re-runs to its no-evidence
-    # verdict and nothing splits), and the gutters are
-    # re-measured on the fitted path. The drawing itself still
-    # ships — only the trust flag falls — and the veto reasons
-    # ride in drawing_quality["readiness_veto"] so the payload
-    # says why.
+    # areas ship, no per-edge classes are emitted, and the
+    # gutters are re-measured on the fitted path. The scope
+    # verdicts are the one thing the fallback must NOT re-decide:
+    # they were reached above WITH the emitted edge classes (the
+    # structural evidence), and re-tagging without them can only
+    # return the no-evidence verdict — silently merging a
+    # detachable section back into the main-house headline,
+    # which Fredy's scope rule (2026-12-07) forbids. The
+    # verdicts are therefore snapshotted before the classes are
+    # stripped and restored after the re-tag below; a split the
+    # evidence made ships as a split, at its fitted area. The
+    # drawing itself still ships — only the trust flag falls —
+    # and the veto reasons ride in
+    # drawing_quality["readiness_veto"] so the payload says why.
     # The veto judges the drawing's INTRINSIC quality (its seams
     # against its own planes, its planes against the points under
     # its facets), not its placement: a registration translation
@@ -15713,6 +15758,7 @@ def _facets_from_local_points(
         if drawing_quality is not None:
             drawing_quality["readiness_veto"] = veto_reasons
         edge_lengths = fitted_edge_lengths
+        scope_snapshot = _scope_verdict_snapshot(all_facets)
         for facet in all_facets:
             facet["area_sqft"] = facet["area_sqft_fitted"]
             facet["squares"] = round(facet["area_sqft_fitted"] / 100.0, 3)
@@ -15720,6 +15766,7 @@ def _facets_from_local_points(
             facet.pop("edge_classes", None)
             facet.pop("section_reason", None)
         _tag_detachable_sections(all_facets)
+        _restore_scope_verdicts(all_facets, scope_snapshot)
         # Gutters on the fitted path, as the not-ready branch
         # above computes them. Serialization popped the raw
         # facets' boundary_xy, so the gutter engine gets shallow
