@@ -146,3 +146,61 @@ def test_demote_fitted_keeps_sloped_ridge():
     ]
     _demote_fitted_subordinate_ridges(records, planes)
     assert records[1]["classification"] == "ridge"
+
+
+def test_demote_fitted_never_demotes_opposing_pair():
+    """Round 3 convention guard (Ave148's wing ridge): two
+    slopes draining AWAY from each other (gradient azimuths
+    ~180° apart) meet along a section ridge by the pros'
+    convention, however far below a bigger section's ridge the
+    seam sits. The same geometry with a same-direction partner
+    (test_demote_fitted_subordinate_ridges) still demotes."""
+    planes = [
+        (0.5, 0.0, 5.0),    # facet 0: drains west
+        (-0.5, 0.0, 15.0),  # facet 1: main ridge with 0 at z=10
+        (-0.5, 0.0, 11.0),  # facet 2: drains east — opposes 0;
+        # its seam with 0 at x=6 tops at z=8 on both planes,
+        # level, and 2 m below facet 0's main-ridge top.
+    ]
+    records = [
+        {
+            "i": 0, "j": 1, "length_m": 10.0, "classification": "ridge",
+            "seam": LineString([(10.0, 0.0), (10.0, 10.0)]),
+        },
+        {
+            "i": 0, "j": 2, "length_m": 8.0, "classification": "ridge",
+            "seam": LineString([(6.0, 0.0), (6.0, 10.0)]),
+        },
+    ]
+    _demote_fitted_subordinate_ridges(records, planes)
+    assert records[0]["classification"] == "ridge"
+    assert records[1]["classification"] == "ridge"
+
+
+def test_demote_fitted_valley_top_does_not_subordinate():
+    """Round 3 convention guard (Weston's south facet): a
+    facet's seam top is measured over its PEAK seams only. A
+    valley climbing to a ridge junction touches the roof's top
+    without making the facet's own ridge subordinate, so a
+    ridge that is the peak top of both its facets stays ridge
+    even when a valley record tops out higher on one of them."""
+    planes = [
+        (0.25, 0.0, 6.0),   # facet 0: candidate ridge tops at 7.0
+        (0.30, 0.0, 5.6),   # facet 1: candidate ridge tops at 6.8
+        (0.10, 0.0, 8.0),   # facet 2: valley partner of facet 0
+    ]
+    records = [
+        {
+            "i": 0, "j": 1, "length_m": 10.0, "classification": "ridge",
+            "seam": LineString([(4.0, 0.0), (4.0, 10.0)]),
+        },
+        {
+            "i": 0, "j": 2, "length_m": 9.0, "classification": "valley",
+            # Tops at z=9.0 on facet 0's plane — 2 m above the
+            # candidate ridge. Counted in the seam-top population,
+            # it would demote the ridge on its own.
+            "seam": LineString([(12.0, 0.0), (12.0, 10.0)]),
+        },
+    ]
+    _demote_fitted_subordinate_ridges(records, planes)
+    assert records[0]["classification"] == "ridge"

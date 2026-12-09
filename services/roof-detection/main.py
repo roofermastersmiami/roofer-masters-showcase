@@ -4062,6 +4062,43 @@ def _fitted_pair_classification(
     return span[1]
 
 
+# Ridge↔hip convention (round 3 study, 2026-12-09): measured on
+# every peak pair of the five D1 houses, the pros' split follows
+# the two facets' plan relationship. OPPOSING slopes (gradient
+# azimuths ~180° apart — a gable pair) meet along a RIDGE, and
+# the line stays a ridge however much higher another section's
+# ridge sits: Ave148's three peak pairs measure 176.9°/177.0°/
+# 178.0° (pro ridge 68.6, hip 0.0), Weston's south-section pair
+# 179.1° (pro ridge, in its 87.5), Francisco's 179.9°/169.5°,
+# Maria's main pair 179.9°. CORNER slopes (~90° apart) meet
+# along a HIP (Maria's four hip pairs 89–91°, Francisco's 84–86°,
+# Weston's 89.7°). The demotion below exists for the corner
+# case's degenerate form — a hip-network shoulder the fitted
+# planes render level — so it must never fire on an opposing
+# pair. The guard band is set midway in the measured gap
+# (corner pairs ≤ 106°, opposing pairs ≥ 166°).
+_RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG = 135.0
+
+
+def _gradient_azimuth_diff_deg(
+    plane_i: tuple[float, float, float],
+    plane_j: tuple[float, float, float],
+) -> float:
+    """The angle (degrees) between two planes' gradient (uphill)
+    vectors: ~180 for two slopes draining away from each other
+    (a gable pair), ~90 for two slopes meeting at a corner (a
+    hip pair), ~0 for two slopes draining the same way. A
+    near-flat plane has no meaningful azimuth and reads 0."""
+    gi = math.hypot(plane_i[0], plane_i[1])
+    gj = math.hypot(plane_j[0], plane_j[1])
+    if gi < 1e-9 or gj < 1e-9:
+        return 0.0
+    cosang = (
+        plane_i[0] * plane_j[0] + plane_i[1] * plane_j[1]
+    ) / (gi * gj)
+    return math.degrees(math.acos(max(-1.0, min(1.0, cosang))))
+
+
 def _demote_fitted_subordinate_ridges(
     seam_records: list[dict[str, Any]],
     planes: list[tuple[float, float, float]],
@@ -4075,11 +4112,27 @@ def _demote_fitted_subordinate_ridges(
     shoulder. Heights and levelness are read on each facet's own
     plane at the span seam's endpoints, the fitted path's seam
     geometry, with the emitted path's constants and level gate
-    (_EMITTED_RIDGE_DEMOTE_MAX_SLOPE) unchanged."""
+    (_EMITTED_RIDGE_DEMOTE_MAX_SLOPE) unchanged.
+
+    Two convention guards (round 3 ridge↔hip study, 2026-12-09;
+    see _RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG): the seam-top each
+    facet is judged against is measured over its PEAK seams only
+    (ridge/hip records) — a valley climbing to a ridge junction
+    touches the roof's top without making the facet's own ridge
+    subordinate (Weston's south facet: its valley to the main
+    slope tops out 0.55 m above its own ridge, and the unguarded
+    population demoted that ridge to hip) — and an OPPOSING pair
+    (two slopes draining away from each other) is never demoted:
+    its level seam is a section ridge by the pros' convention,
+    however much higher a bigger section's ridge sits (Ave148's
+    wing ridge, azimuth difference 177°, demoted in round 2;
+    Weston's south ridge, 179°)."""
     if not any(rec["classification"] == "ridge" for rec in seam_records):
         return
     seam_top: dict[int, float] = {}
     for rec in seam_records:
+        if rec["classification"] not in ("ridge", "hip"):
+            continue
         seam = rec["seam"]
         if seam is None or seam.is_empty or seam.geom_type != "LineString":
             continue
@@ -4098,6 +4151,13 @@ def _demote_fitted_subordinate_ridges(
         (x0, y0), (x1, y1) = seam.coords[0], seam.coords[-1]
         plan_len = math.hypot(x1 - x0, y1 - y0)
         if plan_len <= 1e-9:
+            continue
+        if (
+            _gradient_azimuth_diff_deg(
+                planes[rec["i"]], planes[rec["j"]]
+            )
+            >= _RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG
+        ):
             continue
         demote = False
         for facet in (rec["i"], rec["j"]):
@@ -7757,7 +7817,17 @@ def _demote_subordinate_ridges(
     facet's own plane at its attributed seam segments'
     endpoints; pairs touching a curved facet are skipped (their
     class came from the surface chord test, and a tangent
-    plane's heights are not the surface's)."""
+    plane's heights are not the surface's).
+
+    Round 3 (ridge↔hip convention study): the seam-top each
+    facet is judged against is measured over its PEAK seams
+    only (pairs classed ridge/hip) — a valley climbing to a
+    ridge junction touches the roof's top without making the
+    facet's own ridge subordinate (Weston's south facet: its
+    valley to the main slope tops out above its own ridge, and
+    the unguarded population demoted that ridge toward hip).
+    Maria's pinned shoulder is unaffected: both its facets'
+    tops there are set by peak seams."""
     if not any(cls == "ridge" for cls in pair_classes.values()):
         return
     seam_top: dict[int, float] = {}
@@ -7777,8 +7847,9 @@ def _demote_subordinate_ridges(
             x1, y1 = ring[(k + 1) % len(ring)]
             top = max(a * x0 + b * y0 + c, a * x1 + b * y1 + c)
             low = min(a * x0 + b * y0 + c, a * x1 + b * y1 + c)
-            if top > seam_top.get(i, -math.inf):
-                seam_top[i] = top
+            if pair_classes[pair] in ("ridge", "hip"):
+                if top > seam_top.get(i, -math.inf):
+                    seam_top[i] = top
             key = (pair, i)
             if top > chain_top.get(key, -math.inf):
                 chain_top[key] = top
