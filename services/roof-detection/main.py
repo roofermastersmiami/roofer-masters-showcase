@@ -140,6 +140,36 @@ OVERHANG_RING_M = float(os.getenv("OVERHANG_RING_M", "1.5"))
 SCOUT_RING_M = float(os.getenv("SCOUT_RING_M", "4.0"))
 SCOUT_MIN_PATCH_AREA_M2 = float(os.getenv("SCOUT_MIN_PATCH_AREA_M2", "3.0"))
 SCOUT_MAX_AREA_RATIO = float(os.getenv("SCOUT_MAX_AREA_RATIO", "1.75"))
+# Scout appendage evidence (pro-comparison fix round 4): the scout
+# extension above keys on the fitted planes, so it can only grow
+# the footprint over territory the first fit already explains.
+# An attached near-flat structure the footprint truncates — the
+# SW302 patio cover, 462 sq ft in the pro report against a 68.6
+# sq ft sliver inside the footprint — is fitted by NO first-fit
+# plane (the cover facet only appears later, in discovery, over
+# the sliver), so its out-of-footprint points are invisible to
+# the extension. _scout_appendage_planes therefore looks for the
+# appendage's own plane in the ring+scout points the fitted
+# planes do NOT explain: a chained, clustered, near-flat planar
+# surface that is ALSO supported inside the footprint by points
+# the fitted planes do not explain (the sliver — a neighbour's
+# coplanar roof or a canopy has no such interior support, and a
+# canopy is not planar at the evidence residual). Surviving
+# planes join the extension's evidence list, and ring points
+# lying on them join its evidence pool; the extension's own
+# patch, bridge and area-ratio bars then decide the territory.
+SCOUT_APPENDAGE_MAX_GRADIENT = float(
+    os.getenv("SCOUT_APPENDAGE_MAX_GRADIENT", "0.27")
+)
+SCOUT_APPENDAGE_MIN_CLUSTER_POINTS = int(
+    os.getenv("SCOUT_APPENDAGE_MIN_CLUSTER_POINTS", "40")
+)
+SCOUT_APPENDAGE_MIN_INLIER_SHARE = float(
+    os.getenv("SCOUT_APPENDAGE_MIN_INLIER_SHARE", "0.75")
+)
+SCOUT_APPENDAGE_MIN_INTERIOR_POINTS = int(
+    os.getenv("SCOUT_APPENDAGE_MIN_INTERIOR_POINTS", "25")
+)
 # Phase 5h outline policy (prototype): the drawing outline starts
 # from _drawing_outline's result, then each of its edges is shifted
 # outward by the extent the fit pool itself measures along that
@@ -4556,6 +4586,286 @@ def _scout_footprint_extension(
         return None
 
 
+def _scout_appendage_planes(
+    footprint: Polygon,
+    fit_points: np.ndarray,
+    ring_points: np.ndarray | None,
+    scout_points: np.ndarray | None,
+    planes: list[tuple[float, float, float]],
+) -> list[tuple[tuple[float, float, float], tuple[float, float]]]:
+    """Detect near-flat appendage planes in the out-of-footprint
+    pools (see the SCOUT_APPENDAGE_* constants comment). Returns a
+    deterministically ordered list of (a, b, c) planes — sorted by
+    descending cluster size, then by the rounded plane coefficients
+    — or an empty list. Every step is order-stable (fixed input
+    order, DBSCAN, an SVD plane fit with a normalized normal sign);
+    nothing here samples or iterates an unordered set.
+
+    A candidate surface must pass every bar:
+    - its ring+scout points are unexplained by every fitted plane
+      (residual > COVERAGE_EVIDENCE_RESIDUAL_M) and chain back to
+      the fit pool in steps of at most RING_EVIDENCE_ADJACENCY_M;
+    - a DBSCAN cluster of at least
+      SCOUT_APPENDAGE_MIN_CLUSTER_POINTS of those points fits a
+      total-least-squares plane with gradient at most
+      SCOUT_APPENDAGE_MAX_GRADIENT and at least
+      SCOUT_APPENDAGE_MIN_INLIER_SHARE of its points within the
+      evidence residual of that plane (a canopy cluster fits no
+      such plane);
+    - the same plane is supported INSIDE the footprint by at
+      least SCOUT_APPENDAGE_MIN_INTERIOR_POINTS fit points the
+      fitted planes do not explain (the appendage's in-footprint
+      sliver; a neighbour's roof, however coplanar, has none).
+
+    Returns (plane, interior_support_centroid_xy) pairs.
+    """
+    try:
+        if scout_points is None or not len(scout_points):
+            return []
+        if fit_points is None or not len(fit_points):
+            return []
+        out_parts = [
+            p
+            for p in (ring_points, scout_points)
+            if p is not None and len(p)
+        ]
+        if not out_parts:
+            return []
+        out_pool = np.vstack(out_parts)
+
+        def _residuals(points: np.ndarray, plane) -> np.ndarray:
+            a, b, c = plane
+            return np.abs(points[:, 2] - (a * points[:, 0] + b * points[:, 1] + c))
+
+        unexplained = np.ones(len(out_pool), dtype=bool)
+        for plane in planes:
+            unexplained &= _residuals(out_pool, plane) > COVERAGE_EVIDENCE_RESIDUAL_M
+        candidates = out_pool[unexplained]
+        if len(candidates) < SCOUT_APPENDAGE_MIN_CLUSTER_POINTS:
+            return []
+        from scipy.spatial import cKDTree
+
+        accepted = np.zeros(len(candidates), dtype=bool)
+        frontier_tree = cKDTree(fit_points[:, :2])
+        pending = np.arange(len(candidates))
+        while len(pending):
+            dist, _ = frontier_tree.query(candidates[pending][:, :2], k=1)
+            joined = pending[dist <= RING_EVIDENCE_ADJACENCY_M]
+            if not len(joined):
+                break
+            accepted[joined] = True
+            pending = np.array([i for i in pending if not accepted[i]])
+            if not len(pending):
+                break
+            frontier_tree = cKDTree(candidates[accepted][:, :2])
+        chained = candidates[accepted]
+        if len(chained) < SCOUT_APPENDAGE_MIN_CLUSTER_POINTS:
+            return []
+        labels = DBSCAN(
+            eps=RING_EVIDENCE_ADJACENCY_M, min_samples=3
+        ).fit_predict(chained[:, :2])
+        inside_fit = fit_points[
+            contains_xy(footprint, fit_points[:, 0], fit_points[:, 1])
+        ]
+        found: list[tuple[int, tuple[float, float, float]]] = []
+        for label in sorted(set(labels.tolist())):
+            if label < 0:
+                continue
+            cluster = chained[labels == label]
+            if len(cluster) < SCOUT_APPENDAGE_MIN_CLUSTER_POINTS:
+                continue
+            centroid = cluster.mean(axis=0)
+            _u, _s, vt = np.linalg.svd(cluster - centroid, full_matrices=False)
+            normal = vt[2]
+            if normal[2] < 0:
+                normal = -normal
+            if abs(normal[2]) < 1e-9:
+                continue
+            a = float(-normal[0] / normal[2])
+            b = float(-normal[1] / normal[2])
+            if math.hypot(a, b) > SCOUT_APPENDAGE_MAX_GRADIENT:
+                continue
+            c = float(centroid[2] - a * centroid[0] - b * centroid[1])
+            plane = (a, b, c)
+            residuals = _residuals(cluster, plane)
+            if float((residuals <= COVERAGE_EVIDENCE_RESIDUAL_M).mean()) < (
+                SCOUT_APPENDAGE_MIN_INLIER_SHARE
+            ):
+                continue
+            if len(inside_fit) < SCOUT_APPENDAGE_MIN_INTERIOR_POINTS:
+                continue
+            support = _residuals(inside_fit, plane) <= COVERAGE_EVIDENCE_RESIDUAL_M
+            for fitted_plane in planes:
+                support &= (
+                    _residuals(inside_fit, fitted_plane)
+                    > COVERAGE_EVIDENCE_RESIDUAL_M
+                )
+            if int(support.sum()) < SCOUT_APPENDAGE_MIN_INTERIOR_POINTS:
+                continue
+            support_centroid = inside_fit[support][:, :2].mean(axis=0)
+            found.append(
+                (
+                    len(cluster),
+                    plane,
+                    (float(support_centroid[0]), float(support_centroid[1])),
+                )
+            )
+        found.sort(
+            key=lambda item: (
+                -item[0],
+                round(item[1][0], 6),
+                round(item[1][1], 6),
+                round(item[1][2], 6),
+            )
+        )
+        return [(plane, centroid) for _n, plane, centroid in found]
+    except Exception:  # noqa: BLE001 — appendage scouting must never break a measurement
+        return []
+
+
+def _appendage_footprint_extension(
+    footprint: Polygon,
+    fit_points: np.ndarray,
+    ring_points: np.ndarray | None,
+    scout_points: np.ndarray | None,
+    plane: tuple[float, float, float],
+    support_centroid: tuple[float, float],
+) -> tuple[Polygon, np.ndarray] | None:
+    """Extend a truncated footprint over ONE appendage plane's
+    territory (the companion to _scout_footprint_extension for
+    the planes _scout_appendage_planes detects). The general
+    extension's patch bar (MIN_ROOF_POINTS points in one DBSCAN
+    cluster) is calibrated for fitted-plane patches; an
+    appendage's returns can be sparser — SW302's cover measures
+    70 points in its far cluster against the bar's 80 — so this
+    path counts a cluster at SCOUT_APPENDAGE_MIN_CLUSTER_POINTS,
+    which is safe here because the plane itself already passed
+    the appendage bars (planarity, near-flat gradient, and
+    in-footprint sliver support no canopy trail or neighbour
+    roof has). Two further guards mirror the general path: a
+    patch must sit on the SAME SIDE of the footprint as the
+    plane's interior support (the vector from the footprint
+    centroid to the patch centroid must align with the vector
+    to the support centroid — a coplanar surface across the
+    house, e.g. a neighbour's flat roof the plane's extrapolation
+    happens to touch, is refused), and the extended footprint
+    may not exceed SCOUT_MAX_AREA_RATIO times the selected
+    footprint. Bridging follows the general path's construction.
+    Deterministic throughout: fixed input order, DBSCAN, sorted
+    cluster iteration."""
+    try:
+        out_parts = [
+            p
+            for p in (ring_points, scout_points)
+            if p is not None and len(p)
+        ]
+        if not out_parts:
+            return None
+        out_pool = np.vstack(out_parts)
+        a, b, c = plane
+        on_plane = (
+            np.abs(out_pool[:, 2] - (a * out_pool[:, 0] + b * out_pool[:, 1] + c))
+            <= COVERAGE_EVIDENCE_RESIDUAL_M
+        )
+        if int(on_plane.sum()) < SCOUT_APPENDAGE_MIN_CLUSTER_POINTS:
+            return None
+        candidates = out_pool[on_plane]
+        from scipy.spatial import cKDTree
+
+        pool_parts = [
+            p[:, :2]
+            for p in (fit_points, ring_points)
+            if p is not None and len(p)
+        ]
+        if not pool_parts:
+            return None
+        pool_xy = np.vstack(pool_parts)
+        accepted = np.zeros(len(candidates), dtype=bool)
+        frontier_tree = cKDTree(pool_xy)
+        pending = np.arange(len(candidates))
+        while len(pending):
+            dist, _ = frontier_tree.query(candidates[pending][:, :2], k=1)
+            joined = pending[dist <= RING_EVIDENCE_ADJACENCY_M]
+            if not len(joined):
+                break
+            accepted[joined] = True
+            pending = np.array([i for i in pending if not accepted[i]])
+            if not len(pending):
+                break
+            frontier_tree = cKDTree(candidates[accepted][:, :2])
+        if int(accepted.sum()) < SCOUT_APPENDAGE_MIN_CLUSTER_POINTS:
+            return None
+        accepted_points = candidates[accepted]
+        labels = DBSCAN(
+            eps=RING_EVIDENCE_ADJACENCY_M, min_samples=3
+        ).fit_predict(accepted_points[:, :2])
+        fp_centroid = np.array(footprint.centroid.coords[0], dtype=float)
+        support_vec = np.array(support_centroid, dtype=float) - fp_centroid
+        patches: list[Polygon] = []
+        kept: list[np.ndarray] = []
+        for label in sorted(set(labels.tolist())):
+            if label < 0:
+                continue
+            cluster = accepted_points[labels == label]
+            if len(cluster) < SCOUT_APPENDAGE_MIN_CLUSTER_POINTS:
+                continue
+            hull = MultiPoint(
+                [tuple(xy) for xy in cluster[:, :2]]
+            ).convex_hull
+            if hull.geom_type != "Polygon" or hull.is_empty:
+                continue
+            patch = hull.buffer(0.5)
+            if patch.area < SCOUT_MIN_PATCH_AREA_M2:
+                continue
+            patch_vec = (
+                np.array(patch.centroid.coords[0], dtype=float) - fp_centroid
+            )
+            if float(np.dot(patch_vec, support_vec)) <= 0:
+                continue
+            patches.append(patch)
+            kept.append(cluster)
+        if not patches:
+            return None
+        accepted_points = np.vstack(kept)
+        from shapely.ops import unary_union
+
+        bridges: list[Any] = []
+        for patch in patches:
+            gap = footprint.distance(patch)
+            if gap <= OVERHANG_RING_M:
+                bridges.append(
+                    footprint.buffer(OVERHANG_RING_M).intersection(
+                        patch.buffer(OVERHANG_RING_M)
+                    )
+                )
+                continue
+            reach = gap + OVERHANG_RING_M
+            corridor = unary_union([footprint, patch]).convex_hull
+            bridges.append(
+                footprint.buffer(OVERHANG_RING_M)
+                .intersection(patch.buffer(reach))
+                .intersection(corridor)
+            )
+            bridges.append(
+                patch.buffer(OVERHANG_RING_M)
+                .intersection(footprint.buffer(reach))
+                .intersection(corridor)
+            )
+        bridge = unary_union(bridges)
+        effective = _largest_polygon_part(
+            unary_union([footprint, *patches, bridge])
+        )
+        if effective is None or effective.is_empty:
+            return None
+        if effective.area <= footprint.area + 0.5:
+            return None
+        if effective.area > footprint.area * SCOUT_MAX_AREA_RATIO:
+            return None
+        return effective, accepted_points
+    except Exception:  # noqa: BLE001 — appendage extension must never break a measurement
+        return None
+
+
 def _point_cloud_outline(
     base_outline: Polygon,
     base_partition: list[Polygon],
@@ -5275,6 +5585,21 @@ _SURGERY_ADJACENCY_M = 1.5        # hulls closer than this are data-adjacent
 _SURGERY_CHAIN_SNAP_MAX_M = 1.25  # a seam's junctions must sit this
                                   # close to the pair's line to snap
 _SURGERY_JUNCTION_CLAMP_M = 1.5   # a junction never moves further
+_SURGERY_JF_MIN_LAM = 0.05        # junction-first (Phase 5j): the
+                                  # incident lines' Gram matrix must
+                                  # be at least this determined
+_SURGERY_JF_RESID_MAX_M = 0.30    # junction-first: every incident
+                                  # line must pass this close to the
+                                  # solved junction (the seam gate)
+_SURGERY_JF_MAX_MOVE_M = 6.0      # junction-first: a solved junction
+                                  # further than this from its traced
+                                  # vertex is not that junction
+_SURGERY_JF_BAND_MAX_M = 2.0      # junction-first: a chain whose
+                                  # snap depends on a big move of an
+                                  # edge-determined junction must be
+                                  # a coherent displaced copy of its
+                                  # line (vertex distances to the
+                                  # line within this band width)
 _SURGERY_CHAIN_HAUSDORFF_MAX_M = 2.5
 _SURGERY_MICRO_SEGMENT_M = 0.15   # graph-level micro-segment cleanup
 _SURGERY_STRAIGHTEN_MIN_CHORD_RATIO = 0.5  # a labelled chain whose
@@ -6371,6 +6696,278 @@ def _surgery_partition_boundaries(
         snapped += 1
     stats["pair_chains"] = pair_chains
     stats["chains_snapped"] = snapped
+    # Junction-first snap (Phase 5j, pro-comparison-fix round 4):
+    # the classic snap above refuses a labelled chain whose traced
+    # junctions sit more than _SURGERY_CHAIN_SNAP_MAX_M from the
+    # pair's line — but on raster tilings the junctions are exactly
+    # what is misplaced (residual-competition borders meet where
+    # the regions touch, not at the planes' triple point), so the
+    # refusal is circular for the chains that need the line most
+    # (Weston: borders 3.03/1.04/1.23 m off their lines, junctions
+    # up to ~5 m off, planes clean to ±0.1 m). Solve the JUNCTIONS
+    # first: a junction whose incident lines — every incident
+    # pair's plane line, snapped or not, plus perimeter outline
+    # lines — determine a point they all pass within the seam gate
+    # of is corroborated by the plane geometry itself, and a chain
+    # whose two junctions are both corroborated onto its line may
+    # snap to that line between the solved junctions. The evidence
+    # bars replace the endpoint-distance guard for these chains:
+    #   * conditioning — the unit-normal Gram matrix's smallest
+    #     eigenvalue clears _SURGERY_JF_MIN_LAM, so the solve is
+    #     determined in both axes (the near-parallel extrapolations
+    #     measured on the validation houses solve hundreds of
+    #     metres away at lam <= 0.03; corroborated triple points
+    #     sit at lam >= 0.37);
+    #   * concurrence — every incident line passes within
+    #     _SURGERY_JF_RESID_MAX_M (the seam gate) of the solved
+    #     point, and the chain's own line passes within the same
+    #     of both solved endpoints;
+    #   * reach — the solved point stays within
+    #     _SURGERY_JF_MAX_MOVE_M of the traced junction (a
+    #     backstop: further than that, planes and tiling no
+    #     longer describe the same junction, however clean the
+    #     algebra — a measured well-conditioned triple point
+    #     12.7 m from its traced junction is exactly that case).
+    # A perimeter junction's outline evidence is the OUTLINE's
+    # own edges through the junction (the edges the point sits
+    # on), never a perimeter chain's first segment: a raster
+    # chain's first step is not the eave line, and measured on
+    # Francisco's hull it corroborated dragging an eave corner
+    # 5.8 m onto the ridge line's extension — with the outline's
+    # true edges the same junction fails concurrence by metres,
+    # as it should: that chain is a ridge plus a gable-end rake,
+    # not one seam. No span check is imposed on the solved
+    # segment: measured on Weston, the corroborated segment
+    # legitimately spans metres beyond the traced chain (the
+    # whole junction cluster was displaced; every incident chain
+    # re-solves to the same triple point) — the anti-
+    # extrapolation role is carried by concurrence against the
+    # true outline lines plus the attempt arbiters below.
+    # Step pairs never junction-snap (their planes do not meet
+    # along the border; the border is drawn where the tiling puts
+    # it), and rim/curved chains keep their existing exclusions.
+    # The attempt machinery below arbitrates the rebuild exactly
+    # as for classic snaps — coverage, area drift, partition
+    # validity and the divergent ruler all still judge it, and
+    # the veto ladder can retire a junction-first chain by its
+    # hausdorff like any other.
+    jf_targets: dict[tuple[float, float], tuple[float, float]] = {}
+    jf_displacements: dict[tuple[float, float], float] = {}
+    jf_plane_determined: set[tuple[float, float]] = set()
+    jf_junction_chains: dict[
+        tuple[float, float], list[dict[str, Any]]
+    ] = {}
+    _jf_incident: dict[tuple[float, float], list[dict[str, Any]]] = {}
+    for _ch in chains:
+        _jf_incident.setdefault(_ch["verts"][0], []).append(_ch)
+        if _ch["verts"][-1] != _ch["verts"][0]:
+            _jf_incident.setdefault(_ch["verts"][-1], []).append(_ch)
+    _outline_coords = list(outline.exterior.coords)
+    _outline_edges = [
+        (_outline_coords[k], _outline_coords[k + 1])
+        for k in range(len(_outline_coords) - 1)
+    ]
+
+    def _jf_outline_lines(vertex):
+        """The outline's own edge lines through a perimeter
+        junction, and whether the junction is a true outline
+        corner: every outline edge the point sits on (one
+        mid-edge, two at a corner)."""
+        vx, vy = vertex
+        lines = []
+        for (x1, y1), (x2, y2) in _outline_edges:
+            dx, dy = x2 - x1, y2 - y1
+            seg = dx * dx + dy * dy
+            if seg < 1e-12:
+                continue
+            t = ((vx - x1) * dx + (vy - y1) * dy) / seg
+            t = max(0.0, min(1.0, t))
+            px, py = x1 + t * dx, y1 + t * dy
+            if math.hypot(vx - px, vy - py) <= 0.05:
+                la, lb = dy, -dx
+                lines.append((la, lb, -(la * x1 + lb * y1)))
+        corner = False
+        for m in range(len(lines)):
+            for n in range(m + 1, len(lines)):
+                la1, lb1, _ = lines[m]
+                la2, lb2, _ = lines[n]
+                cross = abs(la1 * lb2 - la2 * lb1) / (
+                    math.hypot(la1, lb1) * math.hypot(la2, lb2)
+                )
+                if cross > 0.25:
+                    corner = True
+        return lines, corner
+
+    for _vertex, _chs in _jf_incident.items():
+        if _vertex not in junctions:
+            continue
+        _unit_lines: list[tuple[float, float, float]] = []
+        _has_perimeter = False
+        for _ch in _chs:
+            _pair = _ch["pair"]
+            if len(_pair) == 2 and -1 not in _pair:
+                _ln = pair_lines.get(_pair)
+                if _ln is not None:
+                    _unit_lines.append(_ln)
+            elif len(_pair) == 2 and -1 in _pair:
+                _has_perimeter = True
+        _is_corner = False
+        if _has_perimeter:
+            _olines, _is_corner = _jf_outline_lines(_vertex)
+            _unit_lines.extend(_olines)
+        _pair_line_count = sum(
+            1
+            for _ch in _chs
+            if len(_ch["pair"]) == 2
+            and -1 not in _ch["pair"]
+            and pair_lines.get(_ch["pair"]) is not None
+        )
+        _usable = []
+        for _la, _lb, _lc in _unit_lines:
+            _n2 = _la * _la + _lb * _lb
+            if _n2 < 1e-12:
+                continue
+            _w = 1.0 / math.sqrt(_n2)
+            _usable.append((_la * _w, _lb * _w, _lc * _w))
+        if len(_usable) < 2:
+            continue
+        _ata = [[0.0, 0.0], [0.0, 0.0]]
+        _atb = [0.0, 0.0]
+        for _la, _lb, _lc in _usable:
+            _ata[0][0] += _la * _la
+            _ata[0][1] += _la * _lb
+            _ata[1][0] += _la * _lb
+            _ata[1][1] += _lb * _lb
+            _atb[0] += -_la * _lc
+            _atb[1] += -_lb * _lc
+        _det = _ata[0][0] * _ata[1][1] - _ata[0][1] * _ata[1][0]
+        _trace = _ata[0][0] + _ata[1][1]
+        _disc = max(0.0, _trace * _trace / 4.0 - _det)
+        _lam_min = _trace / 2.0 - math.sqrt(_disc)
+        if _lam_min < _SURGERY_JF_MIN_LAM or abs(_det) < 1e-9:
+            continue
+        _tx = (_atb[0] * _ata[1][1] - _atb[1] * _ata[0][1]) / _det
+        _ty = (_ata[0][0] * _atb[1] - _ata[1][0] * _atb[0]) / _det
+        if max(
+            abs(_la * _tx + _lb * _ty + _lc) for _la, _lb, _lc in _usable
+        ) > _SURGERY_JF_RESID_MAX_M:
+            continue
+        if (
+            math.hypot(_tx - _vertex[0], _ty - _vertex[1])
+            > _SURGERY_JF_MAX_MOVE_M
+        ):
+            continue
+        if _is_corner and (
+            math.hypot(_tx - _vertex[0], _ty - _vertex[1])
+            > _SURGERY_CHAIN_SNAP_MAX_M
+        ):
+            # A true outline corner is outline-determined: the
+            # tiling's corner IS the outline vertex, and a seam
+            # ending there ends at the corner. The pair line does
+            # not get to slide it along one edge — measured on
+            # Francisco's hull, the ridge line's extension meets
+            # the west eave 5.8 m south of the corner the border
+            # actually ends at (the border's tail is the gable-end
+            # rake, not the ridge), and the slide amputated the
+            # ridge. Mid-edge seam feet (one outline edge, or
+            # collinear edges) keep the full reach: their traced
+            # position is the raster's, and the line ∩ edge point
+            # is the foot the planes describe (Weston's 4.0 m
+            # eave slide is exactly that case).
+            continue
+        jf_targets[_vertex] = (_tx, _ty)
+        jf_displacements[_vertex] = math.hypot(
+            _tx - _vertex[0], _ty - _vertex[1]
+        )
+        if _pair_line_count >= 2:
+            # Plane-determined: at least two of the meeting
+            # planes' own lines fix this junction (a triple point,
+            # or a seam crossing) — the strongest corroboration
+            # the geometry offers, recorded for the chain test
+            # below.
+            jf_plane_determined.add(_vertex)
+    jf_marked = 0
+    jf_max_disp = 0.0
+    for chain in chains:
+        pair = chain["pair"]
+        if (
+            chain["snap"]
+            or len(pair) != 2
+            or -1 in pair
+            or chain["verts"][0] == chain["verts"][-1]
+            or len(chain["verts"]) < 2
+            or _is_rim_chain(chain)
+        ):
+            continue
+        line = pair_lines.get(pair)
+        if line is None:
+            continue
+        _a_v, _b_v = chain["verts"][0], chain["verts"][-1]
+        if _a_v not in jf_targets or _b_v not in jf_targets:
+            continue
+        _i, _j = sorted(pair)
+        if _pair_step_signature(
+            labels[_i], planes[_i], labels[_j], planes[_j]
+        ):
+            continue
+        la, lb, lc = line
+        norm = math.hypot(la, lb)
+        _pa, _pb = jf_targets[_a_v], jf_targets[_b_v]
+        if (
+            abs(la * _pa[0] + lb * _pa[1] + lc) / norm
+            > _SURGERY_JF_RESID_MAX_M
+            or abs(la * _pb[0] + lb * _pb[1] + lc) / norm
+            > _SURGERY_JF_RESID_MAX_M
+        ):
+            continue
+        if any(
+            _v not in jf_plane_determined
+            and jf_displacements.get(_v, 0.0) > _SURGERY_CHAIN_SNAP_MAX_M
+            for _v in (_a_v, _b_v)
+        ):
+            # The chain test, for a chain whose snap depends on a
+            # big move of a merely line∩edge-determined junction:
+            # the traced border must be a coherent displaced copy
+            # of the line — its vertices' distances to the line
+            # inside a band _SURGERY_JF_BAND_MAX_M wide. A border
+            # that rides the line and then leaves it (Francisco's
+            # hull ridge: distances 0.0 growing to 5.8 m — the
+            # tail is the gable-end rake, where the two
+            # territories abut at the wall and the planes never
+            # meet) is a composite, and snapping it amputates the
+            # part that was right. Weston's displaced borders
+            # measure band widths of ~1.3 m. Chains whose big
+            # moves are all plane-determined (or whose edge-
+            # determined ends barely move — a fan spoke into a
+            # fixed outline corner tapers by construction) are
+            # exempt: their anchors are the planes' own meeting
+            # points or the outline itself, so the segment
+            # between them is the seam whatever the raster drew
+            # in between.
+            _devs = [
+                abs(la * x + lb * y + lc) / norm
+                for x, y in chain["verts"]
+            ]
+            if max(_devs) - min(_devs) > _SURGERY_JF_BAND_MAX_M:
+                continue
+        chain["hausdorff"] = LineString(chain["verts"]).hausdorff_distance(
+            LineString([_pa, _pb])
+        )
+        chain["line"] = line
+        chain["snap"] = True
+        chain["junction_first"] = True
+        jf_junction_chains.setdefault(_a_v, []).append(chain)
+        jf_junction_chains.setdefault(_b_v, []).append(chain)
+        jf_marked += 1
+        jf_max_disp = max(
+            jf_max_disp,
+            math.hypot(_pa[0] - _a_v[0], _pa[1] - _a_v[1]),
+            math.hypot(_pb[0] - _b_v[0], _pb[1] - _b_v[1]),
+        )
+    if jf_marked:
+        stats["chains_junction_first"] = jf_marked
+        stats["junctions_junction_first"] = len(jf_junction_chains)
+        stats["junction_first_max_disp_m"] = round(jf_max_disp, 3)
     straightened = 0
     chains_split = 0
     if simplify_tol_m > 0:
@@ -6635,6 +7232,18 @@ def _surgery_partition_boundaries(
         """One rebuild at the current snap set. Returns (regions,
         None) or (None, reason)."""
         targets, moved = solve_targets(clamp_m)
+        if jf_targets:
+            # Junction-first junctions keep their corroborated
+            # solutions, exempt from this attempt's clamp — their
+            # evidence bars (concurrence, conditioning, reach,
+            # span) already arbitrated the move at marking time.
+            # The override stands only while every junction-first
+            # chain at the junction is still snapped: a vetoed
+            # chain returns its junctions to the classic solve.
+            for _vertex, _solved in jf_targets.items():
+                _live = jf_junction_chains.get(_vertex) or []
+                if _live and all(_ch["snap"] for _ch in _live):
+                    targets[_vertex] = _solved
         if rim_circles:
             # A junction solution may move a rim vertex (its other
             # chains still carry line constraints); project the
@@ -6806,6 +7415,8 @@ def _surgery_partition_boundaries(
         worst["snap"] = False
         if worst.get("straightened"):
             stats["chains_straightened"] -= 1
+        elif worst.get("junction_first"):
+            stats["chains_junction_first"] -= 1
         else:
             stats["chains_snapped"] -= 1
         vetoed.append("+".join(str(active[k]) for k in sorted(worst["pair"])))
@@ -8601,6 +9212,45 @@ def _emitted_ring_area_sqft(
         if plan_m2 <= 0 or cos_pitch <= 1e-6:
             return None
         return plan_m2 / cos_pitch * _SQFT_PER_SQM
+    except Exception:  # noqa: BLE001 — area fallback must never void a measurement
+        return None
+
+
+def _supported_ring_area_sqft(
+    facet: dict[str, Any], to_local: Transformer, hull_union: Any
+) -> float | None:
+    """One facet's surface area (sq ft) from its EMITTED ring
+    clipped to the fitted hulls' union (dilated by the seam
+    tolerance in the caller) — the drawn headline's hull
+    discipline (pro-comparison fix round 4, item 3). The shipped
+    rings tile the point-cloud-grown outline, whose growth band
+    carries no fitted points: at Francisco the ring sum reads
+    +3.9% over the fitted hulls the pro report agrees with
+    (+0.3%). Clipping each ring to the hull union keeps the
+    drawing's own seam partition — every square foot is still
+    attributed by the shipped lines — while the total is held
+    to the point-supported territory, the footprint-plan
+    convention the pro reports measure. Returns None when the
+    clip cannot carry an area; the caller then keeps the plain
+    ring area."""
+    ring = facet.get("boundary_latlon") or []
+    if len(ring) < 4 or hull_union is None:
+        return None
+    try:
+        pts = [
+            to_local.transform(lon, lat) for lat, lon, _z in ring[:-1]
+        ]
+        ring_poly = Polygon(pts)
+        if not ring_poly.is_valid:
+            ring_poly = ring_poly.buffer(0)
+        clipped = ring_poly.intersection(hull_union)
+        if clipped.is_empty:
+            return None
+        pitch = float(facet["pitch_degrees"])
+        cos_pitch = math.cos(math.radians(pitch))
+        if cos_pitch <= 1e-6 or clipped.area <= 0:
+            return None
+        return clipped.area / cos_pitch * _SQFT_PER_SQM
     except Exception:  # noqa: BLE001 — area fallback must never void a measurement
         return None
 
@@ -16223,10 +16873,30 @@ def _facets_from_local_points(
             tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
             for facet in raw_facets
         ]
+        # Appendage evidence (round 4): a near-flat attached
+        # structure the footprint truncates (SW302's patio cover)
+        # is explained by no fitted plane, so the general
+        # extension cannot see its territory. The general
+        # extension runs first, exactly as before; only when it
+        # finds nothing does the appendage path try the planes
+        # _scout_appendage_planes detected in the out-of-footprint
+        # pools, each through _appendage_footprint_extension.
+        appendage_planes = _scout_appendage_planes(
+            footprint_local, unique_points, ring_points, scout_points,
+            planes,
+        )
         extension = _scout_footprint_extension(
             footprint_local, unique_points, ring_points, scout_points,
             planes,
         )
+        if extension is None:
+            for app_plane, app_centroid in appendage_planes:
+                extension = _appendage_footprint_extension(
+                    footprint_local, unique_points, ring_points,
+                    scout_points, app_plane, app_centroid,
+                )
+                if extension is not None:
+                    break
         if extension is not None:
             effective, accepted_scout = extension
             parts = [
@@ -16247,6 +16917,7 @@ def _facets_from_local_points(
                 if scout_out is not None:
                     scout_out.update({
                         "extended": True,
+                        "appendage_planes": len(appendage_planes),
                         "patch_area_sqft": round(
                             (effective.area - footprint_local.area)
                             * _SQFT_PER_SQM,
@@ -16592,7 +17263,35 @@ def _facets_from_local_points(
     # over cos(pitch), so they keep the fitted path), and
     # "fitted_geometry" as the named fallback whenever the drawing
     # is not ready or a ring cannot carry an area.
-    for facet, surface in zip(all_facets, facet_surfaces):
+    # Hull discipline for the drawn headline (round 4, item 3):
+    # a fitted facet's ring area is measured on the ring clipped
+    # to the fitted hulls' union, dilated by the seam tolerance
+    # (see _supported_ring_area_sqft), when the clip keeps at
+    # least half the ring and the ring is not itself the
+    # starved-hull pattern (below). Discovered facets (index
+    # beyond the fitted list) have no fitted hull in this
+    # union's terms and keep the ring area. Measured at
+    # Francisco: main 2,248.2 (+3.8% vs pro) → 2,187.0 (+1.0%)
+    # with the detachable subtotal untouched at 159.0.
+    hull_union = None
+    if drawing_ready:
+        try:
+            from shapely.ops import unary_union
+
+            # Dilated by the seam tolerance: adjacent hulls wobble
+            # across their shared seam and leave uncovered slivers
+            # the drawing's continuous tiling assigns to a facet,
+            # and a hull's edge under-reads its points' spacing.
+            # The growth band the discipline exists to remove is
+            # the outline growth beyond the points (0.3–0.7 m per
+            # edge at the audit houses), which the dilation only
+            # partly restores.
+            hull_union = unary_union(fitted_polygons).buffer(0.30)
+        except Exception:  # noqa: BLE001 — discipline must never void a measurement
+            hull_union = None
+    for facet_index, (facet, surface) in enumerate(
+        zip(all_facets, facet_surfaces)
+    ):
         facet["area_sqft_fitted"] = facet["area_sqft"]
         facet["area_source"] = "fitted_geometry"
         if not drawing_ready:
@@ -16603,6 +17302,26 @@ def _facets_from_local_points(
         ring_area = _emitted_ring_area_sqft(facet, to_local)
         if ring_area is None:
             continue
+        if hull_union is not None and facet_index < len(fitted_polygons):
+            supported = _supported_ring_area_sqft(facet, to_local, hull_union)
+            # Starved-hull skip: when the ring outgrows the
+            # facet's fitted area by more than 7%, the hull is
+            # the starved side (an appendage facet discovered
+            # over a sliver — Francisco's cover, ring 159.0 vs
+            # fitted 138.5) and clipping toward it would punish
+            # the facet for the hull's starvation; the ring
+            # stands. The discipline targets the opposite
+            # pattern (ring ≈ fitted, total inflated by the
+            # outline growth band shared by all facets).
+            if (
+                supported is not None
+                and supported >= 0.5 * ring_area
+                and ring_area <= 1.07 * facet["area_sqft_fitted"]
+            ):
+                facet["area_sqft"] = round(supported, 1)
+                facet["squares"] = round(supported / 100.0, 3)
+                facet["area_source"] = "emitted_ring_supported"
+                continue
         facet["area_sqft"] = round(ring_area, 1)
         facet["squares"] = round(ring_area / 100.0, 3)
         facet["area_source"] = "emitted_ring"
