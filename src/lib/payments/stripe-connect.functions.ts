@@ -31,7 +31,8 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { resolveCompanyContext } from "@/lib/company-context";
 import {
   deriveStripeConnectState,
-  isStripeRedirectUrl,
+  isStripeHostedUrl,
+  urlHost,
   type PaymentEnvironment,
   type StripeConnectRecord,
   type StripeConnectState,
@@ -128,6 +129,19 @@ const linkSchema = z.object({
  * directly at Stripe — there is no login link to mint for it, so
  * "login" returns the dashboard address itself. Legacy express
  * records keep the v1 calls.
+ *
+ * Every URL returned here is asserted Stripe-hosted
+ * (isStripeHostedUrl) before it leaves the server. An Account Link
+ * is Stripe-hosted by definition — connect.stripe.com/setup/… —
+ * carries its own authorization, and works pasted into any browser
+ * with no CRM session. A "link" on any other host (above all the
+ * CRM's own domain, whose pages demand a CRM sign-in) is a broken
+ * mint, not a link: it fails here, in the open, with the host it
+ * arrived on named — never in the owner's clipboard (Dec 8, 2026).
+ * Account Links are also single-use and short-lived: visiting one
+ * spends it, so the settings page re-mints on every Connect /
+ * Continue press and tells the owner to copy the link BEFORE
+ * opening it anywhere.
  */
 export const createMyStripeConnectLink = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -149,9 +163,9 @@ export const createMyStripeConnectLink = createServerFn({ method: "POST" })
           );
         if (record.accountType === "v2") return { url: "https://dashboard.stripe.com/" };
         const login = await stripe.accounts.createLoginLink(record.stripeAccountId);
-        if (!isStripeRedirectUrl(login.url))
+        if (!isStripeHostedUrl(login.url))
           throw new Error(
-            "Stripe didn't return a dashboard link. Try again — if it keeps happening, note the time and contact support.",
+            `Stripe didn't return a dashboard link on Stripe's own address (got ${urlHost(login.url) ?? "no usable address"}), so nothing was shown. Try again — if it keeps happening, note the time and contact support.`,
           );
         return { url: login.url };
       }
@@ -193,9 +207,9 @@ export const createMyStripeConnectLink = createServerFn({ method: "POST" })
             },
           },
         });
-        if (!isStripeRedirectUrl(link.url))
+        if (!isStripeHostedUrl(link.url))
           throw new Error(
-            "Stripe didn't return a setup link. Try again — if it keeps happening, note the time and contact support.",
+            `Stripe didn't return a setup link on Stripe's own address (got ${urlHost(link.url) ?? "no usable address"}), so nothing was shown. Try again — if it keeps happening, note the time and contact support.`,
           );
         return { url: link.url };
       }
@@ -205,9 +219,9 @@ export const createMyStripeConnectLink = createServerFn({ method: "POST" })
         return_url: returnUrl,
         type: "account_onboarding",
       });
-      if (!isStripeRedirectUrl(link.url))
+      if (!isStripeHostedUrl(link.url))
         throw new Error(
-          "Stripe didn't return a setup link. Try again — if it keeps happening, note the time and contact support.",
+          `Stripe didn't return a setup link on Stripe's own address (got ${urlHost(link.url) ?? "no usable address"}), so nothing was shown. Try again — if it keeps happening, note the time and contact support.`,
         );
       return { url: link.url };
     } catch (error) {

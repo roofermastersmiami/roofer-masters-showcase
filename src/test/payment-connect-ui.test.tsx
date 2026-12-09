@@ -165,7 +165,43 @@ describe("payment settings connect surface", () => {
     expect(screen.getByText("https://connect.stripe.com/setup/test-link")).toBeTruthy();
     const open = screen.getByRole("link", { name: "Open Stripe setup" });
     expect(open.getAttribute("href")).toBe("https://connect.stripe.com/setup/test-link");
+    // The Open hand-off leaves the CRM page (and this panel) in
+    // place: a new tab, never a same-frame navigation away.
+    expect(open.getAttribute("target")).toBe("_blank");
     expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+  }, 20_000);
+
+  // Round 8 (Dec 8, 2026): the panel's first wording told the
+  // owner to open the link and copy it into Safari if it came up
+  // blank — but an Account Link is single-use, so opening it spent
+  // it, and the pasted copy bounced off Stripe to the CRM's own
+  // refresh page and its sign-in. The panel now says copy FIRST
+  // and finish in the other browser, and spells out the recovery
+  // (a fresh link is one more tap of the setup button).
+  it("warns that the setup link works only once and to copy it before opening", async () => {
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect your Stripe account" }));
+    expect(await screen.findByText(/Your Stripe link is ready/)).toBeTruthy();
+    expect(screen.getByText(/This setup link works/)).toBeTruthy();
+    expect(screen.getByText("only once")).toBeTruthy();
+    expect(screen.getByText(/paste it into Safari or\s+Chrome/)).toBeTruthy();
+    expect(screen.getByText(/needs no CRM sign-in/)).toBeTruthy();
+    expect(screen.getByText(/get a fresh link/)).toBeTruthy();
+  }, 20_000);
+
+  // The handed-out link must be Stripe's own address: a URL on the
+  // CRM's own domain would demand a CRM sign-in in any other
+  // browser (the round-8 Safari login wall), so the panel refuses
+  // it in the page instead of presenting it as a Stripe link.
+  it("refuses to present a minted link that is not on Stripe's own address", async () => {
+    fns.createMyStripeConnectLink.mockResolvedValue({
+      url: "https://roofer-masters-crm.lovable.app/stripe-connect/refresh?env=live",
+    });
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect your Stripe account" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("didn't return a usable link");
+    expect(screen.queryByText(/Your Stripe link is ready/)).toBeNull();
   }, 20_000);
 
   it("keeps a failed Stripe mint in the page as a visible error, ready to retry", async () => {

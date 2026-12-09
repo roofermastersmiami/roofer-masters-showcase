@@ -410,6 +410,49 @@ export function isStripeRedirectUrl(url: unknown): url is string {
   }
 }
 
+/** The hosts Stripe itself serves Connect flows from. */
+const STRIPE_HOSTED_HOSTS: ReadonlySet<string> = new Set([
+  "connect.stripe.com",
+  "dashboard.stripe.com",
+]);
+
+/**
+ * Whether a value is a URL on Stripe's own hosts — the stricter
+ * guard for any link the CRM hands the owner to open elsewhere.
+ * An onboarding Account Link is Stripe-hosted by definition
+ * (connect.stripe.com/setup/…): it carries its own authorization,
+ * needs no CRM session, and works pasted into any browser. A link
+ * on any other host — the CRM's own domain, the connector
+ * gateway's, a lookalike — is never shown to the owner as "your
+ * Stripe link": on the CRM's domain it would demand a CRM sign-in
+ * the owner may not have in that browser (Fredy, Dec 8, 2026:
+ * copied the link into Safari and met the CRM login instead of
+ * Stripe). Hostname comparison is exact, so subdomains and
+ * userinfo tricks ("connect.stripe.com@evil.example") fail.
+ */
+export function isStripeHostedUrl(url: unknown): url is string {
+  if (!isStripeRedirectUrl(url)) return false;
+  try {
+    return STRIPE_HOSTED_HOSTS.has(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The host of a URL, for error messages that must be diagnosable
+ * without ever printing the link itself (an Account Link's path
+ * carries a single-use token). Null when the value isn't a URL.
+ */
+export function urlHost(url: unknown): string | null {
+  if (typeof url !== "string" || url.trim() === "") return null;
+  try {
+    return new URL(url).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The application fee for one charge, in cents: the platform fee
  * (basis points of the charge amount), floored, never negative and
