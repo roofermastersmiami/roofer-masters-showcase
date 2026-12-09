@@ -476,9 +476,9 @@ describe("fillProposalFromTemplate — detachable structures (Fredy's scope rule
     expect(withDetachable.scope_text).toContain("Patio cover — detachable structure");
     expect(withDetachable.scope_text).toContain("NOT included in the proposal total");
     expect(withDetachable.scope_text).not.toContain("$");
-    expect(
-      withDetachable.rate_check.warnings.some((w) => w.includes("detachable structure")),
-    ).toBe(true);
+    expect(withDetachable.rate_check.warnings.some((w) => w.includes("detachable structure"))).toBe(
+      true,
+    );
   });
 
   it("sums multiple detachable sections into the detachable total", () => {
