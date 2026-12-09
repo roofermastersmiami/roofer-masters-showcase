@@ -3512,7 +3512,20 @@ def _fit_facets(
     # instead of stacking on top of each other.
     resolved: list[dict[str, Any]] = []
     accepted_union: Any = None
-    for candidate in sorted(candidates, key=lambda item: -item["point_count"]):
+    # Determinism (round 5): the resolution order decides which
+    # candidate claims contested ground first; point_count ties must
+    # not fall back to assembly order (which upstream pool order can
+    # vary), so the key is a total order over the candidates' own
+    # measured properties.
+    for candidate in sorted(
+        candidates,
+        key=lambda item: (
+            -item["point_count"],
+            -float(item["polygon"].area),
+            round(float(item["a"]), 6),
+            round(float(item["b"]), 6),
+        ),
+    ):
         if len(resolved) >= MAX_PLANES:
             break
         polygon: Polygon = candidate["polygon"]
@@ -4882,6 +4895,226 @@ def _appendage_footprint_extension(
         return effective, accepted_points
     except Exception:  # noqa: BLE001 — appendage extension must never break a measurement
         return None
+
+
+def _appendage_growth_parts(
+    combined_points: np.ndarray,
+    effective: Polygon,
+    fitted_planes: list[tuple[float, float, float]],
+    fitted_polygons: list[Polygon],
+    plane: tuple[float, float, float],
+) -> list[tuple[Polygon, float, np.ndarray]]:
+    """Territory parts for a truncated appendage facet, measured on
+    the appendage plane's own evidence (round 5, item 2).
+
+    Round 4 grew SW302's cover by extending the footprint and
+    REFITTING THE WHOLE ROOF on it: the cover landed (475.4 sq ft
+    against the pro's 462), but the refit's global re-segmentation
+    moved the main house with it (facet-1 +119.1 sq ft, the two
+    gable-end facets merged; main 1,898.4 -> 1,943.9 against a pro
+    main of 1,736). The main house was already measured correctly;
+    only the cover's territory was missing. This helper measures
+    that territory without touching the main fit:
+
+    - support = combined-pool points lying on the appendage plane
+      (within the evidence residual) that NO fitted plane explains,
+      inside the extended footprint (+ the fitter's own 0.75 m
+      clip). The unexplained test is what bounds the surface: the
+      plane's extension passes under the whole house at mid-height,
+      and the points the sloped planes explain are theirs.
+    - the support's convex hull, clipped to the extended
+      footprint, minus the fitted facets' own polygons (their
+      hulls are their measured claim; what remains is the ground
+      the cover owns that no fitted facet claimed).
+
+    Measured at SW302 on the round-4 evidence: hull ∩ effective
+    minus the fitted hulls = 449.6 sq ft plan in two parts
+    (347.8 + 99.3) against the pro's 462 — where the naive
+    on-plane hull alone spans 2,198. Returns [(part polygon,
+    surface sq ft, support points inside the part)], largest
+    first, parts below MIN_FACET_AREA_SQFT dropped. Deterministic:
+    fixed input order, no sampling, no set iteration.
+    """
+    try:
+        if combined_points is None or not len(combined_points):
+            return []
+        a, b, c = plane
+        pts = combined_points
+        resid = np.abs(pts[:, 2] - (a * pts[:, 0] + b * pts[:, 1] + c))
+        mask = resid <= COVERAGE_EVIDENCE_RESIDUAL_M
+        mask &= contains_xy(
+            effective.buffer(0.75), pts[:, 0], pts[:, 1]
+        )
+        for fa, fb, fc in fitted_planes:
+            mask &= (
+                np.abs(pts[:, 2] - (fa * pts[:, 0] + fb * pts[:, 1] + fc))
+                > COVERAGE_EVIDENCE_RESIDUAL_M
+            )
+        support = pts[mask]
+        if len(support) < SCOUT_APPENDAGE_MIN_CLUSTER_POINTS:
+            return []
+        hull = MultiPoint(support[:, :2]).convex_hull
+        if hull.geom_type != "Polygon" or hull.is_empty:
+            return []
+        grown = hull.intersection(effective)
+        if fitted_polygons:
+            from shapely.ops import unary_union
+
+            grown = grown.difference(unary_union(fitted_polygons))
+        cos_pitch = max(math.cos(math.atan(math.hypot(a, b))), 1e-6)
+        parts: list[tuple[Polygon, float, np.ndarray]] = []
+        for part in _polygon_parts(grown):
+            if part.is_empty:
+                continue
+            surface = float(part.area) / cos_pitch * _SQFT_PER_SQM
+            if surface < MIN_FACET_AREA_SQFT:
+                continue
+            inside = contains_xy(part, support[:, 0], support[:, 1])
+            parts.append((part, surface, support[inside]))
+        parts.sort(key=lambda item: -item[1])
+        return parts
+    except Exception:  # noqa: BLE001 — growth must never break a measurement
+        return []
+
+
+def _apply_appendage_growth(
+    all_facets: list[dict[str, Any]],
+    n_fitted_facets: int,
+    drawing_polygons: list[Polygon],
+    growth_parts: list[tuple[Polygon, float, np.ndarray]],
+    plane: tuple[float, float, float],
+    to_local: Any,
+    from_local: Any,
+    shift_xy: tuple[float, float] = (0.0, 0.0),
+) -> bool:
+    """Swap a truncated appendage's sliver facet record for the
+    grown territory parts (round 5, item 2; see
+    _appendage_growth_parts). Runs at the end of
+    _facets_from_local_points, after the drawing veto, on a
+    drawing that did NOT ship — SW302's partition accepts its
+    tiling and the veto is what keeps it home, so the ship
+    decision is only final there. The main facets' records keep
+    their areas exactly, except a territory carve: the part of
+    the grown region the tiling had assigned to fitted facets is
+    subtracted from those facets' areas, so the ground is
+    counted once, under the cover. The appended facet record
+    whose plane matches the appendage plane (the sliver) is
+    replaced in place by the first grown part — same list
+    position, so the seam classes computed for it stay aligned —
+    and further parts are appended as records of the same plane
+    (the scope tagger groups adjoining near-flat facets into one
+    cover component). Both area fields move together: on the
+    not-ready path the payload reads area_sqft, which the veto
+    restored from area_sqft_fitted. Returns True when the facet
+    list changed."""
+    try:
+        a, b, c = plane
+        appended = list(range(n_fitted_facets, len(all_facets)))
+        if not appended or not growth_parts:
+            return False
+
+        def _matches(index: int) -> bool:
+            facet = all_facets[index]
+            model = facet.get("plane_model") or {}
+            coeffs = model.get("z_equals_ax_plus_by_plus_c")
+            if not coeffs:
+                return False
+            da, db, dc = (float(v) for v in coeffs)
+            gi, gj = math.hypot(da, db), math.hypot(a, b)
+            if gi > 1e-9 and gj > 1e-9:
+                cosang = (da * a + db * b) / (gi * gj)
+                if cosang < math.cos(
+                    math.radians(MERGE_NORMAL_ANGLE_DEG)
+                ):
+                    return False
+            ring = facet.get("boundary_latlon") or []
+            if len(ring) < 3:
+                return False
+            local_ring = [
+                to_local.transform(float(p[1]), float(p[0])) for p in ring
+            ]
+            cen = Polygon(local_ring).centroid
+            offset = abs(
+                (a * cen.x + b * cen.y + c)
+                - (da * cen.x + db * cen.y + dc)
+            )
+            return offset <= 0.30
+
+        matched = [i for i in appended if _matches(i)]
+        template_index = matched[0] if matched else appended[0]
+
+        def _fill(facet: dict[str, Any], part, surface, part_points):
+            if len(part_points):
+                residuals = np.abs(
+                    part_points[:, 2]
+                    - (a * part_points[:, 0] + b * part_points[:, 1] + c)
+                )
+                rmse = float(np.sqrt(np.mean(np.square(residuals))))
+            else:
+                rmse = 0.0
+            facet["point_count"] = int(len(part_points))
+            facet["fit_rmse_m"] = round(rmse, 4)
+            facet["pitch_degrees"] = round(
+                math.degrees(math.atan(math.hypot(a, b))), 2
+            )
+            facet["pitch_rise_per_12"] = round(math.hypot(a, b) * 12.0, 2)
+            facet["azimuth_degrees"] = round(
+                (math.degrees(math.atan2(-a, -b)) + 360.0) % 360.0, 1
+            )
+            facet["plane_model"] = {
+                "z_equals_ax_plus_by_plus_c": [a, b, c]
+            }
+            facet["area_sqft"] = round(float(surface), 1)
+            facet["area_sqft_fitted"] = round(float(surface), 1)
+            facet["squares"] = round(float(surface) / 100.0, 3)
+            ring = []
+            dx, dy = shift_xy
+            for x, y in part.exterior.coords:
+                sx, sy = float(x) + dx, float(y) + dy
+                lon, lat = from_local.transform(sx, sy)
+                ring.append([
+                    round(float(lat), 7),
+                    round(float(lon), 7),
+                    round(a * sx + b * sy + c, 3),
+                ])
+            facet["boundary_latlon"] = ring
+
+        changed = False
+        for k, (part, surface, part_points) in enumerate(growth_parts):
+            if k == 0 and matched:
+                _fill(all_facets[matched[0]], part, surface, part_points)
+            else:
+                record = dict(all_facets[template_index])
+                record["id"] = "facet-disc"
+                _fill(record, part, surface, part_points)
+                all_facets.append(record)
+            changed = True
+        if not changed:
+            return False
+        # Territory carve (see docstring).
+        from shapely.ops import unary_union
+
+        grown_union = unary_union([part for part, _s, _p in growth_parts])
+        for index in range(min(n_fitted_facets, len(drawing_polygons))):
+            tile = drawing_polygons[index]
+            if tile is None or tile.is_empty:
+                continue
+            overlap = tile.intersection(grown_union)
+            if overlap.is_empty or overlap.area <= 1e-6:
+                continue
+            facet = all_facets[index]
+            cos_pitch = max(
+                math.cos(math.radians(float(facet["pitch_degrees"]))), 1e-6
+            )
+            moved = float(overlap.area) / cos_pitch * _SQFT_PER_SQM
+            for key in ("area_sqft", "area_sqft_fitted"):
+                facet[key] = round(
+                    max(float(facet[key]) - moved, 0.0), 1
+                )
+            facet["squares"] = round(float(facet["area_sqft"]) / 100.0, 3)
+        return True
+    except Exception:  # noqa: BLE001 — growth must never break a measurement
+        return False
 
 
 def _point_cloud_outline(
@@ -16886,6 +17119,11 @@ def _facets_from_local_points(
     # downstream (drawing partition, registration, gutters) then
     # works on the extended footprint and pools. Unaccepted scout
     # points never join either pool.
+    # Round 5, item 2: appendage growth measured in the scout
+    # block below, applied after the drawing partition (the
+    # partition must run on the first fit exactly as the
+    # no-extension run's did).
+    appendage_growth: tuple | None = None
     if scout_points is not None and len(scout_points) and raw_facets:
         planes = [
             tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
@@ -16907,6 +17145,7 @@ def _facets_from_local_points(
             footprint_local, unique_points, ring_points, scout_points,
             planes,
         )
+        appendage_plane_used = None
         if extension is None:
             for app_plane, app_centroid in appendage_planes:
                 extension = _appendage_footprint_extension(
@@ -16914,6 +17153,7 @@ def _facets_from_local_points(
                     scout_points, app_plane, app_centroid,
                 )
                 if extension is not None:
+                    appendage_plane_used = app_plane
                     break
         if extension is not None:
             effective, accepted_scout = extension
@@ -16923,15 +17163,29 @@ def _facets_from_local_points(
                 if part is not None and len(part)
             ]
             combined = _deduplicate_lidar_points(np.vstack(parts))
-            fit_mask = contains_xy(
-                effective.buffer(0.75), combined[:, 0], combined[:, 1]
-            )
-            ring_mask = contains_xy(
-                effective.buffer(OVERHANG_RING_M),
-                combined[:, 0],
-                combined[:, 1],
-            ) & ~fit_mask
-            if fit_mask.any():
+            # Round 5, item 2: when the APPENDAGE path produced the
+            # extension and its territory measures cleanly on the
+            # plane's own evidence, grow only the appendage facet
+            # (applied after the drawing partition, see
+            # _apply_appendage_growth) and leave the main house's
+            # fit, pools and footprint exactly as first measured —
+            # round 4's whole-roof refit on the extended footprint
+            # re-segmented the main house it had already measured
+            # correctly (SW302 main +45.5 sq ft). The general scout
+            # extension (NW60's truncated footprint) still refits:
+            # there the FOOTPRINT was wrong, not one facet's
+            # territory.
+            growth_parts: list = []
+            if appendage_plane_used is not None:
+                growth_parts = _appendage_growth_parts(
+                    combined,
+                    effective,
+                    planes,
+                    [Polygon(facet["boundary_xy"]) for facet in raw_facets],
+                    appendage_plane_used,
+                )
+            if growth_parts:
+                appendage_growth = (growth_parts, appendage_plane_used)
                 if scout_out is not None:
                     scout_out.update({
                         "extended": True,
@@ -16948,16 +17202,48 @@ def _facets_from_local_points(
                         "effective_area_sqft": round(
                             effective.area * _SQFT_PER_SQM, 1
                         ),
+                        "appendage_growth_sqft": round(
+                            sum(surface for _p, surface, _pts in growth_parts),
+                            1,
+                        ),
+                        "appendage_growth_parts": len(growth_parts),
                     })
-                footprint_local = effective
-                unique_points = combined[fit_mask]
-                ring_points = combined[ring_mask]
-                pair_classes = {}
-                raw_facets = _fit_facets(
-                    unique_points, footprint_local, ring_points=ring_points,
-                    footprint_provider=footprint_provider,
-                    pair_classes_out=pair_classes,
+            else:
+                fit_mask = contains_xy(
+                    effective.buffer(0.75), combined[:, 0], combined[:, 1]
                 )
+                ring_mask = contains_xy(
+                    effective.buffer(OVERHANG_RING_M),
+                    combined[:, 0],
+                    combined[:, 1],
+                ) & ~fit_mask
+                if fit_mask.any():
+                    if scout_out is not None:
+                        scout_out.update({
+                            "extended": True,
+                            "appendage_planes": len(appendage_planes),
+                            "patch_area_sqft": round(
+                                (effective.area - footprint_local.area)
+                                * _SQFT_PER_SQM,
+                                1,
+                            ),
+                            "accepted_points": int(len(accepted_scout)),
+                            "footprint_area_sqft": round(
+                                footprint_local.area * _SQFT_PER_SQM, 1
+                            ),
+                            "effective_area_sqft": round(
+                                effective.area * _SQFT_PER_SQM, 1
+                            ),
+                        })
+                    footprint_local = effective
+                    unique_points = combined[fit_mask]
+                    ring_points = combined[ring_mask]
+                    pair_classes = {}
+                    raw_facets = _fit_facets(
+                        unique_points, footprint_local, ring_points=ring_points,
+                        footprint_provider=footprint_provider,
+                        pair_classes_out=pair_classes,
+                    )
     # Phase 5j: the emitted-totals engine's step gate indexes the
     # final facet list exactly as the drawing attempts indexed
     # theirs — fitted facets first, discovered facets appended —
@@ -17525,6 +17811,29 @@ def _facets_from_local_points(
     if edge_lengths is not None:
         for _key in ("step", "wall"):
             edge_lengths.setdefault(_key, 0.0)
+    if appendage_growth is not None and not drawing_ready:
+        # Round 5, item 2: the appendage facet's grown territory
+        # replaces its sliver record (see _apply_appendage_growth).
+        # Only here is the ship decision final; a shipped drawing
+        # keeps its own accounting untouched. The scope tags were
+        # computed above on the same facet positions, and the
+        # appended records inherit the sliver's tags by copy.
+        _growth_parts, _growth_plane = appendage_growth
+        _shift = (
+            (float(reg_info.get("dx_m") or 0.0), float(reg_info.get("dy_m") or 0.0))
+            if reg_info.get("applied")
+            else (0.0, 0.0)
+        )
+        _apply_appendage_growth(
+            all_facets,
+            n_fitted_facets,
+            drawing_polygons,
+            _growth_parts,
+            _growth_plane,
+            to_local,
+            from_local,
+            shift_xy=_shift,
+        )
     return all_facets, edge_lengths, drawing_ready, gutters, drawing_quality
 
 
@@ -17971,7 +18280,13 @@ def _read_lidar_facets(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     catalog = Client.open(STAC_URL)
     # Search footprint bbox, not the full city. Multiple COPC tiles may overlap.
-    items = list(catalog.search(collections=[STAC_COLLECTION], bbox=list(polygon.bounds), max_items=MAX_STAC_ITEMS).items())
+    # Determinism (round 5): pin the tile order to the items' own ids —
+    # the catalogue's result order is not a contract, and tile order
+    # fixes the order points concatenate in downstream.
+    items = sorted(
+        catalog.search(collections=[STAC_COLLECTION], bbox=list(polygon.bounds), max_items=MAX_STAC_ITEMS).items(),
+        key=lambda item: str(item.id),
+    )
     if not items:
         return [], {"stac_items": 0, "reason": "No 3DEP COPC coverage intersected the building footprint."}
 
@@ -18651,13 +18966,28 @@ def _tnm_project_groups(
 
     groups: list[tuple[str, list[dict[str, Any]]]] = []
     for project, group in sorted(
-        by_project.items(), key=lambda entry: project_newest(entry[1]), reverse=True
+        by_project.items(),
+        key=lambda entry: (project_newest(entry[1]), entry[0]),
+        reverse=True,
     ):
-        usable = [
-            item
-            for item in group
-            if float(item.get("sizeInBytes") or 0) <= MAX_TNM_TILE_MB * 1_000_000
-        ][:MAX_TNM_TILES]
+        # Determinism (round 5): the API's item order is not a
+        # contract — it has been observed to vary between calls, and
+        # the tile order fixes both which tiles survive the cap and
+        # the order their points concatenate in, which the seeded
+        # fitters downstream read positionally. Pin the order to the
+        # tiles' own identities so the same search result always
+        # assembles the same pool.
+        usable = sorted(
+            (
+                item
+                for item in group
+                if float(item.get("sizeInBytes") or 0) <= MAX_TNM_TILE_MB * 1_000_000
+            ),
+            key=lambda item: (
+                str(item.get("title") or ""),
+                str(item.get("downloadURL") or ""),
+            ),
+        )[:MAX_TNM_TILES]
         groups.append((project, usable))
     return groups
 
