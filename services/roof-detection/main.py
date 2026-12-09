@@ -626,6 +626,8 @@ def _footprint_match_fields(metadata: dict[str, Any]) -> dict[str, Any]:
         fields["footprint_hash"] = metadata["footprint_hash"]
     if isinstance(metadata.get("selection"), dict):
         fields["selection"] = metadata["selection"]
+    if isinstance(metadata.get("parcel_unit_bounding"), dict):
+        fields["parcel_unit_bounding"] = metadata["parcel_unit_bounding"]
     return fields
 
 
@@ -660,6 +662,17 @@ def _distance_to_footprint_meters(polygon: Polygon, lat: float, lon: float) -> f
 # flagged.
 EXTENT_REVIEW_MIN_AREA_SQFT = 6000.0
 EXTENT_REVIEW_MIN_CENTROID_OFFSET_RATIO = 0.40
+# Fit clip for a parcel-bounded footprint (round 7): the usual
+# 0.75 m hull clip exists to retain ordinary eave overhang past a
+# wall line, but a parcel-bounded footprint is an exact legal
+# boundary through a continuous roof — there is no overhang past
+# a party line, and at Ballantrae the 0.75 m band around the
+# 1,669.5 sq ft unit share is worth ~+25% of claimed plan area
+# from the neighbours' roof surface. A bounded footprint is
+# therefore fitted with a near-exact clip (a small tolerance for
+# county-GIS misregistration between the parcel and footprint
+# layers, which the same county publishes).
+PARCEL_BOUNDED_FIT_CLIP_M = float(os.getenv("PARCEL_BOUNDED_FIT_CLIP_M", "0.15"))
 
 
 def _footprint_extent_review(
@@ -1106,6 +1119,54 @@ async def resolve_miramar_parcel(lat: float, lon: float) -> tuple[Polygon | None
         return None, {"status": "provider_error", "provider": "City of Miramar GIS"}
 
 
+async def resolve_miami_dade_parcel(lat: float, lon: float) -> tuple[Polygon | None, dict[str, Any]]:
+    """Find the unique Miami-Dade parcel containing a resolved address point.
+
+    Same contract as resolve_miramar_parcel, against the county's
+    own parcel layer (Parcelpoly_gdb) — the county org that also
+    serves the Miami-Dade footprint layer. Parcels are the legal
+    unit boundaries the footprint layer lacks: an attached
+    townhouse strip is one footprint polygon spanning many parcels,
+    and the subject unit is the part of the building on the
+    address's own parcel (see the parcel unit bounding in
+    get_footprint).
+    """
+    url = ("https://services.arcgis.com/8Pc9XBTAsYuxx9Ny/ArcGIS/rest/services/"
+           "Parcelpoly_gdb/FeatureServer/0/query")
+    params = {"where": "1=1", "geometry": f"{lon},{lat}", "geometryType": "esriGeometryPoint",
+              "inSR": "4326", "spatialRel": "esriSpatialRelIntersects", "outFields": "OBJECTID,FOLIO",
+              "returnGeometry": "true", "outSR": "4326", "resultRecordCount": "10", "f": "geojson"}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0),
+                                     headers={"User-Agent": USER_AGENT}) as client:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+            payload = response.json()
+        if payload.get("error"):
+            return None, {"status": "provider_error", "provider": "Miami-Dade County GIS"}
+        point, matches = Point(lon, lat), []
+        for feature in payload.get("features", []):
+            geometry = feature.get("geometry")
+            if not geometry:
+                continue
+            try:
+                parsed = make_valid(shape(geometry))
+            except (TypeError, ValueError):
+                continue
+            parts = list(parsed.geoms) if parsed.geom_type == "MultiPolygon" else [parsed]
+            attrs = feature.get("properties") or {}
+            for polygon in parts:
+                if polygon.geom_type == "Polygon" and not polygon.is_empty and polygon.covers(point):
+                    matches.append((polygon, {"object_id": attrs.get("OBJECTID"), "folio": attrs.get("FOLIO")}))
+        if len(matches) != 1:
+            return None, {"status": "not_found" if not matches else "ambiguous",
+                          "provider": "Miami-Dade County GIS", "match_count": len(matches)}
+        polygon, identity = matches[0]
+        return polygon, {"status": "matched", "provider": "Miami-Dade County GIS", **identity}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return None, {"status": "provider_error", "provider": "Miami-Dade County GIS"}
+
+
 async def _fetch_arcgis_candidates(
     client: httpx.AsyncClient, lat: float, lon: float, street_address: str | None
 ) -> dict[str, Any]:
@@ -1466,6 +1527,20 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
     parcel_task: asyncio.Task | None = None
     if street_address and re.search(r"\bMIRAMAR\b", street_address, re.IGNORECASE):
         parcel_task = asyncio.ensure_future(resolve_miramar_parcel(lat, lon))
+    elif street_address and re.search(
+        r"\b(MIAMI|HIALEAH|HOMESTEAD|DORAL|CORAL GABLES|CUTLER BAY|"
+        r"FLORIDA CITY|OPA-LOCKA|SWEETWATER|KEY BISCAYNE|AVENTURA|"
+        r"SUNNY ISLES|PALMETTO BAY|PINECREST|BISCAYNE PARK|EL PORTAL|"
+        r"BAL HARBOUR|BAY HARBOR|INDIAN CREEK|MEDLEY|VIRGINIA GARDENS|"
+        r"WEST MIAMI|NORTH BAY VILLAGE|SURFSIDE|GOLDEN BEACH)\b",
+        street_address,
+        re.IGNORECASE,
+    ):
+        # Miami-Dade parcel evidence: corroboration for selection,
+        # and the unit boundary when a selected footprint turns out
+        # to span multiple parcels (attached strips — see the
+        # parcel unit bounding after selection).
+        parcel_task = asyncio.ensure_future(resolve_miami_dade_parcel(lat, lon))
 
     # The four footprint providers are independent lookups against the
     # same point. They used to run strictly sequentially, so the total
@@ -1719,6 +1794,7 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
     # Parcel membership is corroborating evidence only; parcels may contain
     # multiple buildings and cannot independently establish the primary roof.
     parcel_metadata: dict[str, Any] = {"status": "not_applicable"}
+    parcel_polygon: Polygon | None = None
     if parcel_task is not None:
         # The lookup has been running concurrently with the footprint
         # providers since the top of this function. Without an overall
@@ -1927,6 +2003,54 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         metadata["selection"]["basis"].append(
             "footprint extent flagged for scope review (see extent_review)"
         )
+    # Parcel unit bounding (round 7): when the extent signature
+    # says the selected footprint is larger than the subject
+    # property (an attached multi-unit strip measured whole —
+    # Ballantrae shipped +268% that way), the county parcel layer
+    # is an independent second source for where the subject unit
+    # ends: the part of the building on the address's own parcel.
+    # The bound fires only when every corroboration agrees — the
+    # extent signature present, a unique parcel matched at the
+    # address point, the intersection a single polygon containing
+    # the address point, and its area inside the typical
+    # residential band the selection score itself uses — and any
+    # doubt keeps today's behaviour (whole footprint + the extent
+    # scope review), so the bound can only ever narrow a
+    # measurement the pipeline already distrusts.
+    if (
+        extent_review is not None
+        and parcel_polygon is not None
+        and parcel_metadata.get("status") == "matched"
+    ):
+        clipped = _largest_polygon_part(polygon.intersection(parcel_polygon))
+        if clipped is not None and clipped.covers(address_point):
+            clipped_area = _polygon_area_sqft(clipped)
+            if (
+                800.0 <= clipped_area <= EXTENT_REVIEW_MIN_AREA_SQFT
+                and clipped_area < _polygon_area_sqft(polygon)
+            ):
+                metadata["parcel_unit_bounding"] = {
+                    "folio": parcel_metadata.get("folio"),
+                    "parcel_provider": parcel_metadata.get("provider"),
+                    "full_building_area_sqft": metadata.get("area_sqft"),
+                    "unit_area_sqft": round(clipped_area, 1),
+                }
+                metadata["selection"]["basis"].append(
+                    "building bounded to the address parcel's unit share "
+                    "(county parcel corroboration)"
+                )
+                metadata["area_sqft"] = round(clipped_area, 1)
+                metadata["address_point_inside_footprint"] = True
+                metadata["centroid"] = {
+                    "lat": round(float(clipped.centroid.y), 7),
+                    "lon": round(float(clipped.centroid.x), 7),
+                }
+                polygon = clipped
+                extent_review = _footprint_extent_review(polygon, lat, lon)
+                if extent_review is None:
+                    metadata.pop("extent_review", None)
+                else:
+                    metadata["extent_review"] = extent_review
     return polygon, metadata
 
 
@@ -2991,6 +3115,7 @@ def _candidate_from_points(
     pooled: np.ndarray,
     model: LinearRegression,
     footprint: Polygon | None,
+    fit_clip_m: float = 0.75,
 ) -> list[dict[str, Any]]:
     """Rebuild plane candidates from a pooled point set and one fitted
     plane, following the same hull/clip/component steps as the RANSAC loop
@@ -3003,7 +3128,7 @@ def _candidate_from_points(
     hull = MultiPoint(pooled[:, :2]).convex_hull
     if hull.geom_type != "Polygon" or hull.area <= 1e-4:
         return []
-    bounded = hull.intersection(footprint.buffer(0.75)) if footprint is not None else hull
+    bounded = hull.intersection(footprint.buffer(fit_clip_m)) if footprint is not None else hull
     components = (
         [bounded]
         if bounded.geom_type == "Polygon"
@@ -3037,6 +3162,7 @@ def _candidate_from_points(
 def _merge_fragmented_candidates(
     candidates: list[dict[str, Any]],
     footprint: Polygon | None,
+    fit_clip_m: float = 0.75,
 ) -> list[dict[str, Any]]:
     """Merge plane candidates that are fragments of one physical roof face.
 
@@ -3118,7 +3244,7 @@ def _merge_fragmented_candidates(
                 ):
                     rebuilt = []
                 else:
-                    rebuilt = _candidate_from_points(pooled, model, footprint)
+                    rebuilt = _candidate_from_points(pooled, model, footprint, fit_clip_m)
             except (ValueError, FloatingPointError):
                 rebuilt = []
         if rebuilt:
@@ -3411,6 +3537,7 @@ def _fit_facets(
     ring_points: np.ndarray | None = None,
     footprint_provider: str | None = None,
     pair_classes_out: dict | None = None,
+    fit_clip_m: float = 0.75,
 ) -> list[dict[str, Any]]:
     from shapely.ops import unary_union
 
@@ -3468,7 +3595,7 @@ def _fit_facets(
             # Convex hulls can bridge courtyards and concave footprint cutouts.
             # Clip to a small buffer around the ground outline to retain ordinary
             # eave overhang while preventing unsupported area across large gaps.
-            bounded = hull.intersection(footprint.buffer(0.75)) if footprint is not None else hull
+            bounded = hull.intersection(footprint.buffer(fit_clip_m)) if footprint is not None else hull
             components = (
                 [bounded]
                 if bounded.geom_type == "Polygon"
@@ -3501,7 +3628,7 @@ def _fit_facets(
     # into near-parallel candidates) before resolution, so the merged
     # candidate spans the face instead of its pieces being dropped below
     # as duplicates of each other.
-    candidates = _merge_fragmented_candidates(candidates, footprint)
+    candidates = _merge_fragmented_candidates(candidates, footprint, fit_clip_m)
 
     # Hulls of different planes routinely overlap in plan view (a fragmented
     # near-parallel detection, or a plane fitted across a ridge, extends under
@@ -3668,7 +3795,7 @@ def _fit_facets(
     # thin out. Complete the coverage over the evidenced part of the
     # clipped footprint region so the facets tessellate the roof plan.
     if footprint is not None and resolved:
-        _complete_coverage(resolved, footprint.buffer(0.75), points)
+        _complete_coverage(resolved, footprint.buffer(fit_clip_m), points)
 
     # Classify the facet pairs now, while the structure is the one the
     # fitter established, and freeze the verdicts on the records (see
@@ -15200,6 +15327,7 @@ def _drawing_partition(
     extension_out: dict[str, Any] | None = None,
     gutters_out: dict[str, Any] | None = None,
     edge_review_out: dict[str, Any] | None = None,
+    exact_boundary: bool = False,
 ) -> tuple[list[Polygon], bool]:
     """The drawing's facet geometry: the fitted facets re-rendered as
     an exact partition of the roof outline whose shared seams are the
@@ -15411,7 +15539,7 @@ def _drawing_partition(
         # 1%). Any doubt keeps the base outline and its partition.
         outline = base_outline
         strip = Polygon()
-        if points is not None and OUTLINE_POLICY_CLOUD:
+        if points is not None and OUTLINE_POLICY_CLOUD and not exact_boundary:
             grown, grown_strip = _point_cloud_outline(
                 base_outline, partition, plane_models, points
             )
@@ -17158,6 +17286,8 @@ def _facets_from_local_points(
     registration_out: dict[str, Any] | None = None,
     scout_points: np.ndarray | None = None,
     scout_out: dict[str, Any] | None = None,
+    fit_clip_m: float = 0.75,
+    allow_scout_extension: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, float] | None, bool, dict[str, Any] | None, dict[str, Any] | None]:
     """Fit roof planes to deduplicated local-metric points and express each
     facet boundary back in lat/lon with modeled elevations. Ring points
@@ -17175,6 +17305,7 @@ def _facets_from_local_points(
         unique_points, footprint_local, ring_points=ring_points,
         footprint_provider=footprint_provider,
         pair_classes_out=pair_classes,
+        fit_clip_m=fit_clip_m,
     )
     # Scout extension (NW60): the first fit's planes are the
     # evidence standard for the scout pool (see
@@ -17192,7 +17323,14 @@ def _facets_from_local_points(
     # partition must run on the first fit exactly as the
     # no-extension run's did).
     appendage_growth: tuple | None = None
-    if scout_points is not None and len(scout_points) and raw_facets:
+    # A parcel-bounded footprint (round 7) is an exact legal
+    # boundary, not a truncated trace: the roof surface continuing
+    # past it is the neighbour's unit, and the scout extension —
+    # built for footprints the providers truncated — would read
+    # the continuation as a truncation and undo the bound (at
+    # Ballantrae it re-extended the 1,669.5 sq ft unit share by
+    # 1,136.7 sq ft of the strip). The caller disables it there.
+    if allow_scout_extension and scout_points is not None and len(scout_points) and raw_facets:
         planes = [
             tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
             for facet in raw_facets
@@ -17311,6 +17449,7 @@ def _facets_from_local_points(
                         unique_points, footprint_local, ring_points=ring_points,
                         footprint_provider=footprint_provider,
                         pair_classes_out=pair_classes,
+                        fit_clip_m=fit_clip_m,
                     )
     # Phase 5j: the emitted-totals engine's step gate indexes the
     # final facet list exactly as the drawing attempts indexed
@@ -17363,6 +17502,12 @@ def _facets_from_local_points(
         extension_out=drawing_extension,
         gutters_out=drawing_gutters,
         edge_review_out=drawing_edge_review,
+        # The scout extension and the cloud outline growth are the
+        # two stages that reach past the footprint for more roof;
+        # both are disabled together for an exact (parcel-bounded)
+        # boundary, which the caller signals by withholding the
+        # scout extension.
+        exact_boundary=not allow_scout_extension,
     )
     if drawing_ready and drawing_totals:
         edge_lengths = drawing_totals
@@ -18354,7 +18499,8 @@ def _copc_item_horizontal_crs(item: Any) -> CRS | None:
 
 
 def _read_lidar_facets(
-    polygon: Polygon, footprint_provider: str | None = None
+    polygon: Polygon, footprint_provider: str | None = None, fit_clip_m: float = 0.75,
+    allow_scout_extension: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     catalog = Client.open(STAC_URL)
     # Search footprint bbox, not the full city. Multiple COPC tiles may overlap.
@@ -18491,6 +18637,7 @@ def _read_lidar_facets(
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
         registration=True, registration_out=registration_info,
         scout_points=unique_scout_points, scout_out=scout_info,
+        fit_clip_m=fit_clip_m, allow_scout_extension=allow_scout_extension,
     )
 
     return all_facets, {
@@ -18836,7 +18983,8 @@ def _select_building_points(
 
 
 def _tnm_points_local(
-    polygon: Polygon, tile_paths: list[Path], footprint_provider: str | None = None
+    polygon: Polygon, tile_paths: list[Path], footprint_provider: str | None = None,
+    fit_clip_m: float = 0.75, allow_scout_extension: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Read roof points from downloaded USGS LAZ tiles and fit facets.
 
@@ -18993,6 +19141,7 @@ def _tnm_points_local(
         ring_points=unique_ring_points, footprint_provider=footprint_provider,
         registration=True, registration_out=registration_info,
         scout_points=unique_scout_points, scout_out=scout_info,
+        fit_clip_m=fit_clip_m, allow_scout_extension=allow_scout_extension,
     )
     return all_facets, {
         "edge_lengths_lf": edge_lengths,
@@ -19210,6 +19359,7 @@ async def _read_lidar_facets_tnm(
     polygon: Polygon,
     footprint_provider: str | None = None,
     report: ProgressReporter | None = None,
+    fit_clip_m: float = 0.75, allow_scout_extension: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Fallback LiDAR source: USGS Lidar Point Cloud tiles via The National Map.
 
@@ -19497,7 +19647,7 @@ async def _read_lidar_facets_tnm(
             break
         if report is not None:
             report("fitting_planes", "Fitting roof planes to the LiDAR points", None)
-        facets, meta = _tnm_points_local(polygon, tile_paths, footprint_provider)
+        facets, meta = _tnm_points_local(polygon, tile_paths, footprint_provider, fit_clip_m, allow_scout_extension)
         if facets:
             return facets, {
                 "source": "USGS National Map (TNM) Lidar Point Cloud LAZ",
@@ -19587,6 +19737,7 @@ async def _measure_footprint(
     footprint: Polygon,
     footprint_provider: Any,
     report: ProgressReporter | None = None,
+    fit_clip_m: float = 0.75, allow_scout_extension: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], Any, Any]:
     """Measure one building footprint with the LiDAR facet pipeline:
     the COPC path first, the USGS TNM LAZ tiles as fallback — the
@@ -19601,7 +19752,7 @@ async def _measure_footprint(
     if report is not None:
         report("lidar", "Searching the 3DEP point-cloud catalogue for this footprint", None)
     try:
-        facets, lidar_meta = _read_lidar_facets(footprint, footprint_provider)
+        facets, lidar_meta = _read_lidar_facets(footprint, footprint_provider, fit_clip_m, allow_scout_extension)
     except Exception as exc:
         facets, lidar_meta = [], {"reason": f"3DEP lookup failed: {type(exc).__name__}"}
     if not facets:
@@ -19616,11 +19767,13 @@ async def _measure_footprint(
         try:
             if report is not None:
                 tnm_facets, tnm_meta = await _read_lidar_facets_tnm(
-                    footprint, footprint_provider, report=report
+                    footprint, footprint_provider, report=report, fit_clip_m=fit_clip_m,
+                    allow_scout_extension=allow_scout_extension,
                 )
             else:
                 tnm_facets, tnm_meta = await _read_lidar_facets_tnm(
-                    footprint, footprint_provider
+                    footprint, footprint_provider, fit_clip_m=fit_clip_m,
+                    allow_scout_extension=allow_scout_extension,
                 )
         except _RetryableLidarFailure as exc:
             # Transient acquisition failure: fail the request retryably
@@ -19739,7 +19892,15 @@ async def _run_analysis(
     if report is not None:
         report("lidar", "Reading public LiDAR coverage for the building", None)
     facets, lidar_meta, edge_lengths_lf, gutters = await _measure_footprint(
-        footprint, footprint_provider, report
+        footprint,
+        footprint_provider,
+        report,
+        fit_clip_m=(
+            PARCEL_BOUNDED_FIT_CLIP_M
+            if footprint_meta.get("parcel_unit_bounding")
+            else 0.75
+        ),
+        allow_scout_extension=not footprint_meta.get("parcel_unit_bounding"),
     )
     drawing_quality = lidar_meta.pop("drawing_quality", None)
     lidar_area = sum(facet["area_sqft"] for facet in facets)
