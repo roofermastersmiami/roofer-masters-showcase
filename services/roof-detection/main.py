@@ -1541,6 +1541,18 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         # to span multiple parcels (attached strips — see the
         # parcel unit bounding after selection).
         parcel_task = asyncio.ensure_future(resolve_miami_dade_parcel(lat, lon))
+    if parcel_task is None and 25.10 <= lat <= 26.05 and -81.00 <= lon <= -80.05:
+        # No address text to dispatch on (a coordinates-only
+        # request, or an address with no municipality token): the
+        # point itself is the request's identity, so fall back to
+        # geography. The box is Miami-Dade County's extent, slightly
+        # padded; the county layer answers no parcel outside its
+        # coverage, so a neighbouring county's point costs one empty
+        # query and changes nothing. (Found by round 7's live
+        # double-run: the address run bounded Ballantrae to its
+        # parcel share, the coordinates run — no address text —
+        # measured the whole strip.)
+        parcel_task = asyncio.ensure_future(resolve_miami_dade_parcel(lat, lon))
 
     # The four footprint providers are independent lookups against the
     # same point. They used to run strictly sequentially, so the total
