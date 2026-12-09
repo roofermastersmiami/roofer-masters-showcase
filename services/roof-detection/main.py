@@ -2869,8 +2869,28 @@ def _merge_fragmented_candidates(
                     ))))
                     for m in members
                 )
+                # The guard's jurisdiction is the crease case:
+                # hulls that only TOUCH (no plan overlap) are two
+                # faces meeting at a seam. Fragments of one face
+                # detected in separate RANSAC passes have hulls
+                # that overlap in plan — both span the face, their
+                # points interleave over the same ground — and a
+                # chord-fit refit of a slightly non-planar face
+                # legitimately degrades; those merges stand.
+                _overlap = 0.0
+                for _i in range(len(members)):
+                    for _j in range(_i + 1, len(members)):
+                        _inter = (
+                            candidates[members[_i]]["polygon"]
+                            .intersection(
+                                candidates[members[_j]]["polygon"]
+                            )
+                        )
+                        if not _inter.is_empty:
+                            _overlap = max(_overlap, float(_inter.area))
                 if (
-                    _refit_rmse > MERGE_REFIT_MAX_RMSE_M
+                    _overlap <= 1.0
+                    and _refit_rmse > MERGE_REFIT_MAX_RMSE_M
                     and _refit_rmse
                     > MERGE_REFIT_MAX_DEGRADATION * max(_member_rmse, 1e-6)
                 ):
