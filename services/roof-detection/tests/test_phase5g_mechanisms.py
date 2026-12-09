@@ -107,8 +107,17 @@ def test_face_goes_to_its_largest_overlap_not_its_representative_point():
     # exactly the phantom sliver.
     assert result[2].covers(Point(25.25, 1.5))
     assert result[2].area == pytest.approx(10.5, abs=0.1)
-    assert result[1].area == pytest.approx(181.5, abs=0.1)
-    assert result[0].area == pytest.approx(168.0, abs=0.1)
+    # Areas updated for the Phase 5j junction-first snap
+    # (pro-comparison fix round 4): the 0~2 chain's top foot sits
+    # 1.38 m off the pair's plane line — just outside the classic
+    # 1.25 m gate — but its junctions corroborate (the 0/1/2
+    # triple point is plane-determined and the line meets the
+    # top edge 2.14 m east of the traced foot at zero residual),
+    # so the chain snaps to the line and the triangle west of it
+    # ships as facet 0's. Pre-5j pins were facet 1 = 181.5,
+    # facet 0 = 168.0.
+    assert result[1].area == pytest.approx(179.6, abs=0.1)
+    assert result[0].area == pytest.approx(169.9, abs=0.1)
 
 
 def _replay(slug: str):
