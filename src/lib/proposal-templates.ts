@@ -127,6 +127,14 @@ export type ProposalMeasurement = {
     hip_lf: number;
     valley_lf: number;
   };
+  /** Detachable structures the measurement split off the main house
+   *  (Fredy's scope rule, 2026-12-07): patio covers, sheds, additions
+   *  and separate buildings are NEVER merged into the main-house total
+   *  and never silently dropped — the fill emits each one as its own
+   *  proposal section with its own subtotal, priced separately, so the
+   *  roofer may include it deliberately. `area_sqft` above is the
+   *  MAIN HOUSE only whenever this list is present. */
+  detachable_sections?: readonly { label: string; area_sqft: number }[] | undefined;
 };
 
 export type FilledLine = {
@@ -144,6 +152,14 @@ export type FilledSection = {
   title: string;
   body: string;
   lines: FilledLine[];
+  /** True when this section is a detachable structure priced
+   *  separately (Fredy's scope rule): its subtotal is NOT part of
+   *  materials_cents, the suggested total or the proposal amount. */
+  detachable?: boolean;
+  /** The detachable section's own subtotal (rate-range midpoint for
+   *  its squares), or null when no installed rate exists to price it
+   *  with — the roofer sets that price before sending. */
+  subtotal_cents?: number | null;
 };
 
 export type FilledProposal = {
@@ -171,6 +187,18 @@ export type FilledProposal = {
   };
   /** Template items whose catalog row no longer exists (deleted material). */
   missing_items: string[];
+  /** Detachable structures priced separately, each with its own
+   *  subtotal — never included in materials_cents, the suggested
+   *  total or amount_cents (Fredy's scope rule). */
+  detachable_sections: {
+    label: string;
+    area_sqft: number;
+    squares: number;
+    subtotal_cents: number | null;
+  }[];
+  /** Sum of the detachable subtotals, or null when any one of them
+   *  could not be priced (no installed rate). */
+  detachable_total_cents: number | null;
   /** Alternative-assembly lines (item.optional): quantities computed the
    *  same way, but excluded from materials_cents, the priced sections and
    *  the customer scope — the other assembly choice, shown for reference. */
@@ -334,6 +362,44 @@ export function fillProposalFromTemplate(input: {
             ...templateSections.slice(insertAt),
           ];
   }
+  // Detachable structures (Fredy's scope rule, 2026-12-07): each one
+  // becomes its own section with its own subtotal, priced off the same
+  // installed rate range at its midpoint — the payload carries areas
+  // for these sections, not the edge detail a materials build-up
+  // needs, so no catalog lines are invented for them. Their subtotals
+  // stay OUT of materials_cents, the rate range and the suggested
+  // total: the proposal total is the main house only, and the roofer
+  // adds a detachable structure deliberately if they take it on.
+  const detachableInput = (measurement.detachable_sections ?? []).filter(
+    (section) => section.label.trim() && section.area_sqft > 0,
+  );
+  const detachable_sections = detachableInput.map((section) => {
+    const sectionSquares = section.area_sqft / 100;
+    return {
+      label: section.label.trim(),
+      area_sqft: section.area_sqft,
+      squares: sectionSquares,
+      subtotal_cents: rate
+        ? roundMoney((sectionSquares * ((rate.low_cents + rate.high_cents) / 2)) / 100) * 100
+        : null,
+    };
+  });
+  const detachable_total_cents = detachable_sections.length
+    ? detachable_sections.every((section) => section.subtotal_cents !== null)
+      ? detachable_sections.reduce((sum, section) => sum + (section.subtotal_cents ?? 0), 0)
+      : null
+    : null;
+  const detachableFilledSections: FilledSection[] = detachable_sections.map((section, index) => ({
+    id: `detachable-${index + 1}`,
+    title: `${section.label} — detachable structure`,
+    body:
+      `Measured separately from the main house: ${section.area_sqft.toLocaleString("en-US")} sq ft (${fmtQty(Math.round(section.squares * 100) / 100)} squares). ` +
+      `This structure is priced separately and is NOT included in the proposal total for the main house — it is included only if you choose to take it on.`,
+    lines: [],
+    detachable: true,
+    subtotal_cents: section.subtotal_cents,
+  }));
+  sections = [...sections, ...detachableFilledSections];
   const materials_cents = sections.reduce(
     (sum, section) => sum + section.lines.reduce((s, line) => s + line.line_cents, 0),
     0,
@@ -373,6 +439,12 @@ export function fillProposalFromTemplate(input: {
     warnings.push(
       `This template is linked to the "${assembly.name}" assembly, so the proposal's materials come from the assembly — ${supersededLines} material line${supersededLines === 1 ? "" : "s"} in the template's own sections were not priced. Edit the assembly to change the stack.`,
     );
+  if (detachable_sections.length)
+    warnings.push(
+      detachable_total_cents !== null
+        ? `This measurement split off ${detachable_sections.length} detachable structure${detachable_sections.length === 1 ? "" : "s"} (${detachable_sections.map((s) => s.label).join(", ")}). Each is its own section below with its own subtotal, priced separately — none of it is in the proposal total, which is the main house only.`
+        : `This measurement split off ${detachable_sections.length} detachable structure${detachable_sections.length === 1 ? "" : "s"} (${detachable_sections.map((s) => s.label).join(", ")}). Each is its own section below, priced separately, and none of it is in the proposal total — set each structure's price before sending if you include it.`,
+    );
 
   const scopeLines: string[] = [];
   const facts: string[] = [
@@ -382,6 +454,10 @@ export function fillProposalFromTemplate(input: {
   if (measurement.facet_count)
     facts.push(
       `${measurement.facet_count} roof section${measurement.facet_count === 1 ? "" : "s"}`,
+    );
+  if (detachable_sections.length)
+    facts.push(
+      `main house only — ${detachable_sections.length} detachable structure${detachable_sections.length === 1 ? "" : "s"} measured separately below`,
     );
   scopeLines.push(`${facts.join(", ")}.`, "");
   sections.forEach((section, index) => {
@@ -410,6 +486,8 @@ export function fillProposalFromTemplate(input: {
       warnings,
     },
     missing_items: missing,
+    detachable_sections,
+    detachable_total_cents,
     alternatives,
     scope_text: scopeLines.join("\n").trim(),
     terms_text: template.terms,
