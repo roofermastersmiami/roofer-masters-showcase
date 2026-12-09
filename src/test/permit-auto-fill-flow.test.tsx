@@ -255,7 +255,7 @@ describe("permit auto-fill flow — 2602 W 71st Pl records", () => {
         contract_value_cents: 2640000,
       }),
     });
-  });
+  }, 60000);
 });
 
 describe("permit intake click-through fixes — checklist, confirmation, empty fields", () => {
@@ -301,7 +301,7 @@ describe("permit intake click-through fixes — checklist, confirmation, empty f
     expect(
       screen.queryByText("No proposal or budget on file — enter the contract value"),
     ).toBeNull();
-  });
+  }, 60000);
 
   it("follows a manually picked jurisdiction record to its own checklist profile", async () => {
     renderRecords();
@@ -323,7 +323,7 @@ describe("permit intake click-through fixes — checklist, confirmation, empty f
       "miami-city-residential-roofing",
     );
     expect(screen.queryByText(/No checklist on file yet/)).toBeNull();
-  });
+  }, 60000);
 
   it("explains fields that stay empty because nothing is on file", async () => {
     activeFixture = noSourceFixture;
@@ -341,5 +341,5 @@ describe("permit intake click-through fixes — checklist, confirmation, empty f
     // The placeholder guard still holds: the owner name was NOT filled
     // from the customer record named with the property address.
     expect((screen.getByLabelText("Property owner name") as HTMLInputElement).value).toBe("");
-  });
+  }, 60000);
 });

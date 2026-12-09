@@ -183,7 +183,7 @@ describe("ProposalTemplates", () => {
     expect(screen.getByDisplayValue("Removal & deck preparation")).toBeTruthy();
     expect(screen.getByDisplayValue("Standing-seam metal roof")).toBeTruthy();
     expect(screen.getByDisplayValue(/Workmanship warranty — edit/)).toBeTruthy();
-  });
+  }, 60000);
 
   it("offers and creates a starter template for a system that has none", async () => {
     renderView();

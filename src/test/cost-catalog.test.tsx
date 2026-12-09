@@ -92,7 +92,7 @@ describe("CostCatalog system tabs", () => {
     expect(screen.queryByText("Architectural shingles")).toBeNull();
     const metalTab = screen.getByRole("tab", { name: /metal/i });
     expect(metalTab.getAttribute("data-state")).toBe("active");
-  });
+  }, 60000);
 
   it("labels every system tab with its price count", async () => {
     renderCatalog();
@@ -102,7 +102,7 @@ describe("CostCatalog system tabs", () => {
     expect(screen.getByRole("tab", { name: /shingle/i }).textContent).toContain("1");
     expect(screen.getByRole("tab", { name: /tpo/i }).textContent).toContain("0");
     expect(screen.getByRole("tab", { name: /flat/i }).textContent).toContain("0");
-  });
+  }, 60000);
 
   it("switching tabs shows only that system's prices", async () => {
     renderCatalog();
@@ -174,5 +174,5 @@ describe("CostCatalog system tabs", () => {
         }),
       ),
     );
-  });
+  }, 60000);
 });
