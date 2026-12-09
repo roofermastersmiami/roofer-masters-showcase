@@ -4897,6 +4897,44 @@ def _appendage_footprint_extension(
         return None
 
 
+def _facet_plane_matches(
+    facet: dict[str, Any],
+    plane: tuple[float, float, float],
+    to_local: Any,
+) -> bool:
+    """True when the facet's own fitted plane IS `plane`: gradient
+    direction within MERGE_NORMAL_ANGLE_DEG and the two planes'
+    height offset at the facet ring's centroid within 0.30 m. The
+    identity test for the appendage sliver — the facet the fitter
+    (or the partition's discovery) built on the scouted appendage
+    plane — shared by _apply_appendage_growth (which facet record
+    the grown territory replaces) and the scope tagger's appendage
+    marking (whose house junction is read from that plane's
+    evidence; see _tag_detachable_sections)."""
+    a, b, c = plane
+    model = facet.get("plane_model") or {}
+    coeffs = model.get("z_equals_ax_plus_by_plus_c")
+    if not coeffs:
+        return False
+    da, db, dc = (float(v) for v in coeffs)
+    gi, gj = math.hypot(da, db), math.hypot(a, b)
+    if gi > 1e-9 and gj > 1e-9:
+        cosang = (da * a + db * b) / (gi * gj)
+        if cosang < math.cos(math.radians(MERGE_NORMAL_ANGLE_DEG)):
+            return False
+    ring = facet.get("boundary_latlon") or []
+    if len(ring) < 3:
+        return False
+    local_ring = [
+        to_local.transform(float(p[1]), float(p[0])) for p in ring
+    ]
+    cen = Polygon(local_ring).centroid
+    offset = abs(
+        (a * cen.x + b * cen.y + c) - (da * cen.x + db * cen.y + dc)
+    )
+    return offset <= 0.30
+
+
 def _appendage_growth_parts(
     combined_points: np.ndarray,
     effective: Polygon,
@@ -5014,31 +5052,9 @@ def _apply_appendage_growth(
             return False
 
         def _matches(index: int) -> bool:
-            facet = all_facets[index]
-            model = facet.get("plane_model") or {}
-            coeffs = model.get("z_equals_ax_plus_by_plus_c")
-            if not coeffs:
-                return False
-            da, db, dc = (float(v) for v in coeffs)
-            gi, gj = math.hypot(da, db), math.hypot(a, b)
-            if gi > 1e-9 and gj > 1e-9:
-                cosang = (da * a + db * b) / (gi * gj)
-                if cosang < math.cos(
-                    math.radians(MERGE_NORMAL_ANGLE_DEG)
-                ):
-                    return False
-            ring = facet.get("boundary_latlon") or []
-            if len(ring) < 3:
-                return False
-            local_ring = [
-                to_local.transform(float(p[1]), float(p[0])) for p in ring
-            ]
-            cen = Polygon(local_ring).centroid
-            offset = abs(
-                (a * cen.x + b * cen.y + c)
-                - (da * cen.x + db * cen.y + dc)
+            return _facet_plane_matches(
+                all_facets[index], plane, to_local
             )
-            return offset <= 0.30
 
         matched = [i for i in appended if _matches(i)]
         template_index = matched[0] if matched else appended[0]
@@ -9614,7 +9630,27 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     after ring areas (fix (b)) and after the reconciled edge
     classes (fix (d)) — because the seam classes ARE the
     structural evidence. Without edge classes there is no
-    evidence, so nothing splits (the doubt rule)."""
+    evidence, so nothing splits (the doubt rule).
+
+    Appendage exception (round 6, item 1): a facet marked
+    `appendage_cover` exists because _scout_appendage_planes
+    detected its near-flat plane in returns no fitted plane
+    explains — independent structural evidence, gathered before
+    any seam was classified. For a component made of such facets,
+    the house junction is read from that plane evidence plus the
+    geometric junction tests (below-eaves and the eave band,
+    unchanged): a perimeter stamp (rake/eave) on a seam the seam
+    table itself records as SHARED with a house facet is a
+    hugging artefact, not a roof-system tie — a perimeter class
+    describes an unshared border by definition. Measured at
+    SW302: the pipeline is deterministic within an environment,
+    but cross-environment float jitter (ring samples 310 vs 314
+    on identical inputs) flipped one ~3.0 lf sliver seam from
+    cover_junction to rake on the deployed box, and the split
+    the local run ships was refused there on that single stamp.
+    A real tie (ridge/valley/hip/pitch-change/step/wall) still
+    blocks the split, and the corroboration bars are untouched:
+    Heron's protection never rested on the class labels alone."""
     for facet in facets:
         facet["structure"] = "main_house"
         facet["section_id"] = "main"
@@ -9699,6 +9735,11 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     section_no = 0
     for members in components.values():
         member_set = set(members)
+        # Round 6, item 1: an appendage component — every member
+        # built on the scouted appendage plane (see the docstring).
+        appendage_component = bool(members) and all(
+            facets[i].get("appendage_cover") for i in members
+        )
         external: dict[int, set[str]] = {}
         junction_max_z: float | None = None
         junction_zmax_by_outside: dict[int, float] = {}
@@ -9712,7 +9753,7 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 outside = i
             else:
                 continue
-            if "cover_junction" in classes:
+            if "cover_junction" in classes or appendage_component:
                 # The house surface where the section joins it:
                 # the house facet's own height along the junction
                 # seam (its segment top z), NOT the facet's global
@@ -9774,7 +9815,23 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             and junction_band_worst
             <= _DETACHABLE_JUNCTION_BAND_MAX_RATIO
         )
-        only_cover_junctions = external_classes == {"cover_junction"}
+        # Round 6, item 1: for an appendage component, perimeter
+        # stamps (rake/eave) on seams the seam table records as
+        # shared are hugging artefacts, not roof-system ties (see
+        # the docstring) — the verdict reads the remaining classes
+        # plus the appendage-plane evidence. Every other component
+        # reads the stamps exactly as stamped (effective ==
+        # external), so no other house's verdict path changes.
+        effective_classes = external_classes
+        if appendage_component:
+            effective_classes = external_classes - {"rake", "eave"}
+        only_cover_junctions = effective_classes == {
+            "cover_junction"
+        } or (
+            appendage_component
+            and bool(external)
+            and not effective_classes
+        )
         splits = (
             len(member_set) < len(facets)
             and bool(external)
@@ -9782,7 +9839,11 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             and below_eaves
             and junction_at_eave
         )
-        has_cover_junction = "cover_junction" in external_classes
+        has_cover_junction = "cover_junction" in effective_classes or (
+            appendage_component
+            and bool(external)
+            and not effective_classes
+        )
         for i in members:
             facet = facets[i]
             if splits:
@@ -9796,7 +9857,7 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 if not only_cover_junctions:
                     reasons.append(
                         "it also shares "
-                        + "/".join(sorted(external_classes - {"cover_junction"}))
+                        + "/".join(sorted(effective_classes - {"cover_junction"}))
                         + " seams with the house roof system"
                     )
                 if not below_eaves and comp_max_z is not None and junction_max_z is not None:
@@ -9826,7 +9887,7 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 facet["section_reason"] = (
                     "Flat section of the main house: it is tied "
                     "into the house roof system by "
-                    + "/".join(sorted(external_classes))
+                    + "/".join(sorted(effective_classes))
                     + " seams and is measured in the headline."
                 )
         if splits:
@@ -9842,6 +9903,13 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 f"{junction_max_z:.2f} m at the cover junction). "
                 "Emitted as a detachable section with its own "
                 "subtotal; not part of the headline."
+                + (
+                    " The junction is read from the appendage "
+                    "plane the scout detected for this section, "
+                    "not from the seam stamps alone."
+                    if appendage_component
+                    else ""
+                )
             )
             for i in members:
                 facets[i]["structure"] = "detachable"
@@ -17661,6 +17729,16 @@ def _facets_from_local_points(
                     - emitted_totals["eave"],
                     1,
                 )
+    if appendage_growth is not None:
+        # Round 6, item 1: mark the facet(s) built on the scouted
+        # appendage plane, so the scope tagger can read their house
+        # junction from the appendage-plane evidence itself (see
+        # _tag_detachable_sections). The growth application below
+        # finds the same facet(s) by the same test.
+        _appendage_plane = appendage_growth[1]
+        for facet in all_facets:
+            if _facet_plane_matches(facet, _appendage_plane, to_local):
+                facet["appendage_cover"] = True
     # Scope decision (2026-12-07): tag detachable sections on the
     # finished facets — the reconciled seam classes and the ring
     # heights are the structural evidence, so this runs last. The
