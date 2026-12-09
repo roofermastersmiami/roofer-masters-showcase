@@ -265,7 +265,9 @@ describe("PDF Studio click-to-place wiring (live defect 2026-12-04)", () => {
     fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: "Fredy Ortez" } });
     fireEvent.click(screen.getByRole("button", { name: "Fill & sign" }));
 
-    await screen.findByText(/report-signed\.pdf/, undefined, { timeout: 30000 });
+    // The signed file opens on the canvas AND sits in the result bar,
+    // so its name appears twice (studio header + result bar).
+    await screen.findAllByText(/report-signed\.pdf/, undefined, { timeout: 30000 });
     expect(signPdfCalls).toHaveLength(1);
     const call = signPdfCalls[0]!;
     expect(call.placement.page).toBe(2);

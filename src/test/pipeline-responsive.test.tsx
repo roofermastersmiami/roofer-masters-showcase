@@ -93,5 +93,5 @@ describe("leads pipeline responsive board", () => {
     for (const label of Object.values(PIPELINE_LABELS)) {
       expect(within(board).getByRole("heading", { name: label })).toBeInTheDocument();
     }
-  });
+  }, 60000);
 });

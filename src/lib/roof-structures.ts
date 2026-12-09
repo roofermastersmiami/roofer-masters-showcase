@@ -56,6 +56,8 @@ export function sumServiceEdges(list: ServiceEdges[]): ServiceEdges {
     pitch_change: 0,
   };
   let coverJunction: number | undefined;
+  let step: number | undefined;
+  let wall: number | undefined;
   for (const edges of list) {
     total.ridge += edges.ridge;
     total.hip += edges.hip;
@@ -66,11 +68,21 @@ export function sumServiceEdges(list: ServiceEdges[]): ServiceEdges {
     if (edges.cover_junction !== undefined) {
       coverJunction = (coverJunction ?? 0) + edges.cover_junction;
     }
+    if (edges.step !== undefined) {
+      step = (step ?? 0) + edges.step;
+    }
+    if (edges.wall !== undefined) {
+      wall = (wall ?? 0) + edges.wall;
+    }
   }
   // cover_junction stays absent (not 0) when no structure carried
   // the class, so a summed drawing reads exactly like its sources:
   // pre-5j structures never invent a Cover junction total.
   if (coverJunction !== undefined) total.cover_junction = coverJunction;
+  // step/wall follow the same rule (D3): absent when no structure
+  // carried them, so pre-D3 structures never invent the totals.
+  if (step !== undefined) total.step = step;
+  if (wall !== undefined) total.wall = wall;
   return total;
 }
 

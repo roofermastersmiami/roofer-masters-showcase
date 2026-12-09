@@ -1,4 +1,4 @@
-// tenant-audit: reviewed — share creation/revocation require same-company membership and writes carry company_id; public read/sign endpoints intentionally use expiring, revocable capability tokens and expose only the one proposal the token points to (every read/write is filtered by that share's own id + company_id, so a token for proposal A can never reach proposal B). View tracking records only the share resolved from the presented token. A verified signature also ensures the proposal lead's CRM customer record server-side, scoped to the share's company, and moves that lead to the pipeline's existing contract_signed stage.
+// tenant-audit: reviewed — share creation/revocation require same-company membership and writes carry company_id; public read/sign endpoints intentionally use expiring, revocable capability tokens and expose only the one proposal the token points to (every read/write is filtered by that share's own id + company_id, so a token for proposal A can never reach proposal B). View tracking records only the share resolved from the presented token. A verified signature also ensures the proposal lead's CRM customer record server-side, scoped to the share's company, moves that lead to the pipeline's existing contract_signed stage, and creates that stage's kanban follow-up task server-side (kanban-automation.server.ts) since no board drop happens on this path.
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
@@ -11,6 +11,10 @@ import {
   signProposalSchema,
 } from "./proposal-signing";
 import { applyCustomerEnsure, createSupabaseEnsureStore } from "./customer-ensure.server";
+import {
+  applyLeadStageAutomation,
+  createSupabaseStageAutomationStore,
+} from "./kanban-automation.server";
 
 const STAFF_ROLES = ["owner", "admin", "office", "sales"];
 
@@ -458,7 +462,7 @@ export const signSharedProposal = createServerFn({ method: "POST" })
       try {
         const { data: lead } = await supabaseAdmin
           .from("leads")
-          .select("pipeline_stage, status")
+          .select("pipeline_stage, status, name")
           .eq("id", proposal.lead_id)
           .eq("company_id", share.company_id)
           .maybeSingle();
@@ -473,12 +477,35 @@ export const signSharedProposal = createServerFn({ method: "POST" })
           "approved",
         ];
         if (lead && stage && movable.includes(stage)) {
-          await supabaseAdmin
+          const { data: moved } = await supabaseAdmin
             .from("leads")
             .update({ pipeline_stage: "contract_signed" })
             .eq("id", proposal.lead_id)
             .eq("company_id", share.company_id)
-            .eq("pipeline_stage", stage);
+            .eq("pipeline_stage", stage)
+            .select("id");
+          // The board's stage automation ("Schedule project for …")
+          // runs in the browser when a card is dropped by hand; a
+          // signature moves the lead here, with no browser involved,
+          // so the same task is created server-side — otherwise the
+          // signed job never lands in Follow-ups. Best-effort, like
+          // the stage move itself: the signature stands either way.
+          if (moved?.length) {
+            try {
+              await applyLeadStageAutomation(
+                createSupabaseStageAutomationStore(supabaseAdmin),
+                share.company_id,
+                {
+                  id: proposal.lead_id,
+                  name: (lead as { name?: string }).name ?? "",
+                },
+                "contract_signed",
+              );
+            } catch {
+              // Follow-up task creation is follow-through; the
+              // signature stands.
+            }
+          }
         }
       } catch {
         // Stage movement is follow-through; the signature stands.

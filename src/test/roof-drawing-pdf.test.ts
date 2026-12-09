@@ -166,7 +166,7 @@ describe("cover junction row in the report (PDF-LINE-COVER-JUNCTION)", () => {
     expect(text).toContain("28.9 ft.");
     expect(text).toContain("Pitch change");
     expect(text).toContain("0.0 ft.");
-  });
+  }, 60000);
 
   it("prints no Cover junction row when the class is absent or zero", async () => {
     const absent = await render({

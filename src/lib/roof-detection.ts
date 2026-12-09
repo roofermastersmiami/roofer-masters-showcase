@@ -145,6 +145,11 @@ const roofSchema = z.object({
       // by the service's drainage classifier. Absent on payloads
       // from before 5j.
       cover_junction: z.number().finite().nonnegative().optional(),
+      // D3 (2026-12-08): step/wall flashing totals measured on
+      // the emitted rings (step-signature pairs, split by the
+      // border's slope). Absent on payloads from before D3.
+      step: z.number().finite().nonnegative().optional(),
+      wall: z.number().finite().nonnegative().optional(),
     })
     .nullable(),
   // True when every facet ring is the service's exact outline

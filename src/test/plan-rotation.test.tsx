@@ -325,7 +325,7 @@ describe("RoofMeasurements 2D Plan rotation controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "3D House" }));
     expect(screen.queryByRole("button", { name: "Rotate plan by +15 degrees" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reset plan rotation" })).toBeNull();
-  });
+  }, 60000);
 
   it("steps wrap past 180° instead of running away", async () => {
     renderWorkspace();

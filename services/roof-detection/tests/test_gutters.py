@@ -100,7 +100,10 @@ GOLDEN = {
     # moves with it (31.0 -> 73.2). Gutter plan/3d lengths,
     # runs and downspouts are unchanged.
     "westpark": (
-        {"ridge": 22.8, "hip": 0.0, "valley": 0.0, "eave": 159.8, "rake": 80.6, "pitch_change": 0.0},
+        # D3 (2026-12-08): _compute_edge_lengths now also carries
+        # step/wall (0.0 here — West Park's only shared pair is
+        # not a step pair); the key set grows, the values don't.
+        {"ridge": 22.8, "hip": 0.0, "valley": 0.0, "eave": 159.8, "rake": 80.6, "pitch_change": 0.0, "step": 0.0, "wall": 0.0},
         86.4, 86.6, 0.0, 73.2, 8, 11, 0, 0,
     ),
     "sw139": (

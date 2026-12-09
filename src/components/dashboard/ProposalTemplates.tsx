@@ -669,6 +669,11 @@ function CreateFromTemplateDialog({
     valley: "",
   });
   const [amountOverride, setAmountOverride] = useState("");
+  // Detachable structures from the roof report (patio cover, shed,
+  // separate building): each becomes its own proposal section with its
+  // own subtotal, priced separately — never added into the main-house
+  // area above (Fredy's scope rule).
+  const [detachables, setDetachables] = useState<{ label: string; area: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const assembliesQuery = useQuery(roofAssembliesQuery(companyId));
   // The template's linked assembly (migration 0088): its stack is the
@@ -696,6 +701,9 @@ function CreateFromTemplateDialog({
       hip_lf: num(fields.hip),
       valley_lf: num(fields.valley),
     },
+    detachable_sections: detachables
+      .filter((row) => row.label.trim() && num(row.area) > 0)
+      .map((row) => ({ label: row.label.trim(), area_sqft: num(row.area) })),
   };
   const filled = useMemo(() => {
     if (measurement.area_sqft <= 0) return null;
@@ -824,6 +832,65 @@ function CreateFromTemplateDialog({
               </div>
             ))}
           </div>
+          <div className="grid gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label>Detachable structures (priced separately)</Label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setDetachables((rows) => [...rows, { label: "", area: "" }])}
+              >
+                <Plus className="size-4" /> Add structure
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              If the roof report split off a patio cover, shed or separate building, add it here —
+              the area above stays the main house only. Each structure becomes its own section with
+              its own subtotal, outside the proposal total.
+            </p>
+            {detachables.map((row, index) => (
+              <div key={index} className="flex items-end gap-2">
+                <div className="grid flex-1 gap-1.5">
+                  <Label htmlFor={`cft-detach-label-${index}`}>Structure</Label>
+                  <Input
+                    id={`cft-detach-label-${index}`}
+                    placeholder="Patio cover"
+                    value={row.label}
+                    onChange={(e) =>
+                      setDetachables((rows) =>
+                        rows.map((r, i) => (i === index ? { ...r, label: e.target.value } : r)),
+                      )
+                    }
+                  />
+                </div>
+                <div className="grid w-36 gap-1.5">
+                  <Label htmlFor={`cft-detach-area-${index}`}>Area (sq ft)</Label>
+                  <Input
+                    id={`cft-detach-area-${index}`}
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={row.area}
+                    onChange={(e) =>
+                      setDetachables((rows) =>
+                        rows.map((r, i) => (i === index ? { ...r, area: e.target.value } : r)),
+                      )
+                    }
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Remove structure ${index + 1}`}
+                  onClick={() => setDetachables((rows) => rows.filter((_, i) => i !== index))}
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              </div>
+            ))}
+          </div>
 
           {filled ? (
             <div className="grid gap-4 rounded-lg border border-border p-4">
@@ -844,7 +911,17 @@ function CreateFromTemplateDialog({
                 {filled.sections.map((section) => (
                   <div key={section.id}>
                     <h4 className="text-sm font-semibold">{section.title}</h4>
-                    {section.lines.length === 0 ? (
+                    {section.detachable ? (
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        {section.body}{" "}
+                        {section.subtotal_cents != null && (
+                          <strong className="text-foreground">
+                            Separate subtotal: {money(section.subtotal_cents)} — not in the proposal
+                            total.
+                          </strong>
+                        )}
+                      </p>
+                    ) : section.lines.length === 0 ? (
                       <p className="text-sm text-muted-foreground">Scope wording only.</p>
                     ) : (
                       <ul className="mt-1 grid gap-0.5 text-sm">
@@ -893,6 +970,8 @@ function CreateFromTemplateDialog({
                 <p className="text-xs text-muted-foreground">
                   Starts at the middle of this system's installed rate range. Change it freely — the
                   saved proposal is yours to edit.
+                  {filled.detachable_total_cents != null &&
+                    ` Detachable structures add ${money(filled.detachable_total_cents)} if you include them — raise the total yourself only if you take that work on.`}
                 </p>
               </div>
             </div>

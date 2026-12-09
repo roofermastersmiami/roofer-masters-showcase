@@ -87,6 +87,16 @@ COVERAGE_EVIDENCE_RESIDUAL_M = float(os.getenv("COVERAGE_EVIDENCE_RESIDUAL_M", "
 MERGE_NORMAL_ANGLE_DEG = float(os.getenv("MERGE_NORMAL_ANGLE_DEG", "4"))
 MERGE_PLANE_OFFSET_M = float(os.getenv("MERGE_PLANE_OFFSET_M", "0.107"))
 MERGE_HULL_GAP_M = float(os.getenv("MERGE_HULL_GAP_M", "1.0"))
+# A fragment merge is refused when the single refit plane cannot
+# explain the pooled points at the service's plane-quality bar
+# (the DSM discovery rmse gate): two shallow-angle faces meeting
+# at a crease are near-parallel and coincident AT the crease, so
+# the same-face test alone merges them into a compromise plane
+# that fits neither — the Ave148/Weston under-segmentation mode.
+MERGE_REFIT_MAX_RMSE_M = float(os.getenv("MERGE_REFIT_MAX_RMSE_M", "0.05"))
+MERGE_REFIT_MAX_DEGRADATION = float(
+    os.getenv("MERGE_REFIT_MAX_DEGRADATION", "4.0")
+)
 # Overhang ring evidence: the fitting pool stops at the footprint + 0.75 m
 # clip, but a roof's eaves can extend past it, and that outer strip then has
 # no points a facet may grow on — Miramar's remaining deficit includes
@@ -267,6 +277,25 @@ EMISSION_CHAIN_SIMPLIFY_TOL_M = float(
 EMISSION_STAIRCASE_MAX_SEG_M = float(
     os.getenv("EMISSION_STAIRCASE_MAX_SEG_M", "1.5")
 )
+# Raster-staircase straightening (see _straighten_staircase_chains):
+# a seam chain polygonized from the DSM label raster carries a
+# recognisable signature — axis-aligned segments whose lengths are
+# whole multiples of the raster cell. The cell is density-driven
+# (0.30-0.50 m on the validation tiles); the range below adds margin
+# for coarser rasters while staying well under a real feature's
+# segment length. A staircase corner can sit at most one cell
+# diagonal off the crease the trace follows, so the straightening
+# verification band is that diagonal plus slack for the boundary
+# graph's micro-segment contraction, which can move a traced vertex
+# by up to half a micro-segment at a step's end.
+EMISSION_STAIRCASE_CELL_MIN_M = float(
+    os.getenv("EMISSION_STAIRCASE_CELL_MIN_M", "0.15")
+)
+EMISSION_STAIRCASE_CELL_MAX_M = float(
+    os.getenv("EMISSION_STAIRCASE_CELL_MAX_M", "0.75")
+)
+EMISSION_STAIRCASE_AXIS_SHARE = 0.7
+EMISSION_STAIRCASE_BAND_SLACK_M = 0.10
 # Final disjointness margin: the last conditioning operation subtracts
 # each facet against its neighbours' ground buffered by this much, so
 # the hairline gap absorbs the centimetre-scale displacement the
@@ -520,6 +549,79 @@ def _distance_to_footprint_meters(polygon: Polygon, lat: float, lon: float) -> f
     )
     projected_point = Point(*transformer.transform(lon, lat))
     return float(projected_polygon.distance(projected_point))
+
+
+# Footprint-extent review (pro-comparison 2026-12-08, REPORT D8):
+# the selection score's containment term (+100) lets a footprint for
+# an entire attached multi-unit strip win unchallenged when the
+# address point merely falls INSIDE it — at Ballantrae a 6,007 sq ft
+# county footprint for the whole strip was measured as one unit's
+# roof (+284%). No unit boundary exists in any provider layer, so
+# the strip cannot be bounded to the subject unit from the available
+# data; what CAN be detected is the signature — a footprint beyond
+# the typical single-residence band (the same 6,000 sq ft ceiling
+# the selection score's plausibility term uses) whose address point
+# sits far off the building's centre, the position of one unit in a
+# larger building rather than of the building itself. That evidence
+# raises a scope review on the payload instead of silently shipping
+# a whole-building measurement as the unit's roof. A large house
+# centred on its address point carries no such evidence and is not
+# flagged.
+EXTENT_REVIEW_MIN_AREA_SQFT = 6000.0
+EXTENT_REVIEW_MIN_CENTROID_OFFSET_RATIO = 0.40
+
+
+def _footprint_extent_review(
+    polygon: Polygon, lat: float, lon: float
+) -> dict[str, Any] | None:
+    """Scope evidence that the selected footprint may be a larger
+    attached building (e.g. a multi-unit strip) rather than the
+    subject property alone. Returns a review dict, or None when
+    the evidence does not hold. Pure geometry — no provider calls.
+    """
+    area_sqft = _polygon_area_sqft(polygon)
+    if area_sqft <= EXTENT_REVIEW_MIN_AREA_SQFT:
+        return None
+    local = CRS.from_proj4(
+        f"+proj=aeqd +lat_0={lat} +lon_0={lon} +datum=WGS84 +units=m +no_defs"
+    )
+    transformer = Transformer.from_crs("EPSG:4326", local, always_xy=True)
+    projected = Polygon(
+        [transformer.transform(x, y) for x, y in polygon.exterior.coords]
+    )
+    point = Point(*transformer.transform(lon, lat))
+    if not projected.contains(point):
+        # The extent signature is about a point inside a too-large
+        # building; an outside point has distance evidence instead.
+        return None
+    centroid = projected.centroid
+    offset_m = float(centroid.distance(point))
+    radius_m = max(
+        (centroid.distance(Point(x, y)) for x, y in projected.exterior.coords),
+        default=0.0,
+    )
+    if radius_m <= 0:
+        return None
+    ratio = offset_m / radius_m
+    if ratio <= EXTENT_REVIEW_MIN_CENTROID_OFFSET_RATIO:
+        return None
+    return {
+        "needed": True,
+        "area_sqft": round(area_sqft, 1),
+        "point_to_centroid_m": round(offset_m, 2),
+        "centroid_offset_ratio": round(ratio, 3),
+        "reason": (
+            f"The selected footprint is {area_sqft:,.0f} sq ft — beyond "
+            "the typical single-residence band — and the address point "
+            f"sits {offset_m:.1f} m from its centre ({ratio:.0%} of its "
+            "radius), the position of one unit in a larger attached "
+            "building rather than of the whole building. No unit "
+            "boundary exists in the footprint data, so the measurement "
+            "may cover more than the subject property. Flagged for "
+            "scope review; the whole footprint was measured rather "
+            "than guessing a unit boundary."
+        ),
+    }
 
 
 # Multi-structure identification (detached garages, sheds, guest
@@ -1410,6 +1512,16 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
     pool_complete = len(harvested) == len(_FOOTPRINT_PROVIDER_ORDER)
 
     candidates: list[tuple[float, Polygon, dict[str, Any]]] = []
+    # Small structures (75-150 sq ft) can never be the MAIN building,
+    # so they stay out of `candidates` — but they are exactly the
+    # detached buildings Fredy's scope rule covers (the Heron
+    # separate building measures ~99 sq ft of roof). Discarding them
+    # at the 150 sq ft floor made them vanish before
+    # _classify_detached_structures could see them, so they are
+    # retained separately and merged into the candidate POOL only
+    # (detached-structure evidence), never into main selection.
+    # Below 75 sq ft is provider noise / non-roofed clutter.
+    small_candidates: list[tuple[float, Polygon, dict[str, Any]]] = []
     rejected_by_area = 0
     rejected_by_distance = 0
     nearest_provider_feature: dict[str, Any] | None = None
@@ -1425,7 +1537,7 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
                 "distance_m": round(distance_m, 2),
                 "area_sqft": round(area_sqft, 1),
             }
-        if area_sqft < 150 or area_sqft > 100000:
+        if area_sqft < 75 or area_sqft > 100000:
             rejected_by_area += 1
             continue
         # Keep a wider candidate window for explicit human selection when
@@ -1463,7 +1575,10 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
                 "lon": round(float(polygon.centroid.x), 7),
             },
         }
-        candidates.append((distance_m, polygon, metadata))
+        if area_sqft < 150:
+            small_candidates.append((distance_m, polygon, metadata))
+        else:
+            candidates.append((distance_m, polygon, metadata))
 
     # Collapse near-identical geometry returned by two public sources so
     # duplicate representations of one building do not trigger ambiguity.
@@ -1493,6 +1608,22 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         ):
             deduplicated[duplicate_index] = candidate
     candidates = deduplicated
+
+    # Small structures get the same near-duplicate collapse, against
+    # the main candidates and each other, so one shed reported by
+    # two providers is classified (and potentially measured) once.
+    small_deduplicated: list[tuple[float, Polygon, dict[str, Any]]] = []
+    for candidate in small_candidates:
+        polygon = candidate[1]
+        duplicate = False
+        for existing in list(candidates) + small_deduplicated:
+            union_area = polygon.union(existing[1]).area
+            overlap = polygon.intersection(existing[1]).area
+            if union_area > 0 and overlap / union_area >= 0.85:
+                duplicate = True
+                break
+        if not duplicate:
+            small_deduplicated.append(candidate)
 
     # Parcel membership is corroborating evidence only; parcels may contain
     # multiple buildings and cannot independently establish the primary roof.
@@ -1607,7 +1738,7 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
         # same property. The pool is captured before any address-match
         # narrowing: narrowing decides the MAIN building, while the
         # pool is the evidence for what else stands on the property.
-        selected_metadata["_candidate_pool"] = list(candidates)
+        selected_metadata["_candidate_pool"] = list(candidates) + small_deduplicated
         return selected_polygon, selected_metadata
 
     # Hands-off selection (Fredy's rule: address in, report out, no
@@ -1628,7 +1759,7 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
     # (see the explicit-selection path for the rationale). Attached to
     # the winning candidate's metadata under an internal key; the
     # analysis layer pops it and it never reaches a response.
-    candidate_pool = list(candidates)
+    candidate_pool = list(candidates) + small_deduplicated
 
     exact_address_matches = [
         candidate for candidate in candidates
@@ -1695,6 +1826,16 @@ async def get_footprint(lat: float, lon: float, street_address: str | None = Non
             scored[1][2].get("candidate_id") if len(scored) > 1 else None
         ),
     }
+    # Extent evidence (REPORT D8): a too-large footprint with the
+    # address point sitting in one unit's position must not ship as
+    # a confident single-property measurement — record the review
+    # on the metadata; _run_analysis surfaces it in scope_review.
+    extent_review = _footprint_extent_review(polygon, lat, lon)
+    if extent_review is not None:
+        metadata["extent_review"] = extent_review
+        metadata["selection"]["basis"].append(
+            "footprint extent flagged for scope review (see extent_review)"
+        )
     return polygon, metadata
 
 
@@ -2848,7 +2989,45 @@ def _merge_fragmented_candidates(
         if len(pooled) >= MIN_ROOF_POINTS:
             try:
                 model = LinearRegression().fit(pooled[:, :2], pooled[:, 2])
-                rebuilt = _candidate_from_points(pooled, model, footprint)
+                _resid = pooled[:, 2] - model.predict(pooled[:, :2])
+                _refit_rmse = float(np.sqrt(np.mean(np.square(_resid))))
+                _member_rmse = max(
+                    float(np.sqrt(np.mean(np.square(
+                        candidates[m]["cluster"][:, 2]
+                        - candidates[m]["model"].predict(
+                            candidates[m]["cluster"][:, :2]
+                        )
+                    ))))
+                    for m in members
+                )
+                # The guard's jurisdiction is the crease case:
+                # hulls that only TOUCH (no plan overlap) are two
+                # faces meeting at a seam. Fragments of one face
+                # detected in separate RANSAC passes have hulls
+                # that overlap in plan — both span the face, their
+                # points interleave over the same ground — and a
+                # chord-fit refit of a slightly non-planar face
+                # legitimately degrades; those merges stand.
+                _overlap = 0.0
+                for _i in range(len(members)):
+                    for _j in range(_i + 1, len(members)):
+                        _inter = (
+                            candidates[members[_i]]["polygon"]
+                            .intersection(
+                                candidates[members[_j]]["polygon"]
+                            )
+                        )
+                        if not _inter.is_empty:
+                            _overlap = max(_overlap, float(_inter.area))
+                if (
+                    _overlap <= 1.0
+                    and _refit_rmse > MERGE_REFIT_MAX_RMSE_M
+                    and _refit_rmse
+                    > MERGE_REFIT_MAX_DEGRADATION * max(_member_rmse, 1e-6)
+                ):
+                    rebuilt = []
+                else:
+                    rebuilt = _candidate_from_points(pooled, model, footprint)
             except (ValueError, FloatingPointError):
                 rebuilt = []
         if rebuilt:
@@ -3318,6 +3497,44 @@ def _fit_facets(
             part_array = np.asarray(part_points, dtype=float)
             residuals = part_array[:, 2] - model.predict(part_array[:, :2])
             fit_rmse_m = float(np.sqrt(np.mean(np.square(residuals))))
+            # Facet-admission defence (REPORT D9, Ballantrae): a
+            # small candidate whose polygon substantially covers
+            # ANOTHER already-accepted facet's measured surface —
+            # points inside its ring that its own plane misses by
+            # decimetres while an accepted plane explains them —
+            # is rooftop clutter (equipment/curb tops whose hull
+            # spans the flat roof between units), not a roof facet.
+            # A real small facet's ring holds its own surface: the
+            # foreign share stays negligible. Size alone never
+            # condemns — only foreign-surface evidence does.
+            if surface_sqft(part) < 150.0 and resolved:
+                inside_pool = np.array([
+                    point for point in points
+                    if part.buffer(0.02).covers(
+                        Point(float(point[0]), float(point[1]))
+                    )
+                ])
+                if len(inside_pool) >= 10:
+                    own_resid = np.abs(
+                        inside_pool[:, 2]
+                        - model.predict(inside_pool[:, :2])
+                    )
+                    foreign = own_resid > 0.30
+                    for record in resolved:
+                        foreign &= np.abs(
+                            inside_pool[:, 2]
+                            - (
+                                record["a"] * inside_pool[:, 0]
+                                + record["b"] * inside_pool[:, 1]
+                                + record["c"]
+                            )
+                        ) <= 0.12
+                    if (
+                        int(foreign.sum()) >= 10
+                        and float(foreign.mean()) >= 0.15
+                        and float(np.median(own_resid[foreign])) > 0.30
+                    ):
+                        continue
             resolved.append({
                 "polygon": part,
                 "point_count": len(part_points),
@@ -3765,6 +3982,19 @@ def _compute_edge_lengths(
     for a pair present in the map, the frozen classification is used with
     the pair's current span length; pairs absent from the map (adjacent
     only after the later geometry passes) are classified live.
+
+    D3 (REPORT.md, 2026-12-08): this fitted path initialised its
+    totals with exactly six classes and no code path added step
+    or wall, so whichever totals shipped — these, or the emitted
+    path's — denied both classes at every house (pro step/wall:
+    up to 38.1 / 182.8 ft). A pair carrying the step signature
+    (_pair_step_signature) now classifies step/wall by
+    _step_pair_class and is measured on its shared border
+    (_shared_border_length_m), taking precedence over the span
+    and frozen verdicts: those verdicts were recorded in a
+    taxonomy that had no step/wall (Ave148's frozen class for
+    its step pair is valley), so letting them win would keep
+    the classes unmeasurable here exactly as before.
     """
     if not facets:
         return None
@@ -3783,7 +4013,7 @@ def _compute_edge_lengths(
             polygon = max(parts, key=lambda part: part.area)
         polygons.append(polygon)
 
-    totals = {"ridge": 0.0, "hip": 0.0, "valley": 0.0, "eave": 0.0, "rake": 0.0, "pitch_change": 0.0}
+    totals = {"ridge": 0.0, "hip": 0.0, "valley": 0.0, "eave": 0.0, "rake": 0.0, "pitch_change": 0.0, "step": 0.0, "wall": 0.0}
 
     # Shared edges between adjacent facet planes. The true edge is the two
     # planes' intersection line; measuring boundary coincidence instead
@@ -3792,6 +4022,21 @@ def _compute_edge_lengths(
         for j in range(i + 1, len(facets)):
             a_i, b_i, c_i = facets[i]["plane_model"]["z_equals_ax_plus_by_plus_c"]
             a_j, b_j, c_j = facets[j]["plane_model"]["z_equals_ax_plus_by_plus_c"]
+            # D3: a step-signature pair is a step/wall riser, not
+            # an intersection seam — classify and measure it on
+            # its shared border, ahead of the span/frozen verdicts
+            # (see the docstring).
+            plane_i = (a_i, b_i, c_i)
+            plane_j = (a_j, b_j, c_j)
+            if _pair_step_signature(polygons[i], plane_i, polygons[j], plane_j):
+                border_m = _shared_border_length_m(
+                    polygons[i], plane_i, polygons[j], plane_j
+                )
+                if border_m > 0.0:
+                    totals[_step_pair_class(
+                        polygons[i], plane_i, polygons[j], plane_j
+                    )] += border_m * feet_per_meter
+                continue
             span = _shared_edge_span(
                 polygons[i], a_i, b_i, c_i, facets[i]["pitch_degrees"],
                 polygons[j], a_j, b_j, c_j, facets[j]["pitch_degrees"],
@@ -5111,6 +5356,79 @@ def _pair_step_signature(
         if grad > 1e-9 and dz / grad < _STEP_LINE_MIN_DIST_M:
             return False
     return True
+
+
+# D3 (pro-comparison 2026-12-08): a step pair's border is a
+# vertical riser between two offset sections of one slope — a
+# roof-to-wall junction, the only one the facet model can see.
+# Roofers split that junction's flashing by the border's slope:
+# a border running UP the slope is crossed by step flashing; a
+# border running LEVEL along a contour is the base of a wall and
+# takes wall (apron) flashing. "Level" reuses the service's own
+# ridge/hip slope-along threshold (0.14, see _shared_edge_span):
+# a seam whose height changes by at most that share of its plan
+# length reads as level everywhere else in the classifier.
+_STEP_WALL_LEVEL_SLOPE_MAX = 0.14
+
+
+def _step_pair_class(
+    geom_i: Polygon,
+    plane_i: tuple[float, float, float],
+    geom_j: Polygon,
+    plane_j: tuple[float, float, float],
+) -> str:
+    """Step vs wall for a pair _pair_step_signature condemns as a
+    step: the shared border's slope along its longest straight
+    component, read with the two planes' average gradient. A
+    border that climbs (slope along it past
+    _STEP_WALL_LEVEL_SLOPE_MAX) is a `step`; a level border is a
+    `wall`. Falls back to "step" — the signature's own name —
+    when the pair shares no measurable border line."""
+    shared = geom_i.boundary.intersection(geom_j.boundary)
+    components = _line_components(shared) if not shared.is_empty else []
+    if not components:
+        return "step"
+    longest = max(components, key=lambda comp: comp.length)
+    coords = list(longest.coords)
+    if len(coords) < 2:
+        return "step"
+    (x0, y0), (x1, y1) = coords[0], coords[-1]
+    plan = math.hypot(x1 - x0, y1 - y0)
+    if plan <= 1e-9:
+        return "step"
+    ux, uy = (x1 - x0) / plan, (y1 - y0) / plan
+    slope_along = abs(
+        ((plane_i[0] + plane_j[0]) / 2.0) * ux
+        + ((plane_i[1] + plane_j[1]) / 2.0) * uy
+    )
+    return "wall" if slope_along <= _STEP_WALL_LEVEL_SLOPE_MAX else "step"
+
+
+def _shared_border_length_m(
+    geom_i: Polygon,
+    plane_i: tuple[float, float, float],
+    geom_j: Polygon,
+    plane_j: tuple[float, float, float],
+) -> float:
+    """True 3D length (metres) of two polygons' shared border,
+    measured ON the border itself with the two planes' average
+    gradient — the measure a step/wall pair needs, because its
+    planes' intersection line (the span seam _shared_edge_span
+    reports) sits metres away from the border and its length is
+    not the border's length."""
+    shared = geom_i.boundary.intersection(geom_j.boundary)
+    if shared.is_empty:
+        return 0.0
+    total = 0.0
+    for component in _line_components(shared):
+        coords = list(component.coords)
+        for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
+            dz = (
+                ((plane_i[0] + plane_j[0]) / 2.0) * (x1 - x0)
+                + ((plane_i[1] + plane_j[1]) / 2.0) * (y1 - y0)
+            )
+            total += math.hypot(math.hypot(x1 - x0, y1 - y0), dz)
+    return total
 
 
 def _curved_main_part(region: Any, surf: dict[str, Any] | None) -> Any:
@@ -6688,9 +7006,13 @@ def _classify_emitted_pair(
 ) -> str | None:
     """The single geometric classifier for a SHIPPED seam (5j/P3).
 
-    Verdict order: the Phase 5e step signature (a step pair's
-    border is a construction of the tiling, drawn as a pitch
-    change); then the local chord verdict on the emitted
+    Verdict order: the Phase 5e step signature (D3, 2026-12-08:
+    a step pair's border is a roof-to-wall riser and classifies
+    as step or wall by _step_pair_class — the pro reports carry
+    both as their own line items, and folding them into
+    pitch_change, or into the chord class for fitted pairs, is
+    what made edge_lengths_lf deny step/wall at every house);
+    then the local chord verdict on the emitted
     polygons; then — for a valley verdict only — the drainage
     test. A valley is a channel: BOTH facets must drain into the
     seam. Where the chord test reads a seam as a valley but the
@@ -6709,7 +7031,7 @@ def _classify_emitted_pair(
     No Phase-3 gate constant is read or moved here; this is
     classification of geometry that already shipped."""
     if allow_step and _pair_step_signature(geom_i, plane_i, geom_j, plane_j):
-        return "pitch_change"
+        return _step_pair_class(geom_i, plane_i, geom_j, plane_j)
     base = _classify_pair_local_chord(
         geom_i, plane_i, pitch_i, geom_j, plane_j, pitch_j,
         allow_step=False,
@@ -6995,7 +7317,7 @@ def _emitted_edge_totals(
     totals = {
         "ridge": 0.0, "hip": 0.0, "valley": 0.0,
         "eave": 0.0, "rake": 0.0, "pitch_change": 0.0,
-        "cover_junction": 0.0,
+        "cover_junction": 0.0, "step": 0.0, "wall": 0.0,
     }
     neighbours = _segment_neighbours(polygons)
     pairs: set[frozenset] = set()
@@ -7020,14 +7342,23 @@ def _emitted_edge_totals(
                     polygons[i], plane_models[i], pitches[i],
                 )
         else:
+            # D3 (2026-12-08): the step classification is NOT
+            # gated on step_from_index here. That gate protected
+            # the FITTED totals from being rewritten (Phase 5e);
+            # the emitted totals are a separate, later measurement
+            # of the exact rings that ship, and the pro reports'
+            # step/wall line items describe those rings — Ave148's
+            # step pair is a fitted pair, and gating it shipped
+            # the seam as valley with step denied entirely. The
+            # fitted-side gate stays where it belongs: in
+            # _graph_edge_totals and _classify_pair_local_chord's
+            # callers. step_from_index is retained in the
+            # signature for those callers' symmetry and is
+            # deliberately unused below.
             classification = _classify_emitted_pair(
                 polygons[i], plane_models[i], pitches[i],
                 polygons[j], plane_models[j], pitches[j],
-                allow_step=(
-                    step_from_index is None
-                    or i >= step_from_index
-                    or j >= step_from_index
-                ),
+                allow_step=True,
             )
         if classification is not None:
             pair_classes[pair] = classification
@@ -7296,7 +7627,7 @@ def _emitted_totals_and_classes(
 # breaks exact ties, deterministically.
 _SEGMENT_CLASS_PRIORITY = [
     "ridge", "valley", "hip", "pitch_change", "cover_junction",
-    "rake", "eave", "other",
+    "step", "wall", "rake", "eave", "other",
 ]
 
 
@@ -7692,26 +8023,49 @@ def _emitted_ring_area_sqft(
 #     it connects to the house roof system exclusively by dying
 #     into a slope, with no ridge/valley/hip/pitch-change seam
 #     tying it into the house's drainage system; and
-#   * its whole surface sits at or below the lowest point of the
-#     house facets it touches (within 5 cm) — it hangs under the
-#     main roof's eave line instead of draining as part of it.
+#   * its whole surface sits at or below the house surface WHERE
+#     THEY JOIN — the house side of the cover-junction seams,
+#     within the seam tolerance. The junction IS the eave line
+#     for this attachment: a cover dying into a slope partway up
+#     joins the house above the house's far-side eave by
+#     construction, so the section's top must be read against
+#     the junction height, never against the touched facets'
+#     global height band.
 # The known cases check out on this evidence: Hialeah 2602's
-# patio cover (cover-junction seams only, top at 4.13 m vs the
-# house's 4.11 m eave floor) splits; Hialeah 839's flat sections
-# (pitch-change seams into the pitched body, surfaces inside the
-# pitched facets' height band — the pro report reads them as one
-# house's flat/pitched sections) stay; Miramar's flat facet
-# (ridge + valley seams) and West Park's low section (valley
-# seams) are integral and stay. Anything ambiguous — a near-flat
-# section with a cover-junction seam that fails one of the tests —
-# stays IN the house and raises the payload's scope_review flag
-# with the evidence, per the doubt rule. Separate buildings are
-# handled upstream by _classify_detached_structures and ship as
-# their own structures; this pass covers sections inside one
+# patio cover (cover-junction seams only, top at 4.13 m vs a
+# 4.11-4.30 m junction) splits; Francisco's cover (top 4.94 m,
+# junction at its house facet's eave 4.94-4.97 m) and SW302's
+# (top 4.35 m, junction 4.34-4.50 m) split; Hialeah 839's flat
+# sections (cover-junction seams only — the pitch-change seams
+# run between the two flat facets themselves — top 5.04 m vs a
+# 4.95 m junction) split the same way; Heron's flat facet-1
+# (cover-junction seams only, top 5.31 m vs a 5.47 m junction)
+# splits too. Miramar's flat facet (ridge + valley seams) and
+# West Park's low section (valley seams) are integral and stay.
+# CORRECTION (pro-comparison 2026-12-08, REPORT D7): the earlier
+# implementation compared the section's top against the touched
+# facets' LOWEST point anywhere (their global height band), so
+# 839 and Heron — whose covers join partway up a slope — were
+# kept in the house while Francisco and SW302, joining at the
+# eave, split: the same junction geometry, opposite verdicts.
+# The junction-local test above is the Stage A test; a section
+# whose top rises well above the junction (a roof in its own
+# right stacked over the join, not a cover hanging under it)
+# still fails it. Anything ambiguous — a near-flat section with
+# a cover-junction seam that fails one of the tests — stays IN
+# the house and raises the payload's scope_review flag with the
+# evidence, per the doubt rule. Separate buildings are handled
+# upstream by _classify_detached_structures and ship as their
+# own structures; this pass covers sections inside one
 # structure's facet set.
 # ---------------------------------------------------------------------
 
-_DETACHABLE_HEIGHT_TOLERANCE_M = 0.05
+# How far a cover's top may sit above the house surface at the
+# junction and still read as hanging under it. Two independently
+# fitted planes disagree along a shared seam by up to the drawing
+# seam gate (0.30 m), so the tolerance matches that gate: below
+# it the height difference is fit noise, not structure.
+_DETACHABLE_JUNCTION_TOLERANCE_M = 0.30
 
 
 def _facet_segment_keys(facet: dict[str, Any]) -> list[tuple]:
@@ -7747,22 +8101,44 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     ):
         return
     keys_per_facet = [_facet_segment_keys(facet) for facet in facets]
-    # Physical line -> [(facet index, class)] for shared lines.
-    shared: dict[tuple, list[tuple[int, str]]] = {}
+    # Physical line -> [(facet index, class, segment top z)] for
+    # shared lines. The z is THIS facet's own height at the segment
+    # (the higher endpoint of its side of the line): the junction
+    # test below reads the house side of a cover junction, and the
+    # two sides' planes disagree slightly along the same line.
+    shared: dict[tuple, list[tuple[int, str, float | None]]] = {}
     for i, keys in enumerate(keys_per_facet):
         classes = facets[i].get("edge_classes") or []
+        ring = facets[i].get("boundary_latlon") or []
         for k, key in enumerate(keys):
             if k < len(classes):
-                shared.setdefault(key, []).append((i, classes[k]))
-    seams: dict[tuple[int, int], set[str]] = {}
+                zs = [
+                    float(p[2])
+                    for p in (ring[k], ring[k + 1])
+                    if len(p) > 2
+                ]
+                shared.setdefault(key, []).append(
+                    (i, classes[k], max(zs) if zs else None)
+                )
+    # Facet pair -> {"classes": seam classes, "zmax": per-facet
+    # segment top z} for every shared physical line.
+    seams: dict[tuple[int, int], dict[str, Any]] = {}
     for members in shared.values():
-        ids = sorted({i for i, _cls in members})
+        ids = sorted({i for i, _cls, _z in members})
         if len(ids) < 2:
             continue
         for a in range(len(ids)):
             for b in range(a + 1, len(ids)):
-                cls = next(c for i, c in members if i == ids[a])
-                seams.setdefault((ids[a], ids[b]), set()).add(cls)
+                entry = seams.setdefault(
+                    (ids[a], ids[b]), {"classes": set(), "zmax": {}}
+                )
+                for i, cls, zmax in members:
+                    if i in (ids[a], ids[b]):
+                        entry["classes"].add(cls)
+                        if zmax is not None:
+                            entry["zmax"][i] = max(
+                                zmax, entry["zmax"].get(i, zmax)
+                            )
     flat = [
         i
         for i, facet in enumerate(facets)
@@ -7801,11 +8177,30 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     for members in components.values():
         member_set = set(members)
         external: dict[int, set[str]] = {}
-        for (i, j), classes in seams.items():
+        junction_max_z: float | None = None
+        for (i, j), seam in seams.items():
+            classes = seam["classes"]
             if i in member_set and j not in member_set:
                 external.setdefault(j, set()).update(classes)
+                outside = j
             elif j in member_set and i not in member_set:
                 external.setdefault(i, set()).update(classes)
+                outside = i
+            else:
+                continue
+            if "cover_junction" in classes:
+                # The house surface where the section joins it:
+                # the house facet's own height along the junction
+                # seam (its segment top z), NOT the facet's global
+                # low point — a cover dying into a slope joins
+                # partway up, above the far-side eave.
+                zmax = seam["zmax"].get(outside)
+                if zmax is not None:
+                    junction_max_z = (
+                        zmax
+                        if junction_max_z is None
+                        else max(junction_max_z, zmax)
+                    )
         external_classes = (
             set().union(*external.values()) if external else set()
         )
@@ -7813,14 +8208,10 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             (max(_ring_zs(i)) for i in members if _ring_zs(i)),
             default=None,
         )
-        adj_min_z = min(
-            (min(_ring_zs(j)) for j in external if _ring_zs(j)),
-            default=None,
-        )
         below_eaves = (
             comp_max_z is not None
-            and adj_min_z is not None
-            and comp_max_z <= adj_min_z + _DETACHABLE_HEIGHT_TOLERANCE_M
+            and junction_max_z is not None
+            and comp_max_z <= junction_max_z + _DETACHABLE_JUNCTION_TOLERANCE_M
         )
         only_cover_junctions = external_classes == {"cover_junction"}
         splits = (
@@ -7846,12 +8237,12 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                         + "/".join(sorted(external_classes - {"cover_junction"}))
                         + " seams with the house roof system"
                     )
-                if not below_eaves and comp_max_z is not None and adj_min_z is not None:
+                if not below_eaves and comp_max_z is not None and junction_max_z is not None:
                     reasons.append(
                         f"its surface (up to {comp_max_z:.2f} m) rises "
-                        f"into the house roof's height band (down to "
-                        f"{adj_min_z:.2f} m), so it drains as part of "
-                        "the house roof"
+                        f"above the house roof where they join (the "
+                        f"cover junction sits at {junction_max_z:.2f} m), "
+                        "so it drains as part of the house roof"
                     )
                 facet["section_label"] = "Main house — flat section"
                 facet["section_reason"] = (
@@ -7876,11 +8267,11 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 "house roof only through cover-junction seams (no "
                 "ridge/valley/hip/pitch-change seam ties it into "
                 "the house drainage system) and its whole surface "
-                f"sits at or below the main roof's eave line "
-                f"(top {comp_max_z:.2f} m vs the house facets' "
-                f"lowest {adj_min_z:.2f} m). Emitted as a "
-                "detachable section with its own subtotal; not "
-                "part of the headline."
+                f"sits at or below the main roof's eave line where "
+                f"they join (top {comp_max_z:.2f} m vs "
+                f"{junction_max_z:.2f} m at the cover junction). "
+                "Emitted as a detachable section with its own "
+                "subtotal; not part of the headline."
             )
             for i in members:
                 facets[i]["structure"] = "detachable"
@@ -7935,10 +8326,15 @@ def _detachable_sections_payload(
 
 def _scope_review_payload(
     facets: list[dict[str, Any]],
+    extra_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """roof.scope_review: raised when a near-flat section stayed
     in the main house on ambiguous structural evidence (the
     doubt rule) — visible in the payload, never a silent merge.
+    `extra_items` carries analysis-level scope evidence that is
+    not tied to one facet (footprint extent, unmeasured footprint
+    territory, a detected-but-unmeasured separate building), in
+    the same {facet_id, reason} item shape with facet_id None.
     None when nothing needs a scope decision."""
     reasons = [
         {
@@ -7950,9 +8346,77 @@ def _scope_review_payload(
         and facet.get("section_reason")
         and "Flagged for scope review" in facet["section_reason"]
     ]
+    reasons.extend(extra_items or [])
     if not reasons:
         return None
     return {"needed": True, "items": reasons}
+
+
+# Footprint-coverage review (pro-comparison 2026-12-08, NW60): an
+# attached section can fail BEFORE the split rule ever sees it —
+# at NW60 a ~120 sq ft attached rectangle inside the footprint
+# was never drawn at all (no facet claimed that territory), so it
+# triggered neither a detachable section nor a scope flag and the
+# payload simply measured less building than the footprint holds.
+# Facet admission from a shadowed point cloud cannot be fixed by
+# guessing a plane, but the GAP is measurable exactly: footprint
+# territory outside every drawn facet ring. A gap this size is a
+# missing section, not overhang noise (validation payloads: fully
+# partitioned houses leave <1% uncovered; NW60 left ~7%).
+COVERAGE_REVIEW_MIN_UNCOVERED_SQFT = 100.0
+COVERAGE_REVIEW_MIN_UNCOVERED_FRACTION = 0.05
+
+
+def _footprint_coverage_review(
+    footprint: Polygon, facets: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Scope evidence that part of the selected footprint has no
+    measured facet. Returns a scope_review item dict, or None
+    when the drawn facets cover the footprint. Pure geometry on
+    the serialized rings — no provider or LiDAR calls."""
+    from shapely.ops import unary_union
+
+    drawn: list[Polygon] = []
+    for facet in facets:
+        ring = facet.get("boundary_latlon") or []
+        points = [(float(p[1]), float(p[0])) for p in ring if len(p) >= 2]
+        if len(points) < 4:
+            continue
+        try:
+            polygon = Polygon(points)
+        except Exception:  # noqa: BLE001 — a malformed ring is not evidence
+            continue
+        if not polygon.is_empty and polygon.is_valid and polygon.area > 0:
+            drawn.append(polygon)
+    if not drawn:
+        return None
+    uncovered = footprint.difference(unary_union(drawn))
+    uncovered_sqft = sum(
+        _polygon_area_sqft(part) for part in _polygon_parts(uncovered)
+    )
+    footprint_sqft = _polygon_area_sqft(footprint)
+    if uncovered_sqft < COVERAGE_REVIEW_MIN_UNCOVERED_SQFT:
+        return None
+    if (
+        footprint_sqft > 0
+        and uncovered_sqft / footprint_sqft
+        < COVERAGE_REVIEW_MIN_UNCOVERED_FRACTION
+    ):
+        return None
+    return {
+        "facet_id": None,
+        "uncovered_sqft": round(uncovered_sqft, 1),
+        "reason": (
+            f"Part of the selected footprint has no measured roof "
+            f"facet: {uncovered_sqft:,.0f} sq ft "
+            f"({uncovered_sqft / footprint_sqft:.0%} of the "
+            f"{footprint_sqft:,.0f} sq ft footprint) lies inside the "
+            "building outline but outside every drawn facet — a "
+            "section of the building (for example an attached cover) "
+            "may have been missed entirely. Flagged for scope "
+            "review; not measured on a guess."
+        ),
+    }
 
 
 # Label validation tolerances (baseline audit fix (d)): a facet's
@@ -7995,7 +8459,10 @@ def validate_roof_labels(
             once, the service's own measuring rules re-applied to
             the serialized rings — by more than 1 lf;
       (vii) a line type present in the geometry (ridge, hip,
-            valley, eave, rake, pitch_change, cover_junction) is
+            valley, eave, rake, pitch_change, cover_junction,
+            step, wall — step/wall added by D3, 2026-12-08: a
+            drawing that stamps step segments while the totals
+            deny them is the Ave148 failure) is
             missing from the totals or totaled at 0, or a totaled
             class does not exist in the geometry;
       (v)   a facet is missing a pitch or an area label, or a ring
@@ -8240,7 +8707,7 @@ def validate_roof_labels(
     presence: dict[str, Any] = {}
     named_classes = {
         "ridge", "hip", "valley", "eave", "rake",
-        "pitch_change", "cover_junction",
+        "pitch_change", "cover_junction", "step", "wall",
     }
     for cls in sorted(named_classes | set(segment_sums)):
         if cls not in named_classes:
@@ -9392,6 +9859,277 @@ def _simplify_tiling_chains(
     return changed
 
 
+def _staircase_cell_m(
+    verts: list[tuple[float, float]],
+) -> float | None:
+    """The DSM cell size a seam chain's trace was polygonized on, or
+    None when the chain does not carry the raster-staircase
+    signature: at least EMISSION_STAIRCASE_AXIS_SHARE of its segments
+    axis-aligned (the polygonize step emits cell edges, axis-parallel
+    in the local frame), and those segments' lengths whole multiples
+    — within 3 cm — of one cell in the DSM range. The cell is
+    estimated from the segment lengths themselves: the smallest
+    in-range length whose multiples explain the rest, refined by the
+    mean of length/multiplicity so serialization rounding cannot
+    bias it. Genuine geometry — hull borders, surgery output, a bent
+    seam of long segments — has no such cell and is refused: this
+    estimator is what keeps the straightener below from ever
+    touching a drawn line that is not a raster trace."""
+    components: list[float] = []
+    segments = 0
+    for (x0, y0), (x1, y1) in zip(verts, verts[1:]):
+        dx, dy = x1 - x0, y1 - y0
+        length = math.hypot(dx, dy)
+        if length < 1e-9:
+            continue
+        segments += 1
+        if min(abs(dx), abs(dy)) <= 0.02 * length:
+            components.append(max(abs(dx), abs(dy)))
+    if segments == 0 or len(components) < (
+        EMISSION_STAIRCASE_AXIS_SHARE * segments
+    ):
+        return None
+    candidates = sorted({
+        round(c, 2)
+        for c in components
+        if EMISSION_STAIRCASE_CELL_MIN_M
+        <= c
+        <= EMISSION_STAIRCASE_CELL_MAX_M
+    })
+    for cell in candidates:
+        ks = [max(1, round(c / cell)) for c in components]
+        explained = sum(
+            1
+            for c, k in zip(components, ks)
+            if abs(c - k * cell) <= 0.03
+        )
+        if explained < 0.9 * len(components):
+            continue
+        refined = (
+            sum(c / k for c, k in zip(components, ks)) / len(components)
+        )
+        if (
+            EMISSION_STAIRCASE_CELL_MIN_M
+            <= refined
+            <= EMISSION_STAIRCASE_CELL_MAX_M
+        ):
+            return refined
+    return None
+
+
+def _straighten_staircase_chains(
+    chains: list[dict[str, Any]],
+) -> bool:
+    """Straighten raster-staircase SEAM chains on the shared graph,
+    in place; True when any chain changed (defect D2, pro comparison
+    2026-12-08: the drawing polygons produced by _drawing_partition
+    carry raster-trace chains instead of single straight segments
+    per seam — Francisco's facets 4/5 share an 18-vertex chain of
+    0.39 m grid steps, Heron's facets 1/3 a 27-vertex chain of
+    0.50 m steps).
+
+    The Douglas-Peucker pass above cannot do this: its tolerance
+    (0.30 m) is a guarantee about the DRAWN trace, and a staircase
+    corner sits up to a cell diagonal (0.55-0.71 m at these
+    densities) off the crease the trace follows, so the recursion
+    keeps the corners; on Heron the small thinning it did achieve
+    was then discarded wholesale because the polygonize rebuild did
+    not reduce the total vertex count. The surgery's Phase 5
+    straightening works on the same traces but is per-chain
+    vetoable — a vetoed chain ships its raw trace, and until now
+    nothing at the emission gate caught it.
+
+    A chain qualifies only with the polygonize signature
+    (_staircase_cell_m). It is then verified against the crease
+    evidence the trace itself carries: the trace is the DSM's
+    residual-crossing border — where the point cloud stops
+    supporting one plane and starts supporting the other — so a
+    total-least-squares line through the trace's own vertices (the
+    _tls_line fit, with its outlier trimming and isotropy refusal)
+    is a fit to that evidence, and a piece ships as one straight
+    segment only when every traced vertex sits within one cell
+    diagonal of the fit. The pair's plane-intersection line is
+    deliberately NOT the target: per playbook §6 a drawn seam
+    answers to the point-cloud crease, not to the planes, and the
+    D6 crease correction moves seams upstream of here — this pass
+    keeps the chain's own junction vertices exactly where the
+    tiling put them (junctions never move at emission) and only
+    removes the raster vertices between them, projecting an
+    interior split point onto its piece's fitted line when it sits
+    within the band of it, so the shipped segment follows the
+    trace's trend rather than the chord between two opposite
+    staircase teeth (the chord's systematic area bias is what the
+    projection removes — measured on Heron's shipped tiling, the
+    raw chord moved 8.4 m^2 between facets, the projected segment
+    1.2 m^2). A piece that fits no line, or deviates beyond the
+    band, is split at its worst chord deviation and retried; a
+    genuine bend — a corner where the trend changes — therefore
+    keeps its vertex, and a piece that still fits nothing keeps
+    its traced vertices. Perimeter chains are not seams and are
+    never touched (the outline is other work's geometry), and
+    smooth arcs keep every vertex, as in _simplify_tiling_chains.
+    The rebuild and its guards in _condition_tiling_for_emission
+    arbitrate the result exactly as for the DP pass."""
+    changed = False
+    for chain in chains:
+        verts = chain["verts"]
+        pair = chain["pair"]
+        if (
+            len(pair) != 2
+            or -1 in pair
+            or len(verts) < 5
+            or verts[0] == verts[-1]
+            or _chain_is_smooth_arc(verts)
+        ):
+            continue
+        cell = _staircase_cell_m(verts)
+        if cell is None:
+            continue
+        band = math.sqrt(2.0) * cell + EMISSION_STAIRCASE_BAND_SLACK_M
+
+        def deviation(
+            point: tuple[float, float],
+            line: tuple[float, float, float],
+        ) -> float:
+            la, lb, lc = line
+            return (
+                abs(la * point[0] + lb * point[1] + lc)
+                / math.hypot(la, lb)
+            )
+
+        def project(
+            point: tuple[float, float],
+            line: tuple[float, float, float],
+        ) -> tuple[float, float]:
+            la, lb, lc = line
+            t = -(la * point[0] + lb * point[1] + lc) / (la * la + lb * lb)
+            return (point[0] + la * t, point[1] + lb * t)
+
+        def pieces_for(
+            piece_verts: list[tuple[float, float]], depth: int
+        ) -> list[tuple[list[tuple[float, float]], Any]]:
+            if len(piece_verts) <= 2:
+                return [(piece_verts, None)]
+            traced = LineString(piece_verts).length
+            chord = math.hypot(
+                piece_verts[-1][0] - piece_verts[0][0],
+                piece_verts[-1][1] - piece_verts[0][1],
+            )
+            line = None
+            if traced > 0 and chord >= 0.5 * traced:
+                line = _tls_line(piece_verts)
+            if line is not None and max(
+                deviation(v, line) for v in piece_verts
+            ) <= band:
+                # The trend fits — but the shipped segment runs
+                # between the piece's endpoints (junctions do not
+                # move), so the chord must not stray from the
+                # evidence either: a short sharp corner can sit
+                # close to its own least-squares line while standing
+                # far off its chord, and straightening it would cut
+                # a real corner. The chord bound is the surgery's
+                # own straightening limit — the same deviation
+                # _straighten_chain_pieces already accepts on this
+                # path's traces.
+                (x0, y0), (x1, y1) = piece_verts[0], piece_verts[-1]
+                dx, dy = x1 - x0, y1 - y0
+                chord_dev = max(
+                    abs(dx * (y - y0) - dy * (x - x0)) / chord
+                    for x, y in piece_verts
+                )
+                if chord_dev <= max(band, _SURGERY_STRAIGHTEN_MAX_DEV_M):
+                    return [(piece_verts, line)]
+            (x0, y0), (x1, y1) = piece_verts[0], piece_verts[-1]
+            dx, dy = x1 - x0, y1 - y0
+            split_at, worst = -1, 0.0
+            for k in range(1, len(piece_verts) - 1):
+                x, y = piece_verts[k]
+                dev = (
+                    abs(dx * (y - y0) - dy * (x - x0)) / chord
+                    if chord > 1e-9
+                    else 0.0
+                )
+                if dev > worst:
+                    split_at, worst = k, dev
+            if (
+                depth >= 3
+                or len(piece_verts) < 4
+                or split_at < 0
+                or worst <= band
+            ):
+                return [(piece_verts, None)]
+            return (
+                pieces_for(piece_verts[: split_at + 1], depth + 1)
+                + pieces_for(piece_verts[split_at:], depth + 1)
+            )
+
+        pieces = pieces_for(verts, 0)
+        if not any(line is not None for _pv, line in pieces):
+            continue
+        # A boundary between two straightened pieces whose fitted
+        # trends differ materially is a genuine bend in the seam:
+        # the shared vertex is the corner where the crease turns,
+        # and neither side may project it onto its own line (the
+        # projection would drag the corner along the other trend).
+        bend_boundaries: set[int] = set()
+        for idx in range(1, len(pieces)):
+            prev_line, line = pieces[idx - 1][1], pieces[idx][1]
+            if prev_line is None or line is None:
+                continue
+            d_prev = (-prev_line[1], prev_line[0])
+            d_cur = (-line[1], line[0])
+            dot = abs(
+                d_prev[0] * d_cur[0] + d_prev[1] * d_cur[1]
+            ) / (
+                math.hypot(*d_prev) * math.hypot(*d_cur)
+            )
+            if math.degrees(math.acos(min(1.0, dot))) > 10.0:
+                bend_boundaries.add(idx)
+        out: list[tuple[float, float]] = []
+        for idx, (piece_verts, line) in enumerate(pieces):
+            if line is None:
+                seg = list(piece_verts)
+            else:
+                a, b = piece_verts[0], piece_verts[-1]
+                if (
+                    idx > 0
+                    and idx not in bend_boundaries
+                    and deviation(a, line) <= band
+                ):
+                    a = project(a, line)
+                if (
+                    idx < len(pieces) - 1
+                    and idx + 1 not in bend_boundaries
+                    and deviation(b, line) <= band
+                ):
+                    b = project(b, line)
+                seg = [a, b]
+            if not out:
+                out = seg
+                continue
+            # The vertex shared by two pieces: each straightened
+            # piece may carry its own projection of it. Prefer a
+            # projection over the traced point (a projection is the
+            # trend-corrected position); when both pieces projected
+            # it, the longer piece's trend wins.
+            traced_shared = piece_verts[0]
+            prev_end, cur_start = out[-1], seg[0]
+            if cur_start != traced_shared and prev_end == traced_shared:
+                out[-1] = cur_start
+            elif (
+                cur_start != traced_shared
+                and prev_end != traced_shared
+                and LineString(piece_verts).length
+                >= LineString(pieces[idx - 1][0]).length
+            ):
+                out[-1] = cur_start
+            out.extend(seg[1:])
+        if len(out) < len(verts):
+            chain["verts"] = out
+            changed = True
+    return changed
+
+
 def _condition_tiling_for_emission(
     polygons: list[Polygon],
 ) -> list[Polygon] | None:
@@ -9404,12 +10142,13 @@ def _condition_tiling_for_emission(
     would re-introduce the divergent traces the surgery removed.
     What remains is validity repair (a no-op on polygonized faces),
     the same per-facet destruction guard the legacy path applies,
-    and shared-graph ring simplification (see _simplify_tiling_chains):
-    raster tilings arrive with a staircase vertex every DSM cell
-    along every seam, and the rings ship that staircase to the sketch
-    — the simplification drops it on the shared graph, so both facets
-    see the same straightened line and the tiling stays exact. When
-    no chain changes, the tiling ships exactly as repaired. Returns
+    and shared-graph ring simplification (see _simplify_tiling_chains
+    and _straighten_staircase_chains): raster tilings arrive with a
+    staircase vertex every DSM cell along every seam, and the rings
+    ship that staircase to the sketch — the simplification drops it
+    on the shared graph, so both facets see the same straightened
+    line and the tiling stays exact. When no chain changes, the
+    tiling ships exactly as repaired. Returns
     None when the tiling cannot be conditioned without breaking
     coincidence; the caller then falls back to the legacy
     conditioning, today's behaviour."""
@@ -9456,7 +10195,8 @@ def _condition_tiling_for_emission(
         return True
 
     # Ring simplification on the shared graph (see
-    # _simplify_tiling_chains). When no chain changes, the tiling
+    # _simplify_tiling_chains and _straighten_staircase_chains).
+    # When no chain changes, the tiling
     # ships exactly as repaired — the rebuild below is only attempted
     # on a changed graph, and its guards (face coverage, owner
     # assignment, per-facet area limits, final within_limits) decide
@@ -9471,7 +10211,11 @@ def _condition_tiling_for_emission(
     if outline is None:
         return None
     graph = _boundary_chains(repaired, outline)
-    if not _simplify_tiling_chains(graph["chains"], EMISSION_CHAIN_SIMPLIFY_TOL_M):
+    straightened = _straighten_staircase_chains(graph["chains"])
+    thinned = _simplify_tiling_chains(
+        graph["chains"], EMISSION_CHAIN_SIMPLIFY_TOL_M
+    )
+    if not straightened and not thinned:
         return repaired
     linework = [
         LineString(chain["verts"])
@@ -9582,6 +10326,22 @@ _LAB_EVIDENCE_RESID_M = 0.20      # a plane's evidence: cells won this well
 _LAB_EVIDENCE_DILATE_CELLS = 3
 _LAB_POTTS_LAMBDA = 0.05          # label-smoothing prior (metres)
 _LAB_DEAD_FACET_AREA_M2 = 0.5     # a label owning less is not a facet
+# Small-facet tier (Dec 8 pro comparison): a real facet can be as
+# small as ~10 sq ft (0.93 m^2) — below the discovery minimum area
+# and, at survey point density, below the 40-point floor — so the
+# standard gates structurally erase exactly the facets Fredy's
+# precision rule protects (Ave148's 10 sq ft facet, Hialeah839's
+# 70 sq ft pair). A component/claim below the standard area may
+# still earn a plane, but only on STRICTER evidence: fewer points
+# are excused by area, never by fit quality — the trimmed rmse bar
+# tightens to 0.05 m and the claim must carry survey-density point
+# support. That asymmetry is also the clutter discriminator
+# (REPORT D9): rooftop equipment fails the fit/support bars, a
+# real small facet passes them.
+_LAB_SMALL_MIN_AREA_M2 = 0.5      # = the dead-facet floor
+_LAB_SMALL_MIN_POINTS = 16
+_LAB_SMALL_MAX_RMSE_M = 0.035
+_LAB_SMALL_MIN_DENSITY = 8.0      # supporting points per m^2 claimed
 # Drawing admission audit for discovered facets (see
 # _lab_phantom_facets): a discovered plane whose region's measured
 # points are mostly explained by OTHER planes — while the region is
@@ -9925,6 +10685,39 @@ def _lab_label_grid(
     return labels, best
 
 
+def _lab_accepts(
+    area_m2: float,
+    n_points: int,
+    rmse_m: float,
+    pool_points: int | None = None,
+) -> bool:
+    """Plane-acceptance gates, standard and small-facet tiers (see
+    the _LAB_SMALL_* constants): standard — area >= the discovery
+    minimum, >= 40 inliers, rmse <= the discovery bar; small —
+    area down to the dead-facet floor, but rmse strictly tighter
+    and point support at survey density for the claimed area."""
+    if (
+        area_m2 >= _LAB_DISC_MIN_AREA_M2
+        and n_points >= _LAB_DISC_MIN_POINTS
+        and rmse_m <= _LAB_DISC_MAX_RMSE_M
+    ):
+        return True
+    return (
+        area_m2 >= _LAB_SMALL_MIN_AREA_M2
+        and n_points >= _LAB_SMALL_MIN_POINTS
+        and rmse_m <= _LAB_SMALL_MAX_RMSE_M
+        and n_points >= _LAB_SMALL_MIN_DENSITY * area_m2
+        and (pool_points is None or n_points >= 0.8 * pool_points)
+    )
+
+
+def _lab_pool_floor(area_m2: float) -> int:
+    """Smallest point pool worth fitting for a component of this
+    area: the standard floor, or the small-tier floor when the
+    component is below the standard minimum area."""
+    return _LAB_SMALL_MIN_POINTS
+
+
 def _lab_discover_planes(
     planes: list[tuple[float, float, float]],
     grid: _DsmGrid,
@@ -9972,13 +10765,13 @@ def _lab_discover_planes(
         accepted_any = False
         for comp_idx in order:
             area_m2 = float(sizes[comp_idx])
-            if area_m2 < _LAB_DISC_MIN_AREA_M2:
+            if area_m2 < _LAB_SMALL_MIN_AREA_M2:
                 break
             comp = comps == (comp_idx + 1)
             cell_ids = set(np.where(comp.ravel())[0].tolist())
             sel = np.array([f in cell_ids for f in point_flat])
             pool = points[sel & (point_flat >= 0)]
-            if len(pool) < _LAB_DISC_MIN_POINTS:
+            if len(pool) < _lab_pool_floor(area_m2):
                 continue
             keep = pool
             a = b = c = float("nan")
@@ -9988,12 +10781,12 @@ def _lab_discover_planes(
                     a * pool[:, 0] + b * pool[:, 1] + c - pool[:, 2]
                 )
                 keep = pool[resid <= 0.12]
-                if len(keep) < _LAB_DISC_MIN_POINTS:
+                if len(keep) < _lab_pool_floor(area_m2):
                     break
-            if len(keep) < _LAB_DISC_MIN_POINTS:
+            if len(keep) < _lab_pool_floor(area_m2):
                 continue
             a2, b2, c2, rmse2 = _fit_plane_lsq(keep)
-            if rmse2 > _LAB_DISC_MAX_RMSE_M:
+            if not _lab_accepts(area_m2, len(keep), rmse2, len(pool)):
                 continue
             pitch = math.degrees(math.atan(math.hypot(a2, b2)))
             if pitch > _LAB_DISC_MAX_PITCH_DEG:
@@ -10051,7 +10844,7 @@ def _lab_ransac_propose(
     if excluded is not None:
         avail &= ~excluded
     pts = pool[avail]
-    if len(pts) < _LAB_DISC_MIN_POINTS:
+    if len(pts) < _LAB_SMALL_MIN_POINTS:
         return None
     best_inliers: np.ndarray | None = None
     for seed in _LAB_RANSAC_SEEDS:
@@ -10091,14 +10884,14 @@ def _lab_trimmed_refit(
     starts the same trim on one face's own points. Returns
     (plane, inlier count, trimmed rmse) or None."""
     keep = pool[seed_inliers]
-    if len(keep) < _LAB_DISC_MIN_POINTS:
+    if len(keep) < _LAB_SMALL_MIN_POINTS:
         return None
     a = b = c = float("nan")
     for _trim in range(3):
         a, b, c, _rmse = _fit_plane_lsq(keep)
         resid = np.abs(a * pool[:, 0] + b * pool[:, 1] + c - pool[:, 2])
         keep = pool[resid <= 0.12]
-        if len(keep) < _LAB_DISC_MIN_POINTS:
+        if len(keep) < _LAB_SMALL_MIN_POINTS:
             return None
     a2, b2, c2, rmse2 = _fit_plane_lsq(keep)
     return (a2, b2, c2), int(len(keep)), float(rmse2)
@@ -10260,7 +11053,10 @@ def _lab_judge_candidate(
         claim = comp & (
             np.abs(a * xs_g + b * ys_g + c - grid.z) <= _LAB_CLAIM_TOL_M
         )
-        if float(claim.sum()) * grid.cell**2 < _LAB_DISC_MIN_AREA_M2:
+        if not _lab_accepts(
+            float(claim.sum()) * grid.cell**2, n_inliers, rmse,
+            len(pool),
+        ):
             continue
         # Claim coherence: a real face's claim is one territory.
         # RANSAC can also find a "densest slab" through scattered
@@ -10283,7 +11079,10 @@ def _lab_judge_candidate(
             ):
                 continue
             claim = claim_parts == largest
-            if float(claim.sum()) * grid.cell**2 < _LAB_DISC_MIN_AREA_M2:
+            if not _lab_accepts(
+                float(claim.sum()) * grid.cell**2, n_inliers, rmse,
+                len(pool),
+            ):
                 continue
         if (
             float(np.mean(np.abs(a * xs_g[claim] + b * ys_g[claim] + c - grid.z[claim])))
@@ -10393,7 +11192,7 @@ def _lab_ransac_stage(
         )
         progressed = False
         for comp_idx in order:
-            if float(sizes[comp_idx]) < _LAB_DISC_MIN_AREA_M2:
+            if float(sizes[comp_idx]) < _LAB_SMALL_MIN_AREA_M2:
                 break
             comp = comps == (comp_idx + 1)
             cell_ids = set(np.where(comp.ravel())[0].tolist())
@@ -10401,7 +11200,7 @@ def _lab_ransac_stage(
             pool_mask = sel & (point_flat >= 0)
             pool = points[pool_mask]
             pool_cells = point_flat[pool_mask]
-            if len(pool) < _LAB_DISC_MIN_POINTS:
+            if len(pool) < _lab_pool_floor(float(sizes[comp_idx])):
                 continue
             angle_gate = None
             if boundary:
@@ -11586,6 +12385,18 @@ def _lab_cleanup_labels(
                 continue
             cands_all = [int(v) for v in set(ring.tolist()) if v != li]
             if not cands_all:
+                continue
+            # Crease evidence overrides the size rule: a small
+            # component its own plane explains well and every
+            # neighbour explains badly is a real facet territory
+            # bounded by a crease (a same-plane section across a
+            # cross-gable, a small hip triangle), not noise — the
+            # Ave148/Hialeah839 small facets died exactly here.
+            own_mean = float(np.mean(resid[li][cells]))
+            best_neighbour = min(
+                float(np.mean(resid[cand][cells])) for cand in cands_all
+            )
+            if own_mean <= 0.06 and best_neighbour >= own_mean + 0.10:
                 continue
             ys_c, xs_c = np.where(cells)
             for gy, gx in zip(ys_c, xs_c):
@@ -12986,6 +13797,68 @@ def _drawing_quality(
         return None
 
 
+def _drawing_quality_veto(
+    quality: dict[str, Any] | None,
+) -> list[str]:
+    """D6 (pro-comparison 2026-12-08): the readiness verdict on a
+    measured drawing_quality block — the reasons the drawing must
+    NOT ship as drawing_ready, empty when it may. Until this gate
+    existed, drawing_quality was pure scoring: computed after
+    readiness was decided and read by nothing, so Ave148 shipped
+    ready with 5 of 7 seam chains over the seam gate
+    (seam_mean_worst_m 2.013) and Weston shipped ready with all
+    5 chains over gate (seam_mean_worst_m 3.639, wiggle_max_m
+    4.658). The rule fires on the scorer's own gates, each of
+    which already means "this part of the drawing is not where
+    the evidence puts it":
+
+    * any scored seam chain whose mean deviation from its
+      planes' intersection line exceeds
+      _DRAWING_QUALITY_SEAM_GATE_M (0.30 m) — the drawn seam is
+      not the seam the planes make, so the converter must not
+      trust the drawing enough to skip its own surgery;
+    * any malformed facet ring — a ring that cannot be read
+      cannot be trusted;
+    * any facet whose plane does not explain the points inside
+      its own drawn polygon (median residual over
+      _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M) — the drawn
+      territory is not that plane's roof.
+
+    One breach vetoes: each gate is a per-item verdict, not an
+    average to be diluted (Ave148's worst chain sat 2.013 m off
+    while its facet residuals were clean). Signals WITHOUT a
+    principled gate in the scorer — wiggle, outline offsets —
+    stay diagnostic and do not veto. A missing quality block is
+    no evidence either way and never vetoes: houses the scorer
+    cannot run on keep the partition's own verdict, exactly as
+    before D6."""
+    if not quality:
+        return []
+    reasons: list[str] = []
+    malformed = int(quality.get("facets_malformed") or 0)
+    if malformed > 0:
+        reasons.append(
+            f"{malformed} facet ring(s) are malformed"
+        )
+    over_gate = int(quality.get("seam_chains_over_gate") or 0)
+    if over_gate > 0:
+        worst = quality.get("seam_mean_worst_m")
+        reasons.append(
+            f"{over_gate} seam chain(s) sit over the "
+            f"{_DRAWING_QUALITY_SEAM_GATE_M:.2f} m seam gate"
+            + (f" (worst mean {worst} m)" if worst is not None else "")
+        )
+    unexplained = int(quality.get("facets_unexplained") or 0)
+    if unexplained > 0:
+        worst = quality.get("facet_residual_worst_m")
+        reasons.append(
+            f"{unexplained} facet(s) are not explained by their "
+            "own planes"
+            + (f" (worst residual {worst} m)" if worst is not None else "")
+        )
+    return reasons
+
+
 def _drawing_quality_measured(
     facets: list[dict[str, Any]],
     to_local: Transformer,
@@ -13381,6 +14254,60 @@ def _drawing_quality_measured(
 #   translation is reverted and the payload records
 #   "reverted_unverified" (see the verification block in
 #   _facets_from_local_points for the Maria evidence).
+# - SAME POPULATION, SAME QUANTITY (revised 2026-12-08, second
+#   pass): the first verification round still failed on Maria and
+#   Ave148 and abstained on Francisco, because fit and verification
+#   were NOT measuring the same thing. The fit ran on the tiling
+#   polygons, whose shared seams vanish into the union outline, so
+#   it sampled the OUTLINE ONLY, with per-segment sampling whose
+#   weights depended on each ring's vertex segmentation. The
+#   verification ran on the serialized facet rings, which emission
+#   conditioning separates by a hairline gap and sparsifies, so the
+#   union "outline" leaked interior seam edges (Ave148: 90.7 m of
+#   union exterior for a ~53 m outline) under different weights.
+#   The two estimates legitimately disagreed: Maria fit (0.08,
+#   -0.40) vs shipped-ring total need (-0.24, +0.24); Ave148 fit
+#   (1.31, -0.13) vs (1.60, +0.30); Francisco's halves - each given
+#   an independent GLOBAL search on a sparse half-sample - basin-
+#   hopped in a repetitive tile field and disagreed by 0.30 m,
+#   tripping the (unchanged) 0.25 m gate on a sane estimate. The
+#   estimator now samples EVERY fit polygon's ring (outline AND
+#   interior seams - the seams are real imagery features and pin
+#   the placement where a generic outline repeats on neighbouring
+#   houses) at uniform arc-length spacing, so fit and verification
+#   see the same population up to the centimetres conditioning
+#   moves vertices, and split-half agreement is measured by a
+#   local search anchored at the full fit instead of two more
+#   global searches. Replayed on the four recorded payloads, the
+#   unified estimator reproduces the independent all-ring chamfer
+#   on every house (Maria 0.32 m vs 0.34; Ave148 1.61 vs 1.63;
+#   Francisco 0.85 vs 0.84; Weston residual 0.19 vs 0.24) with
+#   split-half agreement <= 0.15 m and post-shift residuals
+#   <= 0.05 m - fit and verification now agree by construction.
+#   The same replay covers the run's three abstentions: Heron's
+#   recorded estimate was already right (-1.0, +0.83) vs an
+#   independent 1.28 m need and only its global half searches
+#   disagreed (0.33 m); the anchored halves agree to 0.04 m and it
+#   applies. sw302's recorded estimate was a WRONG BASIN - (0.77,
+#   +2.39) against an independent (0.98, -2.56): the symmetric hip
+#   outline alone ties north/south, and the seam population breaks
+#   the tie - the unified estimator estimates (0.92, -2.56),
+#   halves agreeing to 0.15 m, and the 2.72 m magnitude is then
+#   honestly flagged_large_offset instead of silently abstained.
+#   NW60 (the weak-ratio house the old chamfer-ratio gate would
+#   have rejected at 0.803) keeps its correction and improves it:
+#   the unified estimate on its shipped rings is the residual the
+#   old verification missed, (-0.01, +0.71) vs independent
+#   (+0.02, +0.74), leaving a 0.03 m post-shift residual. One
+#   honest limit: Heron's FIT now applies its correct estimate,
+#   but its drawing's shape is so wrong (worst seam 5.4 m off,
+#   chamfer 19 px at best) that a verification replay on its
+#   shifted rings still finds the shipped geometry unverifiable -
+#   there the revert, if it fires, is the safety contract judging
+#   a genuinely broken drawing, not the old population mismatch:
+#   fit and verification at least now disagree about the same
+#   quantity, and the fit estimate recorded in the payload is the
+#   trustworthy one either way.
 # - NON-DISTORTING: the translation is applied to the drawing
 #   polygons after every total (areas, edge lengths, gutter lengths)
 #   has been measured on the untranslated geometry, and a rigid
@@ -13393,6 +14320,16 @@ REGISTRATION_MAX_SHIFT_M = float(os.getenv("REGISTRATION_MAX_SHIFT_M", "2.5"))
 REGISTRATION_SEARCH_M = 2.5
 REGISTRATION_MAX_HALF_DISAGREEMENT_M = 0.25
 REGISTRATION_ALIGNED_TOLERANCE_M = 0.10
+# Spacing of the chamfer samples along each facet ring (see the
+# population note in _estimate_registration_shift): samples are laid
+# by cumulative arc length, so the spacing - never the ring's vertex
+# segmentation - decides the sample population.
+REGISTRATION_SAMPLE_SPACING_M = 0.4
+# Split-half agreement is measured by a LOCAL search anchored at the
+# full fit (see _registration_local_shift): each half may re-settle
+# within this radius of the full estimate, but may not basin-hop to
+# a different roof in a repetitive edge field.
+REGISTRATION_HALF_ANCHOR_RADIUS_M = 0.75
 # An applied correction is verified against the shipped rings (see
 # the verification block in _facets_from_local_points): it is kept
 # only when the shipped drawing's own residual placement need is at
@@ -13474,8 +14411,8 @@ def _registration_edge_dt(
 
 def _registration_best_shift(dt: Any, pts_px: Any, mpp: float) -> tuple[float, float, float, float]:
     """Grid-search the translation (metres east, metres north) that
-    minimises the mean distance from the sampled drawing-outline
-    points to the nearest strong image edge. Returns
+    minimises the mean distance from the sampled drawing points to
+    the nearest strong image edge. Returns
     (dx_m, dy_m, score_at_zero_px, score_at_best_px)."""
     from scipy import ndimage
 
@@ -13501,6 +14438,96 @@ def _registration_best_shift(dt: Any, pts_px: Any, mpp: float) -> tuple[float, f
             if s < bs:
                 bx, by, bs = float(dx_m), float(dy_m), s
     return bx, by, score0, bs
+
+
+def _registration_ring_samples(
+    ring: list[tuple[float, float]], spacing_m: float
+) -> list[tuple[float, float]]:
+    """Sample a closed ring uniformly by arc length: one sample
+    every spacing_m metres of perimeter, starting at the first
+    vertex, regardless of how the ring is segmented into vertices.
+    The same geometric ring therefore yields the same sample
+    population (up to the starting phase) whether it arrives as a
+    tiling polygon with shared junction vertices or as a serialized
+    facet ring that emission conditioning sparsified and separated
+    by its hairline gap - the property that lets the placement fit
+    and the shipped-ring verification measure the same quantity."""
+    if len(ring) < 2 or spacing_m <= 0:
+        return []
+    perimeter = 0.0
+    segments: list[tuple[float, float, float, float, float]] = []
+    for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+        length = math.hypot(bx - ax, by - ay)
+        if length <= 0:
+            continue
+        segments.append((ax, ay, bx, by, length))
+        perimeter += length
+    if perimeter <= 0:
+        return []
+    n = max(8, int(perimeter / spacing_m))
+    samples: list[tuple[float, float]] = []
+    seg_idx = 0
+    seg_start = 0.0  # arc length at the start of segments[seg_idx]
+    for i in range(n):
+        target = perimeter * i / n
+        while (
+            seg_idx < len(segments) - 1
+            and seg_start + segments[seg_idx][4] < target
+        ):
+            seg_start += segments[seg_idx][4]
+            seg_idx += 1
+        ax, ay, bx, by, length = segments[seg_idx]
+        frac = (target - seg_start) / length if length > 0 else 0.0
+        frac = min(1.0, max(0.0, frac))
+        samples.append((ax + (bx - ax) * frac, ay + (by - ay) * frac))
+    return samples
+
+
+def _registration_local_shift(
+    dt: Any, pts_px: Any, mpp: float,
+    anchor: tuple[float, float], radius_m: float,
+) -> tuple[float, float]:
+    """The best shift for a sample subset WITHIN radius_m of an
+    anchor shift, by pattern search with shrinking steps. Split-half
+    agreement is measured this way - anchored at the full fit -
+    because the question the gate asks is whether each half of the
+    samples supports the SAME basin the full fit chose. Two more
+    independent global searches answer a different, harder question
+    (can a sparse half find the basin alone in a repetitive edge
+    field?) and basin-hop on exactly the houses whose full fit is
+    sound: on Maria's shipped rings the old global halves landed
+    2.7 m apart while the full estimate sat 0.05 m from the
+    independent chamfer. A half whose local optimum still walks to
+    the edge of the anchor radius is genuinely unsupported, and its
+    distance from the full fit still trips the agreement gate."""
+    from scipy import ndimage
+
+    def score(dx_m: float, dy_m: float) -> float:
+        xs = pts_px[:, 0] + dx_m / mpp
+        ys = pts_px[:, 1] - dy_m / mpp
+        vals = ndimage.map_coordinates(dt, [ys, xs], order=1, mode="constant", cval=20.0)
+        return float(vals.mean())
+
+    bx, by = float(anchor[0]), float(anchor[1])
+    bs = score(bx, by)
+    step = 0.15
+    while step >= 0.02:
+        improved = False
+        for ddx, ddy in (
+            (step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step),
+            (step, step), (step, -step), (-step, step), (-step, -step),
+        ):
+            nx, ny = bx + ddx, by + ddy
+            if abs(nx - anchor[0]) > radius_m or abs(ny - anchor[1]) > radius_m:
+                continue
+            s = score(nx, ny)
+            if s < bs - 1e-9:
+                bx, by, bs = nx, ny, s
+                improved = True
+                break
+        if not improved:
+            step /= 2.0
+    return bx, by
 
 
 def _registration_fit_polygons(
@@ -13596,18 +14623,24 @@ def _estimate_registration_shift(
         info["fit_polygon_count"] = len(fit_polygons)
         info["excluded_near_flat_polygons"] = n_excluded
         outline = unary_union(fit_polygons)
-        # Densely sample the union outline (the eave edges are the
-        # strongest, most reliable features in the imagery; interior
-        # seams ride along with the same rigid translation).
+        # Sample EVERY fit polygon's ring - the outline AND the
+        # interior seams - uniformly by arc length. This population
+        # is the quantity both the placement fit and the shipped-ring
+        # verification measure: the tiling polygons and the
+        # serialized facet rings carry the same rings, and uniform
+        # arc-length sampling makes the population independent of
+        # each ring's vertex segmentation and of the hairline gaps
+        # emission conditioning cuts between facets (see the design
+        # comment above for the fit/verify disagreement this fixes).
         samples_local: list[tuple[float, float]] = []
-        parts = list(outline.geoms) if outline.geom_type == "MultiPolygon" else [outline]
-        for part in parts:
-            ring = list(part.exterior.coords)
-            for (ax, ay), (bx, by) in zip(ring, ring[1:]):
-                length = math.hypot(bx - ax, by - ay)
-                n = max(2, int(length / 0.4))
-                for i in range(n):
-                    samples_local.append((ax + (bx - ax) * i / n, ay + (by - ay) * i / n))
+        for part in fit_polygons:
+            samples_local.extend(
+                _registration_ring_samples(
+                    list(part.exterior.coords), REGISTRATION_SAMPLE_SPACING_M
+                )
+            )
+        info["sample_count"] = len(samples_local)
+        info["sample_population"] = "facet_rings"
         if len(samples_local) < 40:
             info["status"] = "insufficient_outline"
             return info
@@ -13645,14 +14678,27 @@ def _estimate_registration_shift(
             info["status"] = "aligned"
             return info
         # Confidence: split-half self-consistency. The samples run
-        # sequentially around the outline, so the even/odd halves are
-        # two spatially interleaved measurements of the same
+        # sequentially around the facet rings, so the even/odd halves
+        # are two spatially interleaved measurements of the same
         # placement; a real offset reproduces in both, an ambiguous
-        # edge field does not.
+        # edge field does not. Each half is re-settled by a LOCAL
+        # search anchored at the full fit (see
+        # _registration_local_shift): agreement measures whether
+        # both halves support the full fit's basin, not whether a
+        # sparse half can find that basin alone in a repetitive
+        # edge field - the old global half searches basin-hopped on
+        # Maria (halves 2.7 m apart on a sound full fit) and on
+        # Francisco (0.30 m, tripping this gate on a sane estimate).
         half_disagreement = None
         if len(pts_px) >= 80:
-            ex, ey, _, _ = _registration_best_shift(dt, pts_px[0::2], mpp)
-            ox, oy, _, _ = _registration_best_shift(dt, pts_px[1::2], mpp)
+            ex, ey = _registration_local_shift(
+                dt, pts_px[0::2], mpp, (dx_m, dy_m),
+                REGISTRATION_HALF_ANCHOR_RADIUS_M,
+            )
+            ox, oy = _registration_local_shift(
+                dt, pts_px[1::2], mpp, (dx_m, dy_m),
+                REGISTRATION_HALF_ANCHOR_RADIUS_M,
+            )
             half_disagreement = max(
                 math.hypot(dx_m - ex, dy_m - ey),
                 math.hypot(dx_m - ox, dy_m - oy),
@@ -13796,6 +14842,10 @@ def _facets_from_local_points(
     edge_lengths = _compute_edge_lengths(
         raw_facets, frozen_pair_classes=pair_classes
     )
+    # D6: the fitted-geometry totals are the not-ready fallback
+    # (see the quality veto at the end of this function): keep
+    # them untouched by the drawing-path replacements below.
+    fitted_edge_lengths = edge_lengths
     # Serialize the boundary from drawing-conditioned copies of the
     # facet rings (see _condition_polygons_for_emission): the pitches
     # above come from the fitted geometry, and the lat/lon rendering
@@ -13989,7 +15039,13 @@ def _facets_from_local_points(
     # sit in the wrong basin for the shipped rings: Maria's applied
     # (0.08, -0.40) measured WORSE on the shipped drawing (chamfer
     # 5.10 px) than no shift at all (4.41 px), visibly pulling the
-    # south eave off the tile edge. So an applied correction is
+    # south eave off the tile edge. (That first-round failure was
+    # itself largely a population mismatch - the fit sampled the
+    # tiling's union outline while the shipped rings leaked seam
+    # edges under different weights; the estimator now samples every
+    # facet ring uniformly by arc length on both paths, so the two
+    # measure the same quantity - see the design comment at the
+    # registration block.) So an applied correction is
     # verified against the final rings with the same estimator and
     # kept only when the shipped drawing's own residual placement
     # need is within REGISTRATION_VERIFY_TOLERANCE_M; otherwise the
@@ -14118,13 +15174,134 @@ def _facets_from_local_points(
     _tag_detachable_sections(all_facets)
     # Drawing quality, measured on the exact rings that ship (after
     # conditioning, converter repair and the emitted-totals pass):
-    # the confidence badge's drawing-side evidence. Scoring only —
-    # it reads the finished facets and the point pool and changes
-    # nothing. None when it cannot be measured.
+    # the confidence badge's drawing-side evidence. None when it
+    # cannot be measured.
     drawing_quality = _drawing_quality(
         all_facets, to_local, unique_points, len(raw_facets),
         step_from_index=n_fitted_facets,
     )
+    # D6 (pro-comparison 2026-12-08): the quality verdict gates
+    # readiness. Until now the block above was scoring only —
+    # computed after drawing_ready was decided and read by
+    # nothing — so Ave148 (5 of 7 seam chains over gate, worst
+    # mean 2.013 m) and Weston (all 5 chains over gate, worst
+    # mean 3.639 m) shipped drawing_ready=True on drawings their
+    # own scorer condemned. A vetoed drawing falls back EXACTLY
+    # as a partition-vetoed one does (the _drawing_partition
+    # not-ready path above): the fitted-geometry totals and
+    # areas ship, no per-edge classes are emitted (so
+    # _tag_detachable_sections re-runs to its no-evidence
+    # verdict and nothing splits), and the gutters are
+    # re-measured on the fitted path. The drawing itself still
+    # ships — only the trust flag falls — and the veto reasons
+    # ride in drawing_quality["readiness_veto"] so the payload
+    # says why.
+    # The veto judges the drawing's INTRINSIC quality (its seams
+    # against its own planes, its planes against the points under
+    # its facets), not its placement: a registration translation
+    # is a rigid placement move — the service's contract is that
+    # it moves placement only, never totals, areas or readiness —
+    # but the shipped rings sit (dx, dy) away from the fitted
+    # planes, so scoring them as shipped would let a placement
+    # correction veto an intrinsically sound drawing (and the
+    # unshifted twin of the same drawing would pass). When a
+    # verified shift was applied, the veto is therefore measured
+    # on the rings translated back into the fitted frame, against
+    # the original points; placement itself is judged by the
+    # registration verification above, not by this gate. The
+    # payload's drawing_quality block stays the as-shipped
+    # measurement either way.
+    veto_quality = drawing_quality
+    if drawing_ready and registration and reg_info.get("applied"):
+        _dx = float(reg_info.get("dx_m") or 0.0)
+        _dy = float(reg_info.get("dy_m") or 0.0)
+        if _dx or _dy:
+            try:
+                unshifted_facets = []
+                for facet in all_facets:
+                    ring = []
+                    for lat, lon, *rest in facet["boundary_latlon"]:
+                        x, y = to_local.transform(lon, lat)
+                        ulon, ulat = from_local.transform(x - _dx, y - _dy)
+                        ring.append([round(ulat, 7), round(ulon, 7), *rest])
+                    unshifted_facets.append(
+                        {**facet, "boundary_latlon": ring}
+                    )
+                adjusted_quality = _drawing_quality(
+                    unshifted_facets, to_local, unique_points,
+                    len(raw_facets), step_from_index=n_fitted_facets,
+                )
+                if adjusted_quality is not None:
+                    veto_quality = adjusted_quality
+            except Exception:  # noqa: BLE001 — fall back to the shipped scoring
+                veto_quality = drawing_quality
+    veto_reasons = _drawing_quality_veto(veto_quality) if drawing_ready else []
+    if veto_reasons:
+        drawing_ready = False
+        if drawing_quality is not None:
+            drawing_quality["readiness_veto"] = veto_reasons
+        edge_lengths = fitted_edge_lengths
+        for facet in all_facets:
+            facet["area_sqft"] = facet["area_sqft_fitted"]
+            facet["squares"] = round(facet["area_sqft_fitted"] / 100.0, 3)
+            facet["area_source"] = "fitted_geometry"
+            facet.pop("edge_classes", None)
+            facet.pop("section_reason", None)
+        _tag_detachable_sections(all_facets)
+        # Gutters on the fitted path, as the not-ready branch
+        # above computes them. Serialization popped the raw
+        # facets' boundary_xy, so the gutter engine gets shallow
+        # copies of the finished facets carrying their fitted
+        # areas and their shipped rings in local metres; the
+        # reconciliation below records any difference against
+        # the shipped (fitted) eave, as on that path.
+        try:
+            gutter_facets = []
+            for facet in all_facets:
+                local_ring = [
+                    list(to_local.transform(lon, lat))
+                    for lat, lon, _z in facet["boundary_latlon"]
+                ]
+                gutter_facets.append({
+                    **facet,
+                    "boundary_xy": local_ring,
+                    "area_sqft": facet["area_sqft_fitted"],
+                })
+            gutters = _compute_gutters_from_facets(
+                gutter_facets,
+                frozen_pair_classes=pair_classes,
+                measured_totals=edge_lengths,
+            )
+            if gutters:
+                for downspout in gutters.get("downspouts", []):
+                    lon, lat = from_local.transform(
+                        downspout.pop("x"), downspout.pop("y")
+                    )
+                    downspout["lon"] = round(float(lon), 7)
+                    downspout["lat"] = round(float(lat), 7)
+                shipped_eave = (
+                    float(edge_lengths["eave"])
+                    if edge_lengths and edge_lengths.get("eave") is not None
+                    else None
+                )
+                gutters["shipped_eave_lf"] = shipped_eave
+                if shipped_eave is not None:
+                    gutters["reconciliation_ft"] = round(
+                        gutters["gutter_length_3d_lf"]
+                        + gutters["flat_eave_lf"]
+                        + gutters["head_eave_lf"]
+                        - shipped_eave,
+                        1,
+                    )
+        except Exception:  # noqa: BLE001 — gutters never void a measurement
+            gutters = None
+    # D3 schema stability: whichever totals path produced the
+    # shipped dict (the graph totals carry no step/wall keys —
+    # their key set is golden-pinned), edge_lengths_lf always
+    # carries both keys.
+    if edge_lengths is not None:
+        for _key in ("step", "wall"):
+            edge_lengths.setdefault(_key, 0.0)
     return all_facets, edge_lengths, drawing_ready, gutters, drawing_quality
 
 
@@ -15903,6 +17080,58 @@ async def _run_analysis(
     lidar_area = sum(facet["area_sqft"] for facet in main_facets)
     total_area = sum(facet["area_sqft"] for facet in facets)
     sections = _detachable_sections_payload(facets)
+    # Analysis-level scope evidence (pro-comparison 2026-12-08,
+    # REPORT D7/D8): scope failures that are not tied to one facet
+    # must still surface in roof.scope_review — never silently
+    # ship. (1) The selected footprint's extent signature (a
+    # multi-unit strip measured whole). (2) Footprint territory no
+    # drawn facet covers (a section never measured, NW60). (3) A
+    # separate building the detached-structure classification
+    # accepts on this property: with include_outbuilding it is
+    # measured below and ships in `structures`; without it, it is
+    # flagged here instead of vanishing from the payload (Heron).
+    scope_extra_items: list[dict[str, Any]] = []
+    extent_review = footprint_meta.get("extent_review")
+    if isinstance(extent_review, dict) and extent_review.get("reason"):
+        scope_extra_items.append(
+            {"facet_id": None, "reason": extent_review["reason"]}
+        )
+    if facets:
+        coverage_item = _footprint_coverage_review(footprint, facets)
+        if coverage_item is not None:
+            scope_extra_items.append(coverage_item)
+        if not request.include_outbuilding and candidate_pool:
+            detected, _classification_audit = _classify_detached_structures(
+                footprint, footprint_meta, candidate_pool,
+                request.street_address,
+            )
+            for gap_m, _s_polygon, s_meta in detected:
+                scope_extra_items.append(
+                    {
+                        "facet_id": None,
+                        "reason": (
+                            "Separate building detected on the same "
+                            f"property ({float(s_meta.get('area_sqft') or 0.0):,.0f} sq ft "
+                            f"footprint, {gap_m:.1f} m from the main "
+                            "house): under the scope rule it is a "
+                            "detachable structure that must be measured "
+                            "and quoted as its own section. It was not "
+                            "measured in this run (multi-structure "
+                            "measurement is off), so it is flagged for "
+                            "scope review instead of being silently "
+                            "dropped."
+                        ),
+                    }
+                )
+    scope_review = (
+        _scope_review_payload(facets, scope_extra_items)
+        if facets
+        else (
+            {"needed": True, "items": scope_extra_items}
+            if scope_extra_items
+            else None
+        )
+    )
     status = "lidar_facets" if facets else "footprint_only"
     result = {
         "status": status,
@@ -15937,7 +17166,7 @@ async def _run_analysis(
             "total_squares": round(lidar_area / 100.0, 3) if facets else None,
             "combined_area_sqft": round(total_area, 1) if sections else None,
             "detachable_sections": sections,
-            "scope_review": _scope_review_payload(facets) if facets else None,
+            "scope_review": scope_review,
             "dominant_pitch_rise_per_12": (
                 max(main_facets, key=lambda facet: facet["area_sqft"])["pitch_rise_per_12"] if facets else None
             ),

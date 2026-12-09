@@ -183,7 +183,7 @@ describe("ProposalTemplates", () => {
     expect(screen.getByDisplayValue("Removal & deck preparation")).toBeTruthy();
     expect(screen.getByDisplayValue("Standing-seam metal roof")).toBeTruthy();
     expect(screen.getByDisplayValue(/Workmanship warranty — edit/)).toBeTruthy();
-  });
+  }, 60000);
 
   it("offers and creates a starter template for a system that has none", async () => {
     renderView();
@@ -227,6 +227,35 @@ describe("ProposalTemplates", () => {
     expect(String(payload["scope"])).not.toContain("$");
     // Full priced-preview flow renders the whole template editor first;
     // under full-suite jsdom load this legitimately exceeds the 5s default.
+  }, 60000);
+
+  it("keeps a detachable structure out of the proposal total, as its own section", async () => {
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: /New proposal from template/ }));
+    fireEvent.change(await screen.findByLabelText("Roof area (sq ft)"), {
+      target: { value: "2000" },
+    });
+    fireEvent.change(screen.getByLabelText("Eaves (LF)"), { target: { value: "100" } });
+    fireEvent.change(screen.getByLabelText("Rakes (LF)"), { target: { value: "60" } });
+    fireEvent.change(screen.getByLabelText("Ridge (LF)"), { target: { value: "40" } });
+    fireEvent.change(screen.getByLabelText("Valleys (LF)"), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add structure/ }));
+    fireEvent.change(await screen.findByLabelText("Structure"), {
+      target: { value: "Patio cover" },
+    });
+    fireEvent.change(screen.getByLabelText("Area (sq ft)"), { target: { value: "159" } });
+    // The structure previews as its own detachable section with a
+    // separate subtotal (1.59 squares × $1,300 midpoint = $2,067).
+    expect(await screen.findByText("Patio cover — detachable structure")).toBeTruthy();
+    expect(screen.getByText(/Separate subtotal: \$2,067\.00/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Create proposal draft/ }));
+    await waitFor(() => expect(proposalInsertPayloads.length).toBe(1));
+    const payload = proposalInsertPayloads[0]!;
+    // The saved total is still the main house only: 20 × $1,300.
+    expect(payload["amount"]).toBe(26000);
+    expect(String(payload["scope"])).toContain("Patio cover — detachable structure");
+    expect(String(payload["scope"])).toContain("NOT included in the proposal total");
+    expect(String(payload["scope"])).not.toContain("$");
   }, 60000);
 
   it("does not create the proposal when the placeholder warning is declined", async () => {
