@@ -482,12 +482,16 @@ const TIME_SAVED: { task: string; byHand: string; withCrm: string }[] = [
   },
 ];
 
-const COMPARISON: { label: string; roofr: string; ours: string }[] = [
+const COMPARISON: { label: string; roofr: string; ours?: string; oursLines?: string[] }[] = [
   { label: "Monthly plans", roofr: "$109–$349/mo", ours: "$79–$249/mo" },
   {
     label: "Measurements included",
     roofr: "None — every report costs extra",
-    ours: "3/mo on Starter · 8/mo on Pro · unlimited on Scale",
+    oursLines: [
+      "Starter — $79/mo · 3 measurements included / month",
+      "Pro — $149/mo · 8 measurements included / month",
+      "Scale — $249/mo · unlimited measurements",
+    ],
   },
   {
     label: "Extra measurements",
@@ -797,9 +801,22 @@ function ForRoofersPage() {
                     <dt className="text-xs font-bold uppercase tracking-wider text-navy-foreground/50">
                       {row.label}
                     </dt>
-                    <dd className="mt-1 flex items-start gap-2 font-semibold">
-                      <Check className="mt-0.5 size-4 shrink-0 text-primary-glow" />
-                      {row.ours}
+                    <dd className="mt-1 font-semibold">
+                      {row.oursLines ? (
+                        <ul className="space-y-1.5">
+                          {row.oursLines.map((line) => (
+                            <li key={line} className="flex items-start gap-2">
+                              <Check className="mt-0.5 size-4 shrink-0 text-primary-glow" />
+                              {line}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <span className="flex items-start gap-2">
+                          <Check className="mt-0.5 size-4 shrink-0 text-primary-glow" />
+                          {row.ours}
+                        </span>
+                      )}
                     </dd>
                   </div>
                 ))}
@@ -813,9 +830,9 @@ function ForRoofersPage() {
       <section id="pricing" className="mx-auto max-w-7xl scroll-mt-24 px-4 py-20 sm:px-6 md:py-28">
         <Reveal>
           <SectionHeading eyebrow="Pricing" title="One price. Honest allowances." align="center">
-            Every plan carries a monthly measurement allowance — 3 on Starter, 8 on Pro, unlimited
-            on Scale. Past the allowance, extra measurements are $15 each, and only ever on Starter
-            and Pro.
+            Starter is $79/mo with 3 measurements included each month, Pro is $149/mo with 8
+            included, and Scale is $249/mo with unlimited measurements. Past the included amount,
+            extra measurements are $15 each, and only ever on Starter and Pro.
           </SectionHeading>
         </Reveal>
         <div className="mt-12 grid items-stretch gap-5 lg:grid-cols-3">
