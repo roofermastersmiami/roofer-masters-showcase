@@ -4439,6 +4439,31 @@ def _fitted_pair_classification(
 _RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG = 135.0
 
 
+# The EMITTED demotion's opposing-azimuth floor (round 10,
+# Weston ridge↔hip totals convention). The emitted demotion
+# carried no azimuth guard at all until round 10, so the drawn
+# totals demoted Weston's (1,3) chain to hip (drawn hip 82.3 /
+# ridge 33.6 against the pro's 0.0 / 87.5) while the fitted
+# totals and the drawing-quality scorer — whose chord test
+# reads the same chain — classed it ridge. The guard is the
+# fitted path's, but its floor is calibrated on the EMITTED
+# population, which is not the fitted one: the pairs the
+# emitted demotion actually DECIDES (level chain + shortfall
+# over tolerance), measured on live geometry and the D1
+# fixtures, are Weston's (1,3) at 179.1° (pro ridge; shortfall
+# +0.43) and Maria's (2,4) west seam at 165.8° (pro hip;
+# shortfall +0.38, level on both sides — the D1 pinned
+# behaviour: a subordinate shoulder, not a section ridge).
+# Francisco's (4,5) at 169.5° is pro ridge and never triggers
+# (shortfall +0.19/+0.16, under tolerance). The floor sits in
+# the measured gap (165.8, 169.5). The fitted path keeps its
+# own 135° floor above: its band population differs — NW60's
+# fitted (0,2) pair at 154.0° (level, shortfall +0.62) is a
+# pro ridge the fitted demotion must never reach, and no
+# fitted pair in the band demotes on the pro evidence.
+_EMITTED_RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG = 167.0
+
+
 def _gradient_azimuth_diff_deg(
     plane_i: tuple[float, float, float],
     plane_j: tuple[float, float, float],
@@ -9135,7 +9160,24 @@ def _demote_subordinate_ridges(
     valley to the main slope tops out above its own ridge, and
     the unguarded population demoted that ridge toward hip).
     Maria's pinned shoulder is unaffected: both its facets'
-    tops there are set by peak seams."""
+    tops there are set by peak seams.
+
+    Round 10 (Weston ridge↔hip totals convention): the fitted
+    path's demotion (_demote_fitted_subordinate_ridges) also
+    carries the study's second guard — an OPPOSING pair (two
+    slopes draining away from each other) is never demoted,
+    because its level seam is a section ridge by the pros'
+    convention however much higher a bigger section's ridge
+    sits. This emitted demotion was missing that guard, so the
+    two paths disagreed: at Weston the drawn totals demoted
+    the (1,3) pair (azimuth difference 179.1°) to hip (drawn
+    hip 82.3 / ridge 33.6 against the pro's 0.0 / 87.5) while
+    the fitted totals and the drawing-quality scorer — whose
+    chord test reads the same chain — classed it ridge. The
+    guard is applied here with the emitted path's own floor
+    (_EMITTED_RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG, calibrated on
+    the emitted population), so drawn totals, fitted totals
+    and the scorer read one convention."""
     if not any(cls == "ridge" for cls in pair_classes.values()):
         return
     seam_top: dict[int, float] = {}
@@ -9171,6 +9213,14 @@ def _demote_subordinate_ridges(
             continue
         i, j = sorted(pair)
         if curved and (i in curved or j in curved):
+            continue
+        if (
+            _gradient_azimuth_diff_deg(plane_models[i], plane_models[j])
+            >= _EMITTED_RIDGE_DEMOTE_OPPOSING_AZIMUTH_DEG
+        ):
+            # Opposing pair: a section ridge by the pros'
+            # convention (round 3 study; see the docstring) —
+            # never a subordinate shoulder.
             continue
         # Only near-level chains are demoted (see
         # _EMITTED_RIDGE_DEMOTE_MAX_SLOPE): the chain's own
@@ -10050,6 +10100,152 @@ def _facet_segment_keys(facet: dict[str, Any]) -> list[tuple]:
     return keys
 
 
+# Point-population height evidence for the scope tagger (round
+# 10, item 2): the tagger's height tests (the section's top, the
+# junction's house-side top, the joined facet's height band) were
+# read on the shipped rings' vertices — each facet's own PLANE
+# evaluated at tiling vertices. A tiling vertex can sit past the
+# physical section (the tiling fills to hull corners), so the
+# plane reading extrapolates upslope past the roof that exists:
+# round 8's hull-evidence tagger died of exactly this (a 62%
+# band reading on geometry the scan never saw), and round 9's
+# span front-end inherited it through heights. The LiDAR points
+# assigned to a facet cannot extrapolate — they stop where the
+# surface stops — so the same three quantities are also measured
+# on the point population: a point belongs to the facet whose
+# ring (plus a small edge tolerance, since returns stop short of
+# the true edge) contains it and whose plane it lies on within
+# the service's standing evidence residual, choosing the closest
+# plane when several facets claim it. Heights are the points'
+# own z, never a plane evaluation. The junction top per seam
+# reads the OUTSIDE facet's plane at the border projections of
+# its assigned points near the shared border — the border
+# itself from the shipped rings' shared boundary (the
+# labelling tiling's adjacency, not hull spans). The plane is
+# evaluated only where points actually are: a tiling seam that
+# runs past the physical junction has no points voting there,
+# so the reading cannot extrapolate along it; and a point's
+# own z is NOT used for the seam top, because a corridor of
+# points beside the line includes returns up the slope past it
+# (at SW302 a raw corridor maximum read the junction 0.13 m
+# high and refused a corroborated split). Where a facet or
+# seam has no assigned points, the tagger falls back to the
+# ring reading for that quantity, so the point evidence can
+# only replace an extrapolation with a measurement, never
+# remove evidence.
+_TAGGER_POINT_RING_TOLERANCE_M = 0.30
+_TAGGER_SEAM_CORRIDOR_M = 0.75
+_TAGGER_MIN_SHARED_BORDER_M = 0.5
+
+
+def _attach_point_height_evidence(
+    facets: list[dict[str, Any]],
+    points: np.ndarray | None,
+    to_local: Any,
+) -> None:
+    """Measure the tagger's height evidence on the LiDAR point
+    population and stash it on the facets (in place): `_point_z`
+    = (lo, hi) of the facet's assigned points' own z, and
+    `_seam_point_zmax` = {other facet index: highest assigned
+    point of THIS facet within the seam corridor of their shared
+    border}. See the constants above. Best-effort: any failure
+    leaves the facets untouched and the tagger reads the rings
+    exactly as before."""
+    if points is None or len(points) == 0 or len(facets) < 2:
+        return
+    try:
+        from shapely import contains_xy
+
+        rings: list[Any] = []
+        planes: list[tuple[float, float, float] | None] = []
+        for facet in facets:
+            ring = facet.get("boundary_latlon") or []
+            model = (facet.get("plane_model") or {}).get(
+                "z_equals_ax_plus_by_plus_c"
+            )
+            if len(ring) < 3 or not model:
+                rings.append(None)
+                planes.append(None)
+                continue
+            local_ring = [
+                to_local.transform(float(lon), float(lat))
+                for lat, lon, *_z in ring
+            ]
+            rings.append(Polygon(local_ring))
+            planes.append(
+                (float(model[0]), float(model[1]), float(model[2]))
+            )
+        xs = np.asarray(points[:, 0], dtype=float)
+        ys = np.asarray(points[:, 1], dtype=float)
+        zs = np.asarray(points[:, 2], dtype=float)
+        # Assignment: among facets whose ring (+ tolerance)
+        # contains the point and whose plane it lies on within
+        # the evidence residual, the closest plane owns it.
+        best_resid = np.full(len(points), np.inf)
+        owner = np.full(len(points), -1, dtype=int)
+        for i, (ring_poly, plane) in enumerate(zip(rings, planes)):
+            if ring_poly is None or plane is None:
+                continue
+            a, b, c = plane
+            resid = np.abs(zs - (a * xs + b * ys + c))
+            inside = contains_xy(
+                ring_poly.buffer(_TAGGER_POINT_RING_TOLERANCE_M), xs, ys
+            )
+            claim = (
+                inside
+                & (resid <= COVERAGE_EVIDENCE_RESIDUAL_M)
+                & (resid < best_resid)
+            )
+            owner[claim] = i
+            best_resid[claim] = resid[claim]
+        for i, facet in enumerate(facets):
+            mine = owner == i
+            if not mine.any():
+                continue
+            facet["_point_z"] = (
+                float(zs[mine].min()),
+                float(zs[mine].max()),
+            )
+        # Junction tops: per pair sharing a real border, each
+        # side's highest assigned point within the corridor.
+        for i in range(len(facets)):
+            if rings[i] is None:
+                continue
+            for j in range(i + 1, len(facets)):
+                if rings[j] is None:
+                    continue
+                shared = rings[i].boundary.intersection(
+                    rings[j].boundary
+                )
+                if shared.is_empty or shared.length < (
+                    _TAGGER_MIN_SHARED_BORDER_M
+                ):
+                    continue
+                corridor = shared.buffer(_TAGGER_SEAM_CORRIDOR_M)
+                near = contains_xy(corridor, xs, ys)
+                for side, other in ((i, j), (j, i)):
+                    sel = np.where(near & (owner == side))[0]
+                    if not len(sel):
+                        continue
+                    plane = planes[side]
+                    if plane is None:
+                        continue
+                    a, b, c = plane
+                    top = -math.inf
+                    for idx in sel:
+                        pt = Point(float(xs[idx]), float(ys[idx]))
+                        proj = shared.interpolate(shared.project(pt))
+                        top = max(top, a * proj.x + b * proj.y + c)
+                    if top > -math.inf:
+                        facets[side].setdefault(
+                            "_seam_point_zmax", {}
+                        )[other] = float(top)
+    except Exception:  # noqa: BLE001 — evidence is best-effort
+        for facet in facets:
+            facet.pop("_point_z", None)
+            facet.pop("_seam_point_zmax", None)
+
+
 def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     """Tag every facet with its structure membership (in place):
     `structure` ("main_house" | "detachable"), `section_id` and
@@ -10128,6 +10324,17 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                             entry["zmax"][i] = max(
                                 zmax, entry["zmax"].get(i, zmax)
                             )
+    # Round 10, item 2: where the point population measured a
+    # seam's per-side top, it replaces the ring-vertex reading in
+    # the seam table (the ring z is the facet's plane evaluated at
+    # tiling vertices, which extrapolates past the physical
+    # section; the points cannot — see
+    # _attach_point_height_evidence).
+    for (i, j), entry in seams.items():
+        for side, other in ((i, j), (j, i)):
+            zmax_map = facets[side].get("_seam_point_zmax") or {}
+            if other in zmax_map:
+                entry["zmax"][side] = float(zmax_map[other])
     flat = [
         i
         for i, facet in enumerate(facets)
@@ -10161,6 +10368,18 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             for p in (facets[i].get("boundary_latlon") or [])
             if len(p) > 2
         ]
+
+    def _facet_z_range(i: int) -> tuple[float, float] | None:
+        # The facet's height band: the point population's own
+        # (lo, hi) when measured (round 10, item 2 — points stop
+        # where the surface stops), else the ring vertices' range.
+        point_z = facets[i].get("_point_z")
+        if point_z is not None:
+            return float(point_z[0]), float(point_z[1])
+        zs = _ring_zs(i)
+        if not zs:
+            return None
+        return min(zs), max(zs)
 
     section_no = 0
     for members in components.values():
@@ -10204,7 +10423,11 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             set().union(*external.values()) if external else set()
         )
         comp_max_z = max(
-            (max(_ring_zs(i)) for i in members if _ring_zs(i)),
+            (
+                zr[1]
+                for i in members
+                if (zr := _facet_z_range(i)) is not None
+            ),
             default=None,
         )
         below_eaves = (
@@ -10225,10 +10448,10 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
         # scope-review reason when it is what keeps the section in.
         junction_band_worst: float | None = None
         for outside, seam_top in junction_zmax_by_outside.items():
-            zs = _ring_zs(outside)
-            if not zs:
+            z_range = _facet_z_range(outside)
+            if z_range is None:
                 continue
-            band_lo, band_hi = min(zs), max(zs)
+            band_lo, band_hi = z_range
             rise = band_hi - band_lo
             ratio = (
                 0.0
@@ -18323,7 +18546,17 @@ def _facets_from_local_points(
     # finished facets — the reconciled seam classes and the ring
     # heights are the structural evidence, so this runs last. The
     # headline downstream sums main-house facets only.
+    # Round 10, item 2: the tagger's height tests are measured on
+    # the LiDAR point population first (points cannot extrapolate
+    # past the physical section the way plane-evaluated ring
+    # vertices can); the ring readings remain the fallback. The
+    # evidence is consumed by the tag call and popped — it is
+    # working state, not payload.
+    _attach_point_height_evidence(all_facets, unique_points, to_local)
     _tag_detachable_sections(all_facets)
+    for facet in all_facets:
+        facet.pop("_point_z", None)
+        facet.pop("_seam_point_zmax", None)
     # Drawing quality, measured on the exact rings that ship (after
     # conditioning, converter repair and the emitted-totals pass):
     # the confidence badge's drawing-side evidence. None when it
