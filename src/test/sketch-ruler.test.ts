@@ -73,4 +73,34 @@ describe("rulerTicks", () => {
     expect(rulerTicks(0, 960).major).toEqual([]);
     expect(rulerTicks(10, 0).major).toEqual([]);
   });
+
+  it("with a drawing offset, ticks land on drawing-coordinate multiples", () => {
+    // The camera has panned so drawing coordinate 13 ft sits at
+    // px 0: ticks stay on round drawing multiples (20, 30, …) and
+    // their px positions shift by the offset — the numbers travel
+    // with the roof instead of restarting at the screen corner.
+    const { major } = rulerTicks(10, 960, undefined, 13);
+    expect(major[0]).toEqual({ px: 70, feet: 20 });
+    expect(major[major.length - 1]!.feet).toBe(100);
+    for (const tick of major) {
+      expect(tick.feet % 10).toBe(0);
+      expect(tick.px).toBe((tick.feet - 13) * 10);
+    }
+  });
+
+  it("handles a negative drawing offset (origin off-screen right)", () => {
+    const { major } = rulerTicks(10, 960, undefined, -25);
+    expect(major[0]).toEqual({ px: 50, feet: -20 });
+    expect(major.some((tick) => tick.feet === 0 && tick.px === 250)).toBe(true);
+  });
+
+  it("the same drawing coordinate reads the same label at any pan", () => {
+    const atRest = rulerTicks(10, 960);
+    const panned = rulerTicks(10, 960, undefined, 13);
+    const restTick = atRest.major.find((tick) => tick.feet === 50)!;
+    const pannedTick = panned.major.find((tick) => tick.feet === 50)!;
+    // Same label, and the panned tick sits exactly the offset's
+    // worth of pixels to the left.
+    expect(pannedTick.px).toBe(restTick.px - 130);
+  });
 });

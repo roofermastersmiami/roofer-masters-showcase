@@ -2031,19 +2031,29 @@ export function SketchEditor({
      and left canvas edges, sampled from the editor's own
      unprojection (100 screen px → its true plan distance), so the
      rulers read true ground distance at the current zoom/pan and
-     stay honest under view rotation. Ticks come from
-     src/lib/sketch-ruler.ts — no second scale source. */
+     stay honest under view rotation. The tick LABELS are drawing
+     coordinates — feet from the drawing's origin along each view
+     axis — so the numbers travel with the roof when the camera
+     pans and the tick under a corner reads that corner's own
+     position. Ticks come from src/lib/sketch-ruler.ts — no second
+     scale source. */
   const ruler = (() => {
     if (view !== "sketch") return null;
     const origin = unproject(0, 0, 0);
     const right = unproject(100, 0, 0);
     const down = unproject(0, 100, 0);
-    const feetAcross100 = Math.hypot(right.x - origin.x, right.z - origin.z);
-    const feetDown100 = Math.hypot(down.x - origin.x, down.z - origin.z);
+    const across = { x: right.x - origin.x, z: right.z - origin.z };
+    const downVec = { x: down.x - origin.x, z: down.z - origin.z };
+    const feetAcross100 = Math.hypot(across.x, across.z);
+    const feetDown100 = Math.hypot(downVec.x, downVec.z);
     if (!(feetAcross100 > 0) || !(feetDown100 > 0)) return null;
+    // The canvas corner's drawing coordinate along each axis: the
+    // corner plan point projected onto the axis unit vector.
+    const topOffsetFt = (origin.x * across.x + origin.z * across.z) / feetAcross100;
+    const leftOffsetFt = (origin.x * downVec.x + origin.z * downVec.z) / feetDown100;
     return {
-      top: rulerTicks(100 / feetAcross100, size.w),
-      left: rulerTicks(100 / feetDown100, size.h),
+      top: rulerTicks(100 / feetAcross100, size.w, undefined, topOffsetFt),
+      left: rulerTicks(100 / feetDown100, size.h, undefined, leftOffsetFt),
     };
   })();
 
@@ -3233,44 +3243,49 @@ export function SketchEditor({
                 feet along the top and left canvas edges, derived
                 from the editor's own projection — they rescale and
                 scroll with the camera, so what the ruler says is
-                what a segment measures. Overlays sit OUTSIDE the
-                drawing svg and never take pointer events. */}
+                what a segment measures. The strips are deliberately
+                chunky and high-contrast (26 px, near-solid backing,
+                11 px labels): the first version's 18 px translucent
+                strip with 9 px labels was on the canvas but Fredy
+                could not see it on a phone over a bright aerial.
+                Overlays sit OUTSIDE the drawing svg and never take
+                pointer events. */}
               {ruler && (
                 <>
                   <div
-                    className="pointer-events-none absolute left-[18px] top-0"
-                    style={{ width: Math.max(0, size.w - 18), height: 18 }}
+                    className="pointer-events-none absolute left-[26px] top-0"
+                    style={{ width: Math.max(0, size.w - 26), height: 26 }}
                     data-testid="sketch-ruler-top"
                     aria-hidden="true"
                   >
-                    <svg width={Math.max(0, size.w - 18)} height={18}>
-                      <rect width="100%" height={18} fill="rgba(0,0,0,0.55)" />
+                    <svg width={Math.max(0, size.w - 26)} height={26}>
+                      <rect width="100%" height={26} fill="rgba(0,0,0,0.85)" />
                       {ruler.top.minor
-                        .filter((tick) => tick.px >= 18)
+                        .filter((tick) => tick.px >= 26)
                         .map((tick) => (
                           <line
                             key={`tm${tick.px}`}
-                            x1={tick.px - 18}
-                            y1={13}
-                            x2={tick.px - 18}
-                            y2={18}
-                            stroke="rgba(255,255,255,0.45)"
+                            x1={tick.px - 26}
+                            y1={19}
+                            x2={tick.px - 26}
+                            y2={26}
+                            stroke="rgba(255,255,255,0.5)"
                             strokeWidth={1}
                           />
                         ))}
                       {ruler.top.major
-                        .filter((tick) => tick.px >= 18)
+                        .filter((tick) => tick.px >= 26)
                         .map((tick) => (
                           <g key={`tM${tick.feet}`}>
                             <line
-                              x1={tick.px - 18}
-                              y1={8}
-                              x2={tick.px - 18}
-                              y2={18}
-                              stroke="rgba(255,255,255,0.9)"
+                              x1={tick.px - 26}
+                              y1={12}
+                              x2={tick.px - 26}
+                              y2={26}
+                              stroke="rgba(255,255,255,0.95)"
                               strokeWidth={1}
                             />
-                            <text x={tick.px - 18 + 3} y={11} fontSize={9} fill="#ffffff">
+                            <text x={tick.px - 26 + 3} y={12} fontSize={11} fill="#ffffff">
                               {tick.feet}
                             </text>
                           </g>
@@ -3278,45 +3293,45 @@ export function SketchEditor({
                     </svg>
                   </div>
                   <div
-                    className="pointer-events-none absolute left-0 top-[18px]"
-                    style={{ width: 18, height: Math.max(0, size.h - 18) }}
+                    className="pointer-events-none absolute left-0 top-[26px]"
+                    style={{ width: 26, height: Math.max(0, size.h - 26) }}
                     data-testid="sketch-ruler-left"
                     aria-hidden="true"
                   >
-                    <svg width={18} height={Math.max(0, size.h - 18)}>
-                      <rect width={18} height="100%" fill="rgba(0,0,0,0.55)" />
+                    <svg width={26} height={Math.max(0, size.h - 26)}>
+                      <rect width={26} height="100%" fill="rgba(0,0,0,0.85)" />
                       {ruler.left.minor
-                        .filter((tick) => tick.px >= 18)
+                        .filter((tick) => tick.px >= 26)
                         .map((tick) => (
                           <line
                             key={`lm${tick.px}`}
-                            x1={13}
-                            y1={tick.px - 18}
-                            x2={18}
-                            y2={tick.px - 18}
-                            stroke="rgba(255,255,255,0.45)"
+                            x1={19}
+                            y1={tick.px - 26}
+                            x2={26}
+                            y2={tick.px - 26}
+                            stroke="rgba(255,255,255,0.5)"
                             strokeWidth={1}
                           />
                         ))}
                       {ruler.left.major
-                        .filter((tick) => tick.px >= 18)
+                        .filter((tick) => tick.px >= 26)
                         .map((tick) => (
                           <g key={`lM${tick.feet}`}>
                             <line
-                              x1={8}
-                              y1={tick.px - 18}
-                              x2={18}
-                              y2={tick.px - 18}
-                              stroke="rgba(255,255,255,0.9)"
+                              x1={12}
+                              y1={tick.px - 26}
+                              x2={26}
+                              y2={tick.px - 26}
+                              stroke="rgba(255,255,255,0.95)"
                               strokeWidth={1}
                             />
                             <text
-                              x={11}
-                              y={tick.px - 18 - 3}
-                              fontSize={9}
+                              x={13}
+                              y={tick.px - 26 - 3}
+                              fontSize={11}
                               fill="#ffffff"
                               textAnchor="end"
-                              transform={`rotate(-90 11 ${tick.px - 18 - 3})`}
+                              transform={`rotate(-90 13 ${tick.px - 26 - 3})`}
                             >
                               {tick.feet}
                             </text>
@@ -3325,8 +3340,8 @@ export function SketchEditor({
                     </svg>
                   </div>
                   <div
-                    className="pointer-events-none absolute left-0 top-0 flex items-center justify-center bg-black/55 text-[8px] font-bold text-white"
-                    style={{ width: 18, height: 18 }}
+                    className="pointer-events-none absolute left-0 top-0 flex items-center justify-center bg-black/85 text-[10px] font-bold text-white"
+                    style={{ width: 26, height: 26 }}
                     aria-hidden="true"
                   >
                     ft

@@ -53,6 +53,28 @@ function renderEditor() {
   return { ...utils, onDone, onCancel };
 }
 
+describe("SketchEditor — measurement rulers (Edit Sketch)", () => {
+  it("renders top and left rulers, visible by default, with drawing-coordinate labels", () => {
+    const { getByTestId } = renderEditor();
+    const top = getByTestId("sketch-ruler-top");
+    const left = getByTestId("sketch-ruler-left");
+    // The strips are the chunky high-contrast version (26 px) —
+    // the original 18 px translucent strip was on the canvas but
+    // Fredy could not see it on a phone over a bright aerial.
+    expect(top.getAttribute("style")).toContain("height: 26px");
+    expect(left.getAttribute("style")).toContain("width: 26px");
+    const labels = [...top.querySelectorAll("text")].map((el) => el.textContent ?? "");
+    expect(labels.length).toBeGreaterThan(3);
+    // Labels are drawing feet: consecutive multiples of one step.
+    const values = labels.map((label) => Number(label));
+    expect(values.every((value) => Number.isFinite(value))).toBe(true);
+    const step = values[1]! - values[0]!;
+    expect(step).toBeGreaterThan(0);
+    expect(values.every((value) => value % step === 0)).toBe(true);
+    expect(left.querySelectorAll("text").length).toBeGreaterThan(3);
+  });
+});
+
 describe("SketchEditor", () => {
   it("renders the reference layout: toolbar modes, drawing options, edge actions", () => {
     renderEditor();
