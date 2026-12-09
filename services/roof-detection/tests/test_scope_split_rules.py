@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 from fastapi.testclient import TestClient
-from shapely.geometry import Polygon, mapping
+from shapely.geometry import Point, Polygon, mapping
 
 import main as roof_service
 from main import (
@@ -290,6 +290,114 @@ def test_get_footprint_records_extent_review_for_a_strip(monkeypatch):
     assert any(
         "scope review" in basis for basis in metadata["selection"]["basis"]
     )
+
+
+# ----------------------------------------------------------------
+# (b2) Parcel unit bounding (round 7): when the extent signature
+# fires and the county parcel layer independently puts the subject
+# unit on its own parcel inside the strip, the measured footprint
+# is the building's share of that parcel — two county layers
+# corroborating the unit boundary. Any missing corroboration keeps
+# the whole-strip measurement plus the extent scope review.
+# ----------------------------------------------------------------
+
+# The subject unit's parcel: covers the western ~40% of the strip
+# (and ground beyond it), so the strip ∩ parcel is the unit's
+# share of the building, ~2,800 sq ft.
+_UNIT_PARCEL = Polygon([
+    (-80.31612, 25.91319), (-80.31596, 25.91319),
+    (-80.31596, 25.91340), (-80.31612, 25.91340),
+    (-80.31612, 25.91319),
+])
+# A parcel covering the whole strip: the intersection is the whole
+# building, which corroborates nothing about a unit boundary.
+_WHOLE_PARCEL = Polygon([
+    (-80.31612, 25.91319), (-80.31576, 25.91319),
+    (-80.31576, 25.91340), (-80.31612, 25.91340),
+    (-80.31612, 25.91319),
+])
+
+
+def _fake_client_with_parcel(features, parcel):
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, params=None):
+            if "Parcelpoly_gdb" in url:
+                feats = [] if parcel is None else [{
+                    "type": "Feature",
+                    "properties": {"OBJECTID": 77, "FOLIO": "3220140150370"},
+                    "geometry": mapping(parcel),
+                }]
+                return _FakeResponse({"features": feats})
+            if "Broward_BuildingFootPrints" in url:
+                return _FakeResponse({"features": features})
+            return _FakeResponse({"features": []})
+
+        async def post(self, *args, **kwargs):
+            return _FakeResponse({"elements": []})
+
+    return FakeAsyncClient
+
+
+def test_get_footprint_bounds_a_strip_to_the_address_parcel(monkeypatch):
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _fake_client_with_parcel([_broward_feature(11, _STRIP)], _UNIT_PARCEL),
+    )
+    polygon, metadata = asyncio.run(
+        roof_service.get_footprint(
+            *_STRIP_UNIT_POINT, "7136 Strip Court, Miami Lakes, FL 33014"
+        )
+    )
+    bounding = metadata.get("parcel_unit_bounding")
+    assert bounding is not None
+    assert bounding["folio"] == "3220140150370"
+    assert bounding["full_building_area_sqft"] > 6000.0
+    assert 800.0 <= bounding["unit_area_sqft"] <= 6000.0
+    # The measured polygon is the unit's share, not the whole strip.
+    assert metadata["area_sqft"] == bounding["unit_area_sqft"]
+    assert polygon.area < _STRIP.area
+    assert polygon.covers(Point(_STRIP_UNIT_POINT[1], _STRIP_UNIT_POINT[0]))
+    # The extent flag clears once the footprint is the unit itself.
+    assert metadata.get("extent_review") is None
+
+
+def test_get_footprint_keeps_strip_when_parcel_corroborates_nothing(monkeypatch):
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _fake_client_with_parcel([_broward_feature(11, _STRIP)], _WHOLE_PARCEL),
+    )
+    polygon, metadata = asyncio.run(
+        roof_service.get_footprint(
+            *_STRIP_UNIT_POINT, "7136 Strip Court, Miami Lakes, FL 33014"
+        )
+    )
+    assert metadata.get("parcel_unit_bounding") is None
+    assert metadata.get("extent_review") is not None
+    assert polygon.area == pytest.approx(_STRIP.area)
+
+
+def test_get_footprint_keeps_strip_without_a_parcel_match(monkeypatch):
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _fake_client_with_parcel([_broward_feature(11, _STRIP)], None),
+    )
+    polygon, metadata = asyncio.run(
+        roof_service.get_footprint(
+            *_STRIP_UNIT_POINT, "7136 Strip Court, Miami Lakes, FL 33014"
+        )
+    )
+    assert metadata.get("parcel_unit_bounding") is None
+    assert metadata.get("extent_review") is not None
+    assert polygon.area == pytest.approx(_STRIP.area)
 
 
 # ----------------------------------------------------------------
