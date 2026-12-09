@@ -3543,6 +3543,41 @@ def _line_components(geometry: Any) -> list[Any]:
     return []
 
 
+# Ridge/hip split for a peak seam (D1 fix, pro-comparison
+# 2026-12-08). The split used to read the slope along the two
+# planes' intersection line against a single absolute threshold
+# (0.14): a line is a RIDGE when it runs level, a HIP when it
+# slopes down from a ridge end to an eave corner. But the slope
+# along a hip is not absolute — for two facets meeting at a
+# right angle in plan it is ~0.71x the facets' own gradient, so
+# on a low-pitch roof (2/12, gradient ~0.17) a true hip's line
+# slopes only ~0.12 and the absolute threshold read EVERY hip
+# as a ridge (Heron: a textbook hip roof shipped with hip 0.0
+# and ridge +174% against the pro's main-house figure; Maria's
+# hips sit at 0.144, one rounding step from the same flip).
+# The invariant is the slope along the line RELATIVE to the
+# facets' own steepness: a ridge runs along both facets'
+# contours (slope along ~0 whatever the pitch), a hip descends
+# at a substantial share of the pitch. The cap below keeps the
+# historic 0.14 absolute ceiling for steep roofs and scales
+# down with the shallower facet's gradient on flat ones.
+_RIDGE_SLOPE_ALONG_MAX = 0.14
+_RIDGE_SLOPE_ALONG_GRAD_SHARE = 0.40
+
+
+def _peak_class(
+    slope_along: float, grad_a: float, grad_b: float
+) -> str:
+    """Ridge/hip verdict for a peak seam whose intersection line
+    slopes `slope_along` (rise over plan run), given the two
+    facets' gradient magnitudes. See the D1 note above."""
+    shallower = min(grad_a, grad_b)
+    cap = _RIDGE_SLOPE_ALONG_MAX
+    if shallower > 1e-9:
+        cap = min(cap, _RIDGE_SLOPE_ALONG_GRAD_SHARE * shallower)
+    return "ridge" if slope_along <= cap else "hip"
+
+
 def _shared_edge_span(
     poly_i: Polygon, a_i: float, b_i: float, c_i: float, pitch_i: float,
     poly_j: Polygon, a_j: float, b_j: float, c_j: float, pitch_j: float,
@@ -3627,7 +3662,11 @@ def _shared_edge_span(
         classification = "pitch_change"
     elif edge_z > chord_z:
         slope_along = abs(dz) / horizontal
-        classification = "ridge" if slope_along <= 0.14 else "hip"
+        classification = _peak_class(
+            slope_along,
+            math.hypot(a_i, b_i),
+            math.hypot(a_j, b_j),
+        )
     else:
         classification = "valley"
     seam = LineString([
@@ -5977,7 +6016,11 @@ def _classify_pair_local_chord(
         dx, dy = -plane_i[1] + plane_j[1], plane_i[0] - plane_j[0]
         horizontal = math.hypot(dx, dy)
         slope_along = abs(dz) / horizontal if horizontal > 1e-9 else 0.0
-        return "ridge" if slope_along <= 0.14 else "hip"
+        return _peak_class(
+            slope_along,
+            math.hypot(plane_i[0], plane_i[1]),
+            math.hypot(plane_j[0], plane_j[1]),
+        )
     return "valley"
 
 
@@ -6050,7 +6093,11 @@ def _classify_pair_curved_chord(
         slope_along = abs(
             ((ga * ux + gb * uy) + (plane_o[0] * ux + plane_o[1] * uy)) / 2.0
         )
-        return "ridge" if slope_along <= 0.14 else "hip"
+        return _peak_class(
+            slope_along,
+            math.hypot(ga, gb),
+            math.hypot(plane_o[0], plane_o[1]),
+        )
     return "valley"
 
 
@@ -6128,9 +6175,26 @@ def _perimeter_edge_class(
     if alignment < 0.5:
         return "eave"
     outward_flow = downslope_x * nx + downslope_y * ny
-    if outward_flow <= _PERIMETER_RAKE_MAX_OUTWARD_FLOW:
-        return "rake"
-    return "eave"
+    if outward_flow > _PERIMETER_RAKE_MAX_OUTWARD_FLOW:
+        return "eave"
+    # The inward side needs a bound too (D1 perimeter leak,
+    # pro-comparison 2026-12-08): the old one-sided test let ANY
+    # inward-flowing diagonal pass as a rake, and on near-flat
+    # sections — whose fitted gradient direction is noise — that
+    # is how Ballantrae's flat roof shipped 173 ft of rake
+    # (cross-flow −0.65..−0.76 at alignment 0.65–0.76) and
+    # Heron's flat section 16 ft (−0.36..−0.38 at 0.93), while
+    # eave ran short at 7 of 9 houses. But the inward bound must
+    # scale with alignment, not sit at the outward 0.15: a real
+    # gable end whose plan is rotated against the slope direction
+    # legitimately runs at cross-flow −0.27 with alignment 0.96
+    # (Miramar's 4.3/12 gable chain; Francisco's cover edge sits
+    # at −0.15/0.99). The bound below — the downslope may lean
+    # at most ~19° inward off the segment line — separates the
+    # two populations with room on both sides.
+    if outward_flow < -0.35 * alignment:
+        return "eave"
+    return "rake"
 
 
 def _perimeter_totals(
@@ -6516,6 +6580,59 @@ _EMITTED_FLOW_TOWARD_MIN = 0.02
 # border between sections, not a feature — a pitch change.
 _EMITTED_PEAK_LINE_MAX_DIST_M = 1.0
 
+# A ring segment whose midpoint sits within this distance of the
+# union outline's boundary lies ON the outline (the hugging
+# tolerance _segment_neighbours uses): it is a perimeter edge,
+# classified eave/rake, never with a seam class (see
+# _emitted_edge_classes).
+_EMITTED_OUTLINE_TOL_M = 0.05
+
+# An on-outline segment attributed to a pair keeps the pair's
+# seam class when it lies on the pair's own intersection line
+# (within this distance): the shipped rings are lat/lon roundings
+# traced per facet, so a genuine seam can sit in a hairline crack
+# along the union boundary of the rounded rings (Ave Maria
+# 148th's main ridge: both traces hug the boundary, distance to
+# the planes' line ~0). The gable-end traces the outline rule
+# exists to catch sit 1.9-2.5 m off their pair's line (the two
+# slopes' intersection is the ridge, not the gable line they
+# both end at), so half a metre separates the populations.
+_EMITTED_OUTLINE_SEAM_LINE_MAX_DIST_M = 0.5
+
+
+def _on_outline(outline: Polygon, mx: float, my: float) -> bool:
+    """True when the point lies on the outline's boundary, within
+    the hugging tolerance."""
+    return outline.boundary.distance(Point(mx, my)) <= _EMITTED_OUTLINE_TOL_M
+
+
+def _on_pair_seam_line(
+    plane_i: tuple[float, float, float],
+    plane_j: tuple[float, float, float],
+    mx: float,
+    my: float,
+) -> bool:
+    """True when (mx, my) lies on the two planes' intersection
+    line — the segment is (a rounding of) the pair's actual seam.
+    Parallel planes have no line to check against; the seam
+    reading stands. A pair involving a near-flat facet (below
+    the flat-pair pitch, 5°) also stands: its intersection line
+    with a pitched plane is an ill-conditioned contour line that
+    can sit metres from the pair's actual border (Hialeah 839's
+    pitched/flat ridge seam measures 1.57 m off it), so the line
+    test has nothing to say there."""
+    if min(
+        math.hypot(plane_i[0], plane_i[1]),
+        math.hypot(plane_j[0], plane_j[1]),
+    ) < math.tan(math.radians(_COVER_JUNCTION_FLAT_PITCH_DEG)):
+        return True
+    line = _plane_intersection_line(plane_i, plane_j)
+    if line is None:
+        return True
+    la, lb, lc = line
+    dist = abs(la * mx + lb * my + lc) / math.hypot(la, lb)
+    return dist <= _EMITTED_OUTLINE_SEAM_LINE_MAX_DIST_M
+
 
 def _facet_side_sign(
     geom: Polygon, mx: float, my: float, nx: float, ny: float
@@ -6641,7 +6758,11 @@ def _classify_emitted_pair(
             + ((plane_i[1] + plane_j[1]) / 2.0) * (y1 - y0)
         )
         slope_along = abs(dz) / plan_len
-        return "ridge" if slope_along <= 0.14 else "hip"
+        return _peak_class(
+            slope_along,
+            math.hypot(plane_i[0], plane_i[1]),
+            math.hypot(plane_j[0], plane_j[1]),
+        )
     # Crossing flow: one facet drains across the seam, the other
     # drains away from it. A near-flat section meeting a slope is
     # a cover junction; two sloped sections are a pitch change.
@@ -6748,6 +6869,102 @@ def _segment_neighbours(
     return neighbours
 
 
+# A peak chain classed ridge is re-read as a hip when it is not
+# a top line of the roof (D1 ridge↔hip, pro-comparison
+# 2026-12-08, Maria): the pair classifier sees only the two
+# planes, and two planes can intersect along a level line well
+# below both facets' real tops — Maria's west/northwest seam
+# runs level at 7.7–7.9 m while the same facets' hip chains
+# climb to the 8.2–8.3 m main ridge, and the pro classes that
+# seam as a hip. A ridge is the top edge of BOTH facets it
+# separates: measured on the shipped rings, each facet's seam
+# chains have a highest point (on the facet's own plane), and a
+# ridge chain must reach that height for the facet — within
+# this tolerance, which absorbs the ~0.1 m plane disagreement
+# at shared junctions. A chain falling short for either facet
+# is a subordinate peak: a hip. The demotion applies only to
+# near-LEVEL chains (see _EMITTED_RIDGE_DEMOTE_MAX_SLOPE): a
+# seam that itself slopes materially is a peak-line question
+# for _peak_class, not a subordination question — Ave 148th's
+# (0, 4) seam descends 0.53 m along its own length toward a
+# lower wing and is a genuine (if lower) ridge line, while
+# Maria's demoted seam is level within 0.16 m end to end.
+_EMITTED_RIDGE_TOP_TOL_M = 0.2
+_EMITTED_RIDGE_DEMOTE_MAX_SLOPE = 0.05
+
+
+def _demote_subordinate_ridges(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    neighbours: list[list[tuple[int, float]]],
+    pair_classes: dict[frozenset, str],
+    curved: dict[int, dict[str, Any]] | None = None,
+) -> None:
+    """In-place ridge→hip demotion for _emitted_edge_totals:
+    see _EMITTED_RIDGE_TOP_TOL_M above. Heights are read on each
+    facet's own plane at its attributed seam segments'
+    endpoints; pairs touching a curved facet are skipped (their
+    class came from the surface chord test, and a tangent
+    plane's heights are not the surface's)."""
+    if not any(cls == "ridge" for cls in pair_classes.values()):
+        return
+    seam_top: dict[int, float] = {}
+    chain_top: dict[tuple[frozenset, int], float] = {}
+    chain_low: dict[tuple[frozenset, int], float] = {}
+    chain_len: dict[tuple[frozenset, int], float] = {}
+    for i, polygon in enumerate(polygons):
+        ring = list(polygon.exterior.coords)[:-1]
+        a, b, c = plane_models[i]
+        for k, (x0, y0) in enumerate(ring):
+            j, fraction = neighbours[i][k]
+            if j < 0 or fraction < 0.5:
+                continue
+            pair = frozenset((i, j))
+            if pair not in pair_classes:
+                continue
+            x1, y1 = ring[(k + 1) % len(ring)]
+            top = max(a * x0 + b * y0 + c, a * x1 + b * y1 + c)
+            low = min(a * x0 + b * y0 + c, a * x1 + b * y1 + c)
+            if top > seam_top.get(i, -math.inf):
+                seam_top[i] = top
+            key = (pair, i)
+            if top > chain_top.get(key, -math.inf):
+                chain_top[key] = top
+            if low < chain_low.get(key, math.inf):
+                chain_low[key] = low
+            chain_len[key] = chain_len.get(key, 0.0) + math.hypot(
+                x1 - x0, y1 - y0
+            )
+    for pair, cls in list(pair_classes.items()):
+        if cls != "ridge":
+            continue
+        i, j = sorted(pair)
+        if curved and (i in curved or j in curved):
+            continue
+        # Only near-level chains are demoted (see
+        # _EMITTED_RIDGE_DEMOTE_MAX_SLOPE): the chain's own
+        # height range over its plan length, per facet.
+        level = True
+        for facet in (i, j):
+            key = (pair, facet)
+            length = chain_len.get(key, 0.0)
+            if length <= 1e-9:
+                continue
+            slope = (chain_top[key] - chain_low[key]) / length
+            if slope > _EMITTED_RIDGE_DEMOTE_MAX_SLOPE:
+                level = False
+                break
+        if not level:
+            continue
+        for facet in (i, j):
+            top = chain_top.get((pair, facet))
+            if top is None:
+                continue
+            if seam_top.get(facet, top) - top > _EMITTED_RIDGE_TOP_TOL_M:
+                pair_classes[pair] = "hip"
+                break
+
+
 def _emitted_edge_totals(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -6814,6 +7031,7 @@ def _emitted_edge_totals(
             )
         if classification is not None:
             pair_classes[pair] = classification
+    _demote_subordinate_ridges(polygons, plane_models, neighbours, pair_classes, curved)
 
     def _side_dz(k: int, surf: Any, x0: float, y0: float, x1: float, y1: float) -> float:
         if surf is not None:
@@ -6908,9 +7126,39 @@ def _emitted_edge_classes(
                 facet_classes.append("other")
                 continue
             best_j, best_fraction = neighbours[i][k]
-            if best_j >= 0 and best_fraction >= 0.5:
-                cls = pair_classes.get(frozenset((i, best_j)))
-                facet_classes.append(cls if cls is not None else "other")
+            attributed = best_j >= 0 and best_fraction >= 0.5
+            cls = (
+                pair_classes.get(frozenset((i, best_j))) if attributed else None
+            )
+            if cls is not None:
+                mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                if not _on_outline(outline, mx, my) or _on_pair_seam_line(
+                    plane_models[i], plane_models[best_j], mx, my
+                ):
+                    facet_classes.append(cls)
+                    continue
+                # D1 fix: the segment hugs a neighbour but lies ON
+                # the roof outline, OFF the pair's intersection
+                # line — it is a perimeter edge, not a seam: the
+                # roof has only one side there. Two facets' rings
+                # can both trace the same outline stretch (the two
+                # slopes of a gable both end at the gable-end line
+                # in plan, and an oversized facet's ring can run
+                # along the outline past its neighbours), so the
+                # hugging test alone stamps those stretches with
+                # the pair's seam class — that is the ridge↔rake
+                # swap of the 2026-12-08 pro comparison
+                # (Francisco's four gable-side edges, Weston's and
+                # NW60's gable ends: perimeter the pro classes
+                # RAKE shipped as RIDGE). A segment that DOES lie
+                # on the pair's line keeps the seam class even on
+                # the outline: the shipped rings are per-facet
+                # lat/lon roundings, and a true seam can sit in a
+                # hairline crack along the rounded rings' union
+                # boundary (Ave 148th's ridge). Fall through to
+                # the perimeter verdict below.
+            elif attributed:
+                facet_classes.append("other")
                 continue
             ux, uy = (x1 - x0) / span, (y1 - y0) / span
             nx, ny = _outward_normal(
@@ -7090,6 +7338,19 @@ def _reconcile_shared_segment_classes(
     classes and the number of physical segments whose stamps
     disagreed."""
     neighbours = _segment_neighbours(polygons)
+    # D1 note: the outline decision is made upstream in
+    # _emitted_edge_classes, with the planes in hand (a segment
+    # on the outline but off its pair's intersection line already
+    # carries a perimeter stamp when it arrives here; a segment
+    # on the outline AND on the pair's line is a true seam in a
+    # rounding crack and keeps its pair class). This pass only
+    # unifies the two sides of a line; the overlap pass below
+    # additionally refuses to sweep a cluster with a pair class
+    # when any member is unattributed (see the guard there) — a
+    # gable-end line is collinear with the ridge chain it
+    # terminates, which is how Weston's and Francisco's
+    # perimeter segments were forced to ridge by the unguarded
+    # overlap pass.
     groups: dict[tuple, list[tuple[int, int]]] = {}
     for i, polygon in enumerate(polygons):
         ring = list(polygon.exterior.coords)[:-1]
@@ -7182,6 +7443,22 @@ def _reconcile_shared_segment_classes(
         facets_in = {records[m][0] for m in members}
         stamps = {out[records[m][0]][records[m][1]] for m in members}
         if len(facets_in) < 2 or len(stamps) < 2:
+            continue
+        # D1 guard: a pair classification may only sweep a
+        # cluster when EVERY member is genuinely attributed to
+        # another facet in the cluster (a two-sided seam whose
+        # sides drifted apart). A cluster that also contains an
+        # unattributed member — a perimeter segment that merely
+        # runs along the same line as a seam (a gable-end line is
+        # collinear with the ridge chain it terminates) — is a
+        # pair-vs-perimeter disagreement, and forcing the pair's
+        # class onto the perimeter member is the ridge↔rake swap:
+        # leave every member's stamp as it stands.
+        if any(
+            neighbours[records[m][0]][records[m][1]][0] not in facets_in
+            or neighbours[records[m][0]][records[m][1]][1] < 0.5
+            for m in members
+        ):
             continue
         claims: dict[str, list[float]] = {}
         for m in members:

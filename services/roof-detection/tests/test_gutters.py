@@ -92,9 +92,16 @@ GOLDEN = {
     # West Park has no drawing: the hull fallback path, measured
     # on the fitted hulls with the facet mirror (see
     # _compute_gutters_from_facets). Totals are _compute_edge_lengths'.
+    # D1 (2026-12-08): _perimeter_edge_class gained an inward
+    # cross-flow bound, so jagged hull fragments whose downslope
+    # runs diagonally INTO the facet (cross-flow −0.40..−0.82)
+    # class eave instead of rake: eave 117.6 -> 159.8, rake
+    # 122.8 -> 80.6, and the head-eave share of the gutter split
+    # moves with it (31.0 -> 73.2). Gutter plan/3d lengths,
+    # runs and downspouts are unchanged.
     "westpark": (
-        {"ridge": 22.8, "hip": 0.0, "valley": 0.0, "eave": 117.6, "rake": 122.8, "pitch_change": 0.0},
-        86.4, 86.6, 0.0, 31.0, 8, 11, 0, 0,
+        {"ridge": 22.8, "hip": 0.0, "valley": 0.0, "eave": 159.8, "rake": 80.6, "pitch_change": 0.0},
+        86.4, 86.6, 0.0, 73.2, 8, 11, 0, 0,
     ),
     "sw139": (
         {"ridge": 22.0, "hip": 148.2, "valley": 27.0, "eave": 203.3, "rake": 1.8, "pitch_change": 0.0},
