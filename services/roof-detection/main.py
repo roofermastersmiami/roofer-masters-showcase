@@ -85,6 +85,23 @@ COVERAGE_EVIDENCE_RESIDUAL_M = float(os.getenv("COVERAGE_EVIDENCE_RESIDUAL_M", "
 # it is outline the scan never saw as roof (Weston's county
 # outline sweeps a patio in, 1.0–1.2 m deep), not an eave.
 _OUTLINE_COMPLETION_STRIP_M = float(os.getenv("OUTLINE_COMPLETION_STRIP_M", "0.7"))
+# Flat-section evidence band (round 7): a near-flat facet's own
+# returns do not lie on its fitted plane the way a pitched facet's
+# do — tapered insulation, membrane build-up and curb/parapet
+# returns leave them systematically off-plane. Measured at Heron
+# (pro-comparison-fix7): the flat facet's bare-component points no
+# pitched plane explains sit 0.31–0.44 m off the flat plane, so the
+# strict 0.20 m residual refused the whole section (276.1 sq ft
+# lost, round 6 §2). A point no owner explains strictly therefore
+# still evidences a NEAR-FLAT owner (pitch at or below
+# FLAT_EVIDENCE_MAX_PITCH_DEG) when it sits within
+# FLAT_EVIDENCE_BAND_M of that owner's plane; a point another
+# owner explains strictly is contested and never band evidence.
+# A flat section is bounded by its parapet/edge, not by the spread
+# of its returns, so one inside evidence point for a flat owner
+# evidences the whole bare component (see _complete_outline).
+FLAT_EVIDENCE_MAX_PITCH_DEG = float(os.getenv("FLAT_EVIDENCE_MAX_PITCH_DEG", "3.0"))
+FLAT_EVIDENCE_BAND_M = float(os.getenv("FLAT_EVIDENCE_BAND_M", "0.50"))
 # Sequential RANSAC passes can split one physical roof face into several
 # near-parallel fragments: the first pass consumes only part of the face and
 # a later pass fits the rest with a slightly different pitch/offset. Left
@@ -2581,11 +2598,12 @@ def _complete_outline(
             & (points[:, 1] >= min_y - pad) & (points[:, 1] <= max_y + pad)
         ]
         buffers = []
+        flat_inside_evidence = False
         for point in near:
             pt = Point(float(point[0]), float(point[1]))
             if component.distance(pt) > pad:
                 continue
-            if any(
+            residuals = [
                 abs(
                     float(point[2])
                     - (
@@ -2594,15 +2612,45 @@ def _complete_outline(
                         + owner["c"]
                     )
                 )
-                <= COVERAGE_EVIDENCE_RESIDUAL_M
                 for owner in owners
-            ):
-                reach = (
-                    pad
-                    if component.covers(pt)
-                    else _OUTLINE_COMPLETION_STRIP_M
+            ]
+            strict = [
+                residual <= COVERAGE_EVIDENCE_RESIDUAL_M
+                for residual in residuals
+            ]
+
+            def evidences(index: int) -> bool:
+                if strict[index]:
+                    return True
+                owner = owners[index]
+                if float(owner["pitch"]) > FLAT_EVIDENCE_MAX_PITCH_DEG:
+                    return False
+                if residuals[index] > FLAT_EVIDENCE_BAND_M:
+                    return False
+                # Band evidence is a fallback for points no owner
+                # explains strictly; a point another owner fits is
+                # contested and stays with the strict owner.
+                return not any(
+                    strict[other] for other in range(len(owners)) if other != index
                 )
-                buffers.append(pt.buffer(reach))
+
+            if not any(evidences(i) for i in range(len(owners))):
+                continue
+            inside = component.covers(pt)
+            if inside and any(
+                evidences(i)
+                for i, owner in enumerate(owners)
+                if float(owner["pitch"]) <= FLAT_EVIDENCE_MAX_PITCH_DEG
+            ):
+                flat_inside_evidence = True
+            reach = pad if inside else _OUTLINE_COMPLETION_STRIP_M
+            buffers.append(pt.buffer(reach))
+        if flat_inside_evidence:
+            # A flat section is bounded by its parapet/edge (the
+            # clip), not by the spread of its sparse returns: one
+            # inside point evidencing the flat owner evidences the
+            # whole bare component.
+            return component
         if not buffers:
             return None
         region = component.intersection(unary_union(buffers))
