@@ -1,236 +1,90 @@
 {
- "house": "weston",
- "source": "pro-comparison-20261208/ours/weston.json (payload of code 003511a0)",
- "derivation": "Rings rebuilt from the payload's boundary_latlon in the service's own aeqd local frame (centre = payload location), then translated by the frame offset solved from the payload's ring heights against its plane models (least squares, residual <= 2 mm) so the polygons sit in the same local frame the planes were fitted in. Planes and pitches are the payload's verbatim.",
- "address": "16751 ROYAL POINCIANA DR",
- "shipped_edge_lengths_lf": {
-  "ridge": 160.6,
-  "hip": 23.2,
-  "valley": 68.3,
-  "eave": 150.6,
-  "rake": 32.0,
-  "pitch_change": 0.0,
-  "cover_junction": 0.0
- },
- "facets": [
-  {
-   "ring": [
-    [
-     10.1257,
-     -7.3122
-    ],
-    [
-     3.2142,
-     -7.412
-    ],
-    [
-     -6.9482,
-     -7.556
-    ],
-    [
-     -6.9682,
-     -4.6755
-    ],
-    [
-     -6.9982,
-     -0.6095
-    ],
-    [
-     8.5154,
-     -0.6316
-    ],
-    [
-     10.0757,
-     -4.0661
-    ],
-    [
-     10.0357,
-     -1.5069
-    ],
-    [
-     10.0857,
-     -4.4982
-    ],
-    [
-     10.1257,
-     -7.3122
-    ]
-   ],
-   "plane": [
-    -0.0005351033095976149,
-    0.327970912374151,
-    7.176045411808249
-   ],
-   "pitch_degrees": 18.16,
-   "shipped_classes": [
-    "eave",
-    "eave",
-    "rake",
-    "ridge",
-    "ridge",
-    "hip",
-    "hip",
-    "hip",
-    "rake"
-   ]
+  "house": "weston",
+  "source": "pro-comparison-20261208/ours/weston.json (payload of code 003511a0)",
+  "derivation": "Rings rebuilt from the payload's boundary_latlon in the service's own aeqd local frame (centre = payload location), then translated by the frame offset solved from the payload's ring heights against its plane models (least squares, residual <= 2 mm) so the polygons sit in the same local frame the planes were fitted in. Planes and pitches are the payload's verbatim.",
+  "address": "16751 ROYAL POINCIANA DR",
+  "shipped_edge_lengths_lf": {
+    "ridge": 160.6,
+    "hip": 23.2,
+    "valley": 68.3,
+    "eave": 150.6,
+    "rake": 32.0,
+    "pitch_change": 0.0,
+    "cover_junction": 0.0
   },
-  {
-   "ring": [
-    [
-     8.5154,
-     -0.6316
-    ],
-    [
-     9.0055,
-     4.221
-    ],
-    [
-     4.7345,
-     0.9748
-    ],
-    [
-     4.7645,
-     14.2253
-    ],
-    [
-     -1.857,
-     14.1588
-    ],
-    [
-     9.8057,
-     14.2917
-    ],
-    [
-     10.0357,
-     -1.5069
-    ],
-    [
-     10.0757,
-     -4.0661
-    ],
-    [
-     8.5154,
-     -0.6316
-    ]
-   ],
-   "plane": [
-    -0.32562634179840516,
-    0.0014491295546712373,
-    7.753889842967787
-   ],
-   "pitch_degrees": 18.04,
-   "shipped_classes": [
-    "valley",
-    "valley",
-    "ridge",
-    "ridge",
-    "ridge",
-    "eave",
-    "hip",
-    "hip"
-   ]
-  },
-  {
-   "ring": [
-    [
-     -6.9682,
-     -4.6755
-    ],
-    [
-     -7.0282,
-     2.8361
-    ],
-    [
-     -7.0482,
-     6.4146
-    ],
-    [
-     -1.757,
-     6.4146
-    ],
-    [
-     -1.737,
-     7.4006
-    ],
-    [
-     4.7345,
-     0.9748
-    ],
-    [
-     9.0055,
-     4.221
-    ],
-    [
-     8.5154,
-     -0.6316
-    ],
-    [
-     -6.9982,
-     -0.6095
-    ],
-    [
-     -6.9682,
-     -4.6755
-    ]
-   ],
-   "plane": [
-    0.00130220576920162,
-    -0.32829119938292894,
-    7.076972436321909
-   ],
-   "pitch_degrees": 18.17,
-   "shipped_classes": [
-    "ridge",
-    "rake",
-    "eave",
-    "valley",
-    "valley",
-    "valley",
-    "valley",
-    "ridge",
-    "ridge"
-   ]
-  },
-  {
-   "ring": [
-    [
-     -1.857,
-     14.1588
-    ],
-    [
-     4.7645,
-     14.2253
-    ],
-    [
-     4.7345,
-     0.9748
-    ],
-    [
-     -1.737,
-     7.4006
-    ],
-    [
-     -1.757,
-     6.4146
-    ],
-    [
-     -1.857,
-     14.1588
-    ]
-   ],
-   "plane": [
-    0.3341122696851646,
-    0.0035113057749796644,
-    5.543714036188466
-   ],
-   "pitch_degrees": 18.48,
-   "shipped_classes": [
-    "ridge",
-    "ridge",
-    "valley",
-    "valley",
-    "eave"
-   ]
-  }
- ]
+  "facets": [
+    {
+      "ring": [
+        [10.1257, -7.3122],
+        [3.2142, -7.412],
+        [-6.9482, -7.556],
+        [-6.9682, -4.6755],
+        [-6.9982, -0.6095],
+        [8.5154, -0.6316],
+        [10.0757, -4.0661],
+        [10.0357, -1.5069],
+        [10.0857, -4.4982],
+        [10.1257, -7.3122]
+      ],
+      "plane": [-0.0005351033095976149, 0.327970912374151, 7.176045411808249],
+      "pitch_degrees": 18.16,
+      "shipped_classes": ["eave", "eave", "rake", "ridge", "ridge", "hip", "hip", "hip", "rake"]
+    },
+    {
+      "ring": [
+        [8.5154, -0.6316],
+        [9.0055, 4.221],
+        [4.7345, 0.9748],
+        [4.7645, 14.2253],
+        [-1.857, 14.1588],
+        [9.8057, 14.2917],
+        [10.0357, -1.5069],
+        [10.0757, -4.0661],
+        [8.5154, -0.6316]
+      ],
+      "plane": [-0.32562634179840516, 0.0014491295546712373, 7.753889842967787],
+      "pitch_degrees": 18.04,
+      "shipped_classes": ["valley", "valley", "ridge", "ridge", "ridge", "eave", "hip", "hip"]
+    },
+    {
+      "ring": [
+        [-6.9682, -4.6755],
+        [-7.0282, 2.8361],
+        [-7.0482, 6.4146],
+        [-1.757, 6.4146],
+        [-1.737, 7.4006],
+        [4.7345, 0.9748],
+        [9.0055, 4.221],
+        [8.5154, -0.6316],
+        [-6.9982, -0.6095],
+        [-6.9682, -4.6755]
+      ],
+      "plane": [0.00130220576920162, -0.32829119938292894, 7.076972436321909],
+      "pitch_degrees": 18.17,
+      "shipped_classes": [
+        "ridge",
+        "rake",
+        "eave",
+        "valley",
+        "valley",
+        "valley",
+        "valley",
+        "ridge",
+        "ridge"
+      ]
+    },
+    {
+      "ring": [
+        [-1.857, 14.1588],
+        [4.7645, 14.2253],
+        [4.7345, 0.9748],
+        [-1.737, 7.4006],
+        [-1.757, 6.4146],
+        [-1.857, 14.1588]
+      ],
+      "plane": [0.3341122696851646, 0.0035113057749796644, 5.543714036188466],
+      "pitch_degrees": 18.48,
+      "shipped_classes": ["ridge", "ridge", "valley", "valley", "eave"]
+    }
+  ]
 }
