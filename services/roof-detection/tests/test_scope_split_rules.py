@@ -132,6 +132,62 @@ def test_cover_towering_above_the_junction_stays_and_flags():
     assert "drains as part of the house roof" in review["items"][0]["reason"]
 
 
+def _mid_slope_house(junction_top_z=5.42):
+    """The Heron signature (pro-comparison round 2 regression):
+    a large near-flat section whose only seams with the house are
+    cover junctions and whose top passes the junction-height
+    test, but the junction itself climbs partway up the joined
+    slope — house band 4.89-6.07 m, the seam's house-side top at
+    `junction_top_z`. A cover fastens at the eave line (the seam
+    in the slope's lower band); a flat section of the house's own
+    roof dies into the slope mid-height."""
+    house_ring = [
+        [25.9000, -80.3000, 4.89], [25.9000, -80.2990, junction_top_z],
+        [25.9009, -80.2990, 6.07], [25.9009, -80.3000, 6.07],
+        [25.9000, -80.3000, 4.89],
+    ]
+    flat_ring = [
+        [25.9000, -80.3000, 5.13], [25.9000, -80.2990, 5.31],
+        [25.8995, -80.2990, 5.20], [25.8995, -80.3000, 5.05],
+        [25.9000, -80.3000, 5.13],
+    ]
+    house = _section_facet(
+        "facet-1", house_ring, 11.3, 437.0,
+        ["cover_junction", "rake", "ridge", "rake"],
+    )
+    flat = _section_facet(
+        "facet-2", flat_ring, 1.4, 1210.0,
+        ["cover_junction", "eave", "eave", "eave"],
+    )
+    return [house, flat]
+
+
+def test_mid_slope_junction_does_not_split_on_classification_alone():
+    """Round 3 corroboration bar: junction top at 45% of the
+    joined facet's height band (Heron's measured 0.45) — every
+    round-2 test passes, yet the section stays in the house and
+    the payload flags it for scope review with the reason."""
+    facets = _mid_slope_house()
+    _tag_detachable_sections(facets)
+    assert facets[1]["structure"] == "main_house"
+    assert _detachable_sections_payload(facets) == []
+    review = _scope_review_payload(facets)
+    assert review is not None and review["needed"]
+    assert "junction climbs to 45%" in review["items"][0]["reason"]
+
+
+def test_eave_line_junction_still_splits():
+    """The same geometry with the junction top at 30% of the
+    joined facet's band — inside the corroboration bar, the
+    cover still splits (the true covers measure 0.01-0.27)."""
+    facets = _mid_slope_house(junction_top_z=5.24)
+    _tag_detachable_sections(facets)
+    assert facets[1]["structure"] == "detachable"
+    sections = _detachable_sections_payload(facets)
+    assert len(sections) == 1
+    assert sections[0]["facet_ids"] == ["facet-2"]
+
+
 # ----------------------------------------------------------------
 # (b) Footprint extent: a multi-unit strip must not ship silently
 # ----------------------------------------------------------------

@@ -8668,6 +8668,27 @@ def _emitted_ring_area_sqft(
 # it the height difference is fit noise, not structure.
 _DETACHABLE_JUNCTION_TOLERANCE_M = 0.30
 
+# Corroboration bar for the detachable split (pro-comparison fix
+# round 3, 2026-12-09): WHERE on the house slope the junction
+# sits. A patio cover fastens to the house at its EAVE line — the
+# junction seam runs along the bottom of the slope it joins, so
+# the seam's house-side top stays in the slope's lower band. A
+# near-flat section of the house's own roof (a flat deck the
+# slopes die into partway up) joins its slope mid-height: the
+# seam climbs well up the joined facet's height band. The split
+# therefore requires, per joined house facet, the junction top
+# to sit within this share of that facet's own height band
+# (ring-z min..max). Measured on the round-2 payloads: the true
+# covers sit at 0.01 (Francisco), 0.13 (Hialeah 839) and 0.27
+# (SW302) of the joined facet's band; Heron's flat section —
+# 1,210.8 sq ft of main house the fitted-path junction reading
+# split off as a "patio cover" in round 2 (PR #475) — sits at
+# 0.45. A joined facet whose band is too flat to judge (< 0.25 m
+# of rise) corroborates trivially: its whole surface is at eave
+# level by construction.
+_DETACHABLE_JUNCTION_BAND_MAX_RATIO = 0.35
+_DETACHABLE_JUNCTION_BAND_MIN_RISE_M = 0.25
+
 
 def _facet_segment_keys(facet: dict[str, Any]) -> list[tuple]:
     """Physical-line keys for one facet's ring segments, from the
@@ -8779,6 +8800,7 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
         member_set = set(members)
         external: dict[int, set[str]] = {}
         junction_max_z: float | None = None
+        junction_zmax_by_outside: dict[int, float] = {}
         for (i, j), seam in seams.items():
             classes = seam["classes"]
             if i in member_set and j not in member_set:
@@ -8802,6 +8824,10 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                         if junction_max_z is None
                         else max(junction_max_z, zmax)
                     )
+                    junction_zmax_by_outside[outside] = max(
+                        zmax,
+                        junction_zmax_by_outside.get(outside, zmax),
+                    )
         external_classes = (
             set().union(*external.values()) if external else set()
         )
@@ -8814,12 +8840,46 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             and junction_max_z is not None
             and comp_max_z <= junction_max_z + _DETACHABLE_JUNCTION_TOLERANCE_M
         )
+        # Corroboration (round 3): the junction must sit at the
+        # EAVE of every house facet it joins — the seam top within
+        # the lower band of that facet's own height range (see
+        # _DETACHABLE_JUNCTION_BAND_MAX_RATIO). The junction
+        # classification alone no longer splits a main-house
+        # section: at Heron the fitted path's live classifier read
+        # a flat house section's borders as cover junctions, and
+        # on that single reading a 1,210.8 sq ft section left the
+        # headline. The worst (highest) ratio across the joined
+        # facets is the component's evidence; it rides into the
+        # scope-review reason when it is what keeps the section in.
+        junction_band_worst: float | None = None
+        for outside, seam_top in junction_zmax_by_outside.items():
+            zs = _ring_zs(outside)
+            if not zs:
+                continue
+            band_lo, band_hi = min(zs), max(zs)
+            rise = band_hi - band_lo
+            ratio = (
+                0.0
+                if rise < _DETACHABLE_JUNCTION_BAND_MIN_RISE_M
+                else (seam_top - band_lo) / rise
+            )
+            junction_band_worst = (
+                ratio
+                if junction_band_worst is None
+                else max(junction_band_worst, ratio)
+            )
+        junction_at_eave = (
+            junction_band_worst is not None
+            and junction_band_worst
+            <= _DETACHABLE_JUNCTION_BAND_MAX_RATIO
+        )
         only_cover_junctions = external_classes == {"cover_junction"}
         splits = (
             len(member_set) < len(facets)
             and bool(external)
             and only_cover_junctions
             and below_eaves
+            and junction_at_eave
         )
         has_cover_junction = "cover_junction" in external_classes
         for i in members:
@@ -8844,6 +8904,14 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                         f"above the house roof where they join (the "
                         f"cover junction sits at {junction_max_z:.2f} m), "
                         "so it drains as part of the house roof"
+                    )
+                if not junction_at_eave and junction_band_worst is not None:
+                    reasons.append(
+                        f"the junction climbs to "
+                        f"{junction_band_worst:.0%} of the height of "
+                        "the house slope it joins — a cover fastens "
+                        "at the eave line, so the junction reading "
+                        "alone does not make it an appendage"
                     )
                 facet["section_label"] = "Main house — flat section"
                 facet["section_reason"] = (
