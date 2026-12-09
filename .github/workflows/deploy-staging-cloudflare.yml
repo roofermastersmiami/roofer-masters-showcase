@@ -80,6 +80,9 @@ jobs:
           name: worker-build
           path: .output
           if-no-files-found: error
+          # .output is a dot-directory; without this the action finds
+          # no files and fails the job (upload-artifact v4 default).
+          include-hidden-files: true
           retention-days: 7
 
   deploy-staging:
