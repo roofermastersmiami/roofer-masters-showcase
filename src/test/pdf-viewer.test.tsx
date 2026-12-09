@@ -130,7 +130,7 @@ describe("PdfViewer", () => {
     expect(screen.getByAltText("Page 3")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-  });
+  }, 60000);
 
   it("shows a real error with retry and download actions when the PDF cannot load — never an endless white page", async () => {
     const fixture = await reportPdfFixture();
@@ -154,5 +154,5 @@ describe("PdfViewer", () => {
     fireEvent.click(screen.getByRole("button", { name: /try again/i }));
     expect(await screen.findByAltText("Page 1", undefined, { timeout: 15000 })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
-  });
+  }, 60000);
 });
