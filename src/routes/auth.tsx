@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { lovable } from "@/integrations/lovable";
+import { isGoogleOAuthEnabled } from "@/lib/google-oauth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,6 +37,7 @@ type Mode = "signin" | "signup" | "forgot";
 function AuthPage() {
   const navigate = useNavigate();
   const { next } = Route.useSearch();
+  const googleEnabled = isGoogleOAuthEnabled();
   const [mode, setMode] = useState<Mode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -99,8 +100,16 @@ function AuthPage() {
     try {
       const returnUrl = new URL("/auth", window.location.origin);
       returnUrl.searchParams.set("next", next);
-      const result = await lovable.auth.signInWithOAuth(provider, { redirect_uri: returnUrl.href });
-      if (result.error) toast.error(result.error.message ?? "Sign-in failed");
+      // Supabase-native OAuth: the browser leaves for Google and returns
+      // to /auth, where the Supabase client picks the session out of the
+      // URL and the SIGNED_IN listener above navigates onward. The Google
+      // provider itself is configured on Fredy's own Supabase project with
+      // his own Google Cloud client — no Lovable broker in between.
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider,
+        options: { redirectTo: returnUrl.href },
+      });
+      if (error) toast.error(error.message ?? "Sign-in failed");
     } catch {
       toast.error("Could not connect to sign-in. Check your connection and try again.");
     }
@@ -157,7 +166,14 @@ function AuthPage() {
                 : "Sign in to your roofing company workspace."}
             </p>
 
-            {mode !== "forgot" && (
+            {mode !== "forgot" && !googleEnabled && (
+              <p className="mt-6 rounded-lg bg-accent px-3 py-2 text-sm text-accent-foreground">
+                Google sign-in is not set up on this workspace yet — please use your email and
+                password below.
+              </p>
+            )}
+
+            {mode !== "forgot" && googleEnabled && (
               <div className="mt-6 grid gap-3">
                 <button
                   type="button"

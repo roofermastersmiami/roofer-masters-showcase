@@ -19,21 +19,20 @@ export function ProductHeader() {
           aria-label="Roofer Masters CRM — what it does"
           className="flex min-w-0 items-center"
         >
-          {/* The approved CRM product lockup. On small screens the app
-              tile carries the brand alone so the trial CTA never gets
-              squeezed off the bar. */}
-          <CrmLogo variant="tile" decorative className="h-9 w-9 shrink-0 sm:hidden" />
-          <CrmLogo
-            variant="horizontal"
-            decorative
-            className="hidden h-9 w-auto shrink-0 sm:block lg:h-10"
-          />
+          {/* The approved CRM product lockup, worn as ONE unit at every
+              size: Fredy's final thin-bar lockup (roof mark over
+              ROOFER MASTERS with the CRM bar) is a single piece of
+              artwork — never split into a mark on one side and the
+              wordmark on the other. On the smallest screens the sign-in
+              link below yields so the lockup and the trial CTA keep
+              their room; sign-in stays one tap away in the footer. */}
+          <CrmLogo variant="stacked" decorative className="h-11 w-auto shrink-0 sm:h-12" />
         </Link>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <Link
             to="/auth"
-            className="rounded-lg px-3 py-2 text-sm font-semibold text-foreground/75 transition hover:bg-accent hover:text-accent-foreground"
+            className="hidden rounded-lg px-3 py-2 text-sm font-semibold text-foreground/75 transition hover:bg-accent hover:text-accent-foreground sm:block"
           >
             Sign in
           </Link>
