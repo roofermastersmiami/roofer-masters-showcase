@@ -4678,24 +4678,13 @@ def _fit_facets(
             if snap is not None and not snap.is_empty:
                 snap_parts = _polygon_parts(snap)
                 if snap_parts:
-                    # The snapshot entry can hold several parts
-                    # (adjudication splits, tessellation wins); the
-                    # emitted facet's piece is the one its own
-                    # fitted polygon overlaps most — falling back
-                    # to the largest when nothing overlaps.
-                    snap_part = max(
-                        snap_parts,
-                        key=lambda part: (
-                            part.intersection(polygon).area, part.area
-                        ),
-                    )
-            # Stage B: growth the completion passes made OUTSIDE
-            # the claim space was never adjudicated (the overhang
-            # ring past a wall-line footprint, footprint corners) —
-            # it joins the tiling explicitly as unadjudicated
-            # ground under the same owner, so consuming the tiling
-            # never amputates evidenced roof. Inside the claim
-            # space the snapshot alone decides.
+                    snap_part = max(snap_parts, key=lambda part: part.area)
+            # Stage B (accounting): growth the completion passes
+            # made outside the claim space AND outside the
+            # footprint (the overhang ring past a wall-line
+            # footprint) was never adjudicated. It is measured
+            # here so the payload can name it as unadjudicated
+            # area; it does NOT join the tiling (see below).
             extra_part = None
             if not claim_space.is_empty:
                 grown = polygon.difference(claim_space)
@@ -4725,20 +4714,15 @@ def _fit_facets(
                 if extra_part is not None
                 else 0.0
             )
-            combined = snap_part
-            if extra_part is not None:
-                combined = (
-                    extra_part
-                    if combined is None
-                    else combined.union(extra_part)
-                )
-                combined_parts = _polygon_parts(combined)
-                if combined_parts:
-                    combined = max(
-                        combined_parts, key=lambda part: part.area
-                    )
+            # The tiling the drawing consumes is the PURE snapshot
+            # (adjudicated + tessellated ground only). The extras
+            # above are accounting — fitted growth beyond the
+            # footprint that was never adjudicated; folding them
+            # into the drawing domain was tried (fix21 v2) and the
+            # labelled attempt re-dealt the interiors around the
+            # enlarged outline (Weston facet 686 -> 1,058 sq ft).
             adjudicated_aligned.append(
-                combined if combined is not None else Polygon()
+                snap_part if snap_part is not None else Polygon()
             )
         facets.append({
             "id": f"facet-{len(facets) + 1}",
@@ -4814,9 +4798,9 @@ def _fit_facets(
             "unassigned_area_sqft": round(dropped_plan_sqft, 1),
         }
         # Stage B plumbing for the drawing attempt's engagement
-        # rule: the claim space itself and the per-facet pure
-        # (inside-claim) tiling areas, aligned to the facets.
-        adjudicated_out["claim_space"] = claim_space
+        # rule: the jurisdiction (claim space ∪ footprint) and the
+        # per-facet pure tiling areas, aligned to the facets.
+        adjudicated_out["jurisdiction"] = jurisdiction
         adjudicated_out["pure_areas_sqft"] = adjudicated_pure_sqft
     if pair_classes_out is not None:
         # Re-map the frozen pair verdicts from record identity to
@@ -17080,7 +17064,7 @@ def _adjudicated_drawing_attempt(
     adjudicated_areas_sqft: list[float],
     points: np.ndarray,
     adjudicated_pure_areas_sqft: list[float] | None = None,
-    claim_space: Any = None,
+    jurisdiction: Any = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], dict[str, Any]] | None:
     """Round 20 (drawing-inherits): the labelled drawing attempt
     re-pointed at the post-adjudication tiling.
@@ -17125,23 +17109,21 @@ def _adjudicated_drawing_attempt(
             return None
         # Stage B (engagement, refined): what justifies replacing
         # the standard drawing is a re-deal OF EVIDENCE-SETTLED
-        # GROUND — territory the demote/adjudication settled whose
-        # owner or extent the completion passes changed. Two
-        # measurements, either sufficient: (a) gross per-facet
-        # movement inside the claim space; (b) the net totals gap
-        # between the fitted result and the tiling, which catches
-        # re-annexed refused ground that predates the claims (the
-        # demote's cut at Weston). Growth outside the footprint
-        # (the overhang ring) is not a re-deal under either: the
-        # tiling carries it explicitly as unadjudicated extras, so
-        # it cancels out of both measurements.
-        redeal_fires = (
-            abs(fitted_total - adjudicated_total)
-            > _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
-        )
+        # GROUND — territory inside the jurisdiction (the claim
+        # space ∪ the footprint; the demote pass arbitrates
+        # footprint ground before the claims form) whose owner or
+        # extent the completion passes changed after the evidence
+        # settled it. Measured as gross per-facet movement inside
+        # the jurisdiction: at Weston the re-annexed patio surround
+        # alone is ~300 sq ft of it. Growth outside the footprint
+        # (the overhang ring) is outside the jurisdiction and never
+        # triggers the attempt — it is not a re-deal, and the
+        # tiling does not carry it. When no jurisdiction is
+        # supplied (direct callers), the round-20 totals rule
+        # decides.
         if (
-            claim_space is not None
-            and not claim_space.is_empty
+            jurisdiction is not None
+            and not jurisdiction.is_empty
             and adjudicated_pure_areas_sqft is not None
             and len(adjudicated_pure_areas_sqft) == len(fitted_polygons)
         ):
@@ -17153,16 +17135,20 @@ def _adjudicated_drawing_attempt(
                     math.cos(math.radians(float(pitch))), 1e-6
                 )
                 inside_sqft = (
-                    float(poly.intersection(claim_space).area)
+                    float(poly.intersection(jurisdiction).area)
                     / cos_pitch
                     * _SQFT_PER_SQM
                 )
                 redeal_sqft += abs(inside_sqft - float(pure))
-            redeal_fires = redeal_fires or (
+            if (
                 redeal_sqft
-                > _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
-            )
-        if not redeal_fires:
+                <= _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
+            ):
+                return None
+        elif (
+            abs(fitted_total - adjudicated_total)
+            <= _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
+        ):
             return None
         if len(adjudicated_polygons) != len(fitted_polygons):
             return None
@@ -17262,7 +17248,7 @@ def _drawing_partition(
     adjudicated_polygons: list[Polygon] | None = None,
     adjudicated_areas_sqft: list[float] | None = None,
     adjudicated_pure_areas_sqft: list[float] | None = None,
-    adjudicated_claim_space: Any = None,
+    adjudicated_jurisdiction: Any = None,
     tiling_out: dict[str, Any] | None = None,
     tiling_meta: dict[str, Any] | None = None,
 ) -> tuple[list[Polygon], bool]:
@@ -17330,7 +17316,7 @@ def _drawing_partition(
             fitted_polygons, plane_models, pitches, facet_areas_sqft,
             adjudicated_polygons, adjudicated_areas_sqft, points,
             adjudicated_pure_areas_sqft=adjudicated_pure_areas_sqft,
-            claim_space=adjudicated_claim_space,
+            jurisdiction=adjudicated_jurisdiction,
         )
         if attempt is not None:
             winner = attempt
@@ -19720,7 +19706,7 @@ def _facets_from_local_points(
         adjudicated_polygons=adjudicated_polygons,
         adjudicated_areas_sqft=adjudicated_areas,
         adjudicated_pure_areas_sqft=adjudicated.get("pure_areas_sqft"),
-        adjudicated_claim_space=adjudicated.get("claim_space"),
+        adjudicated_jurisdiction=adjudicated.get("jurisdiction"),
         tiling_out=tiling_block,
         tiling_meta=adjudicated.get("tiling"),
     )
