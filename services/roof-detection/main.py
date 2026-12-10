@@ -4169,6 +4169,7 @@ def _fit_facets(
     footprint_provider: str | None = None,
     pair_classes_out: dict | None = None,
     fit_clip_m: float = 0.75,
+    adjudicated_out: dict | None = None,
 ) -> list[dict[str, Any]]:
     from shapely.ops import unary_union
 
@@ -4447,6 +4448,24 @@ def _fit_facets(
     # their own evidence rules.
     _support_adjudicate_territory(resolved, points)
 
+    # Round 20 (drawing-inherits): snapshot the post-adjudication
+    # territory before any completion pass re-deals it. The
+    # completion passes below (coverage, outline, ring growth) grow
+    # the polygons along hull/intersection evidence — at Weston
+    # they re-dealt +11.6% of territory the adjudication had just
+    # settled by point support, and the drawing built on the grown
+    # polygons inherited the inflation. The snapshot (record
+    # identity -> polygon; shapely polygons are immutable and the
+    # passes rebind rather than mutate, so the references stay the
+    # adjudicated geometry) is aligned to the emitted facets at
+    # the end of this function and plumbed to _drawing_partition,
+    # which re-points its labelled attempt at this tiling when the
+    # completion re-deal is material (see
+    # _adjudicated_drawing_attempt).
+    adjudicated_snapshot: dict[int, Any] = {
+        id(record): record["polygon"] for record in resolved
+    }
+
     # Hulls end where inlier points end, which is short of the true seams:
     # points near a hip or ridge fit neither plane exactly, and eave rows
     # thin out. Complete the coverage over the evidenced part of the
@@ -4540,6 +4559,7 @@ def _fit_facets(
 
     facets: list[dict[str, Any]] = []
     emitted_records: list[dict[str, Any]] = []
+    adjudicated_aligned: list[Any] = []
     for record in resolved:
         polygon = record["polygon"]
         if polygon.geom_type != "Polygon":
@@ -4570,6 +4590,18 @@ def _fit_facets(
                     for x, y in max(repaired, key=lambda part: part.area).exterior.coords
                 ]
         emitted_records.append(record)
+        if adjudicated_out is not None:
+            snap = adjudicated_snapshot.get(id(record))
+            if snap is not None and not snap.is_empty:
+                snap_parts = _polygon_parts(snap)
+                if snap_parts:
+                    adjudicated_aligned.append(
+                        max(snap_parts, key=lambda part: part.area)
+                    )
+                else:
+                    adjudicated_aligned.append(Polygon())
+            else:
+                adjudicated_aligned.append(Polygon())
         facets.append({
             "id": f"facet-{len(facets) + 1}",
             "point_count": record["point_count"],
@@ -4588,6 +4620,11 @@ def _fit_facets(
             },
             "boundary_xy": boundary,
         })
+    if adjudicated_out is not None:
+        # Aligned with the returned facets (same loop, same skips):
+        # the post-adjudication polygon of each emitted facet's
+        # record, for _drawing_partition's re-pointed attempt.
+        adjudicated_out["polygons"] = adjudicated_aligned
     if pair_classes_out is not None:
         # Re-map the frozen pair verdicts from record identity to
         # emitted-facet indices (emission may skip a record, and the
@@ -16773,7 +16810,233 @@ def _tiling_max_overlap_sqft(regions: list[Polygon]) -> float:
     return worst * _SQFT_PER_SQM
 
 
+_DRAWING_ADJUDICATED_MIN_REDEAL_SHARE = 0.05
+
+
+def _adjudicated_drawing_attempt(
+    fitted_polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    facet_areas_sqft: list[float],
+    adjudicated_polygons: list[Polygon],
+    adjudicated_areas_sqft: list[float],
+    points: np.ndarray,
+) -> tuple[list[Polygon], dict[str, float], dict[str, Any], dict[str, Any]] | None:
+    """Round 20 (drawing-inherits): the labelled drawing attempt
+    re-pointed at the post-adjudication tiling.
+
+    The completion passes inside _fit_facets re-deal territory
+    after the point-support adjudication settles it (coverage and
+    outline completion grow polygons along hull/intersection
+    evidence; at Weston they handed back +11.6% — the patio
+    surround the adjudication had refused the flat facet). The
+    standard drawing then renders the GROWN polygons: its outline
+    is the footprint's, its labelling domain includes the re-dealt
+    ground, and the shipped drawing's territory is the completion
+    passes', not the adjudication's. This attempt runs the same
+    labelled machinery with the adjudicated tiling as its whole
+    world: the snapshot polygons are the fitted set, their union
+    is the outline, their areas are the accounting. The surgery
+    still rebuilds the seams from the planes' own lines inside
+    that domain, so the drawing is a clean-seamed rendering of
+    the adjudicated territory — the territory that ledger-matches
+    the pro structure (Weston 4/4) — instead of a rendering of
+    the growth.
+
+    Engagement is the re-deal signature, not a house: the attempt
+    runs only when the fitted total the completion passes
+    produced differs from the adjudicated total by more than
+    _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE of the fitted total.
+    Where the passes left the adjudication essentially intact
+    (Francisco −1.7%, Ballantrae +1.7% of total), the standard
+    drawing stands untouched and this returns None without
+    running. Acceptance mirrors the standard labelled attempt's:
+    the tiling must beat or match a hull baseline computed on
+    the SAME (snapshot) domain under the divergent-seam ruler,
+    and its regions must be disjoint. Any doubt returns None
+    and the standard flow proceeds exactly as before.
+    """
+    try:
+        from shapely.ops import unary_union
+
+        fitted_total = float(sum(facet_areas_sqft))
+        adjudicated_total = float(sum(adjudicated_areas_sqft))
+        if fitted_total <= 0 or adjudicated_total <= 0:
+            return None
+        if (
+            abs(fitted_total - adjudicated_total)
+            <= _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
+        ):
+            return None
+        if len(adjudicated_polygons) != len(fitted_polygons):
+            return None
+        if any(p is None or p.is_empty for p in adjudicated_polygons):
+            return None
+        snap_union = unary_union(
+            [p for p in adjudicated_polygons if not p.is_empty]
+        )
+        if snap_union.is_empty or snap_union.geom_type != "Polygon":
+            return None
+        if snap_union.interiors:
+            # The support raster's cell-union borders leave
+            # pinhole gaps between facets (Weston: five holes
+            # totalling 0.05% of the union). They are raster
+            # artefacts, not courtyards — a real interior void is
+            # orders of magnitude larger — but they make the
+            # union's boundary multi-part, which the drawing
+            # machinery (built on single-ring outlines) cannot
+            # consume. Fill negligible holes; a union whose holes
+            # are material is not a single drawing domain and the
+            # standard flow stands.
+            hole_area = sum(
+                Polygon(ring).area for ring in snap_union.interiors
+            )
+            if hole_area > 0.001 * snap_union.area:
+                return None
+            snap_union = Polygon(snap_union.exterior)
+        partition = _partition_facets_to_outline(
+            adjudicated_polygons, snap_union
+        )
+        if len(partition) != len(adjudicated_polygons) or any(
+            region.is_empty for region in partition
+        ):
+            return None
+        surgeried, _stats = _surgery_partition_boundaries(
+            partition, plane_models, pitches, snap_union
+        )
+        if len(surgeried) != len(adjudicated_polygons) or any(
+            region.is_empty for region in surgeried
+        ):
+            return None
+        hull_divergent = _divergent_seam_ft(
+            surgeried, plane_models, snap_union
+        )
+        labelled = _labelled_drawing_attempt(
+            adjudicated_polygons,
+            plane_models,
+            pitches,
+            adjudicated_areas_sqft,
+            points,
+            snap_union,
+            partition,
+            hull_divergent=hull_divergent,
+            strip=Polygon(),
+        )
+        if labelled is None:
+            return None
+        lab_result, lab_totals, lab_extension, lab_divergent, lab_gutters = labelled
+        if lab_divergent > hull_divergent:
+            return None
+        if _tiling_max_overlap_sqft(lab_result) > 0.1:
+            return None
+        return lab_result, lab_totals, lab_extension, lab_gutters
+    except Exception:  # noqa: BLE001 — the attempt must never break a drawing
+        return None
+
+
 def _drawing_partition(
+    fitted_polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    footprint: Polygon,
+    footprint_provider: str | None,
+    pitches: list[float] | None = None,
+    totals_out: dict[str, float] | None = None,
+    points: np.ndarray | None = None,
+    facet_areas_sqft: list[float] | None = None,
+    extension_out: dict[str, Any] | None = None,
+    gutters_out: dict[str, Any] | None = None,
+    edge_review_out: dict[str, Any] | None = None,
+    exact_boundary: bool = False,
+    adjudicated_polygons: list[Polygon] | None = None,
+    adjudicated_areas_sqft: list[float] | None = None,
+) -> tuple[list[Polygon], bool]:
+    """The drawing partition, with the round-20 adjudicated
+    candidate arbitrated against the standard flow's result.
+
+    The standard flow (_drawing_partition_standard) runs first,
+    into throwaway out-dicts. The adjudicated candidate
+    (_adjudicated_drawing_attempt) may replace its result only
+    when ALL of the following hold:
+
+    * the completion passes materially re-dealt the adjudicated
+      territory (the helper's re-deal signature) — otherwise the
+      standard inputs stand and nothing here runs;
+    * the standard result does NOT rest on discovered facets.
+      A drawing whose facet set extends past the fitted set was
+      never contained in the adjudicated union — the discovery
+      stage legitimately claims ground the fitter never held
+      (SW302's patio cover is discovered, not fitted) — and the
+      snapshot, which knows only the fitted facets' adjudicated
+      territory, must not override it. When the standard drawing
+      is exactly the fitted facet set (Weston), the snapshot
+      domain covers the whole drawing story and the candidate
+      may compete;
+    * the candidate passes the helper's own acceptance (divergent
+      no worse than the snapshot-domain hull baseline, regions
+      disjoint).
+
+    The winner's out-dicts are committed to the caller's dicts;
+    on any doubt the standard result ships byte-for-byte as
+    before this round.
+    """
+    if (
+        adjudicated_polygons is None
+        or adjudicated_areas_sqft is None
+        or points is None
+        or facet_areas_sqft is None
+    ):
+        return _drawing_partition_standard(
+            fitted_polygons, plane_models, footprint, footprint_provider,
+            pitches=pitches, totals_out=totals_out, points=points,
+            facet_areas_sqft=facet_areas_sqft, extension_out=extension_out,
+            gutters_out=gutters_out, edge_review_out=edge_review_out,
+            exact_boundary=exact_boundary,
+        )
+    std_totals: dict[str, float] = {}
+    std_extension: dict[str, Any] = {}
+    std_gutters: dict[str, Any] = {}
+    std_review: dict[str, Any] = {}
+    std_result, std_ready = _drawing_partition_standard(
+        fitted_polygons, plane_models, footprint, footprint_provider,
+        pitches=pitches, totals_out=std_totals, points=points,
+        facet_areas_sqft=facet_areas_sqft, extension_out=std_extension,
+        gutters_out=std_gutters, edge_review_out=std_review,
+        exact_boundary=exact_boundary,
+    )
+    winner = None
+    if not (std_ready and std_extension.get("discovered")):
+        if pitches is None:
+            pitches = [
+                math.degrees(math.atan(math.hypot(a, b)))
+                for a, b, _c in plane_models
+            ]
+        attempt = _adjudicated_drawing_attempt(
+            fitted_polygons, plane_models, pitches, facet_areas_sqft,
+            adjudicated_polygons, adjudicated_areas_sqft, points,
+        )
+        if attempt is not None:
+            winner = attempt
+    if winner is not None:
+        adj_result, adj_totals, adj_extension, adj_gutters = winner
+        if totals_out is not None:
+            totals_out.update(adj_totals)
+        if extension_out is not None:
+            extension_out.update(adj_extension)
+        if gutters_out is not None:
+            gutters_out.update(adj_gutters)
+        return adj_result, True
+    if totals_out is not None:
+        totals_out.update(std_totals)
+    if extension_out is not None:
+        extension_out.update(std_extension)
+    if gutters_out is not None:
+        gutters_out.update(std_gutters)
+    if edge_review_out is not None:
+        edge_review_out.update(std_review)
+    return std_result, std_ready
+
+
+def _drawing_partition_standard(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
     footprint: Polygon,
@@ -18889,11 +19152,13 @@ def _facets_from_local_points(
     or the totals."""
     footprint_local = _transform_polygon(polygon, to_local)
     pair_classes: dict[tuple[int, int], str] = {}
+    adjudicated: dict[str, Any] = {}
     raw_facets = _fit_facets(
         unique_points, footprint_local, ring_points=ring_points,
         footprint_provider=footprint_provider,
         pair_classes_out=pair_classes,
         fit_clip_m=fit_clip_m,
+        adjudicated_out=adjudicated,
     )
     # Scout extension (NW60): the first fit's planes are the
     # evidence standard for the scout pool (see
@@ -19033,11 +19298,13 @@ def _facets_from_local_points(
                     unique_points = combined[fit_mask]
                     ring_points = combined[ring_mask]
                     pair_classes = {}
+                    adjudicated = {}
                     raw_facets = _fit_facets(
                         unique_points, footprint_local, ring_points=ring_points,
                         footprint_provider=footprint_provider,
                         pair_classes_out=pair_classes,
                         fit_clip_m=fit_clip_m,
+                        adjudicated_out=adjudicated,
                     )
     # Phase 5j: the emitted-totals engine's step gate indexes the
     # final facet list exactly as the drawing attempts indexed
@@ -19071,6 +19338,31 @@ def _facets_from_local_points(
     # construction. The fitted-geometry area survives as the
     # diagnostic `area_sqft_fitted`.
     fitted_polygons = [Polygon(facet["boundary_xy"]) for facet in raw_facets]
+    # Round 20 (drawing-inherits): the post-adjudication snapshot
+    # _fit_facets captured, aligned to raw_facets, with its surface
+    # areas — _drawing_partition's re-pointed attempt consumes it
+    # when the completion passes materially re-dealt the territory.
+    adjudicated_polygons = adjudicated.get("polygons")
+    adjudicated_areas: list[float] | None = None
+    if (
+        adjudicated_polygons is not None
+        and len(adjudicated_polygons) == len(raw_facets)
+    ):
+        adjudicated_areas = [
+            (
+                float(snap.area)
+                / max(
+                    math.cos(math.radians(float(facet["pitch_degrees"]))),
+                    1e-6,
+                )
+                * _SQFT_PER_SQM
+                if snap is not None and not snap.is_empty
+                else 0.0
+            )
+            for snap, facet in zip(adjudicated_polygons, raw_facets)
+        ]
+    else:
+        adjudicated_polygons = None
     drawing_totals: dict[str, float] = {}
     drawing_extension: dict[str, Any] = {}
     drawing_gutters: dict[str, Any] = {}
@@ -19096,6 +19388,8 @@ def _facets_from_local_points(
         # boundary, which the caller signals by withholding the
         # scout extension.
         exact_boundary=not allow_scout_extension,
+        adjudicated_polygons=adjudicated_polygons,
+        adjudicated_areas_sqft=adjudicated_areas,
     )
     if drawing_ready and drawing_totals:
         edge_lengths = drawing_totals
