@@ -16780,12 +16780,13 @@ def _labelled_drawing_attempt(
     weaken the hull fallback. Houses with no Phase 5c admissions
     never pay for the ladder.
 
-    Phase 5e hold: an attempt that admits a step facet (see
-    _labelled_attempt_once's `admits_step_facet`) is INELIGIBLE,
-    however it scores — step facets do not ship until multipart
-    resolution is stable under their admission. The Phase 4 rung
-    admits no arbitrated facet, so it is always eligible and the
-    ladder always has a candidate when any attempt succeeds."""
+    Phase 5e hold: LIFTED on this branch (round 14, staged for
+    Fredy's approval — see `eligible` below). Under the hold, an
+    attempt that admits a step facet (see _labelled_attempt_once's
+    `admits_step_facet`) was INELIGIBLE however it scored; with the
+    lift, such attempts compete on the arbitration score alone.
+    The Phase 4 rung admits no arbitrated facet, so the ladder
+    always has a candidate when any attempt succeeds."""
     try:
         full = _labelled_attempt_once(
             fitted_polygons, plane_models, pitches, facet_areas_sqft,
@@ -16826,12 +16827,20 @@ def _labelled_drawing_attempt(
             )
 
         def eligible(candidate):
-            # The step-facet hold: an attempt admitting a step
-            # facet is not a shipping candidate (see the hold note
-            # in _labelled_attempt_once).
-            return not candidate[2]["stats"].get(
-                "admits_step_facet", False
-            )
+            # Round 14 (staged for Fredy's approval — the Phase 5e
+            # hold decision): the hold is LIFTED on this branch. An
+            # attempt admitting a step facet is a shipping candidate
+            # like any other and is ranked by the arbitration score
+            # alone. The hold stood since 2026-11-28 because Ave148's
+            # admission reshuffled multipart resolution and moved
+            # eave/rake away from the pro report; rounds 5–13 have
+            # since rebuilt that machinery (multipart resolution,
+            # the divergent ruler, the invented-adjacency count), and
+            # the round-13 evidence table priced the hold at ≈36.1 ft
+            # of Ave148 step the pro reports and the shipped drawing
+            # cannot show. The full-batch proof for this lift lives
+            # in pro-comparison-fix14.
+            return True
 
         best = full if eligible(full) else None
         best_key = rung_key(full) if best is not None else None
