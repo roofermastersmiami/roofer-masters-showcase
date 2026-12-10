@@ -10145,7 +10145,8 @@ def _attach_point_height_evidence(
 ) -> None:
     """Measure the tagger's height evidence on the LiDAR point
     population and stash it on the facets (in place): `_point_z`
-    = (lo, hi) of the facet's assigned points' own z, and
+    = (lo, hi) of the facet's assigned points' own z,
+    `_point_count` = how many points were assigned, and
     `_seam_point_zmax` = {other facet index: highest assigned
     point of THIS facet within the seam corridor of their shared
     border}. See the constants above. Best-effort: any failure
@@ -10206,6 +10207,10 @@ def _attach_point_height_evidence(
                 float(zs[mine].min()),
                 float(zs[mine].max()),
             )
+            # Round 12: the assigned-point count rides along so
+            # the tagger's margin report can show how much point
+            # population stands behind each height reading.
+            facet["_point_count"] = int(mine.sum())
         # Junction tops: per pair sharing a real border, each
         # side's highest assigned point within the corridor.
         for i in range(len(facets)):
@@ -10243,6 +10248,7 @@ def _attach_point_height_evidence(
     except Exception:  # noqa: BLE001 — evidence is best-effort
         for facet in facets:
             facet.pop("_point_z", None)
+            facet.pop("_point_count", None)
             facet.pop("_seam_point_zmax", None)
 
 
@@ -10276,7 +10282,15 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     the local run ships was refused there on that single stamp.
     A real tie (ridge/valley/hip/pitch-change/step/wall) still
     blocks the split, and the corroboration bars are untouched:
-    Heron's protection never rested on the class labels alone."""
+    Heron's protection never rested on the class labels alone.
+
+    Round 12: every evaluated near-flat component also leaves a
+    `tagger_margin` record on its member facets — the verdict, how
+    far the junction band ratio and the below-eaves test sit from
+    their bars, the class evidence, the assigned-point counts
+    behind the height readings, and whether each height came from
+    the point population or the rings. Observability only: no
+    verdict input changes."""
     for facet in facets:
         facet["structure"] = "main_house"
         facet["section_id"] = "main"
@@ -10329,12 +10343,16 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     # the seam table (the ring z is the facet's plane evaluated at
     # tiling vertices, which extrapolates past the physical
     # section; the points cannot — see
-    # _attach_point_height_evidence).
+    # _attach_point_height_evidence). Round 12: which (side, other)
+    # tops the points supplied is remembered so the margin report
+    # can name the source of each junction height.
+    point_sourced_junctions: set[tuple[int, int]] = set()
     for (i, j), entry in seams.items():
         for side, other in ((i, j), (j, i)):
             zmax_map = facets[side].get("_seam_point_zmax") or {}
             if other in zmax_map:
                 entry["zmax"][side] = float(zmax_map[other])
+                point_sourced_junctions.add((side, other))
     flat = [
         i
         for i, facet in enumerate(facets)
@@ -10381,6 +10399,18 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             return None
         return min(zs), max(zs)
 
+    def _source_summary(sources: list[str]) -> str | None:
+        # Round 12 margin reporting: collapse per-reading height
+        # sources ("points" = the LiDAR point population measured
+        # it, "rings" = the tiling ring vertices supplied it).
+        if not sources:
+            return None
+        if all(s == "points" for s in sources):
+            return "points"
+        if all(s == "rings" for s in sources):
+            return "rings"
+        return "mixed"
+
     section_no = 0
     for members in components.values():
         member_set = set(members)
@@ -10392,6 +10422,7 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
         external: dict[int, set[str]] = {}
         junction_max_z: float | None = None
         junction_zmax_by_outside: dict[int, float] = {}
+        junction_source_by_outside: dict[int, str] = {}
         for (i, j), seam in seams.items():
             classes = seam["classes"]
             if i in member_set and j not in member_set:
@@ -10415,6 +10446,16 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                         if junction_max_z is None
                         else max(junction_max_z, zmax)
                     )
+                    if zmax >= junction_zmax_by_outside.get(
+                        outside, zmax
+                    ):
+                        member = i if outside == j else j
+                        junction_source_by_outside[outside] = (
+                            "points"
+                            if (outside, member)
+                            in point_sourced_junctions
+                            else "rings"
+                        )
                     junction_zmax_by_outside[outside] = max(
                         zmax,
                         junction_zmax_by_outside.get(outside, zmax),
@@ -10571,6 +10612,79 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                     "Patio cover — detachable structure"
                 )
                 facets[i]["section_reason"] = reason
+        # Round 12: margin reporting (observability only — the
+        # verdict above is computed exactly as before; this record
+        # only measures how far the component's evidence sits from
+        # each corroboration bar, so a future regression shows its
+        # distance from the line before it crosses it). Stashed on
+        # every member facet as `tagger_margin`; it survives to the
+        # payload like section_reason does.
+        comp_sources = [
+            "points" if facets[i].get("_point_z") is not None else "rings"
+            for i in members
+            if _facet_z_range(i) is not None
+        ]
+        band_sources = [
+            "points" if facets[o].get("_point_z") is not None else "rings"
+            for o in junction_zmax_by_outside
+            if _facet_z_range(o) is not None
+        ]
+        margin = {
+            "verdict": "detachable" if splits else "main_house",
+            "member_indices": sorted(member_set),
+            "appendage_component": appendage_component,
+            "band_ratio": (
+                round(junction_band_worst, 3)
+                if junction_band_worst is not None
+                else None
+            ),
+            "band_bar": _DETACHABLE_JUNCTION_BAND_MAX_RATIO,
+            "band_margin": (
+                round(
+                    _DETACHABLE_JUNCTION_BAND_MAX_RATIO
+                    - junction_band_worst,
+                    3,
+                )
+                if junction_band_worst is not None
+                else None
+            ),
+            "below_eaves_margin_m": (
+                round(
+                    junction_max_z
+                    + _DETACHABLE_JUNCTION_TOLERANCE_M
+                    - comp_max_z,
+                    3,
+                )
+                if comp_max_z is not None and junction_max_z is not None
+                else None
+            ),
+            "component_top_m": (
+                round(comp_max_z, 3) if comp_max_z is not None else None
+            ),
+            "junction_top_m": (
+                round(junction_max_z, 3)
+                if junction_max_z is not None
+                else None
+            ),
+            "external_classes": sorted(external_classes),
+            "effective_classes": sorted(effective_classes),
+            "only_cover_junctions": only_cover_junctions,
+            "point_counts": {
+                str(i): int(facets[i].get("_point_count") or 0)
+                for i in sorted(
+                    member_set | set(junction_zmax_by_outside)
+                )
+            },
+            "height_sources": {
+                "component_top": _source_summary(comp_sources),
+                "junction_top": _source_summary(
+                    list(junction_source_by_outside.values())
+                ),
+                "facet_bands": _source_summary(band_sources),
+            },
+        }
+        for i in members:
+            facets[i]["tagger_margin"] = margin
 
 
 def _scope_verdict_snapshot(
@@ -18556,6 +18670,7 @@ def _facets_from_local_points(
     _tag_detachable_sections(all_facets)
     for facet in all_facets:
         facet.pop("_point_z", None)
+        facet.pop("_point_count", None)
         facet.pop("_seam_point_zmax", None)
     # Drawing quality, measured on the exact rings that ship (after
     # conditioning, converter repair and the emitted-totals pass):
