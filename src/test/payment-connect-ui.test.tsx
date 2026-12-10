@@ -14,13 +14,43 @@ interface PaymentSettingsViewShape {
   achConnectedLive: boolean;
   cardConnectedSandbox: boolean;
   cardConnectedLive: boolean;
+  gocardless: GoCardlessConnectViewShape;
+}
+
+/** The connect status view shape getMyGoCardlessConnectStatus returns. */
+interface GoCardlessEnvViewShape {
+  platformConfigured: boolean;
+  record: Record<string, unknown> | null;
+  connectMethod: string | null;
+  state: string;
+}
+interface GoCardlessConnectViewShape {
+  sandbox: GoCardlessEnvViewShape;
+  live: GoCardlessEnvViewShape;
+}
+
+function makeGcView(
+  overrides: Partial<GoCardlessConnectViewShape> = {},
+): GoCardlessConnectViewShape {
+  return {
+    sandbox: {
+      platformConfigured: true,
+      record: null,
+      connectMethod: null,
+      state: "not_connected",
+    },
+    live: { platformConfigured: true, record: null, connectMethod: null, state: "not_connected" },
+    ...overrides,
+  };
 }
 
 // The "Getting paid" surface (Billing → PaymentSettings): Fredy's
 // Dec 7, 2026 report was that the rails were listed with no way to
-// connect any of them. These tests pin the fixed surface: a real
-// GoCardless connect path (official account links + server-stored
-// access token), a truthfully labeled platform-gateway card rail,
+// connect any of them. These tests pin the fixed surface: the
+// GoCardless partner (OAuth) connect as the bank rail's front door
+// (server-minted authorise link, shown copy-first; GoCardless's
+// own verification states) with the original access-token paste
+// kept as a collapsed Advanced fallback, a truthfully labeled platform-gateway card rail,
 // the full Stripe Connect flow (Express onboarding states rendered
 // from Stripe's own status report, with real server-minted links),
 // and tap-to-pay copy that separates what works today (recording)
@@ -33,6 +63,10 @@ const fns = vi.hoisted(() => ({
   updateMyPaymentSettings: vi.fn(),
   connectMyGoCardless: vi.fn(),
   disconnectMyGoCardless: vi.fn(),
+  getMyGoCardlessConnectStatus: vi.fn(),
+  createMyGoCardlessConnectLink: vi.fn(),
+  refreshMyGoCardlessConnectStatus: vi.fn(),
+  disconnectMyGoCardlessOAuth: vi.fn(),
   getMyStripeConnectStatus: vi.fn(),
   createMyStripeConnectLink: vi.fn(),
   refreshMyStripeConnectStatus: vi.fn(),
@@ -40,6 +74,7 @@ const fns = vi.hoisted(() => ({
 
 vi.mock("@/lib/payments/payment-settings.functions", () => fns);
 vi.mock("@/lib/payments/stripe-connect.functions", () => fns);
+vi.mock("@/lib/payments/gocardless-connect.functions", () => fns);
 
 vi.mock("@tanstack/react-start", () => ({
   useServerFn: (fn: unknown) => fn,
@@ -54,6 +89,7 @@ function makeView(overrides: Partial<PaymentSettingsViewShape> = {}): PaymentSet
     achConnectedLive: false,
     cardConnectedSandbox: true,
     cardConnectedLive: true,
+    gocardless: makeGcView(),
     ...overrides,
   };
 }
@@ -97,6 +133,12 @@ beforeEach(() => {
   fns.updateMyPaymentSettings.mockResolvedValue({ ok: true });
   fns.connectMyGoCardless.mockResolvedValue({ ok: true });
   fns.disconnectMyGoCardless.mockResolvedValue({ ok: true });
+  fns.getMyGoCardlessConnectStatus.mockResolvedValue(makeGcView());
+  fns.createMyGoCardlessConnectLink.mockResolvedValue({
+    url: "https://connect-sandbox.gocardless.com/oauth/authorize?client_id=test",
+  });
+  fns.refreshMyGoCardlessConnectStatus.mockResolvedValue(makeGcView());
+  fns.disconnectMyGoCardlessOAuth.mockResolvedValue(makeGcView());
   fns.getMyStripeConnectStatus.mockResolvedValue(makeConnectView());
   fns.createMyStripeConnectLink.mockResolvedValue({
     url: "https://connect.stripe.com/setup/test-link",
@@ -116,6 +158,17 @@ describe("payment settings connect surface", () => {
   it("gives the bank rail a real connect path when nothing is connected", async () => {
     renderSettings();
     expect(await screen.findByText(/Bank payments \(ACH\)/)).toBeTruthy();
+    // The front door is the partner (OAuth) connect: one button for
+    // a new GoCardless account, one for an existing one.
+    expect(await screen.findByRole("button", { name: "Connect with GoCardless" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "I already have a GoCardless account" }),
+    ).toBeTruthy();
+    expect(screen.getAllByText(/Not connected/).length).toBeGreaterThan(0);
+    // The token paste survives as the collapsed Advanced fallback.
+    fireEvent.click(
+      screen.getByRole("button", { name: /Advanced — connect with an access token/ }),
+    );
     const signUp = screen.getByRole("link", { name: /Contact GoCardless sales/ });
     expect(signUp.getAttribute("href")).toBe("https://gocardless.com/en-us/contact-sales");
     expect(screen.getByText(/opens US accounts through its sales team/)).toBeTruthy();
@@ -125,7 +178,61 @@ describe("payment settings connect surface", () => {
     expect(screen.getByLabelText(/GoCardless access token/)).toBeTruthy();
     const connectButton = screen.getByRole("button", { name: "Connect GoCardless" });
     expect((connectButton as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getAllByText(/Not connected/).length).toBeGreaterThan(0);
+  }, 20_000);
+
+  it("mints the GoCardless authorise link and shows it copy-first, never navigating away", async () => {
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect with GoCardless" }));
+    await waitFor(() =>
+      expect(fns.createMyGoCardlessConnectLink).toHaveBeenCalledWith({
+        data: { environment: "live", initialView: "signup", origin: window.location.origin },
+      }),
+    );
+    expect(await screen.findByText(/Your GoCardless link is ready/)).toBeTruthy();
+    expect(
+      screen.getByText("https://connect-sandbox.gocardless.com/oauth/authorize?client_id=test"),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+    const open = screen.getByRole("link", { name: "Open GoCardless" });
+    expect(open.getAttribute("target")).toBe("_blank");
+  }, 20_000);
+
+  it("refuses to present a minted GoCardless link that is not on GoCardless's own address", async () => {
+    fns.createMyGoCardlessConnectLink.mockResolvedValue({
+      url: "https://roofer-masters-crm.lovable.app/gocardless-connect/return?env=live",
+    });
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect with GoCardless" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("didn't return a usable link");
+    expect(screen.queryByText(/Your GoCardless link is ready/)).toBeNull();
+  }, 20_000);
+
+  it("shows GoCardless's own verification-pending state for an OAuth connection", async () => {
+    fns.getMyGoCardlessConnectStatus.mockResolvedValue(
+      makeGcView({
+        live: {
+          platformConfigured: true,
+          record: {
+            organisationId: "OR123",
+            connectMethod: "oauth",
+            verificationStatus: "in_review",
+            disconnectedAt: null,
+          },
+          connectMethod: "oauth",
+          state: "verification_pending",
+        },
+      }),
+    );
+    renderSettings();
+    expect(await screen.findByText(/GoCardless is reviewing your account/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check status" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await waitFor(() =>
+      expect(fns.disconnectMyGoCardlessOAuth).toHaveBeenCalledWith({
+        data: { environment: "live" },
+      }),
+    );
   }, 20_000);
 
   it("labels the card rail as the platform gateway", async () => {
@@ -289,6 +396,9 @@ describe("payment settings connect surface", () => {
 
   it("rejects a sandbox token in the live form before anything reaches the server", async () => {
     renderSettings();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Advanced — connect with an access token/ }),
+    );
     const input = await screen.findByLabelText(/GoCardless access token/);
     fireEvent.change(input, { target: { value: "sandbox_abc123" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect GoCardless" }));
@@ -301,6 +411,9 @@ describe("payment settings connect surface", () => {
 
   it("connects with a live token through the server function and clears the field", async () => {
     renderSettings();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Advanced — connect with an access token/ }),
+    );
     const input = (await screen.findByLabelText(/GoCardless access token/)) as HTMLInputElement;
     fireEvent.change(input, { target: { value: " live_token123 " } });
     fireEvent.click(screen.getByRole("button", { name: "Connect GoCardless" }));
@@ -310,7 +423,11 @@ describe("payment settings connect surface", () => {
       }),
     );
     // The form remounts after the settings refetch (the component's
-    // draft reset), so re-query the field before checking it cleared.
+    // draft reset collapses Advanced again), so re-open it and
+    // re-query the field before checking it cleared.
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Advanced — connect with an access token/ }),
+    );
     await waitFor(() =>
       expect((screen.getByLabelText(/GoCardless access token/) as HTMLInputElement).value).toBe(""),
     );
@@ -327,9 +444,20 @@ describe("payment settings connect surface", () => {
         achConnectedLive: true,
       }),
     );
+    fns.getMyGoCardlessConnectStatus.mockResolvedValue(
+      makeGcView({
+        live: {
+          platformConfigured: true,
+          record: null,
+          connectMethod: "token",
+          state: "connected",
+        },
+      }),
+    );
     renderSettings();
     expect(await screen.findByText(/Connected: your GoCardless account is linked/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect live account" }));
+    expect(await screen.findByText(/Connected with an access token/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     await waitFor(() =>
       expect(fns.disconnectMyGoCardless).toHaveBeenCalledWith({
         data: { environment: "live" },

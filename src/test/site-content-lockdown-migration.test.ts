@@ -32,12 +32,12 @@ describe("site content write lockdown migration 0120", () => {
     expect(entry).toMatchObject({ idx: 119, tag: "0120_site_content_write_lockdown" });
     expect(previous).toMatchObject({ idx: 118, tag: "0119_plan_packaging_updates" });
     expect(entry!.when).toBeGreaterThan(previous!.when);
-    expect(journal.entries).toHaveLength(121);
-    expect(replayWorkflow).toContain("journal.entries.length !== 121");
-    expect(replayWorkflow).toContain("Expected 121 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 121");
+    expect(journal.entries).toHaveLength(122);
+    expect(replayWorkflow).toContain("journal.entries.length !== 122");
+    expect(replayWorkflow).toContain("Expected 122 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 122");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 121",
+      "max(sequence_no) FROM public.migration_replay_history) <> 122",
     );
     expect(replayWorkflow).toContain(
       "Verify site content write lockdown and lead message isolation (0120)",
