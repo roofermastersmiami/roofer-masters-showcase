@@ -19,8 +19,14 @@ through its own vertices — the trace IS the point cloud's
 residual-crossing border, so the fit is crease evidence, not the
 pair's plane-intersection line — and ships one straight segment per
 verified piece on the shared graph. A genuine bend (a corner where
-the trace's trend changes) keeps its vertex; a chain without the
-raster signature is never touched.
+the trace's trend changes) keeps its vertex; a SEAM chain without
+the raster signature is never touched. Stage C (fix22) extends the
+pass to PERIMETER chains: a perimeter staircase straightens under
+the same discipline, and a non-staircase perimeter trace is fitted
+under the emission simplification tolerance as its band (the
+footprint-derived outlines carry micro-deflection vertices rather
+than a cell grid), with bends still protected by the split
+recursion.
 
 Synthetic geometry only; the validation houses are covered by the
 replay gate.
@@ -236,10 +242,14 @@ def test_straightener_unit_collapses_and_verifies():
         assert _line_deviation(v, (0.0, 3.0), (24.0, 6.5)) < 0.05
 
 
-def test_perimeter_staircase_is_left_alone():
-    """The pass is seam-only: a staircase on the outline (perimeter
-    chain, pair contains -1) is the outline work's geometry, not
-    D2's, and is never straightened here."""
+def test_perimeter_staircase_is_straightened():
+    """Stage C (fix22) supersedes the seam-only doctrine: Fredy's
+    visual verdict on the Stage B Weston side-by-side was that the
+    tiling OUTLINES read wiggly — the perimeter carries the same
+    raster staircase as the seams (Weston's shipped rings: 16-28
+    vertices per facet). A perimeter chain (pair contains -1) with
+    the polygonize signature now straightens under the same TLS
+    trend + band discipline as a seam chain, junctions pinned."""
     seam = _raster_trace(0.0, 3.0, 24.0, 6.5, 0.5)
     chains = [
         {
@@ -249,5 +259,29 @@ def test_perimeter_staircase_is_left_alone():
             "hausdorff": 0.0,
         }
     ]
-    assert _straighten_staircase_chains(chains) is False
-    assert chains[0]["verts"] == seam
+    assert _straighten_staircase_chains(chains) is True
+    verts = chains[0]["verts"]
+    assert verts[0] == seam[0] and verts[-1] == seam[-1]
+    assert len(verts) <= 3
+    for v in verts[1:-1]:
+        assert _line_deviation(v, seam[0], seam[-1]) <= 0.30 + 1e-9
+
+
+def test_perimeter_genuine_bend_is_kept():
+    """A perimeter chain with a genuine corner (two straight runs
+    meeting at a right angle) keeps its corner vertex: the split
+    recursion protects bends the trend fit cannot carry."""
+    verts = (
+        [(float(x), 0.0) for x in range(0, 12, 2)]
+        + [(10.0, float(y)) for y in range(2, 12, 2)]
+    )
+    chains = [
+        {
+            "verts": list(verts),
+            "pair": frozenset({-1, 0}),
+            "snap": False,
+            "hausdorff": 0.0,
+        }
+    ]
+    _straighten_staircase_chains(chains)
+    assert (10.0, 0.0) in chains[0]["verts"]

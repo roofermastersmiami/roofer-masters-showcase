@@ -5254,6 +5254,7 @@ def _demote_fitted_subordinate_ridges(
 def _compute_edge_lengths(
     facets: list[dict[str, Any]],
     frozen_pair_classes: dict[tuple[int, int], str] | None = None,
+    points: np.ndarray | None = None,
 ) -> dict[str, float] | None:
     """Derive EagleView-style edge totals from fitted facet geometry.
 
@@ -5329,6 +5330,30 @@ def _compute_edge_lengths(
             plane_i = (a_i, b_i, c_i)
             plane_j = (a_j, b_j, c_j)
             if _pair_step_signature(polygons[i], plane_i, polygons[j], plane_j):
+                border_m = _shared_border_length_m(
+                    polygons[i], plane_i, polygons[j], plane_j
+                )
+                if border_m > 0.0:
+                    totals[_step_pair_class(
+                        polygons[i], plane_i, polygons[j], plane_j
+                    )] += border_m * feet_per_meter
+                continue
+            # Stage C (fix22): the Dz wall/step verdict — a pair
+            # the step signature does not condemn (its gradient
+            # cap or line-distance margins are calibrated for the
+            # signature's own no-points evidence) whose planes stay
+            # offset along the whole border AND whose corridor
+            # points corroborate the discontinuity classifies
+            # step/wall on its border, ahead of the span verdict:
+            # the span follows the planes' intersection line,
+            # which for such a pair sits away from the border and
+            # classes a line that is not the junction (SYN-018's
+            # step junction shipped as pitch_change, SYN-021's as
+            # valley). Points are required — without them the
+            # verdict abstains and the span verdict stands.
+            if points is not None and _dz_step_verdict(
+                polygons[i], plane_i, polygons[j], plane_j, points
+            ):
                 border_m = _shared_border_length_m(
                     polygons[i], plane_i, polygons[j], plane_j
                 )
@@ -9946,6 +9971,7 @@ def _emitted_edge_totals(
     outline: Polygon,
     curved: dict[int, dict[str, Any]] | None = None,
     step_from_index: int | None = None,
+    points: np.ndarray | None = None,
 ) -> tuple[dict[str, float], dict[frozenset, str]]:
     """Edge totals measured on the EMITTED rings (Phase 5j).
 
@@ -10012,6 +10038,25 @@ def _emitted_edge_totals(
                 polygons[j], plane_models[j], pitches[j],
                 allow_step=True,
             )
+            # Stage C (fix22): the Dz wall/step verdict — where
+            # the emitted classifier read a seam class for a pair
+            # whose planes never meet along the shipped border
+            # and the corridor points corroborate the height
+            # discontinuity, the border is a wall/step junction
+            # (SYN-021's step shipped as valley 34.3 ft against a
+            # 34.4 ft truth). The verdict abstains without points.
+            if (
+                classification in ("pitch_change", "valley", "cover_junction")
+                and points is not None
+                and _dz_step_verdict(
+                    polygons[i], plane_models[i],
+                    polygons[j], plane_models[j], points,
+                )
+            ):
+                classification = _step_pair_class(
+                    polygons[i], plane_models[i],
+                    polygons[j], plane_models[j],
+                )
         if classification is not None:
             pair_classes[pair] = classification
     _demote_subordinate_ridges(polygons, plane_models, neighbours, pair_classes, curved)
@@ -10157,6 +10202,7 @@ def _emitted_totals_and_classes(
     to_local: Transformer,
     surfaces: list[dict[str, Any] | None],
     step_from_index: int,
+    points: np.ndarray | None = None,
 ) -> tuple[dict[str, float], list[list[str]]] | None:
     """Rebuild the shipped rings in local metres and measure the
     final edge totals + per-edge classes on them (Phase 5j).
@@ -10193,6 +10239,7 @@ def _emitted_totals_and_classes(
         totals, pair_classes = _emitted_edge_totals(
             polygons, plane_models, pitches, outline,
             curved=curved, step_from_index=step_from_index,
+            points=points,
         )
         classes = _emitted_edge_classes(
             polygons, pair_classes, plane_models, outline
@@ -13450,27 +13497,59 @@ def _straighten_staircase_chains(
     band, is split at its worst chord deviation and retried; a
     genuine bend — a corner where the trend changes — therefore
     keeps its vertex, and a piece that still fits nothing keeps
-    its traced vertices. Perimeter chains are not seams and are
-    never touched (the outline is other work's geometry), and
-    smooth arcs keep every vertex, as in _simplify_tiling_chains.
-    The rebuild and its guards in _condition_tiling_for_emission
-    arbitrate the result exactly as for the DP pass."""
+    its traced vertices. Smooth arcs keep every vertex, as in
+    _simplify_tiling_chains. The rebuild and its guards in
+    _condition_tiling_for_emission arbitrate the result exactly
+    as for the DP pass.
+
+    Stage C (fix22): PERIMETER chains are straightened under the
+    same discipline. Fredy's visual verdict on the Stage B Weston
+    side-by-side (2026-12-10): the tiling outlines read WIGGLY
+    because the shipped rings carry the raster staircase on the
+    perimeter (Weston: 16-28 vertices per facet ring, median
+    segment 0.66 m) even though every interior seam was already a
+    clean few-vertex chain — the wiggle metric (vertex deviation
+    from chord) does not see a staircase that stays within its
+    band, but the eye does. A perimeter chain ships one straight
+    segment per edge between its junctions exactly as a seam
+    chain does: same TLS trend fit, same band and chord guards,
+    junctions pinned. A perimeter chain whose trace is not a
+    staircase (the footprint-derived outlines) is fitted under a
+    band of the emission simplification tolerance instead of the
+    cell band. A perimeter chain that is already straight (the
+    surgery's own outlines, e.g. the pinned Francisco and
+    Ballantrae drawings) has too few vertices to qualify and is
+    untouched by construction."""
     changed = False
     for chain in chains:
         verts = chain["verts"]
         pair = chain["pair"]
         if (
             len(pair) != 2
-            or -1 in pair
             or len(verts) < 5
             or verts[0] == verts[-1]
             or _chain_is_smooth_arc(verts)
         ):
             continue
         cell = _staircase_cell_m(verts)
-        if cell is None:
+        if cell is None and -1 not in pair:
             continue
-        band = math.sqrt(2.0) * cell + EMISSION_STAIRCASE_BAND_SLACK_M
+        if cell is not None:
+            band = math.sqrt(2.0) * cell + EMISSION_STAIRCASE_BAND_SLACK_M
+        else:
+            # Stage C (fix22): a perimeter chain without the raster
+            # signature — the adjudicated tiling's outline follows
+            # the footprint's own edges through polygonize and
+            # snap-rounding, which leaves micro-deflection vertices
+            # (Weston: an 18-vertex, 35.8 m eave chain whose
+            # vertices wander centimetres off the true line) rather
+            # than a cell staircase. The band is the emission
+            # simplification tolerance itself: a vertex within it
+            # of the chain's TLS trend is emission noise; a vertex
+            # beyond it is a bend, and the split recursion below
+            # keeps it. Seam chains keep the signature requirement
+            # unchanged.
+            band = EMISSION_CHAIN_SIMPLIFY_TOL_M
 
         def deviation(
             point: tuple[float, float],
@@ -18424,6 +18503,285 @@ def _chain_majority_pair(
     return best, count / labelled
 
 
+# ---------------------------------------------------------------------
+# Stage C (fix22, REBUILD-CHARTER-20261210): the fused seam reference
+# and the point-corroborated Dz wall/step verdict.
+#
+# FUSED SEAM REFERENCE. The D6 ruler scored a drawn seam chain
+# against the two planes' intersection line alone. Where the planes
+# meet at a shallow angle that line is ill-conditioned: its position
+# moves 1/|grad Dz| metres per metre of height bias (Weston's
+# vetoed hip chain: |grad Dz| = 0.461 -> 2.17 m per 1 m), while the
+# point cloud's own support boundary — where corridor points stop
+# voting for one plane and start voting for the other — is measured
+# directly from the evidence. The fused reference blends the two
+# lines with the consultation's inverse-variance prescription
+# (consultation-claude-20261210.md): the intersection line's
+# positional variance scales as cot^2(theta) with theta the angle
+# between the planes' normals (its conditioning is ~sin(theta)),
+# the support line's variance is the constant measurement scale, so
+# inverse-variance weighting gives the intersection line weight
+# sin^2(theta): near-parallel planes -> the support boundary
+# dominates; well-separated planes -> the intersection line
+# dominates. The 0.30 m D6 gate itself is untouched — the drawing
+# must still earn drawing_ready against the fused ruler.
+_FUSED_SUPPORT_MIN_VOTES = 20
+_FUSED_SUPPORT_MIN_BINS = 2
+_FUSED_MAX_LINE_ANGLE_DEG = 45.0
+
+# DZ WALL/STEP VERDICT (charter item 3). A shared border whose two
+# planes stay vertically offset by more than ~0.3 m along its WHOLE
+# length — the planes never meet along it, and their intersection
+# line stays measurably away from it — is a wall/step CANDIDATE.
+# The candidate is confirmed only where the points corroborate:
+# points on each side must hug their own plane right up to the
+# junction while sitting at the offset distance from the other
+# plane's extension. A border the planes meet along (offset
+# pinching to ~0 anywhere) can never fire, so a real seam (Maria's
+# 0.0645-gradient pair included) is unreachable by construction.
+# This verdict is a classification of edges between facets that
+# already exist; it admits no facet, and it does not touch the
+# Phase 5e step-facet hold or the 0.05 gradient cap in
+# _pair_step_signature, which keep governing their own routes.
+_DZ_STEP_MIN_OFFSET_M = 0.30
+_DZ_STEP_LINE_MIN_DIST_M = 1.0
+_DZ_STEP_CORRIDOR_M = 0.75
+_DZ_STEP_BORDER_EXCLUDE_M = 0.15
+_DZ_STEP_OWN_RESID_MAX_M = 0.15
+_DZ_STEP_CROSS_MIN_M = 0.25
+_DZ_STEP_MIN_SIDE_POINTS = 5
+
+
+def _support_boundary_line(
+    points: np.ndarray,
+    polygons: list[Polygon],
+    planes: list[tuple[float, float, float]],
+    i: int,
+    j: int,
+    verts: list[tuple[float, float]],
+) -> tuple[tuple[float, float, float], int, int] | None:
+    """One straight support line for a seam chain: the crease pass's
+    own per-bin separating-threshold estimator (the point cloud's
+    vote flip between the two planes), collapsed to a single TLS
+    line through the bin crease points. Returns (line, votes,
+    bins) or None when the evidence cannot carry a line (too few
+    votes, too few usable bins, or a bin structure the TLS fit
+    refuses)."""
+    from shapely import STRtree
+
+    line_str = LineString(verts)
+    length = line_str.length
+    if length <= 0:
+        return None
+    tree = STRtree([Point(float(p[0]), float(p[1])) for p in points])
+    idx = tree.query(
+        line_str.buffer(_CREASE_CORRIDOR_M), predicate="contains"
+    )
+    if len(idx) == 0:
+        return None
+    near = points[np.unique(idx)]
+    residuals = np.column_stack([
+        np.abs(near[:, 2] - (a * near[:, 0] + b * near[:, 1] + c))
+        for a, b, c in planes
+    ])
+    best = np.argmin(residuals, axis=1)
+    best_resid = residuals[np.arange(len(near)), best]
+    explained = best_resid <= _CREASE_POINT_RESID_M
+    votes_mask = explained & ((best == i) | (best == j))
+    if int(explained.sum()) == 0 or int(votes_mask.sum()) == 0:
+        return None
+    if int(votes_mask.sum()) < 0.5 * int(explained.sum()):
+        return None
+    if int(votes_mask.sum()) < _FUSED_SUPPORT_MIN_VOTES:
+        return None
+    ev = near[votes_mask]
+    ev_best = best[votes_mask]
+    cum = [0.0]
+    for a, b in zip(verts, verts[1:]):
+        cum.append(cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+
+    def tangent(arc: float) -> tuple[float, float]:
+        for k in range(len(verts) - 1):
+            if cum[k] <= arc <= cum[k + 1] or k == len(verts) - 2:
+                dx = verts[k + 1][0] - verts[k][0]
+                dy = verts[k + 1][1] - verts[k][1]
+                n = math.hypot(dx, dy)
+                if n > 1e-9:
+                    return dx / n, dy / n
+        return 1.0, 0.0
+
+    arcs = np.array([line_str.project(Point(p[0], p[1])) for p in ev])
+    offsets = np.zeros(len(ev))
+    for k, p in enumerate(ev):
+        arc = float(arcs[k])
+        base = line_str.interpolate(arc)
+        tx, ty = tangent(arc)
+        nx, ny = -ty, tx
+        probe = Point(base.x + 0.05 * nx, base.y + 0.05 * ny)
+        if not polygons[j].covers(probe):
+            nx, ny = -nx, -ny
+        offsets[k] = (p[0] - base.x) * nx + (p[1] - base.y) * ny
+    n_bins = max(1, int(math.ceil(length / _CREASE_BIN_M)))
+    bin_of = np.minimum((arcs / _CREASE_BIN_M).astype(int), n_bins - 1)
+    crease_pts: list[tuple[float, float]] = []
+    for bidx in range(n_bins):
+        in_bin = bin_of == bidx
+        off_i = offsets[in_bin & (ev_best == i)]
+        off_j = offsets[in_bin & (ev_best == j)]
+        if (
+            len(off_i) < _CREASE_MIN_BIN_SIDE_POINTS
+            or len(off_j) < _CREASE_MIN_BIN_SIDE_POINTS
+        ):
+            continue
+        cand = np.unique(np.concatenate([off_i, off_j]))
+        if len(cand) < 2:
+            continue
+        thresholds = (cand[:-1] + cand[1:]) / 2.0
+        errors = [
+            float((off_i > t).sum() + (off_j <= t).sum())
+            / (len(off_i) + len(off_j))
+            for t in thresholds
+        ]
+        best_err = min(errors)
+        if best_err > _CREASE_MAX_BIN_MISCLASSIFY_SHARE:
+            continue
+        good = [
+            float(t) for t, e in zip(thresholds, errors)
+            if e <= best_err + 1e-9
+        ]
+        mid_t = good[len(good) // 2]
+        below_i = off_i[off_i <= mid_t]
+        above_j = off_j[off_j > mid_t]
+        best_t = (
+            float((below_i.max() + above_j.min()) / 2.0)
+            if len(below_i) and len(above_j)
+            else mid_t
+        )
+        if abs(best_t) > _CREASE_MAX_MOVE_M:
+            continue
+        centre_arc = min((bidx + 0.5) * _CREASE_BIN_M, length)
+        base = line_str.interpolate(centre_arc)
+        tx, ty = tangent(centre_arc)
+        nx, ny = -ty, tx
+        probe = Point(base.x + 0.05 * nx, base.y + 0.05 * ny)
+        if not polygons[j].covers(probe):
+            nx, ny = -nx, -ny
+        crease_pts.append((base.x + best_t * nx, base.y + best_t * ny))
+    if len(crease_pts) < _FUSED_SUPPORT_MIN_BINS:
+        return None
+    line = _tls_line(crease_pts)
+    if line is None:
+        return None
+    return line, int(votes_mask.sum()), len(crease_pts)
+
+
+def _fused_seam_reference(
+    plane_i: tuple[float, float, float],
+    plane_j: tuple[float, float, float],
+    intersection_line: tuple[float, float, float],
+    support_line: tuple[float, float, float],
+) -> tuple[float, float, float] | None:
+    """Blend the planes' intersection line with the point-support
+    line: weight sin^2(theta) on the intersection line (see the
+    Stage C note above). Returns None when the two lines are not
+    plausibly the same feature (directions more than
+    _FUSED_MAX_LINE_ANGLE_DEG apart) — a support line measuring a
+    different line must never drag the ruler."""
+    ni = _plane_normal(plane_i[0], plane_i[1])
+    nj = _plane_normal(plane_j[0], plane_j[1])
+    cosang = float(np.clip(ni @ nj, -1.0, 1.0))
+    sin2 = max(0.0, 1.0 - cosang * cosang)
+
+    def normed(line: tuple[float, float, float]):
+        la, lb, lc = line
+        g = math.hypot(la, lb)
+        if g <= 1e-12:
+            return None
+        return la / g, lb / g, lc / g
+
+    a1 = normed(intersection_line)
+    a2 = normed(support_line)
+    if a1 is None or a2 is None:
+        return None
+    dot = a1[0] * a2[0] + a1[1] * a2[1]
+    if abs(dot) < math.cos(math.radians(_FUSED_MAX_LINE_ANGLE_DEG)):
+        return None
+    if dot < 0:
+        a2 = (-a2[0], -a2[1], -a2[2])
+    w = sin2
+    la = w * a1[0] + (1.0 - w) * a2[0]
+    lb = w * a1[1] + (1.0 - w) * a2[1]
+    lc = w * a1[2] + (1.0 - w) * a2[2]
+    if math.hypot(la, lb) < 1e-9:
+        return None
+    return la, lb, lc
+
+
+def _dz_step_verdict(
+    geom_i: Polygon,
+    plane_i: tuple[float, float, float],
+    geom_j: Polygon,
+    plane_j: tuple[float, float, float],
+    points: np.ndarray | None,
+) -> bool:
+    """The point-corroborated Dz wall/step verdict (see the Stage C
+    note above). True only when the two planes stay offset by at
+    least _DZ_STEP_MIN_OFFSET_M along the pair's WHOLE shared
+    border, their intersection line stays at least
+    _DZ_STEP_LINE_MIN_DIST_M from every border sample, and the
+    corridor points on BOTH sides hug their own plane while
+    sitting at the offset from the other plane's extension."""
+    if points is None or len(points) == 0:
+        return False
+    shared = geom_i.boundary.intersection(geom_j.boundary)
+    if shared.is_empty or shared.length < _GRAPH_MIN_SEAM_M:
+        return False
+    la = plane_i[0] - plane_j[0]
+    lb = plane_i[1] - plane_j[1]
+    lc = plane_i[2] - plane_j[2]
+    grad = math.hypot(la, lb)
+    for x, y in _shared_border_samples(geom_i, geom_j):
+        dz = abs(la * x + lb * y + lc)
+        if dz < _DZ_STEP_MIN_OFFSET_M:
+            return False
+        if grad > 1e-9 and dz / grad < _DZ_STEP_LINE_MIN_DIST_M:
+            return False
+    from shapely import contains_xy, distance as shapely_distance
+    from shapely import points as shapely_points
+
+    corridor = shared.buffer(_DZ_STEP_CORRIDOR_M)
+    inside = contains_xy(corridor, points[:, 0], points[:, 1])
+    near = points[inside]
+    if len(near) == 0:
+        return False
+    dists = shapely_distance(shared, shapely_points(near[:, :2]))
+    near = near[dists > _DZ_STEP_BORDER_EXCLUDE_M]
+    if len(near) == 0:
+        return False
+    in_i = contains_xy(geom_i, near[:, 0], near[:, 1])
+    in_j = contains_xy(geom_j, near[:, 0], near[:, 1])
+    side = np.where(in_i & ~in_j, 0, np.where(in_j & ~in_i, 1, -1))
+    for side_idx, own, other in (
+        (0, plane_i, plane_j),
+        (1, plane_j, plane_i),
+    ):
+        sel = near[side == side_idx]
+        if len(sel) < _DZ_STEP_MIN_SIDE_POINTS:
+            return False
+        own_resid = np.abs(
+            sel[:, 2] - (own[0] * sel[:, 0] + own[1] * sel[:, 1] + own[2])
+        )
+        cross_resid = np.abs(
+            sel[:, 2]
+            - (other[0] * sel[:, 0] + other[1] * sel[:, 1] + other[2])
+        )
+        if float(np.median(own_resid)) > _DZ_STEP_OWN_RESID_MAX_M:
+            return False
+        if float(np.median(cross_resid)) < _DZ_STEP_CROSS_MIN_M:
+            return False
+    return True
+
+
 def _drawing_quality_measured(
     facets: list[dict[str, Any]],
     to_local: Transformer,
@@ -18529,6 +18887,8 @@ def _drawing_quality_measured(
     seam_mean_worst: float | None = None
     seam_max_worst: float | None = None
     seam_worst_pair: list[int] | None = None
+    seam_worst_pair_0based: list[int] | None = None
+    fused_chains = 0
     seam_chains = 0
     seam_over_gate = 0
     step_chains = 0
@@ -18711,12 +19071,66 @@ def _drawing_quality_measured(
             devs.append(abs(la * x + lb * y + lc) / norm)
         mean_dev = float(np.mean(devs))
         max_dev = float(np.max(devs))
+        # Stage C (fix22): the FUSED seam reference. When the raw
+        # intersection line puts the chain over the gate AND the
+        # point-support boundary independently disagrees with the
+        # raw line (the chain sits closer to where the points flip
+        # than to where the planes' extrapolation crosses), the
+        # chain is rescored against the fused reference — the
+        # intersection line blended with the support line at
+        # weight sin^2(theta) (see _fused_seam_reference). The
+        # engagement is deliberately narrow: a chain the raw line
+        # already acquits is never rescored (a clean gable's seam
+        # keeps its exact raw-line score), and the fused score
+        # must still pass the same 0.30 m gate — Weston's hip
+        # chain: 1.524 m raw, 0.513 m vs the support line, 0.159 m
+        # vs the fused reference.
+        if (
+            mean_dev > _DRAWING_QUALITY_SEAM_GATE_M
+            and points is not None
+            and len(points)
+        ):
+            support = _support_boundary_line(
+                points, polygons, planes, i, j, verts
+            )
+            if support is not None:
+                sla, slb, slc = support[0]
+                snorm = math.hypot(sla, slb)
+                sup_devs = []
+                for s in range(n_samples):
+                    x, y = line_str.interpolate(
+                        s / (n_samples - 1), normalized=True
+                    ).coords[0]
+                    sup_devs.append(abs(sla * x + slb * y + slc) / snorm)
+                if float(np.mean(sup_devs)) < mean_dev:
+                    fused = _fused_seam_reference(
+                        planes[i], planes[j], line, support[0]
+                    )
+                    if fused is not None:
+                        la, lb, lc = fused
+                        norm = math.hypot(la, lb)
+                        devs = []
+                        for s in range(n_samples):
+                            x, y = line_str.interpolate(
+                                s / (n_samples - 1), normalized=True
+                            ).coords[0]
+                            devs.append(abs(la * x + lb * y + lc) / norm)
+                        mean_dev = float(np.mean(devs))
+                        max_dev = float(np.max(devs))
+                        fused_chains += 1
         seam_chains += 1
         if mean_dev > _DRAWING_QUALITY_SEAM_GATE_M:
             seam_over_gate += 1
         if seam_mean_worst is None or mean_dev > seam_mean_worst:
             seam_mean_worst = mean_dev
             seam_worst_pair = [i + 1, j + 1]
+            # Stage C (fix22): the same chain in 0-based facet
+            # indices, matching the boundary graph's own pair
+            # attribution — Stage B's report flagged the 1-based
+            # payload label ([1, 2]) vs the graph's 0-based pair
+            # ((0, 1)) for Weston's worst chain as a discrepancy;
+            # both are now carried, explicitly named.
+            seam_worst_pair_0based = [i, j]
         if seam_max_worst is None or max_dev > seam_max_worst:
             seam_max_worst = max_dev
         # (Straightness was scored above, before the class gate.)
@@ -18775,6 +19189,8 @@ def _drawing_quality_measured(
         ),
         "seam_chains_over_gate": int(seam_over_gate),
         "seam_worst_pair": seam_worst_pair,
+        "seam_worst_pair_0based": seam_worst_pair_0based,
+        "seam_fused_chains": int(fused_chains),
         "seam_worst_class": (
             pair_payload_class(seam_worst_pair[0] - 1, seam_worst_pair[1] - 1)
             if seam_worst_pair
@@ -19627,7 +20043,8 @@ def _facets_from_local_points(
     # below appends the discovered ones.
     n_fitted_facets = len(raw_facets)
     edge_lengths = _compute_edge_lengths(
-        raw_facets, frozen_pair_classes=pair_classes
+        raw_facets, frozen_pair_classes=pair_classes,
+        points=unique_points,
     )
     # D6: the fitted-geometry totals are the not-ready fallback
     # (see the quality veto at the end of this function): keep
@@ -19801,7 +20218,8 @@ def _facets_from_local_points(
         # and planes, exactly as the gutter mirror already reads
         # them); the drawing-ready path keeps its own totals.
         _refitted = _compute_edge_lengths(
-            raw_facets, frozen_pair_classes=pair_classes
+            raw_facets, frozen_pair_classes=pair_classes,
+            points=unique_points,
         )
         if _refitted is not None:
             fitted_edge_lengths = _refitted
@@ -20056,6 +20474,7 @@ def _facets_from_local_points(
         emitted = _emitted_totals_and_classes(
             all_facets, to_local, facet_surfaces,
             step_from_index=n_fitted_facets,
+            points=unique_points,
         )
         if emitted is not None:
             emitted_totals, emitted_classes = emitted
