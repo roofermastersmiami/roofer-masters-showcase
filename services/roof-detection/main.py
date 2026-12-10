@@ -15957,6 +15957,265 @@ def _tiling_max_overlap_sqft(regions: list[Polygon]) -> float:
     return worst * _SQFT_PER_SQM
 
 
+# ---------------------------------------------------------------------
+# Round 14: point-support territory re-cut of the hull partition.
+#
+# The hull partition tiles the outline by hull geometry: overlaps
+# resolve largest-first and every remaining gap is filled by the
+# facet it borders longest. Rounds 12–13 measured what that costs
+# at Weston: the gap-fill hands facet 3 694.0 plan sq ft over a
+# 462.0 sq ft hull whose point support measures 581.9, and facet 1
+# emits ~29% more territory than its points support — one
+# annexation that is simultaneously the +12.2% headline, the
+# rake/eave residue and the hip excess. The points themselves say
+# where each facet's surface is: the round-13 estimator assigns
+# every cell of the outline to the facet of its nearest on-plane
+# point and tracks the pro's facet sizes within ~2–8% at Weston.
+# (The DSM labelling's per-cell residual competition is NOT this
+# estimator — it measured worse on territory and stays the
+# labelling path's own business.)
+#
+# The re-cut turns the estimator into a candidate drawing:
+# polygonize the support raster (unsupported cells — eave strips
+# and sparse returns — take the majority label of their labelled
+# neighbours, dilated until the outline is fully labelled: the
+# local analogue of the partition's gap-fill), straighten the
+# raster seams through the boundary surgery (snap to the pairs'
+# plane lines where the guards allow, chord-straighten where they
+# refuse, exactly as for labelled tilings), and arbitrate the
+# result against the incumbent drawing on territory fit and seam
+# evidence jointly. The candidate ships only when it partitions
+# every facet, stays disjoint, puts its seams no further from the
+# pairs' lines than the hull drawing's (the round-9 seam-deviation
+# ruler, _seam_line_deviation_m), doubles no trace the hull
+# drawing does not (the divergent ruler), and cuts the territory
+# misfit against the support raster by at least 30%. It engages
+# only where the raster actually sees the roof (at most a tenth
+# of the outline unsupported) and the hull partition is measurably
+# wrong against it (misfit at least a tenth of the outline, some
+# facet at least 15% off its own support) — a house whose hull
+# partition already matches its points never pays for the
+# candidate, and a house the raster cannot see keeps the hull
+# drawing untouched. The raster reads the caller's full
+# candidate pool (`support_points` — the estimator's validated
+# population), not the fit-masked pool the drawing paths run on:
+# masking to the fit region starves the border facets' support
+# and the raster stops tracking the pro's facet sizes. The
+# candidate challenges two incumbents: the hull drawing (before
+# the labelled attempt, which must then beat the re-cut as it
+# had to beat the hull) and a fitted-only labelled win (inside
+# the acceptance block) — the shipped territory error can live
+# in either.
+_SUPPORT_RECUT_CELL_M = 0.25
+_SUPPORT_RECUT_NN_MAX_M = 0.75
+_SUPPORT_RECUT_MAX_UNSUPPORTED_SHARE = 0.10
+_SUPPORT_RECUT_MIN_MISFIT_SHARE = 0.10
+_SUPPORT_RECUT_MIN_FACET_DEV_SHARE = 0.15
+_SUPPORT_RECUT_MIN_FACET_SUPPORT_SQFT = 25.0
+_SUPPORT_RECUT_MAX_MISFIT_RATIO = 0.70
+_SUPPORT_RECUT_MAX_CELLS = 1_000_000
+
+
+def _support_raster(
+    points: np.ndarray,
+    plane_models: list[tuple[float, float, float]],
+    outline: Polygon,
+) -> tuple[np.ndarray, tuple[float, float]] | None:
+    """The round-13 support estimator as a raster over `outline`:
+    a (rows, cols) grid of facet indices — each cell takes the
+    facet of its nearest point that lies on that facet's plane
+    (within _SUPPORT_RECUT_NN_MAX_M, residual within the coverage
+    evidence residual) — with -1 for an inside cell no point
+    supports and -2 outside the outline; plus the grid origin
+    (min_x, min_y). None when no raster can be built."""
+    if points is None or len(points) == 0 or outline.is_empty:
+        return None
+    from scipy.spatial import cKDTree
+
+    xs = np.asarray(points[:, 0], dtype=float)
+    ys = np.asarray(points[:, 1], dtype=float)
+    zs = np.asarray(points[:, 2], dtype=float)
+    residuals = np.stack([
+        np.abs(zs - (a * xs + b * ys + c)) for a, b, c in plane_models
+    ])
+    closest = residuals.argmin(axis=0)
+    best = residuals.min(axis=0)
+    min_x, min_y, max_x, max_y = outline.bounds
+    cols = int(math.ceil((max_x - min_x) / _SUPPORT_RECUT_CELL_M))
+    rows = int(math.ceil((max_y - min_y) / _SUPPORT_RECUT_CELL_M))
+    if cols <= 0 or rows <= 0 or cols * rows > _SUPPORT_RECUT_MAX_CELLS:
+        return None
+    gx = min_x + (np.arange(cols) + 0.5) * _SUPPORT_RECUT_CELL_M
+    gy = min_y + (np.arange(rows) + 0.5) * _SUPPORT_RECUT_CELL_M
+    grid_x, grid_y = np.meshgrid(gx, gy)
+    cx = grid_x.ravel()
+    cy = grid_y.ravel()
+    inside = contains_xy(outline, cx, cy)
+    tree = cKDTree(np.stack([xs, ys], axis=1))
+    dists, nn = tree.query(np.stack([cx, cy], axis=1), k=1)
+    labels = np.full(len(cx), -1, dtype=int)
+    supported = (
+        (dists <= _SUPPORT_RECUT_NN_MAX_M)
+        & (best[nn] <= COVERAGE_EVIDENCE_RESIDUAL_M)
+    )
+    labels[supported] = closest[nn[supported]]
+    labels[~inside] = -2
+    return labels.reshape(rows, cols), (min_x, min_y)
+
+
+def _territory_misfit_sqft(
+    regions: list[Polygon], support_sqft: list[float]
+) -> float:
+    """Total absolute per-facet territory error of a tiling against
+    the support raster, in sq ft: how much ground the tiling gives
+    each facet that its points do not support, summed."""
+    return sum(
+        abs(region.area * _SQFT_PER_SQM - support)
+        for region, support in zip(regions, support_sqft)
+    )
+
+
+def _support_recut_regions(
+    labels: np.ndarray,
+    origin: tuple[float, float],
+    facet_count: int,
+) -> list[Polygon]:
+    """Polygonize the support raster into one region per facet.
+    Unsupported inside cells take the majority label of their
+    labelled 8-neighbours, dilated until no inside cell is
+    unlabelled (or no frontier can advance); each facet's cells
+    then union into its region."""
+    from shapely.ops import unary_union
+
+    grid = labels.copy()
+    while True:
+        todo = grid == -1
+        if not todo.any():
+            break
+        padded = np.pad(grid, 1, mode="constant", constant_values=-2)
+        votes = np.zeros((*grid.shape, facet_count), dtype=int)
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                neighbour = padded[
+                    1 + dr: 1 + dr + grid.shape[0],
+                    1 + dc: 1 + dc + grid.shape[1],
+                ]
+                for k in range(facet_count):
+                    votes[:, :, k] += neighbour == k
+                # Cells outside the outline (-2) never vote and are
+                # never filled: `todo` only covers -1 cells.
+        best = votes.max(axis=2)
+        fill = todo & (best > 0)
+        if not fill.any():
+            break
+        grid[fill] = votes.argmax(axis=2)[fill]
+    min_x, min_y = origin
+    cell = _SUPPORT_RECUT_CELL_M
+    regions: list[Polygon] = []
+    for k in range(facet_count):
+        cells = np.argwhere(grid == k)
+        if len(cells) == 0:
+            regions.append(Polygon())
+            continue
+        squares = [
+            Polygon([
+                (min_x + c * cell, min_y + r * cell),
+                (min_x + (c + 1) * cell, min_y + r * cell),
+                (min_x + (c + 1) * cell, min_y + (r + 1) * cell),
+                (min_x + c * cell, min_y + (r + 1) * cell),
+            ])
+            for r, c in cells
+        ]
+        regions.append(unary_union(squares))
+    return regions
+
+
+def _support_recut_candidate(
+    fitted_polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray,
+    outline: Polygon,
+    incumbent: list[Polygon],
+) -> list[Polygon] | None:
+    """The territory re-cut of the hull drawing (see the block
+    comment above): the support-raster tiling, surgeried onto the
+    plane lines, when it beats the incumbent hull drawing on the
+    joint arbitration — territory fit against the raster AND seam
+    evidence (deviation + divergent) no worse. None keeps the
+    incumbent, for any doubt at all."""
+    raster = _support_raster(points, plane_models, outline)
+    if raster is None:
+        return None
+    labels, origin = raster
+    cell_sqft = _SUPPORT_RECUT_CELL_M ** 2 * _SQFT_PER_SQM
+    inside_cells = int((labels >= -1).sum())
+    if inside_cells <= 0:
+        return None
+    unsupported_share = int((labels == -1).sum()) / inside_cells
+    if unsupported_share > _SUPPORT_RECUT_MAX_UNSUPPORTED_SHARE:
+        return None
+    support_sqft = [
+        int((labels == k).sum()) * cell_sqft
+        for k in range(len(plane_models))
+    ]
+    incumbent_misfit = _territory_misfit_sqft(incumbent, support_sqft)
+    outline_sqft = outline.area * _SQFT_PER_SQM
+    if incumbent_misfit < _SUPPORT_RECUT_MIN_MISFIT_SHARE * outline_sqft:
+        return None
+    worst_dev = max(
+        (
+            abs(region.area * _SQFT_PER_SQM - support_sqft[k])
+            for k, region in enumerate(incumbent)
+            if support_sqft[k] >= _SUPPORT_RECUT_MIN_FACET_SUPPORT_SQFT
+        ),
+        default=0.0,
+    )
+    worst_dev_share = max(
+        (
+            abs(region.area * _SQFT_PER_SQM - support_sqft[k])
+            / support_sqft[k]
+            for k, region in enumerate(incumbent)
+            if support_sqft[k] >= _SUPPORT_RECUT_MIN_FACET_SUPPORT_SQFT
+        ),
+        default=0.0,
+    )
+    if worst_dev <= 0.0 or worst_dev_share < _SUPPORT_RECUT_MIN_FACET_DEV_SHARE:
+        return None
+    regions = _support_recut_regions(labels, origin, len(plane_models))
+    regions, _moved = _resolve_multipart_regions(regions)
+    surgeried, surgery_stats = _surgery_partition_boundaries(
+        regions,
+        plane_models,
+        pitches,
+        outline,
+        simplify_tol_m=_LAB_CHAIN_SIMPLIFY_TOL_M,
+        reference_areas=[p.area for p in fitted_polygons],
+    )
+    if surgery_stats.get("fallback_reason"):
+        return None
+    if len(surgeried) != len(incumbent) or any(
+        region.is_empty for region in surgeried
+    ):
+        return None
+    if _tiling_max_overlap_sqft(surgeried) > 0.1:
+        return None
+    candidate_misfit = _territory_misfit_sqft(surgeried, support_sqft)
+    if candidate_misfit > _SUPPORT_RECUT_MAX_MISFIT_RATIO * incumbent_misfit:
+        return None
+    if _seam_line_deviation_m(
+        surgeried, plane_models
+    ) > _seam_line_deviation_m(incumbent, plane_models):
+        return None
+    if _divergent_seam_ft(
+        surgeried, plane_models, outline
+    ) > _divergent_seam_ft(incumbent, plane_models, outline):
+        return None
+    return surgeried
+
+
 def _drawing_partition(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -15970,6 +16229,7 @@ def _drawing_partition(
     gutters_out: dict[str, Any] | None = None,
     edge_review_out: dict[str, Any] | None = None,
     exact_boundary: bool = False,
+    support_points: np.ndarray | None = None,
 ) -> tuple[list[Polygon], bool]:
     """The drawing's facet geometry: the fitted facets re-rendered as
     an exact partition of the roof outline whose shared seams are the
@@ -16263,6 +16523,39 @@ def _drawing_partition(
                 )
             except Exception:  # noqa: BLE001 — gutters never void a drawing
                 hull_gutters = {}
+        if fully_partitioned and points is not None:
+            # Round 14: the point-support territory re-cut (see
+            # _support_recut_candidate). When it wins the joint
+            # arbitration it becomes the incumbent drawing — the
+            # labelled attempt below must then beat the re-cut, not
+            # the hull drawing, exactly as it had to beat the hull
+            # drawing before — with totals and gutters recomputed
+            # on the re-cut tiling by the same calls that measured
+            # the hull drawing's.
+            recut = _support_recut_candidate(
+                fitted_polygons, plane_models, pitches,
+                support_points if support_points is not None else points,
+                outline, result,
+            )
+            if recut is not None:
+                result = recut
+                if totals_out is not None:
+                    totals_out.clear()
+                    totals_out.update(
+                        _graph_edge_totals(
+                            result, plane_models, pitches, outline,
+                            step_from_index=len(plane_models),
+                        )
+                    )
+                if gutters_out is not None:
+                    try:
+                        hull_gutters = _compute_gutters_on_tiling(
+                            result, plane_models, pitches,
+                            facet_areas_sqft, outline,
+                            step_from_index=len(plane_models),
+                        )
+                    except Exception:  # noqa: BLE001 — gutters never void a drawing
+                        hull_gutters = {}
         if (
             fully_partitioned
             and points is not None
@@ -16330,6 +16623,63 @@ def _drawing_partition(
                             lab_result, lab_totals, extension,
                             lab_divergent, lab_gutters,
                         ) = regrown
+                    # Round 14: the territory re-cut challenges a
+                    # fitted-only labelled win on the same joint
+                    # arbitration (see _support_recut_candidate) —
+                    # the shipped Weston's territory error lives in
+                    # its labelled tiling, not in the hull drawing
+                    # the attempt replaced. A win carrying
+                    # discovered facets is never challenged: the
+                    # re-cut speaks only for the fitted facet set.
+                    # Totals and gutters are re-measured on the
+                    # re-cut tiling by the same calls that measured
+                    # the win's, and the extension's fitted areas
+                    # are rebuilt from the re-cut rings (the caller
+                    # recomputes the reported areas from the shipped
+                    # rings regardless; the extension values remain
+                    # the fitted facets' area_sqft_fitted basis).
+                    if not extension.get("discovered"):
+                        recut = _support_recut_candidate(
+                            fitted_polygons, plane_models, pitches,
+                            support_points
+                            if support_points is not None
+                            else points,
+                            outline, lab_result,
+                        )
+                        if recut is not None:
+                            lab_result = recut
+                            lab_totals = _graph_edge_totals(
+                                recut, plane_models, pitches, outline,
+                                step_from_index=len(fitted_polygons),
+                            )
+                            try:
+                                lab_gutters = _compute_gutters_on_tiling(
+                                    recut, plane_models, pitches,
+                                    facet_areas_sqft, outline,
+                                    step_from_index=len(fitted_polygons),
+                                )
+                            except Exception:  # noqa: BLE001 — gutters never void a drawing
+                                lab_gutters = {}
+                            if extension.get("areas_sqft"):
+                                rebuilt = [
+                                    region.area
+                                    / max(
+                                        math.cos(math.radians(pitch)),
+                                        1e-6,
+                                    )
+                                    * _SQFT_PER_SQM
+                                    for region, pitch in zip(
+                                        recut, pitches
+                                    )
+                                ]
+                                extension["areas_sqft"] = (
+                                    rebuilt
+                                    + list(
+                                        extension["areas_sqft"][
+                                            len(rebuilt):
+                                        ]
+                                    )
+                                )
                     if totals_out is not None:
                         totals_out.clear()
                         totals_out.update(lab_totals)
@@ -18072,6 +18422,12 @@ def _facets_from_local_points(
     gutter measurement itself failed, which never voids the facets
     or the totals."""
     footprint_local = _transform_polygon(polygon, to_local)
+    # Round 14: the territory re-cut's support raster reads the
+    # FULL candidate pool (the estimator round 13 validated); the
+    # scout branch below re-splits the pools for the fit, so the
+    # untruncated pool is tracked separately and handed to the
+    # drawing partition alongside the fit pool.
+    full_pool = unique_points
     pair_classes: dict[tuple[int, int], str] = {}
     raw_facets = _fit_facets(
         unique_points, footprint_local, ring_points=ring_points,
@@ -18214,6 +18570,7 @@ def _facets_from_local_points(
                             ),
                         })
                     footprint_local = effective
+                    full_pool = combined
                     unique_points = combined[fit_mask]
                     ring_points = combined[ring_mask]
                     pair_classes = {}
@@ -18280,6 +18637,7 @@ def _facets_from_local_points(
         # boundary, which the caller signals by withholding the
         # scout extension.
         exact_boundary=not allow_scout_extension,
+        support_points=full_pool,
     )
     if drawing_ready and drawing_totals:
         edge_lengths = drawing_totals
