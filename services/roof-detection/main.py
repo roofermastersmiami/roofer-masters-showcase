@@ -10617,6 +10617,48 @@ _DETACHABLE_JUNCTION_TOLERANCE_M = 0.30
 # level by construction.
 _DETACHABLE_JUNCTION_BAND_MAX_RATIO = 0.35
 _DETACHABLE_JUNCTION_BAND_MIN_RISE_M = 0.25
+# Round 19: the band test's primary statistic is no longer a
+# fraction of the joined facet's own height band — that band is a
+# property of the current territory partition (when adjudication
+# grew Heron's joined facet 437.1 -> 777.1 sq ft, its point range
+# widened and the SAME physical junction's ratio moved
+# 0.366 -> 0.204, flipping the verdict on geometry that had not
+# changed). The statistic is now the share of the joined PLANE's
+# own point support lying below the junction top: the support set
+# is a function of the fitted plane and the point pool only (the
+# adjudication never refits), so the reading is invariant to how
+# territory is dealt among the planes. A cover fastens at the
+# eave, so almost none of the joined slope's surface lies below
+# its junction; a flat section of the house joins its slope
+# partway up and leaves a substantial share below. Calibration
+# (measured on both the baseline tiling and round 18's
+# adjudicated tiling, diag19_measure.py): the three corroborated
+# splits read Francisco 0.000, Hialeah839 0.052 / 0.064, SW302
+# 0.169; Heron's keep-in reads 0.305 / 0.359 — the bar sits in
+# the measured gap, and no calibrated verdict changes. Where a
+# joined facet's plane has no measured support (no point
+# evidence at all), the component falls back to the facet-range
+# ratio above, whole-component, exactly as the tagger's other
+# height readings fall back to the rings.
+_DETACHABLE_JUNCTION_SUPPORT_SHARE_MAX = 0.25
+# Seam classes a flat section's junction with the house can
+# carry. The pair classifier reads a cover dying into a slope as
+# cover_junction when the flow crosses, but the SAME physical
+# junction reads valley when both sides drain into it and
+# pitch_change when both drain away off the intersection line —
+# at Hialeah839 the identical seam stamped cover_junction on the
+# baseline tiling and valley on the adjudicated one, and the
+# reclass hid an 85.1 sq ft piece of the cover from evaluation
+# entirely. For a flat-involved seam the stamp is therefore
+# junction evidence, not a tie; the corroboration tests
+# (below-eaves, the band) decide, as they were built to. Any
+# other class on a component's external seam (ridge, hip, step,
+# wall, rake, eave) remains a structural tie that blocks the
+# split. Pitched-to-pitched seams are untouched: the tagger only
+# ever evaluates a near-flat component's own borders.
+_DETACHABLE_JUNCTION_CLASSES = frozenset(
+    {"cover_junction", "valley", "pitch_change"}
+)
 
 
 def _facet_segment_keys(facet: dict[str, Any]) -> list[tuple]:
@@ -10668,6 +10710,13 @@ def _facet_segment_keys(facet: dict[str, Any]) -> list[tuple]:
 _TAGGER_POINT_RING_TOLERANCE_M = 0.30
 _TAGGER_SEAM_CORRIDOR_M = 0.75
 _TAGGER_MIN_SHARED_BORDER_M = 0.5
+# Round 19: a point supports a plane when that plane explains it
+# best and no second plane explains it nearly as well — the
+# program's standing contest margin (round 16's support
+# adjudication used the same 0.02 m). Contested points support
+# neither plane, so a seam or ridge population cannot stretch a
+# plane's support range from the neighbouring surface.
+_TAGGER_SUPPORT_CONTEST_MARGIN_M = 0.02
 
 
 def _lineal_parts(geometry: Any) -> list[Any]:
@@ -10766,6 +10815,66 @@ def _attach_point_height_evidence(
             facet.pop("_point_count", None)
             facet.pop("_seam_point_zmax", None)
         return
+    # Round 19: per-PLANE point support for the band statistic.
+    # A plane's support is the set of pool points the plane
+    # explains best (within the evidence residual, uncontested) —
+    # a function of the fitted planes and the point pool only,
+    # never of which facet currently owns the ground, so the
+    # tagger's band denominator survives any territory re-dealing
+    # between the same planes. Facets sharing one fitted plane
+    # (the fitter resolved them as one surface) share its support.
+    # Stashed as `_plane_support_z` (lo, hi of the points' own z),
+    # `_plane_support_count`, and the sorted `_plane_support_samples`
+    # the share statistic reads. Failure-isolated like the seam
+    # tops below: losing support costs only the band's primary
+    # statistic (the tagger falls back to the facet ranges), never
+    # the ranges or seam tops above.
+    try:
+        groups: dict[tuple[float, float, float], list[int]] = {}
+        for i, plane in enumerate(planes):
+            if plane is not None:
+                groups.setdefault(plane, []).append(i)
+        if groups:
+            group_planes = list(groups)
+            resid = np.full(
+                (len(points), len(group_planes)), np.inf
+            )
+            for g, (a, b, c) in enumerate(group_planes):
+                resid[:, g] = np.abs(zs - (a * xs + b * ys + c))
+            order = np.argsort(resid, axis=1)
+            best = order[:, 0]
+            best_r = resid[np.arange(len(points)), best]
+            second_r = (
+                resid[np.arange(len(points)), order[:, 1]]
+                if len(group_planes) > 1
+                else np.full(len(points), np.inf)
+            )
+            supports = (
+                (best_r <= COVERAGE_EVIDENCE_RESIDUAL_M)
+                & (
+                    (second_r - best_r)
+                    > _TAGGER_SUPPORT_CONTEST_MARGIN_M
+                )
+            )
+            for g, members in enumerate(groups.values()):
+                sel = supports & (best == g)
+                if not sel.any():
+                    continue
+                samples = np.sort(zs[sel])
+                for i in members:
+                    facets[i]["_plane_support_z"] = (
+                        float(samples[0]),
+                        float(samples[-1]),
+                    )
+                    facets[i]["_plane_support_count"] = int(
+                        sel.sum()
+                    )
+                    facets[i]["_plane_support_samples"] = samples
+    except Exception:  # noqa: BLE001 — support is best-effort
+        for facet in facets:
+            facet.pop("_plane_support_z", None)
+            facet.pop("_plane_support_count", None)
+            facet.pop("_plane_support_samples", None)
     # Junction tops: per pair sharing a real border, each side's
     # highest assigned point within the corridor. Round 17: the
     # shared boundary of two rings can mix points with segments
@@ -10835,6 +10944,62 @@ def _attach_point_height_evidence(
             facet.pop("_seam_point_zmax", None)
 
 
+def _facets_share_plane(
+    facet_i: dict[str, Any], facet_j: dict[str, Any]
+) -> bool:
+    """True when two facets were resolved on the SAME fitted
+    plane: gradient direction within MERGE_NORMAL_ANGLE_DEG (the
+    fitter's own same-face test, _candidates_same_face) and the
+    two planes' heights agreeing within MERGE_PLANE_OFFSET_M at
+    every vertex of both rings. The planes live in the service's
+    local frame while the rings are lat/lon, so vertex positions
+    are taken in an equirectangular frame around the rings'
+    centroid — at house scale its error is millimetric against
+    the 0.107 m offset bar. Parallel offset twins (Ave148's
+    two-story pair) fail the offset test by construction: same
+    direction, different height."""
+    model_i = (facet_i.get("plane_model") or {}).get(
+        "z_equals_ax_plus_by_plus_c"
+    )
+    model_j = (facet_j.get("plane_model") or {}).get(
+        "z_equals_ax_plus_by_plus_c"
+    )
+    ring_i = facet_i.get("boundary_latlon") or []
+    ring_j = facet_j.get("boundary_latlon") or []
+    if not model_i or not model_j or len(ring_i) < 3 or len(ring_j) < 3:
+        return False
+    ai, bi, ci = (float(v) for v in model_i)
+    aj, bj, cj = (float(v) for v in model_j)
+    gi, gj = math.hypot(ai, bi), math.hypot(aj, bj)
+    if gi > 1e-9 and gj > 1e-9:
+        cosang = (ai * aj + bi * bj) / (gi * gj)
+        if cosang < math.cos(math.radians(MERGE_NORMAL_ANGLE_DEG)):
+            return False
+    lat0 = sum(float(p[0]) for p in ring_i + ring_j) / (
+        len(ring_i) + len(ring_j)
+    )
+    lon0 = sum(float(p[1]) for p in ring_i + ring_j) / (
+        len(ring_i) + len(ring_j)
+    )
+    kx = 111412.84 * math.cos(math.radians(lat0)) - 93.5 * math.cos(
+        math.radians(3.0 * lat0)
+    )
+    ky = (
+        111132.92
+        - 559.82 * math.cos(math.radians(2.0 * lat0))
+        + 1.175 * math.cos(math.radians(4.0 * lat0))
+    )
+    for ring in (ring_i, ring_j):
+        for p in ring:
+            x = (float(p[1]) - lon0) * kx
+            y = (float(p[0]) - lat0) * ky
+            if abs((ai - aj) * x + (bi - bj) * y + (ci - cj)) > (
+                MERGE_PLANE_OFFSET_M
+            ):
+                return False
+    return True
+
+
 def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     """Tag every facet with its structure membership (in place):
     `structure` ("main_house" | "detachable"), `section_id` and
@@ -10863,9 +11028,12 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     on identical inputs) flipped one ~3.0 lf sliver seam from
     cover_junction to rake on the deployed box, and the split
     the local run ships was refused there on that single stamp.
-    A real tie (ridge/valley/hip/pitch-change/step/wall) still
+    A real tie (ridge/hip/step/wall) still
     blocks the split, and the corroboration bars are untouched:
     Heron's protection never rested on the class labels alone.
+    (Round 19: valley and pitch-change stamps on the component's
+    own flat-involved borders are junction readings, not ties —
+    see _DETACHABLE_JUNCTION_CLASSES.)
 
     Round 12: every evaluated near-flat component also leaves a
     `tagger_margin` record on its member facets — the verdict, how
@@ -10873,7 +11041,24 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     their bars, the class evidence, the assigned-point counts
     behind the height readings, and whether each height came from
     the point population or the rings. Observability only: no
-    verdict input changes."""
+    verdict input changes.
+
+    Round 19: three verdict inputs change, each aimed at making
+    the verdict a function of the junction's physical evidence
+    rather than of the current territory partition. (1) The band
+    test reads the share of the joined PLANE's point support
+    below the junction top (support is partition-invariant; the
+    joined facet's own height band was not — see
+    _DETACHABLE_JUNCTION_SUPPORT_SHARE_MAX). (2) Junction
+    evidence is gathered from every junction-class seam, and the
+    class gate reads the component's seam evidence as a set:
+    junction classes never block, any other class is a tie, and
+    positive cover evidence is still required (see
+    _DETACHABLE_JUNCTION_CLASSES). (3) Near-flat facets resolved
+    on the same fitted plane are evaluated as ONE component even
+    when the tiling leaves them in separate pieces — they are one
+    physical surface, and judging the pieces apart let a
+    reclassed seam hide a piece of a cover from evaluation."""
     for facet in facets:
         facet["structure"] = "main_house"
         facet["section_id"] = "main"
@@ -10959,6 +11144,19 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             ri, rj = find(i), find(j)
             if ri != rj:
                 parent[ri] = rj
+    # Round 19: near-flat facets resolved on the same fitted
+    # plane are one physical surface even when a territory
+    # re-dealing leaves them in separate pieces of the tiling
+    # (no shared segment to union them above): they are evaluated
+    # as one component, on their pooled seam evidence.
+    flat_list = sorted(parent)
+    for a in range(len(flat_list)):
+        for b in range(a + 1, len(flat_list)):
+            i, j = flat_list[a], flat_list[b]
+            if find(i) != find(j) and _facets_share_plane(
+                facets[i], facets[j]
+            ):
+                parent[find(i)] = find(j)
     components: dict[int, list[int]] = {}
     for i in flat:
         components.setdefault(find(i), []).append(i)
@@ -11016,12 +11214,17 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 outside = i
             else:
                 continue
-            if "cover_junction" in classes or appendage_component:
+            if classes & _DETACHABLE_JUNCTION_CLASSES or appendage_component:
                 # The house surface where the section joins it:
                 # the house facet's own height along the junction
                 # seam (its segment top z), NOT the facet's global
                 # low point — a cover dying into a slope joins
-                # partway up, above the far-side eave.
+                # partway up, above the far-side eave. Round 19:
+                # the evidence is gathered from every
+                # junction-class seam, not only cover_junction
+                # stamps, so a reclassed border cannot make the
+                # junction evidence vanish (the component is then
+                # judged on the evidence as a set, below).
                 zmax = seam["zmax"].get(outside)
                 if zmax is not None:
                     junction_max_z = (
@@ -11060,37 +11263,67 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             and comp_max_z <= junction_max_z + _DETACHABLE_JUNCTION_TOLERANCE_M
         )
         # Corroboration (round 3): the junction must sit at the
-        # EAVE of every house facet it joins — the seam top within
-        # the lower band of that facet's own height range (see
-        # _DETACHABLE_JUNCTION_BAND_MAX_RATIO). The junction
+        # EAVE of every house facet it joins. The junction
         # classification alone no longer splits a main-house
         # section: at Heron the fitted path's live classifier read
         # a flat house section's borders as cover junctions, and
         # on that single reading a 1,210.8 sq ft section left the
-        # headline. The worst (highest) ratio across the joined
+        # headline. The worst (highest) term across the joined
         # facets is the component's evidence; it rides into the
         # scope-review reason when it is what keeps the section in.
-        junction_band_worst: float | None = None
+        #
+        # Round 19: the term is the share of the joined PLANE's
+        # point support lying below the junction top (see
+        # _DETACHABLE_JUNCTION_SUPPORT_SHARE_MAX) — the support
+        # set is a function of the fitted plane and the point
+        # pool, so the reading cannot move when territory is
+        # re-dealt among the same planes. The round-3 facet-range
+        # ratio survives only as the whole-component fallback for
+        # a component some joined facet of which has no measured
+        # plane support (no point evidence at all), mirroring the
+        # tagger's rings fallback for its other height readings.
+        band_statistic = "plane_support_share"
+        band_terms: dict[int, float] = {}
         for outside, seam_top in junction_zmax_by_outside.items():
-            z_range = _facet_z_range(outside)
-            if z_range is None:
-                continue
-            band_lo, band_hi = z_range
-            rise = band_hi - band_lo
-            ratio = (
+            samples = facets[outside].get("_plane_support_samples")
+            if samples is None or not len(samples):
+                band_statistic = "facet_range_ratio"
+                band_terms = {}
+                break
+            support_z = facets[outside].get("_plane_support_z")
+            spread = (
+                float(support_z[1]) - float(support_z[0])
+                if support_z is not None
+                else 0.0
+            )
+            band_terms[outside] = (
                 0.0
-                if rise < _DETACHABLE_JUNCTION_BAND_MIN_RISE_M
-                else (seam_top - band_lo) / rise
+                if spread < _DETACHABLE_JUNCTION_BAND_MIN_RISE_M
+                else float((samples < seam_top).mean())
             )
-            junction_band_worst = (
-                ratio
-                if junction_band_worst is None
-                else max(junction_band_worst, ratio)
-            )
+        if band_statistic == "facet_range_ratio":
+            for outside, seam_top in junction_zmax_by_outside.items():
+                z_range = _facet_z_range(outside)
+                if z_range is None:
+                    continue
+                band_lo, band_hi = z_range
+                rise = band_hi - band_lo
+                band_terms[outside] = (
+                    0.0
+                    if rise < _DETACHABLE_JUNCTION_BAND_MIN_RISE_M
+                    else (seam_top - band_lo) / rise
+                )
+        junction_band_worst = (
+            max(band_terms.values()) if band_terms else None
+        )
+        band_bar = (
+            _DETACHABLE_JUNCTION_SUPPORT_SHARE_MAX
+            if band_statistic == "plane_support_share"
+            else _DETACHABLE_JUNCTION_BAND_MAX_RATIO
+        )
         junction_at_eave = (
             junction_band_worst is not None
-            and junction_band_worst
-            <= _DETACHABLE_JUNCTION_BAND_MAX_RATIO
+            and junction_band_worst <= band_bar
         )
         # Round 6, item 1: for an appendage component, perimeter
         # stamps (rake/eave) on seams the seam table records as
@@ -11102,12 +11335,28 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
         effective_classes = external_classes
         if appendage_component:
             effective_classes = external_classes - {"rake", "eave"}
-        only_cover_junctions = effective_classes == {
-            "cover_junction"
-        } or (
+        # Round 19: the class gate reads the component's seam
+        # evidence as a set (see _DETACHABLE_JUNCTION_CLASSES):
+        # junction classes on the component's own flat-involved
+        # borders are the classifier's ambiguous readings of one
+        # physical junction and never block; any other class is a
+        # structural tie and does. Positive cover evidence is
+        # still required — at least one border the classifier read
+        # as a cover junction, or the appendage-plane case — so a
+        # section the classifier never once read as a cover cannot
+        # split on junction readings alone. (The margin field
+        # keeps its round-12 name: `only_cover_junctions` now
+        # records this whole class gate.)
+        hard_tie_classes = (
+            effective_classes - _DETACHABLE_JUNCTION_CLASSES
+        )
+        has_cover_evidence = "cover_junction" in effective_classes or (
             appendage_component
             and bool(external)
             and not effective_classes
+        )
+        only_cover_junctions = (
+            not hard_tie_classes and has_cover_evidence
         )
         splits = (
             len(member_set) < len(facets)
@@ -11116,10 +11365,13 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             and below_eaves
             and junction_at_eave
         )
-        has_cover_junction = "cover_junction" in effective_classes or (
-            appendage_component
-            and bool(external)
-            and not effective_classes
+        has_cover_junction = bool(
+            effective_classes & _DETACHABLE_JUNCTION_CLASSES
+        )
+        junction_phrase = (
+            "a cover junction"
+            if has_cover_evidence
+            else "a roof junction"
         )
         for i in members:
             facet = facets[i]
@@ -11131,11 +11383,17 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 # section stays in the house and the payload
                 # raises scope_review with this reason.
                 reasons = []
-                if not only_cover_junctions:
+                if hard_tie_classes:
                     reasons.append(
                         "it also shares "
-                        + "/".join(sorted(effective_classes - {"cover_junction"}))
+                        + "/".join(sorted(hard_tie_classes))
                         + " seams with the house roof system"
+                    )
+                if not hard_tie_classes and not has_cover_evidence:
+                    reasons.append(
+                        "none of its borders reads as a cover "
+                        "junction, so the junction evidence alone "
+                        "does not make it an appendage"
                     )
                 if not below_eaves and comp_max_z is not None and junction_max_z is not None:
                     reasons.append(
@@ -11145,17 +11403,27 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                         "so it drains as part of the house roof"
                     )
                 if not junction_at_eave and junction_band_worst is not None:
-                    reasons.append(
-                        f"the junction climbs to "
-                        f"{junction_band_worst:.0%} of the height of "
-                        "the house slope it joins — a cover fastens "
-                        "at the eave line, so the junction reading "
-                        "alone does not make it an appendage"
-                    )
+                    if band_statistic == "plane_support_share":
+                        reasons.append(
+                            f"the junction leaves "
+                            f"{junction_band_worst:.0%} of the "
+                            "joined slope's own surface below it — "
+                            "a cover fastens at the eave line, so "
+                            "the junction reading alone does not "
+                            "make it an appendage"
+                        )
+                    else:
+                        reasons.append(
+                            f"the junction climbs to "
+                            f"{junction_band_worst:.0%} of the height of "
+                            "the house slope it joins — a cover fastens "
+                            "at the eave line, so the junction reading "
+                            "alone does not make it an appendage"
+                        )
                 facet["section_label"] = "Main house — flat section"
                 facet["section_reason"] = (
                     "Near-flat section kept in the main house: it "
-                    "meets the house at a cover junction, but "
+                    f"meets the house at {junction_phrase}, but "
                     + ("; ".join(reasons) if reasons else "the evidence is incomplete")
                     + ". Flagged for scope review; not split on a guess."
                 )
@@ -11201,17 +11469,27 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
         # each corroboration bar, so a future regression shows its
         # distance from the line before it crosses it). Stashed on
         # every member facet as `tagger_margin`; it survives to the
-        # payload like section_reason does.
+        # payload like section_reason does. Round 19: the record
+        # also names the band statistic that decided
+        # (`band_statistic`), the plane-support counts behind it,
+        # and any hard-tie classes the class gate read.
         comp_sources = [
             "points" if facets[i].get("_point_z") is not None else "rings"
             for i in members
             if _facet_z_range(i) is not None
         ]
-        band_sources = [
-            "points" if facets[o].get("_point_z") is not None else "rings"
-            for o in junction_zmax_by_outside
-            if _facet_z_range(o) is not None
-        ]
+        if band_statistic == "plane_support_share":
+            # The band terms are shares of the joined planes'
+            # point support — point evidence by construction.
+            band_sources = [
+                "points" for _o in junction_zmax_by_outside
+            ]
+        else:
+            band_sources = [
+                "points" if facets[o].get("_point_z") is not None else "rings"
+                for o in junction_zmax_by_outside
+                if _facet_z_range(o) is not None
+            ]
         margin = {
             "verdict": "detachable" if splits else "main_house",
             "member_indices": sorted(member_set),
@@ -11221,10 +11499,11 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 if junction_band_worst is not None
                 else None
             ),
-            "band_bar": _DETACHABLE_JUNCTION_BAND_MAX_RATIO,
+            "band_bar": band_bar,
+            "band_statistic": band_statistic,
             "band_margin": (
                 round(
-                    _DETACHABLE_JUNCTION_BAND_MAX_RATIO
+                    band_bar
                     - junction_band_worst,
                     3,
                 )
@@ -11252,6 +11531,13 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             "external_classes": sorted(external_classes),
             "effective_classes": sorted(effective_classes),
             "only_cover_junctions": only_cover_junctions,
+            "hard_tie_classes": sorted(hard_tie_classes),
+            "plane_support_counts": {
+                str(o): int(
+                    facets[o].get("_plane_support_count") or 0
+                )
+                for o in sorted(junction_zmax_by_outside)
+            },
             "point_counts": {
                 str(i): int(facets[i].get("_point_count") or 0)
                 for i in sorted(
@@ -19255,6 +19541,9 @@ def _facets_from_local_points(
         facet.pop("_point_z", None)
         facet.pop("_point_count", None)
         facet.pop("_seam_point_zmax", None)
+        facet.pop("_plane_support_z", None)
+        facet.pop("_plane_support_count", None)
+        facet.pop("_plane_support_samples", None)
     # Drawing quality, measured on the exact rings that ship (after
     # conditioning, converter repair and the emitted-totals pass):
     # the confidence badge's drawing-side evidence. None when it
