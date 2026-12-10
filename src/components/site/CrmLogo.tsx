@@ -18,8 +18,11 @@ import { cn } from "@/lib/utils";
  * identically everywhere.
  *
  * Variants:
- *  - "horizontal" — one-line lockup for headers (navy on light).
- *  - "stacked"    — the primary lockup (navy on light).
+ *  - "stacked"    — the primary lockup (navy on light); the header wears
+ *                   this one, as a single unit at every screen size.
+ *  - "horizontal" — the wide side-by-side lockup (navy on light), kept
+ *                   for wide placements; not used in the header, where
+ *                   its spread read as two separate pieces.
  *  - "reversed"   — the stacked lockup in white, for navy surfaces.
  *  - "tile"       — the app tile (white mark + CRM on the navy tile),
  *                   the same artwork as the PWA/home-screen icons.

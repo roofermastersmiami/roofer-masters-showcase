@@ -482,11 +482,23 @@ const TIME_SAVED: { task: string; byHand: string; withCrm: string }[] = [
   },
 ];
 
-const COMPARISON: { label: string; roofr: string; ours?: string; oursLines?: string[] }[] = [
-  { label: "Monthly plans", roofr: "$109–$349/mo", ours: "$79–$249/mo" },
+const COMPARISON: {
+  label: string;
+  roofr: string;
+  roofSnap: string;
+  ours?: string;
+  oursLines?: string[];
+}[] = [
+  {
+    label: "Monthly plans",
+    roofr: "$109–$349/mo",
+    roofSnap: "$105/mo per user — $52–$78 per user on annual billing",
+    ours: "$79–$249/mo",
+  },
   {
     label: "Measurements included",
     roofr: "None — every report costs extra",
+    roofSnap: "Draw-it-yourself is unlimited — but you do the drawing",
     oursLines: [
       "Starter — $79/mo · 3 measurements included / month",
       "Pro — $149/mo · 8 measurements included / month",
@@ -496,6 +508,7 @@ const COMPARISON: { label: string; roofr: string; ours?: string; oursLines?: str
   {
     label: "Extra measurements",
     roofr: "A per-report fee on every roof, from the first one",
+    roofSnap: "Ordered reports $10–$37 each for subscribers — $13–$55 pay-as-you-go",
     ours: "$15 each past your allowance — and never on Scale",
   },
 ];
@@ -761,7 +774,7 @@ function ForRoofersPage() {
         </div>
       </section>
 
-      {/* Comparison vs Roofr */}
+      {/* Comparison vs Roofr and RoofSnap */}
       <section className="bg-gradient-navy py-20 text-navy-foreground md:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
           <Reveal>
@@ -772,11 +785,12 @@ function ForRoofersPage() {
               title="Bundled, not metered"
             >
               Roofr charges for the subscription and then again for every measurement report, from
-              the very first roof. Here, every plan starts with a bundle of measurements each month
-              — and the top plan doesn't count at all.
+              the very first roof. RoofSnap charges per user — and the reports its team draws for
+              you still cost extra on top. Here, every plan starts with a bundle of measurements
+              each month — and the top plan doesn't count at all.
             </SectionHeading>
           </Reveal>
-          <div className="mx-auto mt-12 grid max-w-4xl gap-5 md:grid-cols-2">
+          <div className="mx-auto mt-12 grid max-w-6xl gap-5 lg:grid-cols-3">
             <Reveal className="rounded-2xl border border-navy-foreground/10 bg-navy-foreground/5 p-7 backdrop-blur">
               <h3 className="text-lg font-extrabold text-navy-foreground/80">Roofr</h3>
               <dl className="mt-5 space-y-4">
@@ -791,7 +805,23 @@ function ForRoofersPage() {
               </dl>
             </Reveal>
             <Reveal
-              delay={100}
+              delay={60}
+              className="rounded-2xl border border-navy-foreground/10 bg-navy-foreground/5 p-7 backdrop-blur"
+            >
+              <h3 className="text-lg font-extrabold text-navy-foreground/80">RoofSnap</h3>
+              <dl className="mt-5 space-y-4">
+                {COMPARISON.map((row) => (
+                  <div key={row.label}>
+                    <dt className="text-xs font-bold uppercase tracking-wider text-navy-foreground/50">
+                      {row.label}
+                    </dt>
+                    <dd className="mt-1 font-semibold text-navy-foreground/85">{row.roofSnap}</dd>
+                  </div>
+                ))}
+              </dl>
+            </Reveal>
+            <Reveal
+              delay={120}
               className="rounded-2xl border border-primary-glow/40 bg-navy-foreground/10 p-7 shadow-glow backdrop-blur"
             >
               <h3 className="text-lg font-extrabold">Roofer Masters CRM</h3>
@@ -823,6 +853,11 @@ function ForRoofersPage() {
               </dl>
             </Reveal>
           </div>
+          <p className="mx-auto mt-8 max-w-6xl text-center text-xs text-navy-foreground/50">
+            Roofr and RoofSnap prices are from their public pricing pages, checked December 2026.
+            RoofSnap subscriptions are billed per user; its unlimited measurements are
+            draw-it-yourself, and reports its team measures for you are priced per report.
+          </p>
         </div>
       </section>
 

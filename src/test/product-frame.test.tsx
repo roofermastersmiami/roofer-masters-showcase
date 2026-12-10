@@ -72,6 +72,16 @@ describe("CRM product frame — source pins", () => {
     expect(page).toContain("Create your account");
   });
 
+  it("the comparison covers Roofr and RoofSnap against the CRM", () => {
+    const page = read("src/routes/for-roofers.tsx");
+    expect(page).toContain("RoofSnap");
+    // RoofSnap's published pricing shape: per-user subscriptions, and
+    // ordered reports priced per report on top of them.
+    expect(page).toContain("$105/mo per user");
+    expect(page).toContain("$10–$37 each for subscribers");
+    expect(page).toContain("their public pricing pages, checked December 2026");
+  });
+
   it("the two job reels still live on the consumer gallery", () => {
     const gallery = read("src/routes/gallery.tsx");
     expect(gallery).toContain("reel-wash.mp4");
@@ -89,8 +99,12 @@ describe("CRM product logo — source pins", () => {
   it("the product frame wears the approved CRM product logo, not the company mark", () => {
     const header = read("src/components/site/ProductHeader.tsx");
     expect(header).toContain('from "./CrmLogo"');
-    expect(header).toContain('variant="horizontal"');
-    expect(header).toContain('variant="tile"');
+    // One lockup, worn as a single unit: the primary stacked lockup at
+    // every size — never the wide horizontal lockup or the app tile,
+    // which read as the mark and the name pulled apart.
+    expect(header).toContain('variant="stacked"');
+    expect(header).not.toContain('variant="horizontal"');
+    expect(header).not.toContain('variant="tile"');
     expect(header).not.toContain("LogoMark");
 
     const footer = read("src/components/site/ProductFooter.tsx");
