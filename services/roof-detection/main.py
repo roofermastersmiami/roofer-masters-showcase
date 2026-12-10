@@ -2126,11 +2126,12 @@ def _fit_ransac_plane(
     z: np.ndarray,
     residual_threshold_m: float,
     random_state: int,
+    min_inliers: int = MIN_ROOF_POINTS,
 ) -> tuple[Any, np.ndarray] | None:
     """One RANSAC plane hypothesis over the points.
 
     Returns (fitted LinearRegression, inlier mask), or None when the fit
-    fails or gathers fewer than MIN_ROOF_POINTS inliers.
+    fails or gathers fewer than `min_inliers` inliers.
     """
     estimator = RANSACRegressor(
         estimator=LinearRegression(),
@@ -2147,7 +2148,7 @@ def _fit_ransac_plane(
     except (ValueError, FloatingPointError):
         return None
     inliers = estimator.inlier_mask_
-    if inliers is None or int(inliers.sum()) < MIN_ROOF_POINTS:
+    if inliers is None or int(inliers.sum()) < min_inliers:
         return None
     return estimator.estimator_, inliers
 
@@ -3244,6 +3245,59 @@ def _plane_normal(a: float, b: float) -> np.ndarray:
     return normal / np.linalg.norm(normal)
 
 
+PLANE_BUDGET_CEILING = 40
+
+# Tail-pass floors (round 15): a leftover spatial cluster smaller
+# than the RANSAC inlier floor can still be a real facet (hip-end
+# and fan triangles run ~40-120 points); it is admitted as a
+# candidate only when a plane explains it at this RMSE bar.
+TAIL_CLUSTER_MIN_POINTS = 40
+TAIL_CLUSTER_MAX_RMSE_M = 0.05
+TAIL_MIN_SUPPORT_PER_M2 = 3.0
+
+
+def _plane_budget(total_points: int) -> int:
+    """Evidence-driven RANSAC pass budget (round 15): a plane needs at
+    least MIN_ROOF_POINTS points of its own, so the point population
+    itself bounds how many planes can exist. The historical MAX_PLANES
+    is the floor; a fixed ceiling keeps runtime bounded on dense
+    tiles. Replaces the flat MAX_PLANES = 8 loop bound, which made
+    many-faceted roofs (Miramar needs ~16 planes) unrepresentable."""
+    return max(
+        MAX_PLANES,
+        min(PLANE_BUDGET_CEILING, total_points // MIN_ROOF_POINTS),
+    )
+
+
+SAME_FACE_FLAT_GRADIENT_MAX = 0.10
+SAME_FACE_MEMBER_RMSE_MAX_M = 0.08
+
+
+def _pooled_refit_same_surface(
+    first: dict[str, Any], second: dict[str, Any]
+) -> bool:
+    """Point test for one continuous surface (round 15): pool both
+    candidates' points, refit one plane, and require the pooled fit to
+    explain the population at the merge refit's own RMSE bar and each
+    member at a looser bar. Parameter proximity alone is not proof —
+    two chord fits of one slightly non-planar flat diverge in offset,
+    and opposite-tilt fits of a near-flat section (whose azimuth is
+    meaningless) diverge in angle; the points decide."""
+    pooled = np.vstack([first["cluster"], second["cluster"]])
+    if len(pooled) < 2 * MIN_ROOF_POINTS:
+        return False
+    refit = LinearRegression().fit(pooled[:, :2], pooled[:, 2])
+    resid = pooled[:, 2] - refit.predict(pooled[:, :2])
+    if float(np.sqrt(np.mean(resid ** 2))) > MERGE_REFIT_MAX_RMSE_M:
+        return False
+    for member in (first, second):
+        own = member["cluster"]
+        own_resid = own[:, 2] - refit.predict(own[:, :2])
+        if float(np.sqrt(np.mean(own_resid ** 2))) > SAME_FACE_MEMBER_RMSE_MAX_M:
+            return False
+    return True
+
+
 def _candidates_same_face(first: dict[str, Any], second: dict[str, Any]) -> bool:
     """True when two plane candidates plausibly describe one physical face:
     near-parallel normals, planes within MERGE_PLANE_OFFSET_M of each other,
@@ -3253,7 +3307,14 @@ def _candidates_same_face(first: dict[str, Any], second: dict[str, Any]) -> bool
         _plane_normal(second["a"], second["b"]),
     ))
     angle_deg = math.degrees(math.acos(max(-1.0, min(1.0, cos_angle))))
-    if angle_deg > MERGE_NORMAL_ANGLE_DEG:
+    # Near-flat pairs: azimuth is meaningless at these gradients, so
+    # opposite-tilt chord fits of one flat section fail the angle test
+    # spuriously — the pooled point test below decides instead.
+    near_flat_pair = (
+        math.hypot(first["a"], first["b"]) < SAME_FACE_FLAT_GRADIENT_MAX
+        and math.hypot(second["a"], second["b"]) < SAME_FACE_FLAT_GRADIENT_MAX
+    )
+    if angle_deg > MERGE_NORMAL_ANGLE_DEG and not near_flat_pair:
         return False
 
     # Two fragments of one face must nearly coincide where they meet, so
@@ -3284,9 +3345,17 @@ def _candidates_same_face(first: dict[str, Any], second: dict[str, Any]) -> bool
             a * a + b * b + 1.0
         )
 
-    if max(plane_offset(first, second), plane_offset(second, first)) > MERGE_PLANE_OFFSET_M:
+    if first["polygon"].distance(second["polygon"]) > MERGE_HULL_GAP_M:
         return False
-    return first["polygon"].distance(second["polygon"]) <= MERGE_HULL_GAP_M
+    if (
+        angle_deg <= MERGE_NORMAL_ANGLE_DEG
+        and max(plane_offset(first, second), plane_offset(second, first))
+        <= MERGE_PLANE_OFFSET_M
+    ):
+        return True
+    # Parameters alone could not prove one surface (offset divergence
+    # between chord fits, or a near-flat pair): ask the points.
+    return _pooled_refit_same_surface(first, second)
 
 
 def _candidate_from_points(
@@ -3709,6 +3778,107 @@ def _canopy_dominated_surround(
     )
 
 
+# Candidate-stage trace (round 15, observability only): when the
+# ROOF_CANDIDATE_TRACE env var names a file path, _fit_facets appends
+# one JSON line per call to that file — per-pass and per-stage
+# candidate summaries — so diagnostics can see the candidate set the
+# rest of the pipeline had to work with (the stage the root-cause
+# audit indicted). Inert when unset.
+FIT_TRACE_CALLS: list[dict[str, Any]] = []
+
+
+def _fit_trace_new() -> dict[str, Any] | None:
+    if not os.getenv("ROOF_CANDIDATE_TRACE"):
+        return None
+    record: dict[str, Any] = {"passes": []}
+    FIT_TRACE_CALLS.append(record)
+    return record
+
+
+def _fit_trace_flush(record: dict[str, Any] | None) -> None:
+    path = os.getenv("ROOF_CANDIDATE_TRACE")
+    if record is None or not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record) + "\n")
+    except OSError:
+        pass
+
+
+def _trace_candidates(record: dict[str, Any] | None, stage: str,
+                      items: list[dict[str, Any]]) -> None:
+    if record is None:
+        return
+    record[stage] = [
+        {
+            "rise": round(float(it["pitch_rise"]), 2),
+            "az": round(float(it["azimuth"]), 1),
+            "pts": int(it.get("point_count", 0)),
+            "plan_m2": round(float(it["polygon"].area), 1),
+        }
+        for it in items
+    ]
+
+
+ISLAND_MAX_SURFACE_SQFT = 150.0
+ISLAND_RING_M = 0.75
+ISLAND_COVER_MIN_POINTS = 20
+
+
+def _is_unsupported_island(
+    part: Polygon,
+    candidate: dict[str, Any],
+    resolved: list[dict[str, Any]],
+    points: np.ndarray,
+    footprint: Polygon | None,
+) -> bool:
+    """Clutter demotion (round 15): a rescued part that is a small
+    INTERIOR island whose surrounding ring of points belongs to the
+    one accepted plane that already covers the part — not to the
+    candidate — is rooftop clutter sitting ON that plane's surface
+    (Ballantrae's equipment micro-facet, whose invented lines the
+    audit counted), not a roof facet. A real facet's ring is filled
+    by its own and neighbouring facets' points; no single foreign
+    plane that also claims the part's own ground dominates it."""
+    pitch = float(candidate["pitch"])
+    cos_pitch = max(math.cos(math.radians(pitch)), 1e-6)
+    if float(part.area) / cos_pitch * 10.7639104167 >= ISLAND_MAX_SURFACE_SQFT:
+        return False
+    if footprint is None:
+        return False
+    # Interior: the part must not touch the roof's edge — clutter
+    # sits in the field of the roof; real small facets reach an edge
+    # or a seam with their neighbours.
+    if part.distance(footprint.boundary) <= 0.5:
+        return False
+    covering = None
+    for record in resolved:
+        if record["polygon"].covers(part.representative_point()):
+            covering = record
+            break
+    if covering is None:
+        return False
+    ring = part.buffer(ISLAND_RING_M).difference(part)
+    if ring.is_empty:
+        return False
+    ring_points = np.array([
+        point for point in points
+        if ring.covers(Point(float(point[0]), float(point[1])))
+    ])
+    if len(ring_points) == 0:
+        return False
+    cover_resid = np.abs(
+        ring_points[:, 2] - covering["model"].predict(ring_points[:, :2])
+    )
+    cand_resid = np.abs(
+        ring_points[:, 2] - candidate["model"].predict(ring_points[:, :2])
+    )
+    cover_count = int((cover_resid <= 0.12).sum())
+    cand_count = int((cand_resid <= 0.12).sum())
+    return cover_count >= ISLAND_COVER_MIN_POINTS and cover_count >= 2 * max(cand_count, 1)
+
+
 def _fit_facets(
     points: np.ndarray,
     footprint: Polygon | None = None,
@@ -3719,11 +3889,13 @@ def _fit_facets(
 ) -> list[dict[str, Any]]:
     from shapely.ops import unary_union
 
+    _trace = _fit_trace_new()
     remaining = points.copy()
     # Clipped hull components from every fitted plane, resolved into facets
     # only after the plane loop (see the overlap pass at the end).
     candidates: list[dict[str, Any]] = []
-    for plane_index in range(MAX_PLANES):
+    plane_budget = _plane_budget(len(points))
+    for plane_index in range(plane_budget):
         if len(remaining) < MIN_ROOF_POINTS:
             break
         fitted = _fit_ransac_plane(
@@ -3759,9 +3931,17 @@ def _fit_facets(
         # same pitch. Segment its inliers spatially before computing convex hulls,
         # otherwise the hull bridges the gap and overstates roof area.
         labels = DBSCAN(eps=1.5, min_samples=3).fit_predict(selected[:, :2])
+        # Round 15: only points that actually entered a kept candidate
+        # component are consumed by this pass. Points in dropped
+        # clusters (too small, degenerate hull) used to be consumed
+        # with the rest of the inliers, silently deleting small facets
+        # whose cluster lost a border skirmish; they stay in the pool
+        # for later passes now.
+        consumed = np.zeros(len(selected), dtype=bool)
         for label in sorted(set(labels.tolist())):
             if label < 0:
                 continue
+            cluster_idx = np.where(labels == label)[0]
             cluster = selected[labels == label]
             if len(cluster) < MIN_ROOF_POINTS:
                 continue
@@ -3782,10 +3962,12 @@ def _fit_facets(
             for component in components:
                 if component.is_empty or component.area <= 1e-4:
                     continue
-                component_points = [
-                    point
+                inside = [
+                    component.buffer(0.02).covers(Point(float(point[0]), float(point[1])))
                     for point in cluster
-                    if component.buffer(0.02).covers(Point(float(point[0]), float(point[1])))
+                ]
+                component_points = [
+                    point for point, ok in zip(cluster, inside) if ok
                 ]
                 if not component_points:
                     continue
@@ -3800,13 +3982,101 @@ def _fit_facets(
                     "pitch_rise": pitch_rise,
                     "azimuth": azimuth,
                 })
-        remaining = remaining[~inliers]
+                consumed[cluster_idx[np.asarray(inside, dtype=bool)]] = True
+        # Only candidate-component points are consumed (see above);
+        # if a pass consumed nothing it can make no further progress.
+        if _trace is not None:
+            _trace["passes"].append({
+                "pass": plane_index,
+                "remaining_before": int(len(remaining)),
+                "inliers": int(inliers.sum()),
+                "rise": round(pitch_rise, 2),
+                "az": round(azimuth, 1),
+                "clusters": sorted(
+                    int((labels == lab).sum())
+                    for lab in set(labels.tolist()) if lab >= 0
+                ),
+                "candidates_total": len(candidates),
+                "consumed": int(consumed.sum()),
+            })
+        if not consumed.any():
+            break
+        keep_mask = np.ones(len(remaining), dtype=bool)
+        keep_mask[np.where(inliers)[0][consumed]] = False
+        remaining = remaining[keep_mask]
+    # Tail pass (round 15): small facets whose points never formed a
+    # RANSAC majority in the mixed leftover pool — hip-end triangles,
+    # fan triangles, each only ~40-120 points interleaved with seam
+    # leftovers — get a cluster-first chance: segment what remains
+    # spatially and fit each coherent cluster on its own. A curved
+    # seam band fails the RMSE bar; a real small plane passes it.
+    # This is the small-facet protection the audit ordered: a small
+    # facet's cluster is judged on its own points before the pool is
+    # discarded.
+    if len(remaining) >= TAIL_CLUSTER_MIN_POINTS:
+        tail_labels = DBSCAN(eps=1.5, min_samples=3).fit_predict(remaining[:, :2])
+        tail_trace: list[dict[str, Any]] = []
+        for label in sorted(set(tail_labels.tolist())):
+            if label < 0:
+                continue
+            cluster = remaining[tail_labels == label]
+            if len(cluster) < TAIL_CLUSTER_MIN_POINTS:
+                continue
+            # Miniature of the main loop inside one coherent leftover
+            # cluster, at the tail floor: a leftover cluster can hold
+            # two small facets joined by their seam band (Heron's two
+            # hip-end triangles), so extract planes one at a time.
+            pool = cluster
+            added = 0
+            for attempt in range(3):
+                if len(pool) < TAIL_CLUSTER_MIN_POINTS:
+                    break
+                fitted_tail = _fit_ransac_plane(
+                    pool[:, :2], pool[:, 2],
+                    RANSAC_RESIDUAL_THRESHOLD_M, 7000 + 131 * int(label) + attempt,
+                    min_inliers=TAIL_CLUSTER_MIN_POINTS,
+                )
+                if fitted_tail is None:
+                    # No RANSAC majority left: the whole remaining
+                    # pool as one direct fit, judged on RMSE, is the
+                    # last honest test for a small patch.
+                    direct = LinearRegression().fit(pool[:, :2], pool[:, 2])
+                    resid = pool[:, 2] - direct.predict(pool[:, :2])
+                    if float(np.sqrt(np.mean(resid ** 2))) > TAIL_CLUSTER_MAX_RMSE_M:
+                        break
+                    fitted_tail = (
+                        direct,
+                        np.abs(resid) <= RANSAC_RESIDUAL_THRESHOLD_M,
+                    )
+                    if int(fitted_tail[1].sum()) < TAIL_CLUSTER_MIN_POINTS:
+                        break
+                tail_model, tail_inliers = fitted_tail
+                built = _candidate_from_points(
+                    pool[tail_inliers], tail_model, footprint, fit_clip_m
+                )
+                # Support-density guard: a real facet's points fill
+                # its hull; a scattered leftover blob's hull is mostly
+                # empty and a plane through it is a compromise, not a
+                # surface.
+                built = [
+                    cand for cand in built
+                    if cand["point_count"] / max(float(cand["polygon"].area), 1e-6)
+                    >= TAIL_MIN_SUPPORT_PER_M2
+                ]
+                added += len(built)
+                candidates.extend(built)
+                pool = pool[~tail_inliers]
+            tail_trace.append({"n": int(len(cluster)), "verdict": f"+{added}"})
+        if _trace is not None:
+            _trace["tail"] = tail_trace
+    _trace_candidates(_trace, "raw", candidates)
 
     # Reunite fragments of one physical face (split across RANSAC passes
     # into near-parallel candidates) before resolution, so the merged
     # candidate spans the face instead of its pieces being dropped below
     # as duplicates of each other.
     candidates = _merge_fragmented_candidates(candidates, footprint, fit_clip_m)
+    _trace_candidates(_trace, "merged", candidates)
 
     # Hulls of different planes routinely overlap in plan view (a fragmented
     # near-parallel detection, or a plane fitted across a ridge, extends under
@@ -3831,7 +4101,7 @@ def _fit_facets(
             round(float(item["b"]), 6),
         ),
     ):
-        if len(resolved) >= MAX_PLANES:
+        if len(resolved) >= plane_budget:
             break
         polygon: Polygon = candidate["polygon"]
         pitch = float(candidate["pitch"])
@@ -3877,6 +4147,21 @@ def _fit_facets(
             if rescue is None:
                 continue
             share, unique_points = rescue
+            share_parts_all = [
+                part for part in _polygon_parts(share)
+                if not part.is_empty and surface_sqft(part) >= MIN_FACET_AREA_SQFT
+            ]
+            # Clutter demotion: rescued parts that are unsupported
+            # interior islands on one accepted plane's surface are
+            # equipment, not facets, and are not admitted. Judged
+            # against the pre-shrink accepted set, which still holds
+            # the covering facet whole.
+            island_flags = {
+                id(part): _is_unsupported_island(
+                    part, candidate, resolved, points, footprint
+                )
+                for part in share_parts_all
+            }
             _shrink_accepted(resolved, share)
             accepted_union = (
                 unary_union([record["polygon"] for record in resolved])
@@ -3885,14 +4170,14 @@ def _fit_facets(
             )
             scored_parts += [
                 (part, unique_points, 0.5, True)
-                for part in _polygon_parts(share)
-                if not part.is_empty and surface_sqft(part) >= MIN_FACET_AREA_SQFT
+                for part in share_parts_all
+                if not island_flags[id(part)]
             ]
             if not scored_parts:
                 continue
         model = candidate["model"]
         for part, stat_points, stat_buffer, stat_fallback in scored_parts:
-            if len(resolved) >= MAX_PLANES:
+            if len(resolved) >= plane_budget:
                 break
             part_points = [
                 point
@@ -4058,6 +4343,7 @@ def _fit_facets(
     # not two almost-touching perimeters.
     if resolved:
         _snap_shared_boundaries(resolved)
+    _trace_candidates(_trace, "resolved", resolved)
 
     facets: list[dict[str, Any]] = []
     emitted_records: list[dict[str, Any]] = []
@@ -4119,6 +4405,7 @@ def _fit_facets(
                 classification = frozen.get(id(emitted_records[second_index]))
                 if classification is not None:
                     pair_classes_out[(first_index, second_index)] = classification
+    _fit_trace_flush(_trace)
     return facets
 
 def _deduplicate_lidar_points(points: np.ndarray, precision_m: float = 0.02) -> np.ndarray:
