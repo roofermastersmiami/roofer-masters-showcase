@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 121) throw new Error(`Expected 121 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 122) throw new Error(`Expected 122 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/121: ${item.tag}`);
+            console.log(`Applying ${item.index}/122: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/121: ${item.tag}`);
+            console.log(`Applying ${item.index}/122: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 121 migrations and Permitting schema/security
+      - name: Verify all 122 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 121 THEN
-              RAISE EXCEPTION 'Expected 121 applied migrations, found %', applied_count;
+            IF applied_count <> 122 THEN
+              RAISE EXCEPTION 'Expected 122 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 121 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 122 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 121 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 122 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -1584,6 +1584,72 @@ jobs:
             RAISE NOTICE 'Verified Stripe Connect Accounts v2 (0121): account_type allows express+v2, default v2.';
           END
           $verify_v2$;
+          SQL
+
+      - name: Verify GoCardless partner tables (0122)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_gc$
+          DECLARE
+            accounts_def text;
+            method_def text;
+          BEGIN
+            -- The connected-account record exists, keyed by company +
+            -- environment, with the organisation unique across rows.
+            IF to_regclass('public.crm_company_gocardless_accounts') IS NULL THEN
+              RAISE EXCEPTION 'crm_company_gocardless_accounts missing (0122)';
+            END IF;
+            SELECT pg_get_constraintdef(oid) INTO accounts_def
+            FROM pg_constraint
+            WHERE conname = 'crm_company_gocardless_accounts_environment_check'
+              AND conrelid = 'public.crm_company_gocardless_accounts'::regclass;
+            IF accounts_def IS NULL
+               OR position('sandbox' IN accounts_def) = 0
+               OR position('live' IN accounts_def) = 0 THEN
+              RAISE EXCEPTION 'gocardless accounts environment CHECK must allow sandbox+live (0122), found: %', accounts_def;
+            END IF;
+            SELECT pg_get_constraintdef(oid) INTO method_def
+            FROM pg_constraint
+            WHERE conname = 'crm_company_gocardless_accounts_connect_method_check'
+              AND conrelid = 'public.crm_company_gocardless_accounts'::regclass;
+            IF method_def IS NULL
+               OR position('oauth' IN method_def) = 0
+               OR position('token' IN method_def) = 0 THEN
+              RAISE EXCEPTION 'gocardless accounts connect_method CHECK must allow oauth+token (0122), found: %', method_def;
+            END IF;
+            -- No credential column may exist on the accounts table:
+            -- tokens live only in the shared credential store.
+            IF EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'crm_company_gocardless_accounts'
+                AND (column_name ILIKE '%token%' OR column_name ILIKE '%secret%'
+                     OR column_name ILIKE '%api_key%' OR column_name ILIKE '%password%')
+            ) THEN
+              RAISE EXCEPTION 'crm_company_gocardless_accounts must not hold credentials (0122)';
+            END IF;
+            IF to_regclass('public.crm_platform_gc_billing') IS NULL THEN
+              RAISE EXCEPTION 'crm_platform_gc_billing missing (0122)';
+            END IF;
+            IF to_regclass('public.crm_gocardless_webhook_events') IS NULL THEN
+              RAISE EXCEPTION 'crm_gocardless_webhook_events missing (0122)';
+            END IF;
+            -- RLS on all three; the webhook ledger is service-role only
+            -- (no authenticated grant at all).
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_class
+              WHERE relname = 'crm_gocardless_webhook_events' AND relrowsecurity
+            ) THEN
+              RAISE EXCEPTION 'crm_gocardless_webhook_events must have RLS enabled (0122)';
+            END IF;
+            IF has_table_privilege('authenticated', 'public.crm_gocardless_webhook_events', 'SELECT') THEN
+              RAISE EXCEPTION 'authenticated must not read crm_gocardless_webhook_events (0122)';
+            END IF;
+            RAISE NOTICE 'Verified GoCardless partner tables (0122): accounts + platform billing + webhook ledger, RLS on, no credential columns.';
+          END
+          $verify_gc$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline

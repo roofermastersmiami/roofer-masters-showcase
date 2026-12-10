@@ -29,6 +29,10 @@ import {
   loadProviderConnections,
   resolveCompanyPaymentOptions,
 } from "./provider.server";
+import {
+  buildGoCardlessConnectStatusView,
+  type GoCardlessConnectStatusView,
+} from "./gocardless-connect.functions";
 
 const ACCOUNTING_ROLES = ["owner", "admin", "accounting"] as const;
 
@@ -55,6 +59,14 @@ export interface PaymentSettingsView {
   achConnectedLive: boolean;
   cardConnectedSandbox: boolean;
   cardConnectedLive: boolean;
+  /**
+   * The GoCardless partner (OAuth) connect status per environment
+   * (partner integration, Dec 10, 2026): provenance + GoCardless's
+   * own verification state, so the settings page can render the
+   * OAuth door's states without a second round trip. The token
+   * door's existence state stays in achConnected* above.
+   */
+  gocardless: GoCardlessConnectStatusView;
 }
 
 export const getMyPaymentSettings = createServerFn({ method: "GET" })
@@ -62,9 +74,10 @@ export const getMyPaymentSettings = createServerFn({ method: "GET" })
   .handler(async ({ context }): Promise<PaymentSettingsView> => {
     const { companyId } = await callerCompany(context, false);
     const settings = await loadCompanyPaymentSettings(companyId);
-    const [sandbox, live] = await Promise.all([
+    const [sandbox, live, gocardless] = await Promise.all([
       loadProviderConnections(companyId, "sandbox", settings),
       loadProviderConnections(companyId, "live", settings),
+      buildGoCardlessConnectStatusView(companyId),
     ]);
     return {
       settings,
@@ -72,6 +85,7 @@ export const getMyPaymentSettings = createServerFn({ method: "GET" })
       achConnectedLive: live.achConnected,
       cardConnectedSandbox: sandbox.cardConnected,
       cardConnectedLive: live.cardConnected,
+      gocardless,
     };
   });
 

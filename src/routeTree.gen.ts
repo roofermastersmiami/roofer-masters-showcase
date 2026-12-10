@@ -28,6 +28,7 @@ import { Route as ApiDataExportRouteImport } from './routes/api/data-export'
 import { Route as ApiInvoiceEmailRouteImport } from './routes/api/invoice-email'
 import { Route as ApiRoofFinisherRouteImport } from './routes/api/roof-finisher'
 import { Route as ClientPortalTokenRouteImport } from './routes/client-portal.$token'
+import { Route as GocardlessConnectReturnRouteImport } from './routes/gocardless-connect.return'
 import { Route as InvoiceTokenRouteImport } from './routes/invoice.$token'
 import { Route as JobPortalTokenRouteImport } from './routes/job-portal.$token'
 import { Route as ProposalTokenRouteImport } from './routes/proposal.$token'
@@ -38,6 +39,7 @@ import { Route as DotlovableOauthConsentRouteImport } from './routes/[.]lovable.
 import { Route as AuthenticatedDashboardIndexRouteImport } from './routes/_authenticated/dashboard.index'
 import { Route as AuthenticatedDashboardSectionRouteImport } from './routes/_authenticated/dashboard.$section'
 import { Route as ApiPublicPaymentsConnectWebhookRouteImport } from './routes/api/public/payments/connect-webhook'
+import { Route as ApiPublicPaymentsGocardlessWebhookRouteImport } from './routes/api/public/payments/gocardless-webhook'
 import { Route as ApiPublicPaymentsWebhookRouteImport } from './routes/api/public/payments/webhook'
 
 const IndexRoute = IndexRouteImport.update({
@@ -135,6 +137,11 @@ const ClientPortalTokenRoute = ClientPortalTokenRouteImport.update({
   path: '/client-portal/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const GocardlessConnectReturnRoute = GocardlessConnectReturnRouteImport.update({
+  id: '/gocardless-connect/return',
+  path: '/gocardless-connect/return',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const InvoiceTokenRoute = InvoiceTokenRouteImport.update({
   id: '/invoice/$token',
   path: '/invoice/$token',
@@ -188,6 +195,12 @@ const ApiPublicPaymentsConnectWebhookRoute =
     path: '/api/public/payments/connect-webhook',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiPublicPaymentsGocardlessWebhookRoute =
+  ApiPublicPaymentsGocardlessWebhookRouteImport.update({
+    id: '/api/public/payments/gocardless-webhook',
+    path: '/api/public/payments/gocardless-webhook',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicPaymentsWebhookRoute =
   ApiPublicPaymentsWebhookRouteImport.update({
     id: '/api/public/payments/webhook',
@@ -214,6 +227,7 @@ export interface FileRoutesByFullPath {
   '/api/invoice-email': typeof ApiInvoiceEmailRoute
   '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
+  '/gocardless-connect/return': typeof GocardlessConnectReturnRoute
   '/invoice/$token': typeof InvoiceTokenRoute
   '/job-portal/$token': typeof JobPortalTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
@@ -224,6 +238,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/dashboard/': typeof AuthenticatedDashboardIndexRoute
   '/api/public/payments/connect-webhook': typeof ApiPublicPaymentsConnectWebhookRoute
+  '/api/public/payments/gocardless-webhook': typeof ApiPublicPaymentsGocardlessWebhookRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
 }
 export interface FileRoutesByTo {
@@ -244,6 +259,7 @@ export interface FileRoutesByTo {
   '/api/invoice-email': typeof ApiInvoiceEmailRoute
   '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
+  '/gocardless-connect/return': typeof GocardlessConnectReturnRoute
   '/invoice/$token': typeof InvoiceTokenRoute
   '/job-portal/$token': typeof JobPortalTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
@@ -254,6 +270,7 @@ export interface FileRoutesByTo {
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/dashboard': typeof AuthenticatedDashboardIndexRoute
   '/api/public/payments/connect-webhook': typeof ApiPublicPaymentsConnectWebhookRoute
+  '/api/public/payments/gocardless-webhook': typeof ApiPublicPaymentsGocardlessWebhookRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
 }
 export interface FileRoutesById {
@@ -277,6 +294,7 @@ export interface FileRoutesById {
   '/api/invoice-email': typeof ApiInvoiceEmailRoute
   '/api/roof-finisher': typeof ApiRoofFinisherRoute
   '/client-portal/$token': typeof ClientPortalTokenRoute
+  '/gocardless-connect/return': typeof GocardlessConnectReturnRoute
   '/invoice/$token': typeof InvoiceTokenRoute
   '/job-portal/$token': typeof JobPortalTokenRoute
   '/proposal/$token': typeof ProposalTokenRoute
@@ -287,6 +305,7 @@ export interface FileRoutesById {
   '/_authenticated/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/_authenticated/dashboard/': typeof AuthenticatedDashboardIndexRoute
   '/api/public/payments/connect-webhook': typeof ApiPublicPaymentsConnectWebhookRoute
+  '/api/public/payments/gocardless-webhook': typeof ApiPublicPaymentsGocardlessWebhookRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
 }
 export interface FileRouteTypes {
@@ -310,6 +329,7 @@ export interface FileRouteTypes {
     | '/api/invoice-email'
     | '/api/roof-finisher'
     | '/client-portal/$token'
+    | '/gocardless-connect/return'
     | '/invoice/$token'
     | '/job-portal/$token'
     | '/proposal/$token'
@@ -320,6 +340,7 @@ export interface FileRouteTypes {
     | '/dashboard/$section'
     | '/dashboard/'
     | '/api/public/payments/connect-webhook'
+    | '/api/public/payments/gocardless-webhook'
     | '/api/public/payments/webhook'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -340,6 +361,7 @@ export interface FileRouteTypes {
     | '/api/invoice-email'
     | '/api/roof-finisher'
     | '/client-portal/$token'
+    | '/gocardless-connect/return'
     | '/invoice/$token'
     | '/job-portal/$token'
     | '/proposal/$token'
@@ -350,6 +372,7 @@ export interface FileRouteTypes {
     | '/dashboard/$section'
     | '/dashboard'
     | '/api/public/payments/connect-webhook'
+    | '/api/public/payments/gocardless-webhook'
     | '/api/public/payments/webhook'
   id:
     | '__root__'
@@ -372,6 +395,7 @@ export interface FileRouteTypes {
     | '/api/invoice-email'
     | '/api/roof-finisher'
     | '/client-portal/$token'
+    | '/gocardless-connect/return'
     | '/invoice/$token'
     | '/job-portal/$token'
     | '/proposal/$token'
@@ -382,6 +406,7 @@ export interface FileRouteTypes {
     | '/_authenticated/dashboard/$section'
     | '/_authenticated/dashboard/'
     | '/api/public/payments/connect-webhook'
+    | '/api/public/payments/gocardless-webhook'
     | '/api/public/payments/webhook'
   fileRoutesById: FileRoutesById
 }
@@ -404,6 +429,7 @@ export interface RootRouteChildren {
   ApiInvoiceEmailRoute: typeof ApiInvoiceEmailRoute
   ApiRoofFinisherRoute: typeof ApiRoofFinisherRoute
   ClientPortalTokenRoute: typeof ClientPortalTokenRoute
+  GocardlessConnectReturnRoute: typeof GocardlessConnectReturnRoute
   InvoiceTokenRoute: typeof InvoiceTokenRoute
   JobPortalTokenRoute: typeof JobPortalTokenRoute
   ProposalTokenRoute: typeof ProposalTokenRoute
@@ -412,6 +438,7 @@ export interface RootRouteChildren {
   StripeConnectReturnRoute: typeof StripeConnectReturnRoute
   DotlovableOauthConsentRoute: typeof DotlovableOauthConsentRoute
   ApiPublicPaymentsConnectWebhookRoute: typeof ApiPublicPaymentsConnectWebhookRoute
+  ApiPublicPaymentsGocardlessWebhookRoute: typeof ApiPublicPaymentsGocardlessWebhookRoute
   ApiPublicPaymentsWebhookRoute: typeof ApiPublicPaymentsWebhookRoute
 }
 
@@ -550,6 +577,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ClientPortalTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/gocardless-connect/return': {
+      id: '/gocardless-connect/return'
+      path: '/gocardless-connect/return'
+      fullPath: '/gocardless-connect/return'
+      preLoaderRoute: typeof GocardlessConnectReturnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/invoice/$token': {
       id: '/invoice/$token'
       path: '/invoice/$token'
@@ -620,6 +654,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicPaymentsConnectWebhookRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/payments/gocardless-webhook': {
+      id: '/api/public/payments/gocardless-webhook'
+      path: '/api/public/payments/gocardless-webhook'
+      fullPath: '/api/public/payments/gocardless-webhook'
+      preLoaderRoute: typeof ApiPublicPaymentsGocardlessWebhookRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/payments/webhook': {
       id: '/api/public/payments/webhook'
       path: '/api/public/payments/webhook'
@@ -677,6 +718,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiInvoiceEmailRoute: ApiInvoiceEmailRoute,
   ApiRoofFinisherRoute: ApiRoofFinisherRoute,
   ClientPortalTokenRoute: ClientPortalTokenRoute,
+  GocardlessConnectReturnRoute: GocardlessConnectReturnRoute,
   InvoiceTokenRoute: InvoiceTokenRoute,
   JobPortalTokenRoute: JobPortalTokenRoute,
   ProposalTokenRoute: ProposalTokenRoute,
@@ -685,6 +727,8 @@ const rootRouteChildren: RootRouteChildren = {
   StripeConnectReturnRoute: StripeConnectReturnRoute,
   DotlovableOauthConsentRoute: DotlovableOauthConsentRoute,
   ApiPublicPaymentsConnectWebhookRoute: ApiPublicPaymentsConnectWebhookRoute,
+  ApiPublicPaymentsGocardlessWebhookRoute:
+    ApiPublicPaymentsGocardlessWebhookRoute,
   ApiPublicPaymentsWebhookRoute: ApiPublicPaymentsWebhookRoute,
 }
 export const routeTree = rootRouteImport

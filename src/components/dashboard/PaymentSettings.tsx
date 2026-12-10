@@ -13,6 +13,14 @@ import {
   updateMyPaymentSettings,
 } from "@/lib/payments/payment-settings.functions";
 import {
+  createMyGoCardlessConnectLink,
+  disconnectMyGoCardlessOAuth,
+  getMyGoCardlessConnectStatus,
+  refreshMyGoCardlessConnectStatus,
+  type GoCardlessConnectStatusView,
+} from "@/lib/payments/gocardless-connect.functions";
+import { goCardlessVerificationLabel, isGoCardlessConnectUrl } from "@/lib/payments/gocardless";
+import {
   createMyStripeConnectLink,
   getMyStripeConnectStatus,
   refreshMyStripeConnectStatus,
@@ -44,13 +52,18 @@ import {
  * rail says plainly whether it is live for customers and, when it
  * isn't, why not.
  *
- * Connecting, per rail, as of Dec 7, 2026:
+ * Connecting, per rail, as of Dec 10, 2026:
  * - Bank (ACH): the company's OWN GoCardless account, connected
- *   right here — create the account at GoCardless, create an access
- *   token in it (Developers → API settings), paste the token into
- *   the form below. The token is stored server-side only and is
- *   never shown again; the page can only ever say whether one
- *   exists. That connect step is real and complete in this page.
+ *   right here through the platform's GoCardless partner app —
+ *   the owner clicks Connect, authorises on GoCardless's own
+ *   connect site, and lands back here; the permanent access token
+ *   GoCardless issues is stored server-side only and is never
+ *   shown. Status is GoCardless's own creditor verification
+ *   report. The original token paste survives as a collapsed
+ *   "Advanced" fallback for accounts that predate the partner
+ *   app: create an access token inside GoCardless (Developers →
+ *   API settings) and paste it; it lands in the same server-side
+ *   store, and the page can only ever say whether one exists.
  * - Card: runs on the PLATFORM's Stripe gateway today — there is
  *   no per-company Stripe sign-up behind this rail, and the copy
  *   says so instead of pointing owners at a connection that doesn't
@@ -75,19 +88,12 @@ export function PaymentSettings() {
   const qc = useQueryClient();
   const load = useServerFn(getMyPaymentSettings);
   const save = useServerFn(updateMyPaymentSettings);
-  const connect = useServerFn(connectMyGoCardless);
-  const disconnect = useServerFn(disconnectMyGoCardless);
   const query = useQuery({
     queryKey: ["my-payment-settings"],
     queryFn: () => load(),
   });
   const [draft, setDraft] = useState<CompanyPaymentSettings | null>(null);
   const [saving, setSaving] = useState(false);
-  const [tokenEnvironment, setTokenEnvironment] = useState<PaymentEnvironment>("live");
-  const [tokenDraft, setTokenDraft] = useState("");
-  const [tokenError, setTokenError] = useState<string | null>(null);
-  const [connecting, setConnecting] = useState(false);
-  const [disconnecting, setDisconnecting] = useState<PaymentEnvironment | null>(null);
 
   useEffect(() => {
     if (query.data && draft === null) setDraft(query.data.settings);
@@ -130,50 +136,6 @@ export function PaymentSettings() {
       setSaving(false);
     }
   }
-
-  async function onConnect() {
-    const parsed = parseGoCardlessAccessToken(tokenDraft, tokenEnvironment);
-    if (!parsed.ok) {
-      setTokenError(parsed.error);
-      return;
-    }
-    setTokenError(null);
-    setConnecting(true);
-    try {
-      await connect({ data: { environment: tokenEnvironment, access_token: parsed.token } });
-      await qc.invalidateQueries({ queryKey: ["my-payment-settings"] });
-      setDraft(null);
-      setTokenDraft("");
-      toast.success(
-        tokenEnvironment === "live"
-          ? "GoCardless connected — your live account is linked"
-          : "GoCardless test (sandbox) account connected",
-      );
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not connect GoCardless");
-    } finally {
-      setConnecting(false);
-    }
-  }
-
-  async function onDisconnect(environment: PaymentEnvironment) {
-    setDisconnecting(environment);
-    try {
-      await disconnect({ data: { environment } });
-      await qc.invalidateQueries({ queryKey: ["my-payment-settings"] });
-      setDraft(null);
-      toast.success(
-        environment === "live" ? "GoCardless live account disconnected" : "Sandbox disconnected",
-      );
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not disconnect GoCardless");
-    } finally {
-      setDisconnecting(null);
-    }
-  }
-
-  const connectedForForm =
-    tokenEnvironment === "live" ? view.achConnectedLive : view.achConnectedSandbox;
 
   return (
     <section className="mt-12">
@@ -229,138 +191,15 @@ export function PaymentSettings() {
             />
           </div>
 
-          <div className="mt-4 border-t border-border pt-3">
-            <p className="text-sm">
-              <span className="font-medium">Live account:</span>{" "}
-              {view.achConnectedLive ? "Connected" : "Not connected"}
-              {"  ·  "}
-              <span className="font-medium">Test (sandbox) account:</span>{" "}
-              {view.achConnectedSandbox ? "Connected" : "Not connected"}
-            </p>
+          <p className="mt-4 text-sm">
+            <span className="font-medium">Live account:</span>{" "}
+            {view.achConnectedLive ? "Connected" : "Not connected"}
+            {"  ·  "}
+            <span className="font-medium">Test (sandbox) account:</span>{" "}
+            {view.achConnectedSandbox ? "Connected" : "Not connected"}
+          </p>
 
-            <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
-              <li>
-                Get your GoCardless account — it's your own account, and payments settle to your own
-                bank. GoCardless currently opens US accounts through its sales team rather than an
-                instant online sign-up: contact them, and they'll set the account up with you. Once
-                your account is open, come back here for step 2.{" "}
-                <a
-                  className="font-medium text-primary underline"
-                  href={GOCARDLESS_CONNECT.signUpUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Contact GoCardless sales
-                </a>{" "}
-                ·{" "}
-                <a
-                  className="font-medium text-primary underline"
-                  href={GOCARDLESS_CONNECT.dashboardUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Already have one? Sign in
-                </a>
-              </li>
-              <li>
-                In GoCardless, go to{" "}
-                <strong>Developers → API settings → Create → Access token</strong>. Choose
-                read-write access, name it (for example “Roofer Masters CRM”), and copy the token —
-                GoCardless shows it only once.
-              </li>
-              <li>
-                Paste the token below. It is stored on the server only: it is never shown again here
-                and never reaches a customer's browser. Pasting a new token replaces the old one.
-              </li>
-            </ol>
-
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <div className="flex overflow-hidden rounded-lg border border-border">
-                {(["live", "sandbox"] as const).map((environment) => (
-                  <button
-                    key={environment}
-                    type="button"
-                    aria-pressed={tokenEnvironment === environment}
-                    className={`px-3 py-2 text-sm font-medium ${
-                      tokenEnvironment === environment
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-card text-muted-foreground"
-                    }`}
-                    onClick={() => {
-                      setTokenEnvironment(environment);
-                      setTokenError(null);
-                    }}
-                  >
-                    {environment === "live" ? "Live" : "Test (sandbox)"}
-                  </button>
-                ))}
-              </div>
-              {(
-                [
-                  ["live", view.achConnectedLive],
-                  ["sandbox", view.achConnectedSandbox],
-                ] as const
-              )
-                .filter(([, connected]) => connected)
-                .map(([environment]) => (
-                  <Button
-                    key={environment}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={disconnecting !== null}
-                    onClick={() => void onDisconnect(environment)}
-                  >
-                    {disconnecting === environment
-                      ? "Disconnecting…"
-                      : environment === "live"
-                        ? "Disconnect live account"
-                        : "Disconnect sandbox"}
-                  </Button>
-                ))}
-            </div>
-
-            <div className="mt-3 grid gap-2">
-              <Label htmlFor="gocardless-access-token">
-                GoCardless access token ({tokenEnvironment === "live" ? "live" : "sandbox"})
-              </Label>
-              <div className="flex flex-wrap gap-2">
-                <Input
-                  id="gocardless-access-token"
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="min-w-64 flex-1"
-                  placeholder={tokenEnvironment === "live" ? "live_…" : "sandbox_…"}
-                  value={tokenDraft}
-                  onChange={(event) => {
-                    setTokenDraft(event.target.value);
-                    setTokenError(null);
-                  }}
-                />
-                <Button
-                  type="button"
-                  disabled={connecting || tokenDraft.trim() === ""}
-                  onClick={() => void onConnect()}
-                >
-                  {connecting
-                    ? "Connecting…"
-                    : connectedForForm
-                      ? "Replace token"
-                      : "Connect GoCardless"}
-                </Button>
-              </div>
-              {tokenError && (
-                <p role="alert" className="text-sm text-destructive">
-                  {tokenError}
-                </p>
-              )}
-              <p className="text-xs text-muted-foreground">
-                Connecting also records GoCardless as your bank-payment provider. The switch above
-                still decides whether bank payments are offered on your invoices.
-              </p>
-            </div>
-          </div>
+          <GoCardlessConnectSection onConnectionChanged={() => setDraft(null)} />
         </div>
 
         <div className="rounded-2xl border border-border bg-card p-4">
@@ -401,6 +240,436 @@ export function PaymentSettings() {
         {saving ? "Saving…" : "Save payment settings"}
       </Button>
     </section>
+  );
+}
+
+/**
+ * GoCardless Connect — the company's own GoCardless account,
+ * connected through the platform's partner app (OAuth), with the
+ * original access-token paste kept as a collapsed Advanced
+ * fallback. Renders the full state machine from
+ * src/lib/payments/gocardless.ts (deriveGoCardlessConnectState)
+ * for the selected environment.
+ *
+ * The minted authorise link follows the same discipline the Stripe
+ * section learned (Dec 8, 2026): it is SHOWN in the page — never an
+ * automatic redirect — with its URL visible and copyable, and the
+ * owner is told to copy it BEFORE opening it, because the signed
+ * state token inside it is good for one connect attempt. A failed
+ * mint shows GoCardless's own error in the page. Status is
+ * GoCardless's own creditor verification report — synced by the
+ * partner webhook and by the Check status button — never the
+ * CRM's guess.
+ */
+function GoCardlessConnectSection({ onConnectionChanged }: { onConnectionChanged: () => void }) {
+  const qc = useQueryClient();
+  const loadStatus = useServerFn(getMyGoCardlessConnectStatus);
+  const createLink = useServerFn(createMyGoCardlessConnectLink);
+  const refreshStatus = useServerFn(refreshMyGoCardlessConnectStatus);
+  const disconnectOAuth = useServerFn(disconnectMyGoCardlessOAuth);
+  const connectToken = useServerFn(connectMyGoCardless);
+  const disconnectToken = useServerFn(disconnectMyGoCardless);
+  const query = useQuery({
+    queryKey: ["my-gocardless-connect-status"],
+    queryFn: () => loadStatus(),
+  });
+  const [environment, setEnvironment] = useState<PaymentEnvironment>("live");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [readyLink, setReadyLink] = useState<{ url: string } | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [tokenError, setTokenError] = useState<string | null>(null);
+
+  async function changed() {
+    await qc.invalidateQueries({ queryKey: ["my-payment-settings"] });
+    onConnectionChanged();
+  }
+
+  async function goToGoCardless(initialView: "signup" | "login") {
+    setBusy(initialView);
+    setLinkError(null);
+    setReadyLink(null);
+    try {
+      const { url } = await createLink({
+        data: { environment, initialView, origin: window.location.origin },
+      });
+      if (!isGoCardlessConnectUrl(url))
+        throw new Error(
+          "GoCardless didn't return a usable link. Try again — if it keeps happening, note the time and contact support.",
+        );
+      setReadyLink({ url });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Could not reach GoCardless";
+      setLinkError(message);
+      toast.error(message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function copyReadyLink() {
+    if (!readyLink) return;
+    try {
+      await navigator.clipboard.writeText(readyLink.url);
+      toast.success("GoCardless link copied");
+    } catch {
+      toast.error("Copy didn't work here — long-press the link text to copy it");
+    }
+  }
+
+  async function onCheckStatus() {
+    setBusy("refresh");
+    setLinkError(null);
+    try {
+      const view = await refreshStatus({ data: { environment } });
+      qc.setQueryData<GoCardlessConnectStatusView>(["my-gocardless-connect-status"], view);
+      toast.success("GoCardless status updated");
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Could not refresh GoCardless status";
+      setLinkError(message);
+      toast.error(message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function onDisconnectOAuth() {
+    setBusy("disconnect");
+    setLinkError(null);
+    try {
+      const view = await disconnectOAuth({ data: { environment } });
+      qc.setQueryData<GoCardlessConnectStatusView>(["my-gocardless-connect-status"], view);
+      await changed();
+      toast.success(
+        environment === "live" ? "GoCardless live account disconnected" : "Sandbox disconnected",
+      );
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Could not disconnect GoCardless";
+      setLinkError(message);
+      toast.error(message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function onConnectToken() {
+    const parsed = parseGoCardlessAccessToken(tokenDraft, environment);
+    if (!parsed.ok) {
+      setTokenError(parsed.error);
+      return;
+    }
+    setTokenError(null);
+    setBusy("token");
+    try {
+      await connectToken({ data: { environment, access_token: parsed.token } });
+      setTokenDraft("");
+      await qc.invalidateQueries({ queryKey: ["my-gocardless-connect-status"] });
+      await changed();
+      toast.success(
+        environment === "live"
+          ? "GoCardless connected — your live account is linked"
+          : "GoCardless test (sandbox) account connected",
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not connect GoCardless");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function onDisconnectToken() {
+    setBusy("token-disconnect");
+    try {
+      await disconnectToken({ data: { environment } });
+      await qc.invalidateQueries({ queryKey: ["my-gocardless-connect-status"] });
+      await changed();
+      toast.success(
+        environment === "live" ? "GoCardless live account disconnected" : "Sandbox disconnected",
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not disconnect GoCardless");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const envView = query.data?.[environment];
+  const tokenConnectedHere = envView?.connectMethod === "token" && envView.state === "connected";
+
+  const statusButtons = (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={busy !== null}
+        onClick={() => void onCheckStatus()}
+      >
+        {busy === "refresh" ? "Checking…" : "Check status"}
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={busy !== null}
+        onClick={() => void onDisconnectOAuth()}
+      >
+        {busy === "disconnect" ? "Disconnecting…" : "Disconnect"}
+      </Button>
+    </>
+  );
+
+  const connectButtons = (
+    <div className="mt-3 flex flex-wrap gap-2">
+      <Button type="button" disabled={busy !== null} onClick={() => void goToGoCardless("signup")}>
+        {busy === "signup" ? "Opening GoCardless…" : "Connect with GoCardless"}
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={busy !== null}
+        onClick={() => void goToGoCardless("login")}
+      >
+        {busy === "login" ? "Opening GoCardless…" : "I already have a GoCardless account"}
+      </Button>
+    </div>
+  );
+
+  return (
+    <div className="mt-4 border-t border-border pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium">Your own GoCardless account</p>
+        <div className="flex overflow-hidden rounded-lg border border-border">
+          {(["live", "sandbox"] as const).map((envOption) => (
+            <button
+              key={envOption}
+              type="button"
+              aria-pressed={environment === envOption}
+              className={`px-3 py-1.5 text-sm font-medium ${
+                environment === envOption
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-card text-muted-foreground"
+              }`}
+              onClick={() => {
+                setEnvironment(envOption);
+                setLinkError(null);
+                setReadyLink(null);
+                setTokenError(null);
+              }}
+            >
+              {envOption === "live" ? "Live" : "Test (sandbox)"}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {linkError && (
+        <p role="alert" className="mt-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
+          {linkError} Nothing was changed — you can try again right here.
+        </p>
+      )}
+
+      {readyLink && (
+        <div className="mt-3 rounded-xl border border-border bg-background p-3">
+          <p className="text-sm font-medium">Your GoCardless link is ready</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            This link is good for <strong>one</strong> connection attempt, so the reliable way is:
+            tap <strong>Copy link</strong> first, paste it into Safari or Chrome, and finish on
+            GoCardless&rsquo;s own site there. The link carries its own authorization and needs no
+            CRM sign-in. If you open it here first and GoCardless&rsquo;s page comes up blank inside
+            an app&rsquo;s built-in browser, tap Dismiss and then the connect button again for a
+            fresh link.
+          </p>
+          <p className="mt-2 break-all rounded bg-muted px-2 py-1 text-xs">{readyLink.url}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button type="button" size="sm" onClick={() => void copyReadyLink()}>
+              Copy link
+            </Button>
+            <Button asChild variant="outline">
+              <a href={readyLink.url} target="_blank" rel="noreferrer">
+                Open GoCardless
+              </a>
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setReadyLink(null)}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {query.isPending ? (
+        <p className="mt-1 text-sm text-muted-foreground">Loading GoCardless connection…</p>
+      ) : query.error || !envView ? (
+        <p role="alert" className="mt-1 text-sm text-destructive">
+          GoCardless connection status could not be loaded. Reload to try again.
+        </p>
+      ) : (
+        (() => {
+          switch (envView.state) {
+            case "platform_not_configured":
+              return (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Connecting with GoCardless isn&rsquo;t switched on for the platform yet
+                  {environment === "live" ? "" : " for test mode"}. If you already have a GoCardless
+                  account, the access-token option under Advanced below still works.
+                </p>
+              );
+            case "not_connected":
+              return (
+                <>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Connect your own GoCardless account and bank payments settle to your own bank.
+                    GoCardless walks you through its sign-up and verification on its own site — no
+                    sales call and no token to copy by hand.
+                  </p>
+                  {connectButtons}
+                </>
+              );
+            case "verification_pending":
+              return (
+                <>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {goCardlessVerificationLabel(envView.record?.verificationStatus ?? null)}
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">{statusButtons}</div>
+                </>
+              );
+            case "connected":
+              return envView.connectMethod === "token" ? (
+                <>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Connected with an access token (the Advanced option below). Bank payments run on
+                    this account; pasting a fresh token there replaces it.
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy !== null}
+                      onClick={() => void onDisconnectToken()}
+                    >
+                      {busy === "token-disconnect" ? "Disconnecting…" : "Disconnect"}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Connected: bank payments on your invoices settle into your own bank account
+                    through GoCardless.{" "}
+                    {goCardlessVerificationLabel(envView.record?.verificationStatus ?? null)}
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">{statusButtons}</div>
+                </>
+              );
+            case "disconnected":
+              return (
+                <>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    This GoCardless connection was disconnected, so bank payments aren&rsquo;t
+                    running on it. Connect again whenever you&rsquo;re ready.
+                  </p>
+                  {connectButtons}
+                </>
+              );
+          }
+        })()
+      )}
+
+      <div className="mt-4 border-t border-border pt-3">
+        <button
+          type="button"
+          aria-expanded={showAdvanced}
+          className="text-sm font-medium text-primary underline"
+          onClick={() => setShowAdvanced((value) => !value)}
+        >
+          Advanced — connect with an access token
+        </button>
+        {showAdvanced && (
+          <div className="mt-3">
+            <ol className="list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
+              <li>
+                Get your GoCardless account — it&rsquo;s your own account, and payments settle to
+                your own bank. GoCardless currently opens US accounts through its sales team rather
+                than an instant online sign-up: contact them, and they&rsquo;ll set the account up
+                with you.{" "}
+                <a
+                  className="font-medium text-primary underline"
+                  href={GOCARDLESS_CONNECT.signUpUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Contact GoCardless sales
+                </a>{" "}
+                ·{" "}
+                <a
+                  className="font-medium text-primary underline"
+                  href={GOCARDLESS_CONNECT.dashboardUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Already have one? Sign in
+                </a>
+              </li>
+              <li>
+                In GoCardless, go to{" "}
+                <strong>Developers → API settings → Create → Access token</strong>. Choose
+                read-write access, name it (for example “Roofer Masters CRM”), and copy the token —
+                GoCardless shows it only once.
+              </li>
+              <li>
+                Paste the token below. It is stored on the server only: it is never shown again here
+                and never reaches a customer&rsquo;s browser. Pasting a new token replaces the old
+                one.
+              </li>
+            </ol>
+
+            <div className="mt-3 grid gap-2">
+              <Label htmlFor="gocardless-access-token">
+                GoCardless access token ({environment === "live" ? "live" : "sandbox"})
+              </Label>
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  id="gocardless-access-token"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="min-w-64 flex-1"
+                  placeholder={environment === "live" ? "live_…" : "sandbox_…"}
+                  value={tokenDraft}
+                  onChange={(event) => {
+                    setTokenDraft(event.target.value);
+                    setTokenError(null);
+                  }}
+                />
+                <Button
+                  type="button"
+                  disabled={busy !== null || tokenDraft.trim() === ""}
+                  onClick={() => void onConnectToken()}
+                >
+                  {busy === "token"
+                    ? "Connecting…"
+                    : tokenConnectedHere
+                      ? "Replace token"
+                      : "Connect GoCardless"}
+                </Button>
+              </div>
+              {tokenError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {tokenError}
+                </p>
+              )}
+              <p className="text-xs text-muted-foreground">
+                Connecting also records GoCardless as your bank-payment provider. The switch above
+                still decides whether bank payments are offered on your invoices.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
