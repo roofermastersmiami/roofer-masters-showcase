@@ -4446,6 +4446,20 @@ def _fit_facets(
     # plane's uncontested points directly support. The completion
     # passes below then re-tile whatever the re-deal freed, under
     # their own evidence rules.
+    # Stage B (claim space): the ground the adjudication is about
+    # to arbitrate — the union of the resolved claims. Ground inside
+    # it is adjudicated ground: whatever the adjudication drops is
+    # UNASSIGNED by decision and the frozen tiling accounts for it
+    # by name. Ground outside it was never arbitrated; completion
+    # growth into it (the overhang ring, footprint corners) is
+    # unadjudicated and joins the tiling explicitly (see the
+    # emission loop) instead of silently changing what the tiling
+    # covers.
+    claim_space = (
+        unary_union([record["polygon"] for record in resolved])
+        if resolved
+        else Polygon()
+    )
     _support_adjudicate_territory(resolved, points)
 
     # Round 20 (drawing-inherits): snapshot the post-adjudication
@@ -4465,6 +4479,19 @@ def _fit_facets(
     adjudicated_snapshot: dict[int, Any] = {
         id(record): record["polygon"] for record in resolved
     }
+    # Stage B: ground the adjudication refused — inside the claim
+    # space but in no surviving record. It stays UNASSIGNED: the
+    # completion passes may re-annex it into the fitted fallback,
+    # but the frozen tiling (and any drawing consuming it) must not,
+    # and the payload names its size.
+    snapshot_union = (
+        unary_union(list(adjudicated_snapshot.values()))
+        if adjudicated_snapshot
+        else Polygon()
+    )
+    dropped_plan_sqft = max(
+        float(claim_space.area) - float(snapshot_union.area), 0.0
+    ) * _SQFT_PER_SQM
 
     # Hulls end where inlier points end, which is short of the true seams:
     # points near a hip or ridge fit neither plane exactly, and eave rows
@@ -4560,6 +4587,8 @@ def _fit_facets(
     facets: list[dict[str, Any]] = []
     emitted_records: list[dict[str, Any]] = []
     adjudicated_aligned: list[Any] = []
+    adjudicated_pure_sqft: list[float] = []
+    adjudicated_extra_sqft: list[float] = []
     for record in resolved:
         polygon = record["polygon"]
         if polygon.geom_type != "Polygon":
@@ -4592,16 +4621,50 @@ def _fit_facets(
         emitted_records.append(record)
         if adjudicated_out is not None:
             snap = adjudicated_snapshot.get(id(record))
+            snap_part = None
             if snap is not None and not snap.is_empty:
                 snap_parts = _polygon_parts(snap)
                 if snap_parts:
-                    adjudicated_aligned.append(
-                        max(snap_parts, key=lambda part: part.area)
+                    snap_part = max(snap_parts, key=lambda part: part.area)
+            # Stage B: growth the completion passes made OUTSIDE
+            # the claim space was never adjudicated (the overhang
+            # ring past a wall-line footprint, footprint corners) —
+            # it joins the tiling explicitly as unadjudicated
+            # ground under the same owner, so consuming the tiling
+            # never amputates evidenced roof. Inside the claim
+            # space the snapshot alone decides.
+            extra_part = None
+            if not claim_space.is_empty:
+                grown = polygon.difference(claim_space)
+                if not grown.is_empty:
+                    grown_parts = _polygon_parts(grown)
+                    if grown_parts:
+                        extra_part = max(
+                            grown_parts, key=lambda part: part.area
+                        )
+            if snap_part is not None:
+                adjudicated_pure_sqft.append(
+                    float(snap_part.area) / cos_pitch * _SQFT_PER_SQM
+                )
+            if extra_part is not None:
+                adjudicated_extra_sqft.append(
+                    float(extra_part.area) / cos_pitch * _SQFT_PER_SQM
+                )
+            combined = snap_part
+            if extra_part is not None:
+                combined = (
+                    extra_part
+                    if combined is None
+                    else combined.union(extra_part)
+                )
+                combined_parts = _polygon_parts(combined)
+                if combined_parts:
+                    combined = max(
+                        combined_parts, key=lambda part: part.area
                     )
-                else:
-                    adjudicated_aligned.append(Polygon())
-            else:
-                adjudicated_aligned.append(Polygon())
+            adjudicated_aligned.append(
+                combined if combined is not None else Polygon()
+            )
         facets.append({
             "id": f"facet-{len(facets) + 1}",
             "point_count": record["point_count"],
@@ -4625,6 +4688,56 @@ def _fit_facets(
         # the post-adjudication polygon of each emitted facet's
         # record, for _drawing_partition's re-pointed attempt.
         adjudicated_out["polygons"] = adjudicated_aligned
+        # Stage B (frozen tiling): the snapshot is not just a list
+        # of polygons — it is THE territory decision of this fit,
+        # frozen as a content-hashed object. The hash is computed
+        # over the aligned snapshot polygons and their planes in
+        # emission order, at the emission rounding (3 decimals):
+        # two fits that adjudicated the same territory produce the
+        # same hash, and any downstream re-deal would produce a
+        # different one. The drawing path consumes this object (see
+        # _drawing_partition's adjudicated attempt); the fitted
+        # polygons the completion passes grew remain the fallback
+        # geometry, never the drawing's territory when the tiling
+        # is consumed.
+        tiling_parts: list[str] = []
+        tiling_total_sqft = 0.0
+        for snap, record in zip(adjudicated_aligned, emitted_records):
+            if snap is None or snap.is_empty:
+                tiling_parts.append("empty")
+                continue
+            cos_pitch = max(
+                math.cos(math.radians(float(record["pitch"]))), 1e-6
+            )
+            tiling_total_sqft += (
+                float(snap.area) / cos_pitch * _SQFT_PER_SQM
+            )
+            ring = ",".join(
+                f"{float(x):.3f}:{float(y):.3f}"
+                for x, y in snap.exterior.coords
+            )
+            tiling_parts.append(
+                f"{ring}|{float(record['a']):.6f},{float(record['b']):.6f},"
+                f"{float(record['c']):.6f}|{len(snap.interiors)}"
+            )
+        adjudicated_out["tiling"] = {
+            "hash": hashlib.sha256(
+                ";".join(tiling_parts).encode("utf-8")
+            ).hexdigest(),
+            "facet_count": len(adjudicated_aligned),
+            "total_area_sqft": round(tiling_total_sqft, 1),
+            # Pure adjudicated ground (inside the claim space) vs
+            # unadjudicated growth the tiling carries explicitly,
+            # and the claim-space ground the adjudication refused
+            # (UNASSIGNED — plan-area sq ft; the payload names it).
+            "adjudicated_area_sqft": round(
+                sum(adjudicated_pure_sqft), 1
+            ),
+            "unadjudicated_area_sqft": round(
+                sum(adjudicated_extra_sqft), 1
+            ),
+            "unassigned_area_sqft": round(dropped_plan_sqft, 1),
+        }
     if pair_classes_out is not None:
         # Re-map the frozen pair verdicts from record identity to
         # emitted-facet indices (emission may skip a record, and the
@@ -16813,6 +16926,71 @@ def _tiling_max_overlap_sqft(regions: list[Polygon]) -> float:
 _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE = 0.05
 
 
+def _tiling_payload_block(
+    tiling_meta: dict[str, Any] | None,
+    fitted_areas_sqft: list[float] | None,
+    adjudicated_areas_sqft: list[float] | None,
+    consumed: bool,
+) -> dict[str, Any]:
+    """Stage B: the frozen tiling's named presence in the payload.
+
+    The adjudication's territory decision is a first-class state,
+    not an internal detail: the block carries its content hash and
+    total, the fitted (completion-grown) total it arbitrated
+    against, and — the charter's explicit-UNASSIGNED rule — the
+    claim-space ground the adjudication refused every facet,
+    reported as `unassigned_area_sqft` instead of being silently
+    absorbed into facet areas. Growth the tiling carries from
+    outside the claim space (never arbitrated) is named separately
+    as `unadjudicated_area_sqft`. `consumed_by_drawing` says
+    whether the shipped drawing's territory IS this tiling; when
+    it is False the drawing is the fitted fallback and the
+    payload's readiness flag already says how far to trust it.
+    """
+    fitted_total = (
+        float(sum(fitted_areas_sqft)) if fitted_areas_sqft else 0.0
+    )
+    tiling_total = (
+        float(sum(adjudicated_areas_sqft))
+        if adjudicated_areas_sqft
+        else 0.0
+    )
+    block: dict[str, Any] = {
+        "source": "point_support_adjudication",
+        "consumed_by_drawing": bool(consumed),
+        "tiling_area_sqft": round(tiling_total, 1),
+        "fitted_area_sqft": round(fitted_total, 1),
+        # Net ground the fitted fallback claims beyond the tiling
+        # (re-annexed refused ground, internal re-deals) — or, the
+        # other way, ground the clip trimmed from the fitted path
+        # that the tiling still holds.
+        "fitted_beyond_tiling_sqft": round(
+            max(fitted_total - tiling_total, 0.0), 1
+        ),
+        "clip_trimmed_area_sqft": round(
+            max(tiling_total - fitted_total, 0.0), 1
+        ),
+    }
+    if tiling_meta:
+        block["hash"] = tiling_meta.get("hash")
+        block["facet_count"] = tiling_meta.get("facet_count")
+        block["adjudicated_area_sqft"] = tiling_meta.get(
+            "adjudicated_area_sqft"
+        )
+        block["unadjudicated_area_sqft"] = tiling_meta.get(
+            "unadjudicated_area_sqft"
+        )
+        # The charter's named state: claim-space ground the
+        # adjudication refused every facet. It is never silently
+        # filled; the fitted fallback may include it (that is what
+        # fitted_beyond_tiling_sqft measures) but a drawing that
+        # consumes the tiling does not.
+        block["unassigned_area_sqft"] = tiling_meta.get(
+            "unassigned_area_sqft"
+        )
+    return block
+
+
 def _adjudicated_drawing_attempt(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -16929,6 +17107,22 @@ def _adjudicated_drawing_attempt(
             return None
         if _tiling_max_overlap_sqft(lab_result) > 0.1:
             return None
+        # Stage B (frozen-tiling invariant): the winning rendering
+        # must still BE the adjudicated tiling — its facet surface
+        # areas sum to the tiling's total. A rendering that quietly
+        # re-dealt territory on its way through the surgery would
+        # fail this conservation check; on any breach the attempt
+        # is refused and the standard flow stands (the drawing
+        # path never ships a re-deal under the tiling's name).
+        winner_total = sum(
+            float(region.area)
+            / max(math.cos(math.radians(float(pitch))), 1e-6)
+            * _SQFT_PER_SQM
+            for region, pitch in zip(lab_result, pitches)
+            if region is not None and not region.is_empty
+        )
+        if abs(winner_total - adjudicated_total) > 0.02 * adjudicated_total:
+            return None
         return lab_result, lab_totals, lab_extension, lab_gutters
     except Exception:  # noqa: BLE001 — the attempt must never break a drawing
         return None
@@ -16949,6 +17143,8 @@ def _drawing_partition(
     exact_boundary: bool = False,
     adjudicated_polygons: list[Polygon] | None = None,
     adjudicated_areas_sqft: list[float] | None = None,
+    tiling_out: dict[str, Any] | None = None,
+    tiling_meta: dict[str, Any] | None = None,
 ) -> tuple[list[Polygon], bool]:
     """The drawing partition, with the round-20 adjudicated
     candidate arbitrated against the standard flow's result.
@@ -17024,6 +17220,11 @@ def _drawing_partition(
             extension_out.update(adj_extension)
         if gutters_out is not None:
             gutters_out.update(adj_gutters)
+        if tiling_out is not None:
+            tiling_out.update(_tiling_payload_block(
+                tiling_meta, facet_areas_sqft, adjudicated_areas_sqft,
+                consumed=True,
+            ))
         return adj_result, True
     if totals_out is not None:
         totals_out.update(std_totals)
@@ -17033,6 +17234,11 @@ def _drawing_partition(
         gutters_out.update(std_gutters)
     if edge_review_out is not None:
         edge_review_out.update(std_review)
+    if tiling_out is not None:
+        tiling_out.update(_tiling_payload_block(
+            tiling_meta, facet_areas_sqft, adjudicated_areas_sqft,
+            consumed=False,
+        ))
     return std_result, std_ready
 
 
@@ -19364,6 +19570,7 @@ def _facets_from_local_points(
     else:
         adjudicated_polygons = None
     drawing_totals: dict[str, float] = {}
+    tiling_block: dict[str, Any] = {}
     drawing_extension: dict[str, Any] = {}
     drawing_gutters: dict[str, Any] = {}
     drawing_edge_review: dict[str, Any] = {}
@@ -19390,6 +19597,8 @@ def _facets_from_local_points(
         exact_boundary=not allow_scout_extension,
         adjudicated_polygons=adjudicated_polygons,
         adjudicated_areas_sqft=adjudicated_areas,
+        tiling_out=tiling_block,
+        tiling_meta=adjudicated.get("tiling"),
     )
     if drawing_ready and drawing_totals:
         edge_lengths = drawing_totals
@@ -19793,6 +20002,14 @@ def _facets_from_local_points(
         all_facets, to_local, unique_points, len(raw_facets),
         step_from_index=n_fitted_facets,
     )
+    if tiling_block:
+        # Stage B: the frozen tiling's named state (hash, totals,
+        # unassigned ground, whether the drawing consumed it) rides
+        # with the drawing's quality evidence — the payload must be
+        # able to say WHICH territory decision its drawing renders.
+        if drawing_quality is None:
+            drawing_quality = {}
+        drawing_quality["tiling"] = tiling_block
     if drawing_edge_review and drawing_quality is not None:
         # The edge-support audit's flag (see
         # _outline_edge_support_review): outline stretches the
