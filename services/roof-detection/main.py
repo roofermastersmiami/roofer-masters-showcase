@@ -2251,6 +2251,22 @@ _SUPPORT_NN_MAX_M = 0.75
 _SUPPORT_CONTEST_MARGIN_M = 0.02
 _SUPPORT_MAX_CELLS = 1_000_000
 _SUPPORT_TRANSFER_MIN_VOTES = 50
+# Round 19: a transfer piece must be one coherent territory, not a
+# scatter of raster cells. Where two planes' returns interleave
+# over the same ground (stacked or near-coincident surfaces), the
+# support raster is salt-and-pepper: each plane "supports" dozens
+# of specks inside the other's polygon, the aggregate vote count
+# passes the materiality bar, and the transfer carves both
+# polygons into confetti — the electorate is tied, and a tied
+# electorate contradicts nothing (the contest rule's own logic:
+# ground no plane's points COHERENTLY support stays with its
+# incumbent holder). The largest connected part of a transfer
+# piece must therefore carry at least this share of the piece
+# before the piece may move at all. Measured: the stacked-surfaces
+# fixture's worst piece reads 0.26; the coherent bites the
+# adjudication exists for (Weston's and Ave148's re-deals) read
+# ~1.0.
+_SUPPORT_TRANSFER_DOMINANCE_SHARE = 0.5
 _SQFT_PER_SQM = 10.7639104167
 
 
@@ -2436,10 +2452,14 @@ def _support_split(
     Round 18: no production caller remains. Wholesale support
     dealing in the completion passes failed the round-16 gate
     (Francisco's pin, the tessellation contract, both scope
-    splits); the completion authority is now the contradiction
-    re-deal (_contradiction_redeal), which moves only ground the
-    votes contradict. This function stays as the preserved record
-    of the filled-region split the rounds measured."""
+    splits); the completion authority became the contradiction
+    re-deal, which moved only ground the votes contradict.
+    Round 19: the re-deal was measured INERT (zero moved parts in
+    19–31 calls per house across the validation corpus —
+    completion ground is point-poor by construction) and is
+    dropped; the envelope dealing stands as built. This function
+    stays as the preserved record of the filled-region split the
+    rounds measured."""
     if os.getenv("ROOF16_NO_COMPLETION_SUPPORT"):
         return None
     raster = _support_raster(points, planes, region)
@@ -2477,7 +2497,14 @@ def _support_adjudicate_territory(
     _SUPPORT_TRANSFER_MIN_VOTES uncontested votes inside the piece)
     — raster noise along a healthy seam, where both facets' points
     reach the border and the nearest-vote raster can hand a sliver
-    to the wrong side, moves nothing. A record cut into pieces
+    to the wrong side, moves nothing. Round 19 adds the coherence
+    gate: the piece must be one territory — its largest connected
+    part must carry at least _SUPPORT_TRANSFER_DOMINANCE_SHARE of
+    it — because an interleaved electorate (stacked surfaces whose
+    returns alternate cell by cell) is tied, and a tie contradicts
+    nothing; before the gate, the aggregate votes of dozens of
+    specks passed the materiality bar and carved both polygons
+    into fragments that shipped as separate facets. A record cut into pieces
     becomes one record per surviving piece (the _shrink_accepted
     stance: counts and RMSE describe the fitted points, not the
     trimmed geometry); a piece below MIN_FACET_AREA_SQFT is not
@@ -2544,6 +2571,21 @@ def _support_adjudicate_territory(
             piece = donor_polygon.intersection(region)
             if piece.is_empty or piece.area <= 1e-6:
                 continue
+            # Round 19 (coherence gate): the piece must be one
+            # territory, not a scatter of interleaved cells (see
+            # _SUPPORT_TRANSFER_DOMINANCE_SHARE). An incoherent
+            # piece is a tied electorate; it moves nothing.
+            piece_parts = _polygon_parts(piece)
+            if not piece_parts:
+                continue
+            largest_part = max(
+                piece_parts, key=lambda part: part.area
+            )
+            if (
+                largest_part.area
+                < _SUPPORT_TRANSFER_DOMINANCE_SHARE * piece.area
+            ):
+                continue
             inside = contains_xy(
                 piece, xs[voting], ys[voting]
             )
@@ -2588,91 +2630,6 @@ def _support_adjudicate_territory(
             trimmed["polygon"] = part
             survivors.append(trimmed)
     records[:] = survivors
-
-
-def _contradiction_redeal(
-    parts: dict[int, Any],
-    owners: list[dict[str, Any]],
-    points: np.ndarray | None,
-    region: Polygon,
-) -> None:
-    """Round 18 (contradiction-keyed completion): adjust one
-    completion component's envelope dealing in place — but only
-    where the point population CONTRADICTS it.
-
-    `parts` maps an owner's index in `owners` to the polygon the
-    envelope split dealt it inside this component. A sub-piece
-    moves from owner x to owner y only when all of these hold:
-    the sub-piece is the part of x's share inside y's DIRECT
-    support region (the raster cells y's own uncontested points
-    voted for — no majority fill, so unvoted ground never moves);
-    at least _SUPPORT_TRANSFER_MIN_VOTES uncontested points inside
-    the sub-piece vote for y; and y is one of this component's
-    owners. Absence of votes is not evidence: ground no plane's
-    points contradict stays exactly where the envelope dealt it.
-    That is round 17's measured lesson at Francisco, whose outline
-    gains are unvoted by design — the measured shortfall the
-    outline pass exists to bridge — and were clipped by round 17's
-    absence-based refusal; and it is the completion form of the
-    adjudication rule above (a transfer engages on votes for a
-    DIFFERENT plane than the incumbent, never on silence).
-
-    The parts stay a partition of the dealt ground throughout:
-    every move differences one part and unions the same piece
-    into another, so the completion passes' tessellation contract
-    (disjoint facets) holds by construction — the failure mode of
-    round 16's wholesale support dealing, whose independently
-    built regions could claim the same seam band for two owners.
-    """
-    if os.getenv("ROOF18_NO_CONTRA_COMPLETION"):
-        return
-    if len(parts) < 2 or points is None or len(points) == 0:
-        return
-    planes = [
-        (float(owner["a"]), float(owner["b"]), float(owner["c"]))
-        for owner in owners
-    ]
-    raster = _support_raster(points, planes, region)
-    if raster is None:
-        return
-    labels, origin = raster
-    direct = [
-        _support_region_polygon(labels, origin, index)
-        for index in range(len(owners))
-    ]
-    owner_votes, contested = _point_support_assignment(points, planes)
-    voting = (owner_votes >= 0) & ~contested
-    if not voting.any():
-        return
-    xs = np.asarray(points[voting, 0], dtype=float)
-    ys = np.asarray(points[voting, 1], dtype=float)
-    vote_owner = owner_votes[voting]
-    for donor_index in sorted(parts):
-        for recipient_index in sorted(parts):
-            if recipient_index == donor_index:
-                continue
-            support = direct[recipient_index]
-            if support.is_empty:
-                continue
-            donor_part = parts[donor_index]
-            if donor_part is None or donor_part.is_empty:
-                continue
-            sub = donor_part.intersection(support)
-            if sub.is_empty or sub.area <= 1e-6:
-                continue
-            inside = contains_xy(sub, xs, ys)
-            votes = int((vote_owner[inside] == recipient_index).sum())
-            if votes < _SUPPORT_TRANSFER_MIN_VOTES:
-                continue
-            parts[donor_index] = donor_part.difference(sub)
-            parts[recipient_index] = parts[recipient_index].union(sub)
-    # The raster borders can carry the same staircase self-touch
-    # artefacts the adjudication repair guards against; normalize
-    # any part the re-deal left invalid (buffer(0), the codebase's
-    # established repair — it does not move valid borders).
-    for index, part in list(parts.items()):
-        if part is not None and not part.is_empty and not part.is_valid:
-            parts[index] = part.buffer(0)
 
 
 def _complete_coverage(
@@ -2769,10 +2726,10 @@ def _complete_coverage(
 
         # Deal first, grow after (round 18): the envelope parts are
         # computed from planes and the shrinking remainder only, so
-        # deferring the grows changes nothing about the dealing —
-        # and it gives the contradiction re-deal a complete dealing
-        # to judge. When no contradiction fires, the grows below are
-        # the baseline's, in the baseline's order.
+        # deferring the grows changes nothing about the dealing.
+        # (Round 19: the contradiction re-deal that once judged the
+        # complete dealing here was measured inert and dropped; the
+        # grows below are the baseline's, in the baseline's order.)
         parts: dict[int, Any] = {}
         remainder: Any = component
         for index, owner in enumerate(owners):
@@ -2790,7 +2747,6 @@ def _complete_coverage(
                 continue
             parts[index] = part
             remainder = remainder.difference(part)
-        _contradiction_redeal(parts, owners, points, component)
         for index, owner in enumerate(owners):
             part = parts.get(index)
             if part is not None and not part.is_empty:
@@ -2964,8 +2920,7 @@ def _grow_into_overhang_ring(
                     owner["polygon"] = merged
 
         # Deal first, grow after (round 18), as in coverage
-        # completion; the ring points are this pass's electorate
-        # for the contradiction re-deal.
+        # completion.
         parts: dict[int, Any] = {}
         remainder: Any = component
         for index, owner in enumerate(owners):
@@ -2983,9 +2938,6 @@ def _grow_into_overhang_ring(
                 continue
             parts[index] = part
             remainder = remainder.difference(part)
-        _contradiction_redeal(
-            parts, owners, np.asarray(ring_rows, dtype=float), component
-        )
         for index, owner in enumerate(owners):
             part = parts.get(index)
             if part is not None and not part.is_empty:
@@ -3201,10 +3153,7 @@ def _complete_outline(
         # Deal first, grow after (round 18), as in the other
         # completion passes: parallel plane pairs impose no
         # intersection line at all, so their envelope dealing is
-        # the part the contradiction re-deal exists to judge —
-        # the border between an offset pair comes from the point
-        # populations when, and only when, the populations
-        # contradict the envelope's assignment in material numbers.
+        # the only border the pair gets.
         parts: dict[int, Any] = {}
         remainder: Any = component
         for index, owner in enumerate(owners):
@@ -3220,8 +3169,6 @@ def _complete_outline(
                 continue
             parts[index] = part
             remainder = remainder.difference(part)
-        if points is not None and len(owners) > 1:
-            _contradiction_redeal(parts, owners, points, component)
         for index, owner in enumerate(owners):
             part = parts.get(index)
             if part is not None and not part.is_empty:
