@@ -2157,9 +2157,18 @@ def _polygon_parts(geometry: Any) -> list[Polygon]:
         return []
     if geometry.geom_type == "Polygon":
         return [geometry]
-    return [
-        part for part in getattr(geometry, "geoms", []) if part.geom_type == "Polygon"
-    ]
+    # Recurse: make_valid's output nests its polygons inside a
+    # MultiPolygon within the GeometryCollection whenever the invalid
+    # ring carried a spike or pinch (the linework it strips out rides
+    # along as sibling LineStrings). A one-level scan finds no Polygon
+    # children there and every repair built on this helper silently
+    # no-ops — the territory machinery's staircase borders produce
+    # exactly that nesting (round 16, Weston facet 1: the whole facet
+    # sat inside the nested MultiPolygon while this returned []).
+    parts: list[Polygon] = []
+    for part in getattr(geometry, "geoms", []) or []:
+        parts.extend(_polygon_parts(part))
+    return parts
 
 
 def _upper_envelope_part(region: Polygon, owner: dict[str, Any], others: list[dict[str, Any]]) -> Polygon | None:
