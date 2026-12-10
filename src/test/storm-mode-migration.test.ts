@@ -21,12 +21,12 @@ describe("storm mode migration 0110", () => {
     expect(entry).toMatchObject({ idx: 110, tag: "0110_storm_mode" });
     expect(previous).toMatchObject({ idx: 109, tag: "0109_homeowner_portal" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(121);
-    expect(replayWorkflow).toContain("journal.entries.length !== 121");
-    expect(replayWorkflow).toContain("Expected 121 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 121");
+    expect(journal.entries).toHaveLength(122);
+    expect(replayWorkflow).toContain("journal.entries.length !== 122");
+    expect(replayWorkflow).toContain("Expected 122 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 122");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 121",
+      "max(sequence_no) FROM public.migration_replay_history) <> 122",
     );
     expect(replayWorkflow).toContain("Verify storm mode email event log (0110)");
   });

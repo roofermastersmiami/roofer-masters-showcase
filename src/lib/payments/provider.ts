@@ -212,26 +212,34 @@ export function railBlocker(
 /**
  * Connecting a company's OWN GoCardless account (the bank rail).
  *
- * GoCardless's own-account model (their support docs and go-live
- * checklist, checked Dec 7, 2026): the company gets its own
- * GoCardless account — for US businesses that currently happens
- * through GoCardless's sales team, NOT the self-serve sign-up
- * page: that page dead-ends for US businesses (verified in a
- * live browser check, Dec 8, 2026 — business name + type filled,
- * no Continue button exists; the only doors offered are partner
- * integrations or Contact Sales). Once the account exists, the
- * company creates an ACCESS TOKEN inside it —
- * dashboard → Developers → API settings → Create → Access token,
- * read-write scope — and pastes that token into the software that
- * should act on the account. Tokens are per-environment (a live
- * token starts `live_`, a sandbox token `sandbox_`), are shown
- * exactly once, and no platform/partner registration stands between
- * the company and this step: the token IS the connection, which is
- * why migration 0102 stores it server-side and keys the rail's
- * availability off its existence. GoCardless also runs an OAuth
- * partner program; this layer deliberately uses the token model the
- * credential store was designed for, not a partner flow the
- * platform has not registered for.
+ * Two models now stand side by side (Fredy's partner direction,
+ * Dec 9, 2026, superseding the token-only rationale recorded here
+ * before):
+ *
+ * 1. The PARTNER model (primary): the platform is a registered
+ *    GoCardless partner (app "Roofer Masters CRM"). A company
+ *    connects by authorising the partner app on GoCardless's own
+ *    connect site — no sales call, no token handling by the owner.
+ *    The OAuth exchange returns a permanent access token for the
+ *    company's organisation, stored in the same credential store
+ *    the token model uses (provider 'gocardless', kind
+ *    'access_token'), so the rail's availability rules are
+ *    unchanged: they key off the token's existence either way. The
+ *    partner flow itself — authorise URL, state machine, API
+ *    client — lives in src/lib/payments/gocardless.ts and
+ *    gocardless.server.ts; the connected-account record lives in
+ *    crm_company_gocardless_accounts (migration 0122).
+ *
+ * 2. The TOKEN model (fallback, unchanged): GoCardless's
+ *    own-account model — the company gets its own GoCardless
+ *    account (for US businesses that currently happens through
+ *    GoCardless's sales team, NOT the self-serve sign-up page:
+ *    that page dead-ends for US businesses, verified in a live
+ *    browser check, Dec 8, 2026), creates an ACCESS TOKEN inside
+ *    it — dashboard → Developers → API settings → Create → Access
+ *    token, read-write scope — and pastes it here. Tokens are
+ *    per-environment (a live token starts `live_`, a sandbox token
+ *    `sandbox_`) and are shown exactly once.
  */
 export const GOCARDLESS_CONNECT = {
   /**
@@ -246,6 +254,23 @@ export const GOCARDLESS_CONNECT = {
   dashboardUrl: "https://manage.gocardless.com",
   /** The sandbox (test) dashboard, for test tokens. */
   sandboxDashboardUrl: "https://manage-sandbox.gocardless.com",
+  /**
+   * The partner OAuth endpoints (spec §2.3). The authorise URL is
+   * built per environment by buildGoCardlessAuthoriseUrl in
+   * gocardless.ts; the token endpoint is called server-side only.
+   * Redirect URIs registered on the partner app must match the
+   * return route EXACTLY, query string included.
+   */
+  connect: {
+    sandbox: {
+      authoriseUrl: "https://connect-sandbox.gocardless.com/oauth/authorize",
+      tokenUrl: "https://connect-sandbox.gocardless.com/oauth/access_token",
+    },
+    live: {
+      authoriseUrl: "https://connect.gocardless.com/oauth/authorize",
+      tokenUrl: "https://connect.gocardless.com/oauth/access_token",
+    },
+  },
 } as const;
 
 export type GoCardlessTokenParse = { ok: true; token: string } | { ok: false; error: string };
