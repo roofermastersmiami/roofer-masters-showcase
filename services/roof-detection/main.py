@@ -2431,7 +2431,14 @@ def _support_split(
     the caller tiles the component by the support regions
     themselves (each owner's part is its own region clipped to the
     component), and keeps the envelope split when it returns
-    None."""
+    None.
+
+    Round 17: the completion split role is REMOVED (the splits
+    moved pinned facets non-additively and broke the tessellation
+    contract); no production caller remains. The function is kept
+    as the preserved record of the round-15/16 split mechanism —
+    the support authority now acts through adjudication (transfers)
+    and _refuse_unsupported_gains (completion refusal) only."""
     if os.getenv("ROOF16_NO_COMPLETION_SUPPORT"):
         return None
     raster = _support_raster(points, planes, region)
@@ -2443,6 +2450,92 @@ def _support_split(
         _support_region_polygon(filled, origin, index)
         for index in range(len(planes))
     ]
+
+
+def _lineal_parts(geometry: Any) -> list[Any]:
+    """Every LineString inside a geometry, however deeply nested
+    (a boundary intersection can return points mixed with segments
+    inside a GeometryCollection; only the lineal parts can be
+    projected onto)."""
+    if geometry is None or geometry.is_empty:
+        return []
+    if geometry.geom_type == "LineString":
+        return [geometry]
+    parts: list[Any] = []
+    for part in getattr(geometry, "geoms", []):
+        parts.extend(_lineal_parts(part))
+    return parts
+
+
+def _refuse_unsupported_gains(
+    records: list[dict[str, Any]],
+    entry_polygons: list[Any],
+    points: np.ndarray | None,
+) -> None:
+    """Round 17 (no-votes-no-tile): a completion pass may only KEEP
+    the gain ground that carries point support for the receiving
+    plane. Each record's gain over its entry polygon is clipped to
+    the record's direct support region (the _support_raster cells
+    its own uncontested points voted for, nearest-vote reach
+    included); the refused part stays unassigned. This is a refusal
+    rule, not a threshold: ground another plane's points support, or
+    no points reach, does not tile to this receiver no matter how
+    the envelope or the outline would deal it. Where the raster
+    cannot be built at all (no pool, raster limits) the instrument
+    cannot read the gain and the dealt polygon stands — the same
+    availability stance the tagger's fallbacks take. A clipped
+    result that would fragment the record's single ring fails safe
+    to the dealt polygon: a completion record stays one polygon.
+    """
+    from shapely.ops import unary_union
+
+    if points is None or len(points) == 0 or len(records) < 2:
+        return
+    planes = [
+        (float(record["a"]), float(record["b"]), float(record["c"]))
+        for record in records
+    ]
+    for index, record in enumerate(records):
+        before = entry_polygons[index]
+        final = record["polygon"]
+        if before is None or final is None:
+            continue
+        gain = final.difference(before)
+        if gain.is_empty or gain.area <= 1e-6:
+            continue
+        raster = _support_raster(points, planes, gain)
+        if raster is None:
+            continue
+        labels, origin = raster
+        support = _support_region_polygon(labels, origin, index)
+        kept = (
+            gain.intersection(support) if not support.is_empty
+            else Polygon()
+        )
+        if kept.area >= gain.area - 1e-9:
+            continue
+        clipped = before.union(kept) if not kept.is_empty else before
+        parts = _polygon_parts(clipped)
+        replacement = None
+        if len(parts) == 1 and parts[0].is_valid:
+            replacement = parts[0]
+        elif parts:
+            touching = [
+                part for part in parts if part.distance(before) <= 0.03
+            ]
+            if touching:
+                merged = unary_union(touching + [before])
+                merged_parts = _polygon_parts(merged)
+                if len(merged_parts) == 1 and merged_parts[0].is_valid:
+                    replacement = merged_parts[0]
+        if replacement is not None:
+            if os.getenv("ROOF17_REFUSAL_TRACE"):
+                print(
+                    f"    refusal record {index}: gain "
+                    f"{gain.area * _SQFT_PER_SQM:.1f} plan sq ft, kept "
+                    f"{kept.area * _SQFT_PER_SQM:.1f}"
+                )
+            record["polygon"] = replacement
 
 
 def _support_adjudicate_territory(
@@ -2622,14 +2715,14 @@ def _complete_coverage(
     ]
     if not unclaimed_rows:
         return
-    # Round 16: the support authority's plane table for this call —
-    # completion splits contested ground by point support where a
-    # raster can be built (see the owner loop below).
-    all_planes = [
-        (float(record["a"]), float(record["b"]), float(record["c"]))
-        for record in records
-    ]
-    record_position = {id(record): i for i, record in enumerate(records)}
+    # Round 17: completion no longer splits by support. Round 16's
+    # support splits here (and in outline/ring) moved Francisco's
+    # pinned facets non-additively — coverage and outline splits of
+    # the same ground pulled in opposite directions — and support-
+    # dealt completions broke the tessellation contract. The support
+    # authority's completion role is now the refusal rule only
+    # (_refuse_unsupported_gains, outline/ring): the envelope split
+    # below deals, and unsupported gains are refused afterwards.
     for component in _polygon_parts(uncovered):
         if component.is_empty or component.area <= 1e-6:
             continue
@@ -2668,17 +2761,6 @@ def _complete_coverage(
                         zones[index] = zone
         if not zones:
             continue
-        # Round 16: where the support raster can be built over this
-        # component, an owner's envelope share is also clipped to
-        # its filled support region — the plane-intersection line
-        # is ill-determined for near-parallel pairs and imposes no
-        # split at all for parallel ones, so hull-era completion
-        # dealt that ground by sort order; the points' own votes
-        # (plus the seam-evidence fill) are the split now. An owner
-        # whose filled support region is empty here keeps its
-        # envelope share: sparse or fully contested evidence must
-        # not starve a facet its zone already vouches for.
-        split = _support_split(component, all_planes, points)
 
         def grow(owner: dict[str, Any], geometry: Any) -> None:
             # A growth piece that meets the facet at a single point would
@@ -2699,18 +2781,6 @@ def _complete_coverage(
                 break
             if index not in zones:
                 continue
-            if split is not None:
-                support_part = split[record_position[id(owner)]]
-                if not support_part.is_empty:
-                    part = remainder.intersection(support_part)
-                    if part.is_empty:
-                        continue
-                    part = part.intersection(zones[index])
-                    if part.is_empty:
-                        continue
-                    grow(owner, part)
-                    remainder = remainder.difference(part)
-                    continue
             part = _upper_envelope_part(
                 remainder, owner, [other for other in owners if other is not owner]
             )
@@ -2790,6 +2860,10 @@ def _grow_into_overhang_ring(
     ring_rows = [
         (float(point[0]), float(point[1]), float(point[2])) for point in ring_points
     ]
+    # Round 17: entry snapshot for the no-votes-no-tile refusal —
+    # ring gains are clipped to each receiver's own ring-point
+    # support after the dealing below (_refuse_unsupported_gains).
+    entry_polygons = [record["polygon"] for record in records]
     for component in _polygon_parts(target):
         if component.is_empty or component.area <= 1e-6:
             continue
@@ -2874,22 +2948,6 @@ def _grow_into_overhang_ring(
         if not zones:
             continue
 
-        # Round 16: as in coverage completion, the support split
-        # decides a contested ring component where the ring points
-        # sustain a raster — the corridor already brackets growth
-        # to accepted points; the support regions decide which
-        # owner each bracketed stretch belongs to when several
-        # owners' corridors overlap.
-        split = _support_split(
-            component,
-            [
-                (float(record["a"]), float(record["b"]), float(record["c"]))
-                for record in records
-            ],
-            np.asarray(ring_rows, dtype=float),
-        )
-        record_position = {id(record): i for i, record in enumerate(records)}
-
         def grow(owner: dict[str, Any], geometry: Any) -> None:
             # Same merge discipline as coverage completion: a growth
             # piece meeting the facet at a single point is expanded by
@@ -2911,18 +2969,6 @@ def _grow_into_overhang_ring(
                 break
             if index not in zones:
                 continue
-            if split is not None:
-                support_part = split[record_position[id(owner)]]
-                if not support_part.is_empty:
-                    part = remainder.intersection(support_part)
-                    if part.is_empty:
-                        continue
-                    part = part.intersection(zones[index])
-                    if part.is_empty:
-                        continue
-                    grow(owner, part)
-                    remainder = remainder.difference(part)
-                    continue
             part = _upper_envelope_part(
                 remainder, owner, [other for other in owners if other is not owner]
             )
@@ -2939,6 +2985,9 @@ def _grow_into_overhang_ring(
             )
             if not evidenced_leftover.is_empty:
                 grow(owners[0], evidenced_leftover)
+    _refuse_unsupported_gains(
+        records, entry_polygons, np.asarray(ring_rows, dtype=float)
+    )
 
 
 def _complete_outline(
@@ -3126,6 +3175,9 @@ def _complete_outline(
             return None
         return region
 
+    # Round 17: entry snapshot for the no-votes-no-tile refusal
+    # (_refuse_unsupported_gains, applied after the dealing below).
+    entry_polygons = [record["polygon"] for record in records]
     for component in _polygon_parts(uncovered):
         if component.is_empty or component.area <= 1e-6:
             continue
@@ -3141,38 +3193,14 @@ def _complete_outline(
             continue
         component = region
         owners.sort(key=lambda record: -record["point_count"])
-        # Round 16: multi-owner splits of a bare component are
-        # decided by the support authority where a raster can be
-        # built over the evidenced region (parallel plane pairs
-        # impose no intersection line at all — their border comes
-        # from the point populations, per the territory rule).
-        split = (
-            _support_split(
-                component,
-                [
-                    (float(record["a"]), float(record["b"]), float(record["c"]))
-                    for record in records
-                ],
-                points,
-            )
-            if points is not None and len(owners) > 1
-            else None
-        )
-        record_position = {id(record): i for i, record in enumerate(records)}
+        # Round 17: the envelope split deals (round 16's support
+        # split of outline components is removed — see
+        # _complete_coverage); unsupported shares are refused after
+        # the whole pass by _refuse_unsupported_gains.
         remainder: Any = component
         for owner in owners:
             if remainder.is_empty or remainder.area <= 1e-9:
                 break
-            if split is not None:
-                support_part = split[record_position[id(owner)]]
-                if support_part.is_empty:
-                    continue
-                part = remainder.intersection(support_part)
-                if part.is_empty:
-                    continue
-                grow(owner, part)
-                remainder = remainder.difference(part)
-                continue
             if len(owners) == 1:
                 part = remainder
             else:
@@ -3185,6 +3213,7 @@ def _complete_outline(
             remainder = remainder.difference(part)
         if not remainder.is_empty and remainder.area > 1e-9:
             grow(owners[0], remainder)
+    _refuse_unsupported_gains(records, entry_polygons, points)
 
 
 def _snap_polygon_vertices(polygon: Polygon, other_boundary: Any, tolerance_m: float) -> Polygon:
@@ -10623,9 +10652,11 @@ def _attach_point_height_evidence(
     `_point_count` = how many points were assigned, and
     `_seam_point_zmax` = {other facet index: highest assigned
     point of THIS facet within the seam corridor of their shared
-    border}. See the constants above. Best-effort: any failure
-    leaves the facets untouched and the tagger reads the rings
-    exactly as before."""
+    border}. See the constants above. Best-effort: a failure in
+    the range assignment leaves the facets untouched and the
+    tagger reads the rings exactly as before; a failure in one
+    pair's seam tops costs only that pair's tops (round 17 — the
+    seam loop no longer discards the ranges)."""
     if points is None or len(points) == 0 or len(facets) < 2:
         return
     try:
@@ -10685,44 +10716,78 @@ def _attach_point_height_evidence(
             # the tagger's margin report can show how much point
             # population stands behind each height reading.
             facet["_point_count"] = int(mine.sum())
-        # Junction tops: per pair sharing a real border, each
-        # side's highest assigned point within the corridor.
+    except Exception:  # noqa: BLE001 — evidence is best-effort
+        for facet in facets:
+            facet.pop("_point_z", None)
+            facet.pop("_point_count", None)
+            facet.pop("_seam_point_zmax", None)
+        return
+    # Junction tops: per pair sharing a real border, each side's
+    # highest assigned point within the corridor. Round 17: the
+    # shared boundary of two rings can mix points with segments
+    # (the rings touch at a point as well as along a border), and
+    # projecting onto such a mixed geometry raises inside GEOS —
+    # the pre-round-17 code let that exception reach the outer
+    # handler, which discarded the ENTIRE point evidence (ranges
+    # included) and silently left the tagger reading rings on
+    # houses whose rings merely touch at a point. The seam tops
+    # are now computed per pair from the intersection's lineal
+    # parts only, and one pair's failure costs only that pair's
+    # seam tops — the facet ranges above stand.
+    try:
+        from shapely import contains_xy
+
         for i in range(len(facets)):
             if rings[i] is None:
                 continue
             for j in range(i + 1, len(facets)):
                 if rings[j] is None:
                     continue
-                shared = rings[i].boundary.intersection(
-                    rings[j].boundary
-                )
-                if shared.is_empty or shared.length < (
-                    _TAGGER_MIN_SHARED_BORDER_M
-                ):
+                try:
+                    shared = rings[i].boundary.intersection(
+                        rings[j].boundary
+                    )
+                    lines = [
+                        line
+                        for line in _lineal_parts(shared)
+                        if line.length >= _TAGGER_MIN_SHARED_BORDER_M
+                    ]
+                    if not lines:
+                        continue
+                    from shapely.ops import unary_union
+
+                    corridor = unary_union(lines).buffer(
+                        _TAGGER_SEAM_CORRIDOR_M
+                    )
+                    near = contains_xy(corridor, xs, ys)
+                    for side, other in ((i, j), (j, i)):
+                        sel = np.where(near & (owner == side))[0]
+                        if not len(sel):
+                            continue
+                        plane = planes[side]
+                        if plane is None:
+                            continue
+                        a, b, c = plane
+                        top = -math.inf
+                        for idx in sel:
+                            pt = Point(
+                                float(xs[idx]), float(ys[idx])
+                            )
+                            nearest_line = min(
+                                lines, key=lambda line: line.distance(pt)
+                            )
+                            proj = nearest_line.interpolate(
+                                nearest_line.project(pt)
+                            )
+                            top = max(top, a * proj.x + b * proj.y + c)
+                        if top > -math.inf:
+                            facets[side].setdefault(
+                                "_seam_point_zmax", {}
+                            )[other] = float(top)
+                except Exception:  # noqa: BLE001 — one pair only
                     continue
-                corridor = shared.buffer(_TAGGER_SEAM_CORRIDOR_M)
-                near = contains_xy(corridor, xs, ys)
-                for side, other in ((i, j), (j, i)):
-                    sel = np.where(near & (owner == side))[0]
-                    if not len(sel):
-                        continue
-                    plane = planes[side]
-                    if plane is None:
-                        continue
-                    a, b, c = plane
-                    top = -math.inf
-                    for idx in sel:
-                        pt = Point(float(xs[idx]), float(ys[idx]))
-                        proj = shared.interpolate(shared.project(pt))
-                        top = max(top, a * proj.x + b * proj.y + c)
-                    if top > -math.inf:
-                        facets[side].setdefault(
-                            "_seam_point_zmax", {}
-                        )[other] = float(top)
-    except Exception:  # noqa: BLE001 — evidence is best-effort
+    except Exception:  # noqa: BLE001 — seam tops are best-effort
         for facet in facets:
-            facet.pop("_point_z", None)
-            facet.pop("_point_count", None)
             facet.pop("_seam_point_zmax", None)
 
 
