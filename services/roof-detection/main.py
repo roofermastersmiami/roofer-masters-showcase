@@ -6229,12 +6229,26 @@ _SURGERY_STRAIGHTEN_MAX_SPLIT_DEPTH = 2    # at most 4 straightened
 # intersection line — tens of metres away — or classifying it by a
 # chord test around that line invents geometry; the border is
 # drawn where the tiling puts it and classified pitch_change.
-_STEP_PAIR_GRAD_MAX = 0.05     # |Δgradient| at or below this is
-                               # the same slope family (separates
-                               # Ave148's step pair, 0.0249, and
-                               # Francisco's stepped slopes, 0.0110,
-                               # from Maria's closest real pair,
-                               # 0.0645)
+_STEP_PAIR_GRAD_MAX = 0.15     # |Δgradient| at or below this is
+                               # the same slope family. Round 14
+                               # (staged for Fredy's approval — the
+                               # Dec 2026 cap decision): raised from
+                               # 0.05 on the round-13 evidence table.
+                               # The 0.05 cap separated Ave148's step
+                               # pair, 0.0249, and Francisco's stepped
+                               # slopes, 0.0110, from Maria's closest
+                               # real pair, 0.0645 — but it also
+                               # blocked NW60's genuine step pair
+                               # (1,2) at 0.1361, whose border then
+                               # shipped as 18.1 ft of valley against
+                               # the pro's step 18.7 / valley 0.0.
+                               # Round 13 measured every border-
+                               # sharing pair on the validation
+                               # corpus: no other pair sits between
+                               # 0.05 and 0.26, so 0.15 admits NW60's
+                               # pair with headroom and nothing else
+                               # on the corpus (full-batch proof in
+                               # pro-comparison-fix14).
 _STEP_OFFSET_MIN_M = 0.25      # the height offset along the shared
                                # border must reach at least this at
                                # EVERY border sample — the two
