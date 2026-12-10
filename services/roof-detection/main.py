@@ -10147,6 +10147,21 @@ _TAGGER_SEAM_CORRIDOR_M = 0.75
 _TAGGER_MIN_SHARED_BORDER_M = 0.5
 
 
+def _lineal_parts(geometry: Any) -> list[Any]:
+    """Every LineString inside a geometry, however deeply nested
+    (a boundary intersection can return points mixed with segments
+    inside a GeometryCollection; only the lineal parts can be
+    projected onto)."""
+    if geometry is None or geometry.is_empty:
+        return []
+    if geometry.geom_type == "LineString":
+        return [geometry]
+    parts: list[Any] = []
+    for part in getattr(geometry, "geoms", []):
+        parts.extend(_lineal_parts(part))
+    return parts
+
+
 def _attach_point_height_evidence(
     facets: list[dict[str, Any]],
     points: np.ndarray | None,
@@ -10158,9 +10173,11 @@ def _attach_point_height_evidence(
     `_point_count` = how many points were assigned, and
     `_seam_point_zmax` = {other facet index: highest assigned
     point of THIS facet within the seam corridor of their shared
-    border}. See the constants above. Best-effort: any failure
-    leaves the facets untouched and the tagger reads the rings
-    exactly as before."""
+    border}. See the constants above. Best-effort: a failure in
+    the range assignment leaves the facets untouched and the
+    tagger reads the rings exactly as before; a failure in one
+    pair's seam tops costs only that pair's tops (round 17 — the
+    seam loop no longer discards the ranges)."""
     if points is None or len(points) == 0 or len(facets) < 2:
         return
     try:
@@ -10220,44 +10237,78 @@ def _attach_point_height_evidence(
             # the tagger's margin report can show how much point
             # population stands behind each height reading.
             facet["_point_count"] = int(mine.sum())
-        # Junction tops: per pair sharing a real border, each
-        # side's highest assigned point within the corridor.
+    except Exception:  # noqa: BLE001 — evidence is best-effort
+        for facet in facets:
+            facet.pop("_point_z", None)
+            facet.pop("_point_count", None)
+            facet.pop("_seam_point_zmax", None)
+        return
+    # Junction tops: per pair sharing a real border, each side's
+    # highest assigned point within the corridor. Round 17: the
+    # shared boundary of two rings can mix points with segments
+    # (the rings touch at a point as well as along a border), and
+    # projecting onto such a mixed geometry raises inside GEOS —
+    # the pre-round-17 code let that exception reach the outer
+    # handler, which discarded the ENTIRE point evidence (ranges
+    # included) and silently left the tagger reading rings on
+    # houses whose rings merely touch at a point. The seam tops
+    # are now computed per pair from the intersection's lineal
+    # parts only, and one pair's failure costs only that pair's
+    # seam tops — the facet ranges above stand.
+    try:
+        from shapely import contains_xy
+
         for i in range(len(facets)):
             if rings[i] is None:
                 continue
             for j in range(i + 1, len(facets)):
                 if rings[j] is None:
                     continue
-                shared = rings[i].boundary.intersection(
-                    rings[j].boundary
-                )
-                if shared.is_empty or shared.length < (
-                    _TAGGER_MIN_SHARED_BORDER_M
-                ):
+                try:
+                    shared = rings[i].boundary.intersection(
+                        rings[j].boundary
+                    )
+                    lines = [
+                        line
+                        for line in _lineal_parts(shared)
+                        if line.length >= _TAGGER_MIN_SHARED_BORDER_M
+                    ]
+                    if not lines:
+                        continue
+                    from shapely.ops import unary_union
+
+                    corridor = unary_union(lines).buffer(
+                        _TAGGER_SEAM_CORRIDOR_M
+                    )
+                    near = contains_xy(corridor, xs, ys)
+                    for side, other in ((i, j), (j, i)):
+                        sel = np.where(near & (owner == side))[0]
+                        if not len(sel):
+                            continue
+                        plane = planes[side]
+                        if plane is None:
+                            continue
+                        a, b, c = plane
+                        top = -math.inf
+                        for idx in sel:
+                            pt = Point(
+                                float(xs[idx]), float(ys[idx])
+                            )
+                            nearest_line = min(
+                                lines, key=lambda line: line.distance(pt)
+                            )
+                            proj = nearest_line.interpolate(
+                                nearest_line.project(pt)
+                            )
+                            top = max(top, a * proj.x + b * proj.y + c)
+                        if top > -math.inf:
+                            facets[side].setdefault(
+                                "_seam_point_zmax", {}
+                            )[other] = float(top)
+                except Exception:  # noqa: BLE001 — one pair only
                     continue
-                corridor = shared.buffer(_TAGGER_SEAM_CORRIDOR_M)
-                near = contains_xy(corridor, xs, ys)
-                for side, other in ((i, j), (j, i)):
-                    sel = np.where(near & (owner == side))[0]
-                    if not len(sel):
-                        continue
-                    plane = planes[side]
-                    if plane is None:
-                        continue
-                    a, b, c = plane
-                    top = -math.inf
-                    for idx in sel:
-                        pt = Point(float(xs[idx]), float(ys[idx]))
-                        proj = shared.interpolate(shared.project(pt))
-                        top = max(top, a * proj.x + b * proj.y + c)
-                    if top > -math.inf:
-                        facets[side].setdefault(
-                            "_seam_point_zmax", {}
-                        )[other] = float(top)
-    except Exception:  # noqa: BLE001 — evidence is best-effort
+    except Exception:  # noqa: BLE001 — seam tops are best-effort
         for facet in facets:
-            facet.pop("_point_z", None)
-            facet.pop("_point_count", None)
             facet.pop("_seam_point_zmax", None)
 
 
