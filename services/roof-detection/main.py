@@ -4463,17 +4463,6 @@ def _fit_facets(
             })
             accepted_union = part if accepted_union is None else accepted_union.union(part)
 
-    # Round 16 (territory authority): largest-first resolution dealt
-    # contested ground by hull overlap order — the earlier candidate
-    # kept every square metre its hull touched, including ground its
-    # own points never measured (the audit's cause 1). Before any
-    # completion pass grows these polygons, re-deal the held ground
-    # by point support: a record keeps only the ground no other
-    # plane's uncontested points directly support. The completion
-    # passes below then re-tile whatever the re-deal freed, under
-    # their own evidence rules.
-    _support_adjudicate_territory(resolved, points)
-
     # A near-flat candidate fitted to a resampled scan's fill sheet can
     # hold a hull spanning the whole building; drop it when the real
     # sloped facets adjoining it pass above the majority of its claim
@@ -4484,6 +4473,32 @@ def _fit_facets(
     # The dropped region travels on as an exclusion: outline
     # completion and ring growth must not re-annex it unconditionally.
     resolved, demoted_region = _demote_overflown_flat_facets(resolved)
+
+    # Round 18 (order): adjudication runs AFTER the demote, not
+    # before it as round 16 placed it. The demote is a plane-validity
+    # judgement — is this candidate a fill artefact at all? — made on
+    # the fitter's resolved claims; adjudication is a territory
+    # judgement among surfaces already deemed real. Judged after
+    # adjudication instead, the demote reads reshaped borders as new
+    # evidence about the plane: at Miramar the near-flat record the
+    # baseline demote drops whole (566.2 sq ft) was first split by
+    # adjudication into fragments (345.9 + 160.3) that were then
+    # demoted separately, shrinking the exclusion region and the
+    # ground coverage completion could re-tile — a fitted loss of
+    # ~276 sq ft at a house whose planes adjudication cannot fix.
+    # With the demote first, its verdicts are the baseline's at
+    # every house, and adjudication re-deals only among survivors.
+    #
+    # Round 16 (territory authority): largest-first resolution dealt
+    # contested ground by hull overlap order — the earlier candidate
+    # kept every square metre its hull touched, including ground its
+    # own points never measured (the audit's cause 1). Before any
+    # completion pass grows these polygons, re-deal the held ground
+    # by point support: a record keeps only the ground no other
+    # plane's uncontested points directly support. The completion
+    # passes below then re-tile whatever the re-deal freed, under
+    # their own evidence rules.
+    _support_adjudicate_territory(resolved, points)
 
     # Hulls end where inlier points end, which is short of the true seams:
     # points near a hip or ridge fit neither plane exactly, and eave rows
