@@ -2207,6 +2207,372 @@ def _upper_envelope_part(region: Polygon, owner: dict[str, Any], others: list[di
     return part
 
 
+# ----------------------------------------------------------------------
+# Point-support territory authority (round 16).
+#
+# The root-cause audit's first cause (47% of every defect in the
+# feature ledger): facet territory was decided by hull and plane
+# geometry — convex hulls of RANSAC clusters, plane-intersection
+# lines, largest-first claiming — while the LiDAR points, the only
+# measured evidence of which surface occupies which ground, were
+# consulted to fit the planes and then ignored. The machinery below
+# is the territory authority the fit now reads:
+#
+# * A point is consumed by the plane that EXPLAINS it best — the
+#   smallest absolute residual, provided the explanation clears the
+#   standing evidence residual. This is the tagger's assignment rule
+#   (_attach_point_height_evidence) generalized from its per-ring
+#   readings to the whole pool. A point two planes explain nearly
+#   equally is CONTESTED: it votes for neither side, and its ground
+#   is decided by seam evidence downstream (the drawing's crease and
+#   surgery machinery), never silently by hull containment.
+# * A plane's SUPPORT REGION is the ground its own uncontested
+#   points occupy, rasterized at the round-13 estimator's cell size
+#   — the estimator that reproduced the pros' Weston facet sizes
+#   within 2-8% while the shipped partition read +29%/+19% over
+#   support. Hulls remain as BOUNDS (a facet's territory never
+#   leaves its hull lineage at this stage), but ground one facet
+#   holds that another facet's points directly support changes
+#   owner: support, not hull overlap order, decides contested
+#   ground.
+# ----------------------------------------------------------------------
+
+_SUPPORT_CELL_M = 0.25
+_SUPPORT_NN_MAX_M = 0.75
+_SUPPORT_CONTEST_MARGIN_M = 0.02
+_SUPPORT_MAX_CELLS = 1_000_000
+_SUPPORT_TRANSFER_MIN_VOTES = 50
+_SQFT_PER_SQM = 10.7639104167
+
+
+def _point_support_assignment(
+    points: np.ndarray,
+    planes: list[tuple[float, float, float]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-point territory vote: (owner, contested). Owner is the
+    index of the plane that explains the point best (smallest
+    absolute residual) when that explanation clears the evidence
+    residual, else -1 — a point no plane explains votes for nobody.
+    Contested marks points a second plane explains within
+    _SUPPORT_CONTEST_MARGIN_M of the best: seam ground, where the
+    vote is honestly tied and the seam evidence must decide."""
+    xs = np.asarray(points[:, 0], dtype=float)
+    ys = np.asarray(points[:, 1], dtype=float)
+    zs = np.asarray(points[:, 2], dtype=float)
+    residuals = np.stack([
+        np.abs(zs - (a * xs + b * ys + c)) for a, b, c in planes
+    ])
+    owner = residuals.argmin(axis=0)
+    best = residuals.min(axis=0)
+    owner = np.where(best <= COVERAGE_EVIDENCE_RESIDUAL_M, owner, -1)
+    contested = np.zeros(len(points), dtype=bool)
+    if len(planes) >= 2:
+        second = np.partition(residuals, 1, axis=0)[1]
+        contested = (second - best) <= _SUPPORT_CONTEST_MARGIN_M
+    return owner.astype(int), contested
+
+
+def _support_raster(
+    points: np.ndarray,
+    planes: list[tuple[float, float, float]],
+    region: Polygon,
+) -> tuple[np.ndarray, tuple[float, float]] | None:
+    """The support estimator as a raster over `region`: each cell
+    takes the owner of its nearest VOTING point (uncontested, best
+    explanation within the evidence residual, nearest point within
+    _SUPPORT_NN_MAX_M); -1 for an inside cell no point votes for,
+    -2 outside the region. Returns (labels, (min_x, min_y)) or None
+    when no raster can be built."""
+    if points is None or len(points) == 0 or region.is_empty or not planes:
+        return None
+    from scipy.spatial import cKDTree
+
+    owner, contested = _point_support_assignment(points, planes)
+    voting = owner >= 0
+    voting &= ~contested
+    if not voting.any():
+        return None
+    xs = np.asarray(points[voting, 0], dtype=float)
+    ys = np.asarray(points[voting, 1], dtype=float)
+    vote_owner = owner[voting]
+    min_x, min_y, max_x, max_y = region.bounds
+    cols = int(math.ceil((max_x - min_x) / _SUPPORT_CELL_M))
+    rows = int(math.ceil((max_y - min_y) / _SUPPORT_CELL_M))
+    if cols <= 0 or rows <= 0 or cols * rows > _SUPPORT_MAX_CELLS:
+        return None
+    gx = min_x + (np.arange(cols) + 0.5) * _SUPPORT_CELL_M
+    gy = min_y + (np.arange(rows) + 0.5) * _SUPPORT_CELL_M
+    grid_x, grid_y = np.meshgrid(gx, gy)
+    cx = grid_x.ravel()
+    cy = grid_y.ravel()
+    inside = contains_xy(region, cx, cy)
+    tree = cKDTree(np.stack([xs, ys], axis=1))
+    dists, nn = tree.query(np.stack([cx, cy], axis=1), k=1)
+    labels = np.full(len(cx), -1, dtype=int)
+    reached = inside & (dists <= _SUPPORT_NN_MAX_M)
+    labels[reached] = vote_owner[nn[reached]]
+    labels[~inside] = -2
+    return labels.reshape(rows, cols), (min_x, min_y)
+
+
+def _support_region_polygon(
+    labels: np.ndarray,
+    origin: tuple[float, float],
+    index: int,
+) -> Polygon:
+    """One plane's DIRECT support region from a support raster: the
+    union of the cells its own points voted for. No dilation fill —
+    filled ground follows the incumbent holder until seam evidence
+    rules on it; only measured votes move territory here."""
+    from shapely.ops import unary_union
+
+    cells = np.argwhere(labels == index)
+    if len(cells) == 0:
+        return Polygon()
+    min_x, min_y = origin
+    cell = _SUPPORT_CELL_M
+    squares = [
+        Polygon([
+            (min_x + c * cell, min_y + r * cell),
+            (min_x + (c + 1) * cell, min_y + r * cell),
+            (min_x + (c + 1) * cell, min_y + (r + 1) * cell),
+            (min_x + c * cell, min_y + (r + 1) * cell),
+        ])
+        for r, c in cells
+    ]
+    region = unary_union(squares)
+    if region.geom_type == "Polygon":
+        return region
+    parts = [part for part in getattr(region, "geoms", [])
+             if part.geom_type == "Polygon"]
+    return unary_union(parts) if parts else Polygon()
+
+
+def _support_sqft(labels: np.ndarray, count: int) -> list[float]:
+    """Plan sq ft of directly-supported cells per plane (votes only,
+    before any fill): the measured support each plane stands on."""
+    cell_sqft = _SUPPORT_CELL_M * _SUPPORT_CELL_M * _SQFT_PER_SQM
+    return [float((labels == k).sum()) * cell_sqft for k in range(count)]
+
+
+def _territory_misfit_sqft(
+    regions: list[Polygon], support_sqft: list[float]
+) -> float:
+    """Total absolute per-facet territory error of a tiling against
+    the support raster, in sq ft (round 14's ruler): how much ground
+    the tiling gives each facet beyond what its points support,
+    summed over facets."""
+    return sum(
+        abs(float(region.area) * _SQFT_PER_SQM - support)
+        for region, support in zip(regions, support_sqft)
+    )
+
+
+def _support_filled_labels(
+    labels: np.ndarray, count: int
+) -> np.ndarray:
+    """Fill a support raster's unvoted inside cells (-1) by majority
+    dilation of their labelled 8-neighbours, repeated until no
+    inside cell is unlabelled or no frontier can advance: the
+    seam-evidence fill. Contested and unobserved ground follows its
+    observed surroundings; outside cells (-2) never vote and are
+    never filled. Direct votes are never overwritten."""
+    grid = labels.copy()
+    while True:
+        todo = grid == -1
+        if not todo.any():
+            break
+        padded = np.pad(grid, 1, mode="constant", constant_values=-2)
+        votes = np.zeros((*grid.shape, count), dtype=int)
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                neighbour = padded[
+                    1 + dr: 1 + dr + grid.shape[0],
+                    1 + dc: 1 + dc + grid.shape[1],
+                ]
+                for k in range(count):
+                    votes[:, :, k] += neighbour == k
+        best = votes.max(axis=2)
+        fill = todo & (best > 0)
+        if not fill.any():
+            break
+        grid[fill] = votes.argmax(axis=2)[fill]
+    return grid
+
+
+def _support_split(
+    region: Polygon,
+    planes: list[tuple[float, float, float]],
+    points: np.ndarray,
+) -> list[Polygon] | None:
+    """The support authority's split of `region` among `planes`:
+    each plane's filled support region (direct votes plus the
+    seam-evidence fill) clipped to the region, aligned with
+    `planes`. None when no raster can be built — the caller keeps
+    its plane-geometry split for that ground.
+
+    Round-16 calibration (Francisco): INTERSECTING a completion
+    share with these regions clipped a healthy seam's growth by
+    ~1 sq ft of shipped area at a pinned house — the raster's
+    nearest-vote edge is not accurate at the sub-cell scale the
+    completion passes work at. The authority's completion role is
+    therefore the split decision only: when this returns regions,
+    the caller tiles the component by the support regions
+    themselves (each owner's part is its own region clipped to the
+    component), and keeps the envelope split when it returns
+    None."""
+    if os.getenv("ROOF16_NO_COMPLETION_SUPPORT"):
+        return None
+    raster = _support_raster(points, planes, region)
+    if raster is None:
+        return None
+    labels, origin = raster
+    filled = _support_filled_labels(labels, len(planes))
+    return [
+        _support_region_polygon(filled, origin, index)
+        for index in range(len(planes))
+    ]
+
+
+def _support_adjudicate_territory(
+    records: list[dict[str, Any]],
+    points: np.ndarray,
+) -> None:
+    """Re-deal held ground by point support (round 16, item 1).
+
+    Runs on the resolved facet records inside _fit_facets, after
+    largest-first hull resolution and before the demote/completion
+    passes. This is a simultaneous TRANSFER, not a cut: the piece of
+    record i's polygon that record j's direct support region covers
+    is subtracted from i and added to j in the same operation, so
+    neighbours keep one coincident border (the support region's
+    edge) instead of two independently cut ones, and no ground is
+    left unclaimed for the completion passes to re-deal by hull
+    growth. Ground no plane's points directly support (contested
+    seam bands, unobserved strips) stays with its incumbent holder —
+    the seam evidence downstream decides it, exactly as the contest
+    rule prescribes.
+
+    Materiality: a piece changes owner only when the recipient's
+    own points vote for it in material numbers (at least
+    _SUPPORT_TRANSFER_MIN_VOTES uncontested votes inside the piece)
+    — raster noise along a healthy seam, where both facets' points
+    reach the border and the nearest-vote raster can hand a sliver
+    to the wrong side, moves nothing. A record cut into pieces
+    becomes one record per surviving piece (the _shrink_accepted
+    stance: counts and RMSE describe the fitted points, not the
+    trimmed geometry); a piece below MIN_FACET_AREA_SQFT is not
+    transferred and not kept — its ground goes to the completion
+    passes, which re-tile evidenced ground among the survivors.
+    """
+    from shapely.ops import unary_union
+
+    if os.getenv("ROOF16_NO_ADJUDICATION"):
+        return
+    if len(records) < 2 or points is None or len(points) == 0:
+        return
+    planes = [
+        (float(record["a"]), float(record["b"]), float(record["c"]))
+        for record in records
+    ]
+    union = unary_union([record["polygon"] for record in records])
+    if union.is_empty:
+        return
+    raster = _support_raster(points, planes, union)
+    if raster is None:
+        return
+    labels, origin = raster
+    support_regions = [
+        _support_region_polygon(labels, origin, index)
+        for index in range(len(records))
+    ]
+    if all(region.is_empty for region in support_regions):
+        return
+    # Vote counts per (donor, recipient) piece, from the raster's
+    # own cells: a piece is the donor's ground inside the
+    # recipient's support region; its votes are the recipient's
+    # supported cells inside the donor's polygon.
+    owner, contested = _point_support_assignment(points, planes)
+    voting = (owner >= 0) & ~contested
+    xs = np.asarray(points[:, 0], dtype=float)
+    ys = np.asarray(points[:, 1], dtype=float)
+    if os.getenv("ROOF16_TERRITORY_TRACE"):
+        for index, record in enumerate(records):
+            polygon = record["polygon"]
+            own = (
+                polygon.intersection(support_regions[index]).area
+                if not support_regions[index].is_empty else 0.0
+            )
+            foreign = sum(
+                polygon.intersection(region).area
+                for other, region in enumerate(support_regions)
+                if other != index and not region.is_empty
+            )
+            print(
+                f"    support record {index}: held {polygon.area * _SQFT_PER_SQM:.1f}"
+                f" plan sq ft, own support inside {own * _SQFT_PER_SQM:.1f},"
+                f" foreign support inside {foreign * _SQFT_PER_SQM:.1f}"
+            )
+    new_polygons: list[Any] = [record["polygon"] for record in records]
+    for donor_index, donor in enumerate(records):
+        donor_polygon = records[donor_index]["polygon"]
+        for recipient_index in range(len(records)):
+            if recipient_index == donor_index:
+                continue
+            region = support_regions[recipient_index]
+            if region.is_empty:
+                continue
+            piece = donor_polygon.intersection(region)
+            if piece.is_empty or piece.area <= 1e-6:
+                continue
+            inside = contains_xy(
+                piece, xs[voting], ys[voting]
+            )
+            votes = int((owner[voting][inside] == recipient_index).sum())
+            if os.getenv("ROOF16_TERRITORY_TRACE"):
+                print(
+                    f"    piece {donor_index}->{recipient_index}: "
+                    f"{piece.area * _SQFT_PER_SQM:.1f} plan sq ft, {votes} votes"
+                    f" (threshold {_SUPPORT_TRANSFER_MIN_VOTES})"
+                )
+            if votes < _SUPPORT_TRANSFER_MIN_VOTES:
+                continue
+            new_polygons[donor_index] = new_polygons[donor_index].difference(piece)
+            new_polygons[recipient_index] = unary_union(
+                [new_polygons[recipient_index], piece]
+            )
+    # Validity repair: the raster regions' cell-union borders can
+    # carry staircase self-touch artefacts that GEOS set operations
+    # propagate into the transferred polygons (a downstream
+    # unary_union over them raises a topology exception and the
+    # drawing silently degrades to the fitted fallback). buffer(0)
+    # is the codebase's established repair (see the ring code near
+    # the serialization path); it normalizes each polygon without
+    # moving its borders measurably.
+    new_polygons = [
+        polygon if polygon.is_valid else polygon.buffer(0)
+        for polygon in new_polygons
+    ]
+    survivors: list[dict[str, Any]] = []
+    for index, record in enumerate(records):
+        cos_pitch = max(
+            math.cos(math.radians(float(record["pitch"]))), 1e-6
+        )
+
+        def surface_sqft(part: Polygon) -> float:
+            return float(part.area) / cos_pitch * _SQFT_PER_SQM
+
+        for part in _polygon_parts(new_polygons[index]):
+            if part.is_empty or surface_sqft(part) < MIN_FACET_AREA_SQFT:
+                continue
+            trimmed = dict(record)
+            trimmed["polygon"] = part
+            survivors.append(trimmed)
+    records[:] = survivors
+
+
 def _complete_coverage(
     records: list[dict[str, Any]],
     clip: Polygon,
@@ -2247,6 +2613,14 @@ def _complete_coverage(
     ]
     if not unclaimed_rows:
         return
+    # Round 16: the support authority's plane table for this call —
+    # completion splits contested ground by point support where a
+    # raster can be built (see the owner loop below).
+    all_planes = [
+        (float(record["a"]), float(record["b"]), float(record["c"]))
+        for record in records
+    ]
+    record_position = {id(record): i for i, record in enumerate(records)}
     for component in _polygon_parts(uncovered):
         if component.is_empty or component.area <= 1e-6:
             continue
@@ -2285,6 +2659,18 @@ def _complete_coverage(
                         zones[index] = zone
         if not zones:
             continue
+        # Round 16: where the support raster can be built over this
+        # component, an owner's envelope share is also clipped to
+        # its filled support region — the plane-intersection line
+        # is ill-determined for near-parallel pairs and imposes no
+        # split at all for parallel ones, so hull-era completion
+        # dealt that ground by sort order; the points' own votes
+        # (plus the seam-evidence fill) are the split now. An owner
+        # whose filled support region is empty here keeps its
+        # envelope share: sparse or fully contested evidence must
+        # not starve a facet its zone already vouches for.
+        split = _support_split(component, all_planes, points)
+
         def grow(owner: dict[str, Any], geometry: Any) -> None:
             # A growth piece that meets the facet at a single point would
             # leave a self-touching (invalid) ring; a 2 cm expansion of
@@ -2304,6 +2690,18 @@ def _complete_coverage(
                 break
             if index not in zones:
                 continue
+            if split is not None:
+                support_part = split[record_position[id(owner)]]
+                if not support_part.is_empty:
+                    part = remainder.intersection(support_part)
+                    if part.is_empty:
+                        continue
+                    part = part.intersection(zones[index])
+                    if part.is_empty:
+                        continue
+                    grow(owner, part)
+                    remainder = remainder.difference(part)
+                    continue
             part = _upper_envelope_part(
                 remainder, owner, [other for other in owners if other is not owner]
             )
@@ -2467,6 +2865,22 @@ def _grow_into_overhang_ring(
         if not zones:
             continue
 
+        # Round 16: as in coverage completion, the support split
+        # decides a contested ring component where the ring points
+        # sustain a raster — the corridor already brackets growth
+        # to accepted points; the support regions decide which
+        # owner each bracketed stretch belongs to when several
+        # owners' corridors overlap.
+        split = _support_split(
+            component,
+            [
+                (float(record["a"]), float(record["b"]), float(record["c"]))
+                for record in records
+            ],
+            np.asarray(ring_rows, dtype=float),
+        )
+        record_position = {id(record): i for i, record in enumerate(records)}
+
         def grow(owner: dict[str, Any], geometry: Any) -> None:
             # Same merge discipline as coverage completion: a growth
             # piece meeting the facet at a single point is expanded by
@@ -2488,6 +2902,18 @@ def _grow_into_overhang_ring(
                 break
             if index not in zones:
                 continue
+            if split is not None:
+                support_part = split[record_position[id(owner)]]
+                if not support_part.is_empty:
+                    part = remainder.intersection(support_part)
+                    if part.is_empty:
+                        continue
+                    part = part.intersection(zones[index])
+                    if part.is_empty:
+                        continue
+                    grow(owner, part)
+                    remainder = remainder.difference(part)
+                    continue
             part = _upper_envelope_part(
                 remainder, owner, [other for other in owners if other is not owner]
             )
@@ -2706,10 +3132,38 @@ def _complete_outline(
             continue
         component = region
         owners.sort(key=lambda record: -record["point_count"])
+        # Round 16: multi-owner splits of a bare component are
+        # decided by the support authority where a raster can be
+        # built over the evidenced region (parallel plane pairs
+        # impose no intersection line at all — their border comes
+        # from the point populations, per the territory rule).
+        split = (
+            _support_split(
+                component,
+                [
+                    (float(record["a"]), float(record["b"]), float(record["c"]))
+                    for record in records
+                ],
+                points,
+            )
+            if points is not None and len(owners) > 1
+            else None
+        )
+        record_position = {id(record): i for i, record in enumerate(records)}
         remainder: Any = component
         for owner in owners:
             if remainder.is_empty or remainder.area <= 1e-9:
                 break
+            if split is not None:
+                support_part = split[record_position[id(owner)]]
+                if support_part.is_empty:
+                    continue
+                part = remainder.intersection(support_part)
+                if part.is_empty:
+                    continue
+                grow(owner, part)
+                remainder = remainder.difference(part)
+                continue
             if len(owners) == 1:
                 part = remainder
             else:
@@ -3956,6 +4410,17 @@ def _fit_facets(
                 "c": float(model.intercept_),
             })
             accepted_union = part if accepted_union is None else accepted_union.union(part)
+
+    # Round 16 (territory authority): largest-first resolution dealt
+    # contested ground by hull overlap order — the earlier candidate
+    # kept every square metre its hull touched, including ground its
+    # own points never measured (the audit's cause 1). Before any
+    # completion pass grows these polygons, re-deal the held ground
+    # by point support: a record keeps only the ground no other
+    # plane's uncontested points directly support. The completion
+    # passes below then re-tile whatever the re-deal freed, under
+    # their own evidence rules.
+    _support_adjudicate_territory(resolved, points)
 
     # A near-flat candidate fitted to a resampled scan's fill sheet can
     # hold a hull spanning the whole building; drop it when the real
