@@ -10890,8 +10890,21 @@ def _emitted_edge_totals(
             # discontinuity, the border is a wall/step junction
             # (SYN-021's step shipped as valley 34.3 ft against a
             # 34.4 ft truth). The verdict abstains without points.
+            # Stage G: hip/ridge join the overridden classes — the
+            # verdict's own conditions (offset >= 0.30 m at every
+            # border sample, intersection line >= 1.0 m away at
+            # every sample, both sides' points hugging their own
+            # planes) cannot hold on any border the planes
+            # actually meet along, so a hip/ridge reading on a
+            # verdict-true border is the same category error the
+            # Stage C classes were: Weston's (0,1) hull-phantom
+            # stub (offset 1.17-1.74 m along its whole length)
+            # shipped as 10.5 ft of hip against a pro hip of 0.
             if (
-                classification in ("pitch_change", "valley", "cover_junction")
+                classification in (
+                    "pitch_change", "valley", "cover_junction",
+                    "hip", "ridge",
+                )
                 and points is not None
                 and _dz_step_verdict(
                     polygons[i], plane_models[i],
@@ -10902,8 +10915,33 @@ def _emitted_edge_totals(
                     polygons[i], plane_models[i],
                     polygons[j], plane_models[j],
                 )
+            # Stage G: the hull-phantom override — where the Dz
+            # verdict abstains but the corridor points hug ONE
+            # side's plane on BOTH sides of the border (the other
+            # facet's hull claims ground its points never touch),
+            # the border separates nothing and is not the seam
+            # the chord test read from the planes' extensions:
+            # it takes the step/wall split like the other
+            # non-seam borders. (Weston's (0,1) stub shipped as
+            # hip 10.5 ft against a pro hip of 0.)
+            if (
+                classification in (
+                    "pitch_change", "valley", "cover_junction",
+                    "hip", "ridge",
+                )
+                and points is not None
+                and _phantom_border_verdict(
+                    polygons[i], plane_models[i],
+                    polygons[j], plane_models[j], points,
+                )
+            ):
+                classification = _step_pair_class(
+                    polygons[i], plane_models[i],
+                    polygons[j], plane_models[j],
+                )
         if classification is not None:
             pair_classes[pair] = classification
+            _ctrace("emitted pair", tuple(sorted(pair)), classification)
     _demote_subordinate_ridges(polygons, plane_models, neighbours, pair_classes, curved)
 
     def _side_dz(k: int, surf: Any, x0: float, y0: float, x1: float, y1: float) -> float:
@@ -11033,7 +11071,44 @@ def _emitted_edge_classes(
             elif attributed:
                 facet_classes.append("other")
                 continue
+            # Stage G: the perimeter verdict below is only for a
+            # segment that actually lies on the roof's outline. A
+            # segment hugging no neighbour and sitting metres
+            # inside the outline is not a perimeter edge at all —
+            # it is one trace of a doubled tiling border (the
+            # shipped rings can trace the same border twice, a
+            # hair apart, when conditioning splits a seam's two
+            # sides): Weston's middle facet carries a second south
+            # trace ~0.15 m inside its ridge border with facet 0,
+            # and the fall-through stamped its ~58 ft as EAVE,
+            # shipping eave 194.2 against the pro's 138.58 while
+            # the same physical border was already counted once
+            # as ridge. Interior traces take "other" (counted in
+            # no total); a genuine perimeter segment sits on the
+            # union outline up to ring rounding, far inside the
+            # tolerance used here.
+            mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            if outline.boundary.distance(Point(mx, my)) > 0.35:
+                facet_classes.append("other")
+                continue
+            # Spur test (Stage G): the doubled trace can lie ON
+            # the union outline itself — the fin it bounds is a
+            # sliver of the union, so the distance test above
+            # passes it. But a fin trace has the OWNING facet's
+            # ground on BOTH sides of it (the fin below, the body
+            # above), while a genuine perimeter edge has roof on
+            # exactly one side. Probe both sides: both inside the
+            # owner means the segment is a spur of the ring, not
+            # a roof edge.
             ux, uy = (x1 - x0) / span, (y1 - y0) / span
+            _pnx, _pny = -uy, ux
+            if polygon.covers(
+                Point(mx + 0.12 * _pnx, my + 0.12 * _pny)
+            ) and polygon.covers(
+                Point(mx - 0.12 * _pnx, my - 0.12 * _pny)
+            ):
+                facet_classes.append("other")
+                continue
             nx, ny = _outward_normal(
                 outline, (x0 + x1) / 2.0, (y0 + y1) / 2.0, ux, uy
             )
@@ -20386,6 +20461,101 @@ def _dz_step_verdict(
         if float(np.median(cross_resid)) < _DZ_STEP_CROSS_MIN_M:
             return False
     return True
+
+
+def _phantom_border_verdict(
+    geom_i: Polygon,
+    plane_i: tuple[float, float, float],
+    geom_j: Polygon,
+    plane_j: tuple[float, float, float],
+    points: np.ndarray | None,
+) -> bool:
+    """The hull-phantom verdict (Stage G): True when the pair's
+    shipped border separates nothing — the corridor points on
+    BOTH sides of the border hug the SAME plane, the other
+    facet's plane has essentially no supporters along the
+    border, and the two planes stay at least
+    _DZ_STEP_MIN_OFFSET_M apart along the whole border. One
+    facet's hull reaches across ground its points never touch,
+    and the chord classifier — reading only the two planes'
+    extensions — stamps the border with a seam class anyway
+    (Weston's (0,1) stub: the points follow plane 0 on both
+    sides, round 12's hull phantom, yet the border shipped as
+    hip against a pro hip of 0). The Dz verdict above cannot
+    see this case: it demands each side hug its OWN plane, and
+    a phantom has no points on the other plane by definition.
+    A real seam fails this test on its face: each side's
+    corridor points hug their own plane there, so no single
+    winner plane carries both sides."""
+    if points is None or len(points) == 0:
+        return False
+    shared = geom_i.boundary.intersection(geom_j.boundary)
+    if shared.is_empty or shared.length < _GRAPH_MIN_SEAM_M:
+        return False
+    la = plane_i[0] - plane_j[0]
+    lb = plane_i[1] - plane_j[1]
+    lc = plane_i[2] - plane_j[2]
+    grad = math.hypot(la, lb)
+    for x, y in _shared_border_samples(geom_i, geom_j):
+        dz = abs(la * x + lb * y + lc)
+        if dz < _DZ_STEP_MIN_OFFSET_M:
+            return False
+        # The planes must be far from MEETING at the border, not
+        # merely offset at it: a genuine ridge/valley border in
+        # the pre-registration frame can sit ~0.5 m of dz off the
+        # planes' crossing (Weston's (0,2) ridge: dz 0.54, line
+        # 0.82 m away) — the same line-distance floor the Dz
+        # verdict uses (1.0 m) separates that population from a
+        # phantom, whose planes cross metres away (the (0,1)
+        # stub: line 3.9-4.8 m from the border).
+        if grad > 1e-9 and dz / grad < _DZ_STEP_LINE_MIN_DIST_M:
+            return False
+    from shapely import contains_xy, distance as shapely_distance
+    from shapely import points as shapely_points
+
+    corridor = shared.buffer(_DZ_STEP_CORRIDOR_M)
+    inside = contains_xy(corridor, points[:, 0], points[:, 1])
+    near = points[inside]
+    if len(near) == 0:
+        return False
+    dists = shapely_distance(shared, shapely_points(near[:, :2]))
+    near = near[dists > _DZ_STEP_BORDER_EXCLUDE_M]
+    if len(near) == 0:
+        return False
+    in_i = contains_xy(geom_i, near[:, 0], near[:, 1])
+    in_j = contains_xy(geom_j, near[:, 0], near[:, 1])
+    side = np.where(in_i & ~in_j, 0, np.where(in_j & ~in_i, 1, -1))
+    resid = {}
+    for key, plane in (("i", plane_i), ("j", plane_j)):
+        resid[key] = np.abs(
+            near[:, 2]
+            - (plane[0] * near[:, 0] + plane[1] * near[:, 1] + plane[2])
+        )
+    for winner, loser in (("i", "j"), ("j", "i")):
+        both_sides = True
+        for side_idx in (0, 1):
+            sel = side == side_idx
+            if int(sel.sum()) < _DZ_STEP_MIN_SIDE_POINTS:
+                both_sides = False
+                break
+            win = resid[winner][sel]
+            lose = resid[loser][sel]
+            explained = (win <= _DZ_STEP_MIN_OFFSET_M) | (
+                lose <= _DZ_STEP_MIN_OFFSET_M
+            )
+            if int(explained.sum()) < _DZ_STEP_MIN_SIDE_POINTS:
+                both_sides = False
+                break
+            hug = explained & (win <= lose)
+            if float(hug.sum()) < 0.9 * float(explained.sum()):
+                both_sides = False
+                break
+            if float(np.median(win[hug])) > _DZ_STEP_OWN_RESID_MAX_M:
+                both_sides = False
+                break
+        if both_sides:
+            return True
+    return False
 
 
 def _line_deviation(
