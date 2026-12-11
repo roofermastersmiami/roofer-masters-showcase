@@ -8863,6 +8863,35 @@ def _surgery_partition_violation(
     return None
 
 
+def _phantom_adjacency_pairs(
+    regions: list[Polygon],
+    graph_pairs: set[tuple[int, int]],
+) -> list[tuple[int, int, float]]:
+    """All phantom adjacencies in a rebuilt tiling (the second
+    violation class of _surgery_partition_violation, collected
+    instead of first-match): pairs of regions sharing a real edge
+    (> 0.05 m of coincident boundary) although the boundary graph
+    has no chain for that pair. Returns (i, j, shared_length_m)
+    triples. Used by the surgery's constructive repair, which
+    re-buckets the offending face instead of failing the whole
+    attempt (see _surgery_partition_boundaries.attempt)."""
+    pairs: list[tuple[int, int, float]] = []
+    for i in range(len(regions)):
+        if regions[i].is_empty:
+            continue
+        for j in range(i + 1, len(regions)):
+            if regions[j].is_empty:
+                continue
+            if (i, j) in graph_pairs:
+                continue
+            shared = regions[i].boundary.intersection(
+                regions[j].boundary
+            ).length
+            if shared > 0.05:
+                pairs.append((i, j, shared))
+    return pairs
+
+
 def _surgery_partition_boundaries(
     partition: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -9774,6 +9803,95 @@ def _surgery_partition_boundaries(
             unary_union(buckets[i]) if buckets[i] else Polygon()
             for i in range(count)
         ]
+        # Stage K (topology preservation at rebuild time): face
+        # bucketing can manufacture an adjacency the boundary graph
+        # does not have. A divergent-seam sliver face — the band
+        # between two regions' traces of their shared border — can
+        # reach a third region's chain at its tip, and the
+        # largest-overlap rule hands it to whichever side it
+        # overlaps by a hair; when that side is not the region
+        # whose chain the tip touches, the rebuilt pair shares a
+        # border the graph never drew (Miramar: a 0.131 m2 sliver
+        # between regions 3 and 12, bucketed to 12 by 0.073 vs
+        # 0.057 m2 of overlap, reaching region 4's chain for
+        # 0.843 m — phantom_adjacency_4_12 at every clamp, with
+        # every chain unsnapped, so no junction move causes it and
+        # the veto ladder cannot reach it). The invariant the
+        # partition guard enforces — shipped adjacency is a subset
+        # of the graph's — is restored constructively instead of
+        # by refusal: a face creating a phantom pair is re-bucketed
+        # to a common graph neighbour of the pair (the region
+        # whose chains bound the sliver's own ground), when the
+        # move demonstrably reduces the phantom count and leaves
+        # the donor region non-empty. Trials prefer the neighbour
+        # the face overlaps most (the sliver's own evidence). If
+        # no move qualifies, the guard below still fails the
+        # attempt exactly as before.
+        phantom_repairs = 0
+        for _repair_pass in range(8):
+            phantoms = _phantom_adjacency_pairs(regions, graph_pairs)
+            if not phantoms:
+                break
+            pi, pj, _shared_len = phantoms[0]
+            common = [
+                k
+                for k in range(count)
+                if k != pi
+                and k != pj
+                and (min(pi, k), max(pi, k)) in graph_pairs
+                and (min(pj, k), max(pj, k)) in graph_pairs
+            ]
+            if not common:
+                break
+            trials: list[tuple[float, int, Any, int]] = []
+            for donor, other in ((pj, pi), (pi, pj)):
+                for face in buckets[donor]:
+                    if (
+                        face.boundary.intersection(
+                            regions[other].boundary
+                        ).length
+                        <= 0.05
+                    ):
+                        continue
+                    for k in common:
+                        trials.append(
+                            (
+                                face.intersection(labels[k]).area
+                                if not labels[k].is_empty
+                                else 0.0,
+                                donor,
+                                face,
+                                k,
+                            )
+                        )
+            trials.sort(key=lambda trial: -trial[0])
+            moved = False
+            for _overlap, donor, face, k in trials:
+                saved_donor, saved_k = regions[donor], regions[k]
+                rest = [f for f in buckets[donor] if f is not face]
+                if not rest:
+                    continue
+                regions[donor] = unary_union(rest)
+                regions[k] = (
+                    face
+                    if regions[k].is_empty
+                    else unary_union([regions[k], face])
+                )
+                if len(
+                    _phantom_adjacency_pairs(regions, graph_pairs)
+                ) < len(phantoms):
+                    buckets[donor] = rest
+                    buckets[k].append(face)
+                    phantom_repairs += 1
+                    moved = True
+                    break
+                regions[donor], regions[k] = saved_donor, saved_k
+            if not moved:
+                break
+        if phantom_repairs:
+            stats["phantom_repairs"] = (
+                stats.get("phantom_repairs", 0) + phantom_repairs
+            )
         # A facet whose faces form disjoint parts cannot ship as one
         # ring. Reassign each smaller part to the neighbour sharing
         # its longest border (the union stays a single polygon and
