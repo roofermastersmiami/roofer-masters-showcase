@@ -5115,12 +5115,40 @@ def _local_proposal_candidates(
             # the measured set — remains rejected under this rule: its
             # own plane barely explains its points either, so the
             # evidence cannot separate it from a wrinkle.)
+            _explains = (
+                _resid_by_plane[_best]
+                <= 4.0 * max(_own_median_resid, 1e-6)
+                and _resid_by_plane[_best] <= 0.20
+            )
+            # Stage O (item 6): the explanation clause acquits a
+            # second measured class. Bisection (pro-comparison-
+            # fix34) names this guard as the Stage M change that
+            # cost Hialeah its 725 sq ft facet: a 60-inlier patch
+            # on the house's 1,296-point flat section (angle
+            # 5.74 deg, sep 0.472 m, best-other median 0.462 m,
+            # own median 0.040 m) survived the repaired guard and
+            # re-dealt the section. Its own fit is too loose to be
+            # a clean sheet: every measured genuine offset sheet
+            # fits its inliers at <= 0.028 m median (the Stage M
+            # Miramar set: 0.012-0.028), while every measured
+            # non-genuine proposal inside the angle/sep gate fits
+            # at >= 0.036 m (Maria 0.036, Ballantrae 0.042/0.049,
+            # SW302 0.049, Hialeah 0.040, Miramar's ambiguous
+            # 0.051). A proposal in the gate whose own median
+            # exceeds 0.032 m — the middle of that measured gap —
+            # has not earned separation from its incumbent,
+            # however far the incumbent sits from its inliers:
+            # the wrinkle verdict fires on the loose-fit clause
+            # too (the best-other median still bounded by the
+            # gate's own separation scale, 0.50 m).
+            _loose_fit = (
+                _own_median_resid > 0.032
+                and _resid_by_plane[_best] <= 0.50
+            )
             if (
                 _angle < 10.0
                 and _sep < 0.50
-                and _resid_by_plane[_best]
-                <= 4.0 * max(_own_median_resid, 1e-6)
-                and _resid_by_plane[_best] <= 0.20
+                and (_explains or _loose_fit)
             ):
                 _attempt_trace(
                     f"proposal rejected (wrinkle): angle "
