@@ -29,6 +29,8 @@ from shapely.validation import make_valid
 from sklearn.cluster import DBSCAN
 from sklearn.linear_model import LinearRegression, RANSACRegressor
 
+from certification import certify_payload
+
 APP_NAME = "Roofer Masters public-data roof detection"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
@@ -288,6 +290,33 @@ RING_EVIDENCE_Z_CAP_M = float(os.getenv("RING_EVIDENCE_Z_CAP_M", "0.25"))
 # planes' intersection lines (see _competing_plane_share).
 COMPETING_PLANE_MIN_POINTS = int(os.getenv("COMPETING_PLANE_MIN_POINTS", "150"))
 COMPETING_PLANE_RESIDUAL_M = float(os.getenv("COMPETING_PLANE_RESIDUAL_M", "0.20"))
+# Local proposals (Stage E, rebuild item 1 — the consultations' candidate
+# prescription): the greedy RANSAC loop above is a global-proposal regime
+# with an 80-point floor and an 8-plane cap, so a facet whose whole point
+# population is smaller than the floor (fan triangles, small gablets,
+# every facet of a sparse tile) can never be proposed at all — the
+# audit's root cause 2 (29% of all defects). After the greedy loop, the
+# points no incumbent plane explains tightly are clustered locally and
+# each coherent cluster proposes its own plane; a proposal is admitted
+# only when it EARNS its label under an MDL-style cost: summed over its
+# tight inliers, the truncated-quadratic error the best OTHER plane
+# leaves on those points must exceed the proposal's own by more than
+# PROPOSAL_LABEL_COST_POINTS point-units (a point a plane leaves fully
+# unexplained costs 1). The absolute floor is the charter's ~30 points;
+# the inlier band is the consultations' ~2.5 sigma.
+PROPOSAL_MIN_POINTS = int(os.getenv("PROPOSAL_MIN_POINTS", "30"))
+PROPOSAL_TIGHT_RESID_M = float(os.getenv("PROPOSAL_TIGHT_RESID_M", "0.05"))
+PROPOSAL_ORPHAN_RESID_M = float(os.getenv("PROPOSAL_ORPHAN_RESID_M", "0.05"))
+PROPOSAL_MIN_INLIER_SHARE = float(os.getenv("PROPOSAL_MIN_INLIER_SHARE", "0.6"))
+PROPOSAL_LABEL_COST_POINTS = float(os.getenv("PROPOSAL_LABEL_COST_POINTS", "25"))
+PROPOSAL_CLUSTER_EPS_M = float(os.getenv("PROPOSAL_CLUSTER_EPS_M", "0.9"))
+PROPOSAL_COST_TAU_M = float(os.getenv("PROPOSAL_COST_TAU_M", "0.10"))
+# The resolution loop's facet ceiling once proposals exist. The greedy
+# loop keeps MAX_PLANES as its own budget; resolution must be able to
+# seat every candidate that earned admission, so its ceiling is a
+# sanity bound, not a model-selection rule — selection is the label
+# cost above plus the resolution's own area/support bars.
+RESOLUTION_MAX_FACETS = int(os.getenv("RESOLUTION_MAX_FACETS", "32"))
 # Overflight demotion: a resampled ("supplemental") scan can lay a dense
 # sheet of fill points at eave height across a roof it could not observe,
 # and a near-flat plane fitted to that sheet is a strong RANSAC candidate
@@ -3909,7 +3938,14 @@ def _competing_plane_share(
     from shapely.ops import unary_union
 
     cluster = candidate["cluster"]
-    if len(cluster) < COMPETING_PLANE_MIN_POINTS or not accepted:
+    # Stage E: a local proposal's unique-point evidence is judged at
+    # facet scale (its own floor, stamped at admission) — the flat
+    # COMPETING_PLANE_MIN_POINTS bar is calibrated for whole-face
+    # re-detections and would refuse every small facet by construction.
+    min_points = int(
+        candidate.get("_competing_min_points", COMPETING_PLANE_MIN_POINTS)
+    )
+    if len(cluster) < min_points or not accepted:
         return None
     a, b = float(candidate["a"]), float(candidate["b"])
     c = float(candidate["model"].intercept_)
@@ -3919,7 +3955,7 @@ def _competing_plane_share(
         predicted = record["a"] * xs + record["b"] * ys + record["c"]
         unexplained &= np.abs(zs - predicted) > COMPETING_PLANE_RESIDUAL_M
     unique_points = cluster[unexplained]
-    if len(unique_points) < COMPETING_PLANE_MIN_POINTS:
+    if len(unique_points) < min_points:
         return None
     claimed = unary_union([record["polygon"] for record in accepted])
     contested = candidate["polygon"].intersection(claimed)
@@ -4162,6 +4198,297 @@ def _canopy_dominated_surround(
     )
 
 
+def _local_normals(
+    points: np.ndarray, query_idx: np.ndarray, k: int = 12
+) -> np.ndarray:
+    """Local surface normals at the query points: the smallest-eigenvalue
+    eigenvector of each point's plan-view kNN covariance, oriented
+    z-positive. Neighbourhoods are plan-local so a step or seam does not
+    blend two faces' points into one normal."""
+    from scipy.spatial import cKDTree
+
+    normals = np.zeros((len(query_idx), 3))
+    if len(points) < 4 or not len(query_idx):
+        return normals
+    tree = cKDTree(points[:, :2])
+    kk = int(min(k, len(points)))
+    _, nbrs = tree.query(points[query_idx][:, :2], k=kk)
+    if nbrs.ndim == 1:
+        nbrs = nbrs[:, None]
+    pooled = points[nbrs]
+    centred = pooled - pooled.mean(axis=1, keepdims=True)
+    cov = np.einsum("qki,qkj->qij", centred, centred)
+    _, evecs = np.linalg.eigh(cov)
+    normals = evecs[:, :, 0]
+    flip = normals[:, 2] < 0
+    normals[flip] = -normals[flip]
+    return normals
+
+
+def _proposal_plane_fit(
+    pts: np.ndarray,
+) -> tuple[Any, np.ndarray] | None:
+    """One tight plane hypothesis over a local cluster: least-squares
+    z = f(x, y) with inlier refits at the consultations' ~2.5 sigma
+    band, sigma measured from the cluster's own residuals (MAD) each
+    round and floored/capped at [PROPOSAL_TIGHT_RESID_M, 0.15] — the
+    corpus's noise runs 0.015-0.057 m, so a fixed band is 2.5 sigma
+    only for the quietest tiles. Returns (model, inlier mask) or None
+    when the tight inliers fall below the floor."""
+    if len(pts) < PROPOSAL_MIN_POINTS:
+        return None
+    try:
+        model = LinearRegression().fit(pts[:, :2], pts[:, 2])
+    except (ValueError, FloatingPointError):
+        return None
+    mask = np.ones(len(pts), dtype=bool)
+    for _ in range(3):
+        resid = np.abs(pts[:, 2] - model.predict(pts[:, :2]))
+        sigma = 1.4826 * float(np.median(resid))
+        band = min(0.15, max(PROPOSAL_TIGHT_RESID_M, 2.5 * sigma))
+        mask = resid <= band
+        if int(mask.sum()) < PROPOSAL_MIN_POINTS:
+            return None
+        try:
+            model = LinearRegression().fit(pts[mask][:, :2], pts[mask][:, 2])
+        except (ValueError, FloatingPointError):
+            return None
+    resid = np.abs(pts[:, 2] - model.predict(pts[:, :2]))
+    sigma = 1.4826 * float(np.median(resid))
+    band = min(0.15, max(PROPOSAL_TIGHT_RESID_M, 2.5 * sigma))
+    mask = resid <= band
+    if int(mask.sum()) < PROPOSAL_MIN_POINTS:
+        return None
+    return model, mask
+
+
+def _split_by_normals(normals: np.ndarray) -> np.ndarray | None:
+    """Deterministic spherical 2-means over local normals: seeded by
+    the most-opposed pair, iterated to convergence. Returns a boolean
+    mask for one side, or None when either side falls below the
+    proposal floor. Faces separate by normal direction on ANY axis —
+    a single principal-component cut cannot separate the north and
+    south faces of a hip roof, whose normals agree on that axis."""
+    n = len(normals)
+    gram = normals @ normals.T
+    i, j = np.unravel_index(int(np.argmin(gram)), gram.shape)
+    if i == j:
+        return None
+    centres = np.stack([normals[i], normals[j]])
+    assign = np.zeros(n, dtype=int)
+    for _ in range(50):
+        sim = normals @ centres.T
+        new_assign = np.argmax(sim, axis=1)
+        if np.array_equal(new_assign, assign) and _ > 0:
+            break
+        assign = new_assign
+        for side in (0, 1):
+            sel = assign == side
+            if not int(sel.sum()):
+                return None
+            mean = normals[sel].mean(axis=0)
+            norm = float(np.linalg.norm(mean))
+            if norm < 1e-9:
+                return None
+            centres[side] = mean / norm
+    left = assign == 0
+    if (
+        int(left.sum()) < PROPOSAL_MIN_POINTS
+        or int((~left).sum()) < PROPOSAL_MIN_POINTS
+    ):
+        return None
+    return left
+
+
+def _propose_from_cluster(
+    pts: np.ndarray,
+    normals: np.ndarray,
+    depth: int,
+    out: list[tuple[Any, np.ndarray]],
+) -> None:
+    """One spatial cluster's plane proposals. A cluster that one tight
+    plane explains coherently proposes that plane; a cluster it cannot
+    (two faces sharing one spatial blob — the fan/hip case) is split
+    along its local-normal principal axis at the median and retried,
+    so adjacent fan triangles separate by the quantity that actually
+    distinguishes them: their normals."""
+    fitted = _proposal_plane_fit(pts)
+    if fitted is not None:
+        model, mask = fitted
+        if float(mask.mean()) >= PROPOSAL_MIN_INLIER_SHARE:
+            out.append((model, pts[mask]))
+            return
+    if depth >= 3 or len(pts) < 2 * PROPOSAL_MIN_POINTS:
+        return
+    left = _split_by_normals(normals)
+    if left is None:
+        return
+    _propose_from_cluster(pts[left], normals[left], depth + 1, out)
+    _propose_from_cluster(pts[~left], normals[~left], depth + 1, out)
+
+
+def _local_proposal_candidates(
+    points: np.ndarray,
+    incumbents: list[dict[str, Any]],
+    footprint: Polygon | None,
+    fit_clip_m: float = 0.75,
+) -> list[dict[str, Any]]:
+    """Candidates proposed by the points the greedy regime cannot see
+    (Stage E item 1; see the PROPOSAL_* constants). Orphan evidence —
+    points no incumbent plane explains within the tight band — is
+    clustered spatially, each coherent cluster proposes a plane, and a
+    proposal is admitted only when it earns its label: the truncated
+    data cost it removes from its own inliers, against the best other
+    plane (incumbents first, then already-admitted proposals), must
+    exceed the MDL label cost. Incumbents are never re-judged here;
+    admitted proposals enter the ordinary merge/resolution/adjudication
+    and must win their territory there like any candidate."""
+    if points is None or len(points) < PROPOSAL_MIN_POINTS:
+        return []
+    planes: list[tuple[float, float, float]] = []
+    for cand in incumbents:
+        model = cand.get("model")
+        intercept = (
+            float(model.intercept_)
+            if model is not None
+            else float(cand.get("c", 0.0))
+        )
+        planes.append((float(cand["a"]), float(cand["b"]), intercept))
+    if planes:
+        resid = np.column_stack([
+            np.abs(points[:, 2] - (a * points[:, 0] + b * points[:, 1] + c))
+            for a, b, c in planes
+        ])
+        orphan_mask = resid.min(axis=1) > PROPOSAL_ORPHAN_RESID_M
+    else:
+        orphan_mask = np.ones(len(points), dtype=bool)
+    orphan_idx = np.flatnonzero(orphan_mask)
+    if len(orphan_idx) < PROPOSAL_MIN_POINTS:
+        return []
+    orphans = points[orphan_idx]
+    normals = _local_normals(points, orphan_idx)
+    labels = DBSCAN(
+        eps=PROPOSAL_CLUSTER_EPS_M, min_samples=6
+    ).fit_predict(orphans[:, :2])
+    proposals: list[tuple[Any, np.ndarray]] = []
+    for label in sorted(set(labels.tolist())):
+        if label < 0:
+            continue
+        sel = labels == label
+        if int(sel.sum()) < PROPOSAL_MIN_POINTS:
+            continue
+        _propose_from_cluster(orphans[sel], normals[sel], 0, proposals)
+    accepted_planes = list(planes)
+    out: list[dict[str, Any]] = []
+    for model, inliers in sorted(
+        proposals, key=lambda item: -len(item[1])
+    ):
+        a, b = float(model.coef_[0]), float(model.coef_[1])
+        c = float(model.intercept_)
+        if math.degrees(math.atan(math.hypot(a, b))) > 70:
+            continue
+        centre = inliers[:, :2].mean(axis=0)
+        duplicate = False
+        for pa, pb, pc in accepted_planes:
+            na = np.array([-a, -b, 1.0])
+            na /= np.linalg.norm(na)
+            nb = np.array([-pa, -pb, 1.0])
+            nb /= np.linalg.norm(nb)
+            angle = math.degrees(
+                math.acos(min(1.0, abs(float(na @ nb))))
+            )
+            offset = abs(
+                (a - pa) * centre[0] + (b - pb) * centre[1] + (c - pc)
+            )
+            if (
+                angle <= MERGE_NORMAL_ANGLE_DEG
+                and offset <= MERGE_PLANE_OFFSET_M
+            ):
+                duplicate = True
+                break
+        if duplicate:
+            continue
+        own = np.abs(
+            inliers[:, 2] - (a * inliers[:, 0] + b * inliers[:, 1] + c)
+        )
+        if accepted_planes:
+            other = np.column_stack([
+                np.abs(
+                    inliers[:, 2]
+                    - (pa * inliers[:, 0] + pb * inliers[:, 1] + pc)
+                )
+                for pa, pb, pc in accepted_planes
+            ]).min(axis=1)
+        else:
+            other = np.full(len(inliers), np.inf)
+        tau = PROPOSAL_COST_TAU_M
+        gain = float(np.sum(
+            np.minimum(1.0, (other / tau) ** 2)
+            - np.minimum(1.0, (own / tau) ** 2)
+        ))
+        if gain <= PROPOSAL_LABEL_COST_POINTS:
+            continue
+        built = _candidate_from_points(inliers, model, footprint, fit_clip_m)
+        for cand in built:
+            # A proposal's inlier hull under-covers its facet: sparse
+            # points and the tight band leave the hull short of the
+            # seams, and the completion passes downstream grow by
+            # point reach, not by tessellation, so the shortfall is
+            # never recovered (SYN-029's second gable side shipped at
+            # 0.67 coverage). Grow the claim to the plane's own side
+            # of its intersection lines with every rival — the same
+            # envelope split the competing-plane rescue uses — bounded
+            # by the evidence reach of the inliers themselves.
+            rivals = [
+                {
+                    "polygon": rc["polygon"],
+                    "a": float(rc["a"]),
+                    "b": float(rc["b"]),
+                    "c": float(rc["model"].intercept_),
+                }
+                for rc in incumbents
+            ] + [
+                {
+                    "polygon": rc["polygon"],
+                    "a": float(rc["a"]),
+                    "b": float(rc["b"]),
+                    "c": float(rc["model"].intercept_),
+                }
+                for rc in out
+            ]
+            if rivals:
+                region = (
+                    footprint.buffer(fit_clip_m)
+                    if footprint is not None
+                    else cand["polygon"].buffer(1.0)
+                )
+                owner_view = {
+                    "polygon": cand["polygon"], "a": a, "b": b, "c": c,
+                }
+                share = _upper_envelope_part(region, owner_view, rivals)
+                if share is not None and not share.is_empty:
+                    reach = MultiPoint(inliers[:, :2]).convex_hull.buffer(1.0)
+                    grown = share.intersection(reach)
+                    kept = [
+                        part
+                        for part in _polygon_parts(grown)
+                        if not part.is_empty
+                        and part.intersects(cand["polygon"])
+                    ]
+                    if kept:
+                        from shapely.ops import unary_union as _uu
+
+                        merged = _uu(kept + [cand["polygon"]])
+                        parts = _polygon_parts(merged)
+                        if parts:
+                            cand["polygon"] = max(parts, key=lambda p: p.area)
+            cand["_proposal"] = True
+            cand["_competing_min_points"] = 25
+            out.append(cand)
+        accepted_planes.append((a, b, c))
+    return out
+
+
 def _fit_facets(
     points: np.ndarray,
     footprint: Polygon | None = None,
@@ -4256,11 +4583,36 @@ def _fit_facets(
                 })
         remaining = remaining[~inliers]
 
+    # Stage E (rebuild item 1): local proposals from the orphan
+    # evidence — the points no greedy plane explains tightly. The
+    # greedy loop's floor and cap are untouched and its candidates are
+    # never re-judged; proposals must earn their label under the MDL
+    # cost (see _local_proposal_candidates) and then win territory in
+    # the same merge/resolution/adjudication as every candidate.
+    candidates.extend(
+        _local_proposal_candidates(points, candidates, footprint, fit_clip_m)
+    )
+
     # Reunite fragments of one physical face (split across RANSAC passes
     # into near-parallel candidates) before resolution, so the merged
     # candidate spans the face instead of its pieces being dropped below
-    # as duplicates of each other.
-    candidates = _merge_fragmented_candidates(candidates, footprint, fit_clip_m)
+    # as duplicates of each other. Stage E proposals merge only with
+    # each other, never with greedy candidates: a merged rebuild pools
+    # the members' points and loses the proposal tag, and at Maria a
+    # proposal pooled with a section's fragments rebuilt into an
+    # untagged candidate whose hull spanned the section — the
+    # re-deal the proposals-last resolution order exists to prevent,
+    # arriving through the merge instead.
+    _incumbents = [c for c in candidates if not c.get("_proposal")]
+    _proposals = [c for c in candidates if c.get("_proposal")]
+    candidates = _merge_fragmented_candidates(
+        _incumbents, footprint, fit_clip_m
+    ) + [
+        # Rebuilt candidates lose the tag in the merge; every
+        # candidate out of the proposal partition is proposal-born.
+        {**c, "_proposal": True}
+        for c in _merge_fragmented_candidates(_proposals, footprint, fit_clip_m)
+    ]
 
     # Hulls of different planes routinely overlap in plan view (a fragmented
     # near-parallel detection, or a plane fitted across a ridge, extends under
@@ -4279,14 +4631,36 @@ def _fit_facets(
     for candidate in sorted(
         candidates,
         key=lambda item: (
+            # Stage E (fix24): proposals resolve AFTER every greedy
+            # candidate. A proposal exists to fill ground the greedy
+            # regime never claimed — the fan triangles, the small
+            # facets, the sparse sections — not to re-deal territory
+            # an incumbent already holds: at Maria a large
+            # envelope-grown proposal hull out-ranked the incumbents
+            # on point count and annexed a whole section through the
+            # intersection-line geometry (all sections near-parallel,
+            # so the territory lines are ill-conditioned), and at
+            # SW302 it merged two flat sections into one. Incumbents
+            # first, in the established total order; proposals then
+            # claim only what is left.
+            1 if item.get("_proposal") else 0,
             -item["point_count"],
             -float(item["polygon"].area),
             round(float(item["a"]), 6),
             round(float(item["b"]), 6),
         ),
     ):
-        if len(resolved) >= MAX_PLANES:
+        if len(resolved) >= RESOLUTION_MAX_FACETS:
             break
+        if not candidate.get("_proposal") and len(resolved) >= MAX_PLANES:
+            # Stage E guard: the raised resolution cap exists so
+            # proposals have headroom AFTER the incumbents; it must
+            # not also admit incumbent fragments the baseline cap
+            # dropped — at Maria and SW302 the extra fragments
+            # re-dealt whole sections among near-parallel planes.
+            # Incumbents resolve under exactly the baseline cap;
+            # only proposals use the headroom beyond it.
+            continue
         polygon: Polygon = candidate["polygon"]
         pitch = float(candidate["pitch"])
         cos_pitch = max(math.cos(math.radians(pitch)), 1e-6)
@@ -4326,8 +4700,15 @@ def _fit_facets(
             # the same way over the same ground, proven by a substantial
             # body of its own points that no accepted plane explains:
             # rescue it by splitting the contested ground along the
-            # planes' intersection lines.
-            rescue = _competing_plane_share(candidate, resolved) if resolved else None
+            # planes' intersection lines. A Stage E proposal never
+            # rescues: the rescue SHRINKS accepted facets, and a
+            # proposal's charter is unclaimed ground only — if the
+            # ground it wanted is already held, it stands down.
+            rescue = (
+                _competing_plane_share(candidate, resolved)
+                if resolved and not candidate.get("_proposal")
+                else None
+            )
             if rescue is None:
                 continue
             share, unique_points = rescue
@@ -4346,7 +4727,7 @@ def _fit_facets(
                 continue
         model = candidate["model"]
         for part, stat_points, stat_buffer, stat_fallback in scored_parts:
-            if len(resolved) >= MAX_PLANES:
+            if len(resolved) >= RESOLUTION_MAX_FACETS:
                 break
             part_points = [
                 point
@@ -4408,8 +4789,82 @@ def _fit_facets(
                 "a": float(candidate["a"]),
                 "b": float(candidate["b"]),
                 "c": float(model.intercept_),
+                "_proposal": bool(candidate.get("_proposal")),
             })
             accepted_union = part if accepted_union is None else accepted_union.union(part)
+
+    # Stage E guard (post-resolution same-face dedupe): a proposal
+    # is deduped at generation against the GREEDY candidates' raw
+    # planes, but the resolved incumbents are pooled refits whose
+    # planes can sit closer to the proposal than the raw candidate
+    # did. A proposal record whose plane is the same face as a
+    # resolved incumbent's (normal angle and offset inside the
+    # merge tolerances) is dropped here, before adjudication: left
+    # in the planeset, its marginally-tighter fit wins the point
+    # votes across the incumbent's whole section at adjudication
+    # time — Maria's sections and SW302's flat pair were re-dealt
+    # exactly that way, through the tiling, not through resolution.
+    if any(record.get("_proposal") for record in resolved):
+        _incumbent_planes = [
+            (r["a"], r["b"], r["c"]) for r in resolved
+            if not r.get("_proposal")
+        ]
+        _kept = []
+        for record in resolved:
+            if record.get("_proposal") and _incumbent_planes:
+                _cen = record["polygon"].centroid
+                _dupe = False
+                for _a, _b, _c in _incumbent_planes:
+                    _ang = math.degrees(math.acos(max(-1.0, min(1.0,
+                        (record["a"] * _a + record["b"] * _b + 1.0)
+                        / (math.hypot(record["a"], record["b"], 1.0)
+                           * math.hypot(_a, _b, 1.0))))))
+                    _off = abs(
+                        (record["a"] - _a) * _cen.x
+                        + (record["b"] - _b) * _cen.y
+                        + (record["c"] - _c)
+                    )
+                    if _ang <= MERGE_NORMAL_ANGLE_DEG and _off <= MERGE_PLANE_OFFSET_M:
+                        _dupe = True
+                        break
+                if _dupe:
+                    continue
+            _kept.append(record)
+        resolved = _kept
+        # Second filter, same charter: a proposal may keep only
+        # ground the incumbents do not already explain. Later
+        # passes (coverage completion above all) tessellate among
+        # every plane in the resolved set, so a proposal record
+        # sitting on incumbent-explained ground — even with a
+        # small resolved claim — re-enters through completion and
+        # takes the section there. Sample the points inside the
+        # proposal's polygon: if at least half are explained
+        # (<= 0.12 m) by some incumbent record's plane, the ground
+        # already has an owner and the proposal stands down.
+        # Miramar's fan proposals survive this filter: their
+        # ground is precisely the ground no incumbent explains.
+        if _incumbent_planes:
+            _kept2 = []
+            for record in resolved:
+                if record.get("_proposal"):
+                    _poly = record["polygon"]
+                    _inside = np.array([
+                        p for p in points
+                        if _poly.buffer(0.02).covers(
+                            Point(float(p[0]), float(p[1]))
+                        )
+                    ])
+                    if len(_inside) >= 10:
+                        _explained = np.zeros(len(_inside), dtype=bool)
+                        for _a, _b, _c in _incumbent_planes:
+                            _explained |= np.abs(
+                                _inside[:, 2]
+                                - (_a * _inside[:, 0] + _b * _inside[:, 1] + _c)
+                            ) <= 0.12
+                        if float(_explained.mean()) >= 0.5:
+                            continue
+                _kept2.append(record)
+            resolved = _kept2
 
     # A near-flat candidate fitted to a resampled scan's fill sheet can
     # hold a hull spanning the whole building; drop it when the real
@@ -18921,6 +19376,28 @@ def _dz_step_verdict(
     return True
 
 
+def _line_deviation(
+    line: tuple[float, float, float],
+    verts: list[tuple[float, float]],
+) -> tuple[float, float]:
+    """Mean/max perpendicular deviation of a vertex chain from a
+    plane-pair line, sampled every ~0.1 m — the D6 ruler's own
+    sampling, shared by the whole-chain and per-segment scorings."""
+    la, lb, lc = line
+    norm = math.hypot(la, lb)
+    if norm <= 1e-12:
+        return float("inf"), float("inf")
+    line_str = LineString(verts)
+    n_samples = max(2, int(line_str.length / 0.1) + 1)
+    devs = []
+    for s in range(n_samples):
+        x, y = line_str.interpolate(
+            s / (n_samples - 1), normalized=True
+        ).coords[0]
+        devs.append(abs(la * x + lb * y + lc) / norm)
+    return float(np.mean(devs)), float(np.max(devs))
+
+
 def _drawing_quality_measured(
     facets: list[dict[str, Any]],
     to_local: Transformer,
@@ -19028,6 +19505,7 @@ def _drawing_quality_measured(
     seam_worst_pair: list[int] | None = None
     seam_worst_pair_0based: list[int] | None = None
     fused_chains = 0
+    segment_rescued_chains = 0
     seam_chains = 0
     seam_over_gate = 0
     step_chains = 0
@@ -19257,6 +19735,61 @@ def _drawing_quality_measured(
                         mean_dev = float(np.mean(devs))
                         max_dev = float(np.max(devs))
                         fused_chains += 1
+        # Stage E (fix24): a BENT chain is several graph edges, not one
+        # line. The one-line rulers above are a category error for it:
+        # Weston's (1,2) valley is a V — two legs meeting at the centre
+        # junction — and its crease points form a bent set the TLS
+        # support fit refuses by its own isotropy guard, so no single
+        # support line can exist and the fused rescue can never engage.
+        # When the whole-chain score still fails and the chain has an
+        # interior vertex, score each straight segment against its own
+        # reference — the same raw line, the same per-segment fused
+        # rescue under the same engagement rules, the same 0.30 m gate.
+        # The chain is acquitted only when EVERY segment passes; the
+        # recorded deviation is the worst segment's. A chain the
+        # one-line rulers already acquit is never rescored, so this
+        # can only acquit bent chains whose every leg sits on its own
+        # seam evidence — it cannot loosen any straight chain's score.
+        if (
+            mean_dev > _DRAWING_QUALITY_SEAM_GATE_M
+            and len(verts) > 2
+            and points is not None
+            and len(points)
+        ):
+            seg_worst_mean = 0.0
+            seg_worst_max = 0.0
+            seg_ok = True
+            for v0, v1 in zip(verts, verts[1:]):
+                seg_verts = [v0, v1]
+                if LineString(seg_verts).length <= 1e-9:
+                    continue
+                s_mean, s_max = _line_deviation(line, seg_verts)
+                if s_mean > _DRAWING_QUALITY_SEAM_GATE_M:
+                    s_support = _support_boundary_line(
+                        points, polygons, planes, i, j, seg_verts
+                    )
+                    if s_support is not None:
+                        sup_mean, _ = _line_deviation(
+                            s_support[0], seg_verts
+                        )
+                        if sup_mean < s_mean:
+                            s_fused = _fused_seam_reference(
+                                planes[i], planes[j], line, s_support[0]
+                            )
+                            if s_fused is not None:
+                                s_mean, s_max = _line_deviation(
+                                    s_fused, seg_verts
+                                )
+                if s_mean > _DRAWING_QUALITY_SEAM_GATE_M:
+                    seg_ok = False
+                    seg_worst_mean = max(seg_worst_mean, s_mean)
+                    break
+                seg_worst_mean = max(seg_worst_mean, s_mean)
+                seg_worst_max = max(seg_worst_max, s_max)
+            if seg_ok:
+                mean_dev = seg_worst_mean
+                max_dev = seg_worst_max
+                segment_rescued_chains += 1
         seam_chains += 1
         if mean_dev > _DRAWING_QUALITY_SEAM_GATE_M:
             seam_over_gate += 1
@@ -19330,6 +19863,7 @@ def _drawing_quality_measured(
         "seam_worst_pair": seam_worst_pair,
         "seam_worst_pair_0based": seam_worst_pair_0based,
         "seam_fused_chains": int(fused_chains),
+        "seam_segment_rescued_chains": int(segment_rescued_chains),
         "seam_worst_class": (
             pair_payload_class(seam_worst_pair[0] - 1, seam_worst_pair[1] - 1)
             if seam_worst_pair
@@ -20747,6 +21281,36 @@ def _facets_from_local_points(
             except Exception:  # noqa: BLE001 — fall back to the shipped scoring
                 veto_quality = drawing_quality
     veto_reasons = _drawing_quality_veto(veto_quality) if drawing_ready else []
+    if drawing_ready:
+        # Stage E (fix24): CERTIFICATION joins the veto. The
+        # independent certifier (certification.py — no shared code
+        # with this pipeline) judges the drawing exactly as it would
+        # ship: the emitted facet rings, their stated areas, the
+        # emitted edge totals, and the quality evidence on the same
+        # registration-adjusted basis the D6 veto above uses. A
+        # decertified drawing takes the ordinary veto path below —
+        # fitted totals ship, no per-edge classes are emitted — so
+        # drawing_ready from here on IS the certifier's verdict,
+        # and report generation consuming drawing_ready consumes
+        # only certified drawings.
+        try:
+            _pre_cert = certify_payload(
+                all_facets,
+                edge_lengths,
+                veto_quality,
+                lambda lon, lat: to_local.transform(lon, lat),
+            )
+        except Exception as exc:  # noqa: BLE001 — a certifier crash decertifies
+            _pre_cert = {
+                "certified": False,
+                "failures": [f"certifier error: {type(exc).__name__}"],
+                "checks": {},
+            }
+        if not _pre_cert["certified"]:
+            veto_reasons = veto_reasons + [
+                f"certification: {failure}"
+                for failure in _pre_cert["failures"]
+            ]
     if veto_reasons:
         drawing_ready = False
         if drawing_quality is not None:
@@ -20838,6 +21402,29 @@ def _facets_from_local_points(
             from_local,
             shift_xy=_shift,
         )
+    # Stage E (fix24): the FINAL payload's certification block —
+    # the certifier's verdict on the payload exactly as it ships
+    # (after any veto fallback above), computed on the same
+    # registration-adjusted quality basis as the veto. For a
+    # drawing_ready payload this is the verdict that admitted it;
+    # for a fallback payload it records, by name, whether even the
+    # fallback geometry is coherent.
+    try:
+        certification = certify_payload(
+            all_facets,
+            edge_lengths,
+            veto_quality if veto_quality is not None else drawing_quality,
+            lambda lon, lat: to_local.transform(lon, lat),
+        )
+    except Exception as exc:  # noqa: BLE001 — recorded, never raised
+        certification = {
+            "certified": False,
+            "failures": [f"certifier error: {type(exc).__name__}"],
+            "checks": {},
+        }
+    if drawing_quality is None:
+        drawing_quality = {}
+    drawing_quality["certification"] = certification
     return all_facets, edge_lengths, drawing_ready, gutters, drawing_quality
 
 
