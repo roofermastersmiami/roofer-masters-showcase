@@ -4660,6 +4660,11 @@ def _fit_facets(
     ]
 
     if os.getenv("ROOF_STAGE_TRACE"):
+        print(
+            f"TRACE proposals: {len(proposal_candidates)} candidates, "
+            f"{len(_proposals)} raw",
+            flush=True,
+        )
         for _ci, _c in enumerate(candidates):
             print(
                 f"TRACE candidate[{_ci}]{'P' if _c.get('_proposal') else ''} "
@@ -5020,17 +5025,47 @@ def _fit_facets(
                 if float(p.area) / cos_c * _SQFT_PER_SQM >= MIN_FACET_AREA_SQFT
             ]
             if not parts:
+                if os.getenv("ROOF_STAGE_TRACE"):
+                    print(
+                        "TRACE graft REJECT no-part "
+                        f"a={float(candidate['a']):.3f} "
+                        f"b={float(candidate['b']):.3f} "
+                        f"hull={float(candidate['polygon'].area) * _SQFT_PER_SQM:.1f}",
+                        flush=True,
+                    )
                 continue
             part = max(parts, key=lambda p: p.area)
             cluster = np.asarray(candidate["cluster"], dtype=float)
-            inside = contains_xy(part, cluster[:, 0], cluster[:, 1])
+            # Support is measured on the candidate's OWN hull, not
+            # on the clipped claim: the clip decides how much
+            # unassigned ground the proposal may HOLD, not whether
+            # the surface it measured exists. (Witness SYN-032,
+            # sparse fan: the sole proposal's clipped part held 28
+            # of its points against the 30-point floor and the
+            # whole roof shipped empty, where Stage E's resolution
+            # accounting seated it on its full cluster.)
+            inside = contains_xy(
+                candidate["polygon"], cluster[:, 0], cluster[:, 1]
+            )
             support = cluster[inside]
             if len(support) < PROPOSAL_MIN_POINTS:
+                if os.getenv("ROOF_STAGE_TRACE"):
+                    print(
+                        f"TRACE graft REJECT support {len(support)} "
+                        f"< {PROPOSAL_MIN_POINTS}",
+                        flush=True,
+                    )
                 continue
             model = candidate["model"]
             residuals = support[:, 2] - model.predict(support[:, :2])
             tight = np.abs(residuals) <= COVERAGE_EVIDENCE_RESIDUAL_M
             if int(tight.sum()) < PROPOSAL_MIN_POINTS:
+                if os.getenv("ROOF_STAGE_TRACE"):
+                    print(
+                        f"TRACE graft REJECT tight {int(tight.sum())} "
+                        f"< {PROPOSAL_MIN_POINTS}",
+                        flush=True,
+                    )
                 continue
             support = support[tight]
             residuals = residuals[tight]
