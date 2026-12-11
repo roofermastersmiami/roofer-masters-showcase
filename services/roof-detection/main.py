@@ -15262,6 +15262,15 @@ def _assemble_rings_from_chains(
             i, j = pinch
             sub = cycle[i:j]
             if abs(signed_area(sub)) > 1e-9:
+                if trace:
+                    pairs = []
+                    for a, b in zip(sub, sub[1:] + sub[:1]):
+                        pairs.append(
+                            edge_pair.get(frozenset((a, b))))
+                    print("[cond] pinch at", cycle[i],
+                          "sub verts", len(sub),
+                          "sub area", round(signed_area(sub), 3),
+                          "pairs", pairs, flush=True)
                 return None
             cycle = cycle[:i] + cycle[j:]
             if not cycle:
