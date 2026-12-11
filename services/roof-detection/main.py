@@ -19938,6 +19938,15 @@ def _tiling_payload_block(
     return block
 
 
+def _attempt_trace(message: str) -> None:
+    """Stage L diagnosability (env-gated, ROOF_STAGE_TRACE): why the
+    adjudicated (tiling) drawing attempt engaged, refused, or won —
+    the shipping-path order is invisible without it (Stage K could
+    only report that the attempt 'never runs' at Miramar)."""
+    if os.getenv("ROOF_STAGE_TRACE"):
+        print(f"TRACE attempt: {message}", flush=True)
+
+
 def _adjudicated_drawing_attempt(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -19989,6 +19998,10 @@ def _adjudicated_drawing_attempt(
         fitted_total = float(sum(facet_areas_sqft))
         adjudicated_total = float(sum(adjudicated_areas_sqft))
         if fitted_total <= 0 or adjudicated_total <= 0:
+            _attempt_trace(
+                f"refuse: non-positive totals fitted={fitted_total:.1f} "
+                f"adjudicated={adjudicated_total:.1f}"
+            )
             return None
         # Stage B (engagement, refined): what justifies replacing
         # the standard drawing is a re-deal OF EVIDENCE-SETTLED
@@ -20052,20 +20065,40 @@ def _adjudicated_drawing_attempt(
                 redeal_sqft
                 <= _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
             ):
+                _attempt_trace(
+                    f"stand down: jurisdiction re-deal {redeal_sqft:.1f} "
+                    f"<= threshold "
+                    f"{_DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total:.1f}"
+                )
                 return None
         elif (
             abs(fitted_total - adjudicated_total)
             <= _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
         ):
+            _attempt_trace(
+                f"stand down: totals re-deal "
+                f"{abs(fitted_total - adjudicated_total):.1f} <= threshold "
+                f"{_DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total:.1f}"
+            )
             return None
         if len(adjudicated_polygons) != len(fitted_polygons):
+            _attempt_trace(
+                f"refuse: facet count mismatch adjudicated="
+                f"{len(adjudicated_polygons)} fitted={len(fitted_polygons)}"
+            )
             return None
         if any(p is None or p.is_empty for p in adjudicated_polygons):
+            _attempt_trace("refuse: an adjudicated polygon is empty")
             return None
         snap_union = unary_union(
             [p for p in adjudicated_polygons if not p.is_empty]
         )
         if snap_union.is_empty or snap_union.geom_type != "Polygon":
+            _attempt_trace(
+                f"refuse: snapshot union is "
+                f"{'empty' if snap_union.is_empty else snap_union.geom_type}, "
+                f"not a single Polygon"
+            )
             return None
         if snap_union.interiors:
             # The support raster's cell-union borders leave
@@ -20101,6 +20134,10 @@ def _adjudicated_drawing_attempt(
                     fitted_union
                 ).area
             if uncovered_area > 0.001 * snap_union.area:
+                _attempt_trace(
+                    f"refuse: uncovered hole area {uncovered_area:.3f} m2 "
+                    f"> allowance {0.001 * snap_union.area:.3f} m2"
+                )
                 return None
             snap_union = Polygon(snap_union.exterior)
         partition = _partition_facets_to_outline(
@@ -20109,6 +20146,7 @@ def _adjudicated_drawing_attempt(
         if len(partition) != len(adjudicated_polygons) or any(
             region.is_empty for region in partition
         ):
+            _attempt_trace("refuse: snapshot partition incomplete")
             return None
         surgeried, _stats = _surgery_partition_boundaries(
             partition, plane_models, pitches, snap_union
@@ -20116,6 +20154,7 @@ def _adjudicated_drawing_attempt(
         if len(surgeried) != len(adjudicated_polygons) or any(
             region.is_empty for region in surgeried
         ):
+            _attempt_trace("refuse: snapshot surgery incomplete")
             return None
         hull_divergent = _divergent_seam_ft(
             surgeried, plane_models, snap_union
@@ -20153,11 +20192,17 @@ def _adjudicated_drawing_attempt(
             fuse_seam_lines=True,
         )
         if labelled is None:
+            _attempt_trace("refuse: labelled machinery refused the tiling")
             return None
         lab_result, lab_totals, lab_extension, lab_divergent, lab_gutters = labelled
         if lab_divergent > hull_divergent:
+            _attempt_trace(
+                f"refuse: divergent {lab_divergent:.1f} > snapshot hull "
+                f"baseline {hull_divergent:.1f}"
+            )
             return None
         if _tiling_max_overlap_sqft(lab_result) > 0.1:
+            _attempt_trace("refuse: winner regions overlap")
             return None
         # Stage B (frozen-tiling invariant): the winning rendering
         # must still BE the adjudicated tiling — its facet surface
@@ -20166,15 +20211,50 @@ def _adjudicated_drawing_attempt(
         # fail this conservation check; on any breach the attempt
         # is refused and the standard flow stands (the drawing
         # path never ships a re-deal under the tiling's name).
+        # Stage L (conservation accounting): the winner's facet
+        # set is the fitted facets plus whatever the labelling
+        # discovered inside the snapshot domain, in that order —
+        # each region converts at its OWN pitch (fitted pitches,
+        # then the discovered descriptors' pitch_degrees). The
+        # pre-Stage-L sum zipped the regions with the fitted
+        # pitch list alone, silently dropping every discovered
+        # region from the total: at Miramar the winner carries 3
+        # discovered facets and the truncated sum read 4,428.1
+        # against the tiling's 4,623.6 — a phantom 4.2% breach —
+        # while the full sum is 4,658.0 (+0.7%, inside the band).
+        # A winner whose regions cannot be aligned with a pitch
+        # for every facet is unaccountable and refuses, as before.
+        _discovered = (
+            lab_extension.get("discovered")
+            if isinstance(lab_extension, dict)
+            else None
+        ) or []
+        winner_pitches = list(pitches) + [
+            float(desc.get("pitch_degrees", 0.0)) for desc in _discovered
+        ]
+        if len(winner_pitches) != len(lab_result):
+            _attempt_trace(
+                f"refuse: winner regions {len(lab_result)} cannot be "
+                f"aligned with {len(winner_pitches)} facet pitches"
+            )
+            return None
         winner_total = sum(
             float(region.area)
             / max(math.cos(math.radians(float(pitch))), 1e-6)
             * _SQFT_PER_SQM
-            for region, pitch in zip(lab_result, pitches)
+            for region, pitch in zip(lab_result, winner_pitches)
             if region is not None and not region.is_empty
         )
         if abs(winner_total - adjudicated_total) > 0.02 * adjudicated_total:
+            _attempt_trace(
+                f"refuse: conservation breach winner {winner_total:.1f} "
+                f"vs tiling {adjudicated_total:.1f}"
+            )
             return None
+        _attempt_trace(
+            f"WIN: tiling drawing accepted (facets={len(lab_result)}, "
+            f"divergent {lab_divergent:.1f} <= {hull_divergent:.1f})"
+        )
         # Stage G (stated-area invariant): the labelled attempt's
         # extension areas keep their fitted/transfer basis (the
         # Phase 5h accounting the STANDARD path relies on), but a
@@ -20206,7 +20286,8 @@ def _adjudicated_drawing_attempt(
             ]
             lab_extension = rebased
         return lab_result, lab_totals, lab_extension, lab_gutters
-    except Exception:  # noqa: BLE001 — the attempt must never break a drawing
+    except Exception as exc:  # noqa: BLE001 — the attempt must never break a drawing
+        _attempt_trace(f"refuse: exception {type(exc).__name__}: {exc}")
         return None
 
 
@@ -20230,34 +20311,26 @@ def _drawing_partition(
     tiling_out: dict[str, Any] | None = None,
     tiling_meta: dict[str, Any] | None = None,
 ) -> tuple[list[Polygon], bool]:
-    """The drawing partition, with the round-20 adjudicated
-    candidate arbitrated against the standard flow's result.
+    """The drawing partition: the adjudicated tiling's attempt
+    first, the standard flow as the fallback.
 
-    The standard flow (_drawing_partition_standard) runs first,
-    into throwaway out-dicts. The adjudicated candidate
-    (_adjudicated_drawing_attempt) may replace its result only
-    when ALL of the following hold:
-
-    * the completion passes materially re-dealt the adjudicated
-      territory (the helper's re-deal signature) — otherwise the
-      standard inputs stand and nothing here runs;
-    * the standard result does NOT rest on discovered facets.
-      A drawing whose facet set extends past the fitted set was
-      never contained in the adjudicated union — the discovery
-      stage legitimately claims ground the fitter never held
-      (SW302's patio cover is discovered, not fitted) — and the
-      snapshot, which knows only the fitted facets' adjudicated
-      territory, must not override it. When the standard drawing
-      is exactly the fitted facet set (Weston), the snapshot
-      domain covers the whole drawing story and the candidate
-      may compete;
-    * the candidate passes the helper's own acceptance (divergent
-      no worse than the snapshot-domain hull baseline, regions
-      disjoint).
-
-    The winner's out-dicts are committed to the caller's dicts;
-    on any doubt the standard result ships byte-for-byte as
-    before this round.
+    Stage L (shipping-path order): the charter names the frozen
+    adjudicated tiling the single source of truth, and the
+    standard flow's labelled attempt is a discovery fallback.
+    Stages B–K ran the standard flow first and let the
+    adjudicated candidate replace it only when the standard
+    result did NOT rest on discovered facets — so wherever the
+    labelled drawing succeeded, the tiling attempt never ran at
+    all (at Miramar the labelled drawing shipped, vetoed by the
+    certifier, while the tiling sat unattempted). The order is
+    now the charter's: the adjudicated attempt runs first and
+    its result is preferred whenever the helper accepts it (the
+    re-deal signature engages it, its rendering beats the
+    snapshot-domain hull baseline, its regions are disjoint, and
+    it conserves the tiling's total); the standard flow runs
+    only when the attempt cannot run at all — it stands down,
+    refuses, or its inputs are absent — and then ships
+    byte-for-byte as before this stage.
     """
     if (
         adjudicated_polygons is None
@@ -20272,34 +20345,19 @@ def _drawing_partition(
             gutters_out=gutters_out, edge_review_out=edge_review_out,
             exact_boundary=exact_boundary,
         )
-    std_totals: dict[str, float] = {}
-    std_extension: dict[str, Any] = {}
-    std_gutters: dict[str, Any] = {}
-    std_review: dict[str, Any] = {}
-    std_result, std_ready = _drawing_partition_standard(
-        fitted_polygons, plane_models, footprint, footprint_provider,
-        pitches=pitches, totals_out=std_totals, points=points,
-        facet_areas_sqft=facet_areas_sqft, extension_out=std_extension,
-        gutters_out=std_gutters, edge_review_out=std_review,
-        exact_boundary=exact_boundary,
+    if pitches is None:
+        pitches = [
+            math.degrees(math.atan(math.hypot(a, b)))
+            for a, b, _c in plane_models
+        ]
+    attempt = _adjudicated_drawing_attempt(
+        fitted_polygons, plane_models, pitches, facet_areas_sqft,
+        adjudicated_polygons, adjudicated_areas_sqft, points,
+        adjudicated_pure_areas_sqft=adjudicated_pure_areas_sqft,
+        jurisdiction=adjudicated_jurisdiction,
     )
-    winner = None
-    if not (std_ready and std_extension.get("discovered")):
-        if pitches is None:
-            pitches = [
-                math.degrees(math.atan(math.hypot(a, b)))
-                for a, b, _c in plane_models
-            ]
-        attempt = _adjudicated_drawing_attempt(
-            fitted_polygons, plane_models, pitches, facet_areas_sqft,
-            adjudicated_polygons, adjudicated_areas_sqft, points,
-            adjudicated_pure_areas_sqft=adjudicated_pure_areas_sqft,
-            jurisdiction=adjudicated_jurisdiction,
-        )
-        if attempt is not None:
-            winner = attempt
-    if winner is not None:
-        adj_result, adj_totals, adj_extension, adj_gutters = winner
+    if attempt is not None:
+        adj_result, adj_totals, adj_extension, adj_gutters = attempt
         if totals_out is not None:
             totals_out.update(adj_totals)
         if extension_out is not None:
@@ -20312,6 +20370,18 @@ def _drawing_partition(
                 consumed=True,
             ))
         return adj_result, True
+    _attempt_trace("arbitration: tiling attempt cannot run; standard flow")
+    std_totals: dict[str, float] = {}
+    std_extension: dict[str, Any] = {}
+    std_gutters: dict[str, Any] = {}
+    std_review: dict[str, Any] = {}
+    std_result, std_ready = _drawing_partition_standard(
+        fitted_polygons, plane_models, footprint, footprint_provider,
+        pitches=pitches, totals_out=std_totals, points=points,
+        facet_areas_sqft=facet_areas_sqft, extension_out=std_extension,
+        gutters_out=std_gutters, edge_review_out=std_review,
+        exact_boundary=exact_boundary,
+    )
     if totals_out is not None:
         totals_out.update(std_totals)
     if extension_out is not None:
