@@ -7882,6 +7882,8 @@ def _surgery_partition_boundaries(
     simplify_tol_m: float = 0.0,
     curved: dict[int, dict[str, Any]] | None = None,
     reference_areas: list[float] | None = None,
+    area_ratio_band: tuple[float, float] | None = None,
+    points: Any = None,
 ) -> tuple[list[Polygon], dict[str, Any]]:
     """Boundary-graph surgery on the partition tiling (see the block
     comment above): shared seams become single straight segments of
@@ -7905,6 +7907,14 @@ def _surgery_partition_boundaries(
     ref_active: list[float] | None = None
     if reference_areas is not None and len(reference_areas) == len(partition):
         ref_active = [float(reference_areas[i]) for i in active]
+    # Stage D (item 1): the per-facet area-drift band. The default
+    # (0.6, 1.5) is production behaviour for the standard drawing.
+    # A caller rendering a FROZEN tiling (the adjudicated attempt)
+    # passes the tight band: a rendering of the tiling may
+    # regularize seams but must not re-deal a facet's territory
+    # past the band the tiling itself is scored with — the frozen
+    # tiling invariant (Stage B) is per-facet, not just per-total.
+    band_lo, band_hi = area_ratio_band or (0.6, 1.5)
 
     # Phase 5d: curved facets, translated into active indexing.
     # A curved facet has no plane-intersection line with anything
@@ -8035,6 +8045,84 @@ def _surgery_partition_boundaries(
             i, j = sorted(pair)
             if i in curved_active or j in curved_active:
                 pair_lines[pair] = None
+    # Stage D (item 1): fused seam lines as snap targets. The D6
+    # ruler (Stage C) acquits a drawn seam against the FUSED
+    # reference — the planes' intersection line blended with the
+    # point-support boundary at sin^2(theta) — when the raw line
+    # alone would convict it, but the surgery still snapped to the
+    # raw line: at Weston the raw-line snap of the (1,2) seam moved
+    # the seam ~1.1 m off the support border and re-dealt ~17 m2
+    # between facets, while the traced border itself fails the
+    # ruler against the raw line and the support line for that
+    # pair cannot even be built everywhere. When the caller
+    # supplies the points, a pair whose traced chain sits over the
+    # seam gate from its raw line while the support boundary sits
+    # closer to the chain gets the fused line as its snap target —
+    # the same engagement rule the ruler uses (raw over gate,
+    # support closer than raw), so the drawing is drawn where the
+    # fused evidence puts the seam and the territory the support
+    # raster settled is conserved. Callers that pass no points
+    # keep the raw-line behaviour exactly.
+    fused_lines = 0
+    if points is not None and len(points):
+        _chains_by_pair: dict[Any, list[dict[str, Any]]] = {}
+        for _chain in chains:
+            _pair = _chain["pair"]
+            if len(_pair) == 2 and -1 not in _pair:
+                _chains_by_pair.setdefault(_pair, []).append(_chain)
+        for _pair, _line in list(pair_lines.items()):
+            if _line is None:
+                continue
+            _pair_chains = _chains_by_pair.get(_pair) or []
+            if not _pair_chains:
+                continue
+            _chain = max(
+                _pair_chains,
+                key=lambda ch: LineString(ch["verts"]).length,
+            )
+            _verts = _chain["verts"]
+            if len(_verts) < 2 or _verts[0] == _verts[-1]:
+                continue
+            _i, _j = sorted(_pair)
+            _la, _lb, _lc = _line
+            _norm = math.hypot(_la, _lb)
+            if _norm <= 1e-12:
+                continue
+            _ls = LineString(_verts)
+            _n_samples = max(2, int(_ls.length / 0.1) + 1)
+            _samples = [
+                _ls.interpolate(s / (_n_samples - 1), normalized=True).coords[0]
+                for s in range(_n_samples)
+            ]
+            _raw_mean = sum(
+                abs(_la * x + _lb * y + _lc) / _norm for x, y in _samples
+            ) / len(_samples)
+            if _raw_mean <= _DRAWING_QUALITY_SEAM_GATE_M:
+                continue
+            _support = _support_boundary_line(
+                points, labels, planes, _i, _j, _verts
+            )
+            if _support is None:
+                continue
+            _sla, _slb, _slc = _support[0]
+            _snorm = math.hypot(_sla, _slb)
+            if _snorm <= 1e-12:
+                continue
+            _sup_mean = sum(
+                abs(_sla * x + _slb * y + _slc) / _snorm
+                for x, y in _samples
+            ) / len(_samples)
+            if _sup_mean >= _raw_mean:
+                continue
+            _fused = _fused_seam_reference(
+                planes[_i], planes[_j], _line, _support[0]
+            )
+            if _fused is None:
+                continue
+            pair_lines[_pair] = _fused
+            fused_lines += 1
+    if fused_lines:
+        stats["pair_lines_fused"] = fused_lines
     pair_chains = 0
     snapped = 0
     for chain in chains:
@@ -8737,7 +8825,7 @@ def _surgery_partition_boundaries(
         for i in range(count):
             if regions[i].is_empty:
                 return None, f"facet_{active[i]}_lost_its_face"
-            if ratios[i] < 0.6 or ratios[i] > 1.5:
+            if ratios[i] < band_lo or ratios[i] > band_hi:
                 # Fitted-reference exception: the ratio band judges
                 # the rebuild against the input tiling, but a tiling
                 # can itself sit far from the fit (the labelling's
@@ -13786,6 +13874,26 @@ def _condition_tiling_for_emission(
         for chain in graph["chains"]
         if len(chain["verts"]) >= 2
     ]
+    # Stage D (item 2) — diagnosis recorded, wiring NOT shipped:
+    # the rebuild below is fed the edited chains PLUS the outline
+    # boundary, and that is load-bearing: a straightened perimeter
+    # chord cuts inside the outline's true corner, and without the
+    # outline's own edges in the linework no face covers the strip
+    # between chord and corner (measured on the ring-simplify
+    # fixture: a chains-only rebuild lost 0.3 m2 of the 240 m2
+    # outline at the corner the seam meets). With the outline in,
+    # its trace re-nodes the rings at sliver detours and
+    # T-junctions, and the vertex-count arbitration below discards
+    # the rebuild exactly where the tiling's rings are already lean
+    # (Weston: 98 rebuilt vertices against the raw tiling's 88, the
+    # candidate facet areas faithful). Two wirings were measured
+    # and rejected in fix23 (see pro-comparison-fix23/FIX-REPORT):
+    # chains-only linework (breaks the fixture's exact-union
+    # invariant; flips Francisco's rebuild acceptance) and
+    # largest-overlap face ownership (flips Francisco's acceptance
+    # the other way; its pinned rake regresses). The conditioner
+    # therefore ships at Stage C behaviour; the straightened graph
+    # reaches the payload only where it already did.
     faces = [
         face for face in polygonize(unary_union(linework + [outline.boundary]))
         if face.area > 1e-9 and outline.covers(face.representative_point())
@@ -13794,6 +13902,13 @@ def _condition_tiling_for_emission(
         return None
     buckets: list[list[Polygon]] = [[] for _ in repaired]
     for face in faces:
+        # Stage D (item 2) note: largest-overlap ownership (the
+        # surgery's Phase 5g rule) was tried here and reverted —
+        # it flipped this rebuild's acceptance on Francisco, whose
+        # rebuilt rings then re-dealt facets and regressed its
+        # pinned rake verdict. The representative-point assignment
+        # is the behaviour the pins were measured against; the
+        # rebuild's acceptance margin is not this stage's to move.
         owner = _tiling_side_label(face.representative_point(), repaired)
         if owner < 0:
             return None
@@ -13809,6 +13924,11 @@ def _condition_tiling_for_emission(
         # The union of polygonized faces re-nodes shared junctions and
         # can leave micrometre-apart vertex pairs along the seams;
         # drop them (they carry no geometry) before the ring checks.
+        # (A near-collinear vertex drop was tried here and reverted:
+        # it let the rebuild's acceptance flip on Francisco, whose
+        # rebuilt rings re-dealt a facet 262.4 -> 277.5 sq ft — a
+        # vertex that is near-collinear in one ring can be the node
+        # another ring's territory hangs from.)
         candidate = _dedupe_ring_points(parts[0])
         original = originals[index]
         if (
@@ -17282,6 +17402,16 @@ def _adjudicated_drawing_attempt(
             partition,
             hull_divergent=hull_divergent,
             strip=Polygon(),
+            # Stage D (item 1): this attempt renders the FROZEN
+            # adjudicated tiling; its surgery must conserve each
+            # facet's territory within the match band, not the
+            # standard drawing's loose drift band — measured on
+            # Weston, the loose band let the surgery re-deal
+            # facet 2 from 743 to ~608 sq ft (the pro's 735 facet
+            # went DISPLACED) while the tiling itself carries the
+            # pro-matching split.
+            area_ratio_band=(0.85, 1.176),
+            fuse_seam_lines=True,
         )
         if labelled is None:
             return None
@@ -18041,6 +18171,8 @@ def _labelled_attempt_once(
     partition: list[Polygon],
     max_discovered: int | None = None,
     strip: Polygon | None = None,
+    area_ratio_band: tuple[float, float] | None = None,
+    fuse_seam_lines: bool = False,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float, dict[str, Any]] | None:
     """One labelled-drawing attempt at a given discovered-facet
     budget: label the outline from the point cloud, run the
@@ -18147,6 +18279,8 @@ def _labelled_attempt_once(
         simplify_tol_m=_LAB_CHAIN_SIMPLIFY_TOL_M,
         curved=curved_map or None,
         reference_areas=[p.area for p in ext_fitted],
+        area_ratio_band=area_ratio_band,
+        points=points if fuse_seam_lines else None,
     )
     if surgery_stats.get("fallback_reason"):
         # Phase 5e: a surgery that fell back returns the raw
@@ -18230,6 +18364,8 @@ def _labelled_drawing_attempt(
     partition: list[Polygon],
     hull_divergent: float | None = None,
     strip: Polygon | None = None,
+    area_ratio_band: tuple[float, float] | None = None,
+    fuse_seam_lines: bool = False,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float, dict[str, Any]] | None:
     """The Phase 4 attempt, with Phase 5c facet-admission
     arbitration. Returns (polygons, graph totals, extension,
@@ -18262,6 +18398,8 @@ def _labelled_drawing_attempt(
         full = _labelled_attempt_once(
             fitted_polygons, plane_models, pitches, facet_areas_sqft,
             points, outline, partition, strip=strip,
+            area_ratio_band=area_ratio_band,
+            fuse_seam_lines=fuse_seam_lines,
         )
         if full is None:
             return None
@@ -18311,7 +18449,8 @@ def _labelled_drawing_attempt(
             candidate = _labelled_attempt_once(
                 fitted_polygons, plane_models, pitches, facet_areas_sqft,
                 points, outline, partition, max_discovered=keep,
-                strip=strip,
+                strip=strip, area_ratio_band=area_ratio_band,
+                fuse_seam_lines=fuse_seam_lines,
             )
             if candidate is None or not eligible(candidate):
                 continue
