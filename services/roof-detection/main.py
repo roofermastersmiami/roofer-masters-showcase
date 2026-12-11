@@ -15228,12 +15228,12 @@ def _assemble_rings_from_chains(
 
     Method: the chains' atomic segments form a planar straight-line
     graph; each face is walked with the keep-face-on-the-left rule
-    (at each vertex take the edge next counterclockwise from the
-    twin of the incoming edge — the DCEL successor rule; a
-    permutation on directed edges, so every walk is a cycle. The
-    clockwise variant walks the neighbouring face instead and
-    merges cycles at any junction of three or more facets —
-    Weston's V junction demonstrated it.) Zero-area sub-cycles (out-and-back spur
+    (at each vertex take the edge next clockwise from the twin of
+    the incoming edge, in this frame's handedness — verified on
+    Weston's real graph, where the counterclockwise variant
+    returns every cycle with its sign flipped; the successor map
+    is a permutation on directed edges either way, so every walk
+    is a cycle). Zero-area sub-cycles (out-and-back spur
     detours, which bound no territory) are excised from a walk; a
     repeated vertex enclosing real area is a pinched, multi-lobe
     face and refuses. Positive cycles are facet faces, owned by the
@@ -15301,11 +15301,18 @@ def _assemble_rings_from_chains(
 
     def next_vertex(u, v):
         """Vertex after v on the face kept to the LEFT of u -> v:
-        the neighbour of v next counterclockwise from the twin
-        v -> u (the DCEL successor of the twin half-edge)."""
+        the neighbour of v next clockwise from the twin v -> u.
+        Verified on Weston's real chain graph (diag29): this rule
+        decomposes it into exactly the four facet faces (+103.8 /
+        +65.0 / +50.0 / +62.9 m2 against repaired 106.0 / 67.3 /
+        50.5 / 64.8) plus the one negative exterior cycle, while
+        the counterclockwise rule returns the same five cycles
+        with every sign flipped — in this codebase's local frame
+        the clockwise-from-twin walk is the face-on-the-left one.
+        Ballantrae's graph decomposes the same way."""
         order = ccw[v]
         idx = order.index(u)
-        return order[(idx + 1) % len(order)]
+        return order[(idx - 1) % len(order)]
 
     def signed_area(cycle) -> float:
         total = 0.0
@@ -19744,10 +19751,29 @@ def _adjudicated_drawing_attempt(
             # consume. Fill negligible holes; a union whose holes
             # are material is not a single drawing domain and the
             # standard flow stands.
-            hole_area = sum(
-                Polygon(ring).area for ring in snap_union.interiors
+            #
+            # Stage J (Miramar item 2a): the gate judges VOIDS,
+            # not holes. A hole the fitted union covers is an
+            # adjudication gap — roof the fitter draws and the
+            # adjudication left unclaimed, inside the outline
+            # (Miramar: two holes of 1.31/1.79 m2 covered 89%/97%
+            # by the fitted union, plus four true pinholes; the
+            # raw hole total 3.32 m2 refused the attempt against a
+            # 0.39 m2 allowance although the uncovered remainder
+            # is 0.20 m2). Only the part of each hole the fitted
+            # union does NOT cover is void evidence, and only that
+            # sum answers to the allowance; a hole the fitted side
+            # never drew (a courtyard) keeps its full weight.
+            fitted_union = unary_union(
+                [p for p in fitted_polygons if not p.is_empty]
             )
-            if hole_area > 0.001 * snap_union.area:
+            uncovered_area = 0.0
+            for ring in snap_union.interiors:
+                hole = Polygon(ring)
+                uncovered_area += hole.area - hole.intersection(
+                    fitted_union
+                ).area
+            if uncovered_area > 0.001 * snap_union.area:
                 return None
             snap_union = Polygon(snap_union.exterior)
         partition = _partition_facets_to_outline(
