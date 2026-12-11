@@ -9907,7 +9907,45 @@ def _surgery_partition_boundaries(
             live = [ch for ch in chains if ch["snap"]]
             if not live:
                 break
-        worst = max(live, key=lambda ch: ch["hausdorff"])
+        # Stage J (Miramar item 2b): a phantom adjacency is a
+        # topology failure with a named cause — the rebuild let
+        # two facets meet across the neighbour that separates
+        # them in the tiling, because the snapped seams around
+        # that neighbour cross or pinch it out (Miramar: facets
+        # 4 and 12, strangers in the tiling, rebuilt sharing
+        # 0.84 m across facet 3). The global most-deviant veto
+        # spends the ladder's retries on unrelated chains and
+        # reaches the clamps with the crossing still snapped.
+        # When the failure is a phantom, veto first the snapped
+        # chains of the pairs that separate the two facets —
+        # their common neighbours' seams — most-deviant first
+        # within that set; the tiling's own traces then hold the
+        # junction the snap could not. Other failures keep the
+        # global order.
+        veto_pool = live
+        if reason is not None and reason.startswith(
+            "phantom_adjacency_"
+        ):
+            _tag = reason.split("_")
+            pi, pj = int(_tag[2]), int(_tag[3])
+            common = {
+                k
+                for k in range(count)
+                if (min(pi, k), max(pi, k)) in graph_pairs
+                and (min(pj, k), max(pj, k)) in graph_pairs
+            }
+            targeted = [
+                ch
+                for ch in live
+                if any(
+                    set(ch["pair"]) == {pi, k}
+                    or set(ch["pair"]) == {pj, k}
+                    for k in common
+                )
+            ]
+            if targeted:
+                veto_pool = targeted
+        worst = max(veto_pool, key=lambda ch: ch["hausdorff"])
         worst["snap"] = False
         if worst.get("straightened"):
             stats["chains_straightened"] -= 1
