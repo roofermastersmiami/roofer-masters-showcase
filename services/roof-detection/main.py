@@ -4486,13 +4486,144 @@ def _propose_from_cluster(
         if float(mask.mean()) >= PROPOSAL_MIN_INLIER_SHARE:
             out.append((model, pts[mask]))
             return
+    if os.getenv("ROOF_STAGE_TRACE"):
+        print(
+            f"TRACE propose-node: depth={depth} n={len(pts)} fit="
+            f"{'none' if fitted is None else f'share {float(fitted[1].mean()):.2f}'}",
+            flush=True,
+        )
     if depth >= 3 or len(pts) < 2 * PROPOSAL_MIN_POINTS:
         return
     left = _split_by_normals(normals)
     if left is None:
+        if os.getenv("ROOF_STAGE_TRACE"):
+            print(
+                f"TRACE propose-node: depth={depth} n={len(pts)} "
+                f"split refused (a side below the floor)",
+                flush=True,
+            )
         return
     _propose_from_cluster(pts[left], normals[left], depth + 1, out)
     _propose_from_cluster(pts[~left], normals[~left], depth + 1, out)
+
+
+def _region_grow_proposals(
+    pts: np.ndarray,
+    out: list[tuple[Any, np.ndarray]],
+    max_regions: int = 12,
+) -> None:
+    """Region-growing plane proposals over one orphan cluster
+    (Stage L item 2). The recursive normal-split proposer above
+    separates faces by normal direction alone, so inside a
+    spatially chained mega-cluster it cannot separate PARALLEL
+    facets — same normal, different intercept (a fan's repeated
+    azimuths, a front assembly echoing the main slopes): every
+    node's tight-plane inlier share stays ~0.25 and the cluster
+    yields nothing (Miramar: 785- and 317-point orphan clusters,
+    zero planes, while the fan ground sat unassigned). Region
+    growing separates by the two things that actually bound a
+    facet: spatial connectivity through neighbours, and agreement
+    with the growing region's own plane within the tight band —
+    a parallel facet at another intercept is never reached,
+    because the points between the two surfaces are on neither
+    plane. Deterministic: seeds are taken in coordinate order,
+    neighbours in (distance, index) order, and the region plane
+    is refit on a fixed schedule. Emitted (model, inliers) pairs
+    face the same duplicate check, MDL label cost and envelope
+    growth as every proposal downstream; a region that stalls
+    below the proposal floor emits nothing."""
+    from scipy.spatial import cKDTree
+
+    n = len(pts)
+    if n < PROPOSAL_MIN_POINTS:
+        return
+    order = sorted(
+        range(n),
+        key=lambda i: (
+            round(float(pts[i][0]), 3),
+            round(float(pts[i][1]), 3),
+            round(float(pts[i][2]), 3),
+        ),
+    )
+    tree = cKDTree(pts[:, :2])
+    assigned = np.zeros(n, dtype=bool)
+    regions = 0
+    for seed in order:
+        if regions >= max_regions:
+            break
+        if assigned[seed]:
+            continue
+        region = [seed]
+        in_region = np.zeros(n, dtype=bool)
+        in_region[seed] = True
+        # The seed's plane hypothesis: its local neighbourhood's
+        # least-squares plane (the same neighbourhood scale the
+        # local normals use), then the region's own refits.
+        _, nbr_idx = tree.query(pts[[seed]][:, :2], k=min(12, n))
+        seed_pts = pts[np.asarray(nbr_idx).ravel()]
+        try:
+            model = LinearRegression().fit(seed_pts[:, :2], seed_pts[:, 2])
+        except (ValueError, FloatingPointError):
+            assigned[seed] = True
+            continue
+        frontier = list(region)
+        refit_at = 24
+        while frontier:
+            cand: list[tuple[float, int]] = []
+            for idx in frontier:
+                _, near = tree.query(
+                    pts[[idx]][:, :2],
+                    k=min(16, n),
+                )
+                for j in np.asarray(near).ravel():
+                    j = int(j)
+                    if in_region[j] or assigned[j]:
+                        continue
+                    dist = float(np.hypot(
+                        pts[j][0] - pts[idx][0], pts[j][1] - pts[idx][1]
+                    ))
+                    if dist <= PROPOSAL_CLUSTER_EPS_M:
+                        cand.append((dist, j))
+            if not cand:
+                break
+            cand.sort()
+            resid = np.abs(
+                pts[:, 2] - model.predict(pts[:, :2])
+            )
+            region_resid = resid[region]
+            sigma = 1.4826 * float(np.median(region_resid)) if region else 0.0
+            band = min(0.15, max(PROPOSAL_TIGHT_RESID_M, 2.5 * sigma))
+            frontier = []
+            for _dist, j in cand:
+                if in_region[j] or assigned[j]:
+                    continue
+                if resid[j] <= band:
+                    in_region[j] = True
+                    region.append(j)
+                    frontier.append(j)
+            if len(region) >= refit_at:
+                refit_at *= 2
+                try:
+                    model = LinearRegression().fit(
+                        pts[region][:, :2], pts[region][:, 2]
+                    )
+                except (ValueError, FloatingPointError):
+                    break
+        if len(region) >= PROPOSAL_MIN_POINTS:
+            region_pts = pts[region]
+            fitted = _proposal_plane_fit(region_pts)
+            if fitted is not None:
+                fmodel, mask = fitted
+                if float(mask.mean()) >= PROPOSAL_MIN_INLIER_SHARE:
+                    out.append((fmodel, region_pts[mask]))
+                    regions += 1
+                    for j in region:
+                        assigned[j] = True
+                    continue
+        # A stalled or incoherent region still consumes its seed
+        # point so the sweep terminates; its other points stay
+        # available to later seeds.
+        assigned[seed] = True
 
 
 def _local_proposal_candidates(
@@ -4531,6 +4662,12 @@ def _local_proposal_candidates(
     else:
         orphan_mask = np.ones(len(points), dtype=bool)
     orphan_idx = np.flatnonzero(orphan_mask)
+    if os.getenv("ROOF_STAGE_TRACE"):
+        print(
+            f"TRACE proposals-diag: pool={len(points)} "
+            f"orphans={len(orphan_idx)} incumbents={len(planes)}",
+            flush=True,
+        )
     if len(orphan_idx) < PROPOSAL_MIN_POINTS:
         return []
     orphans = points[orphan_idx]
@@ -4544,8 +4681,30 @@ def _local_proposal_candidates(
             continue
         sel = labels == label
         if int(sel.sum()) < PROPOSAL_MIN_POINTS:
+            if os.getenv("ROOF_STAGE_TRACE"):
+                print(
+                    f"TRACE proposals-diag: cluster {label} size "
+                    f"{int(sel.sum())} below floor",
+                    flush=True,
+                )
             continue
+        _before = len(proposals)
         _propose_from_cluster(orphans[sel], normals[sel], 0, proposals)
+        if len(proposals) == _before:
+            # Stage L (item 2): a cluster the normal-split
+            # proposer cannot carve — parallel facets chained
+            # into one spatial blob — falls to region growing,
+            # which separates by connectivity + plane agreement.
+            # It fires only where the split proposer yielded
+            # nothing, so clusters it already reads are untouched.
+            _region_grow_proposals(orphans[sel], proposals)
+        if os.getenv("ROOF_STAGE_TRACE"):
+            print(
+                f"TRACE proposals-diag: cluster {label} size "
+                f"{int(sel.sum())} -> {len(proposals) - _before} plane(s) "
+                f"{[len(p[1]) for p in proposals[_before:]]}",
+                flush=True,
+            )
     accepted_planes = list(planes)
     out: list[dict[str, Any]] = []
     for model, inliers in sorted(
@@ -4595,6 +4754,13 @@ def _local_proposal_candidates(
             - np.minimum(1.0, (own / tau) ** 2)
         ))
         if gain <= PROPOSAL_LABEL_COST_POINTS:
+            if os.getenv("ROOF_STAGE_TRACE"):
+                print(
+                    f"TRACE proposals-diag: MDL reject inliers="
+                    f"{len(inliers)} gain={gain:.1f} <= cost "
+                    f"{PROPOSAL_LABEL_COST_POINTS}",
+                    flush=True,
+                )
             continue
         built = _candidate_from_points(inliers, model, footprint, fit_clip_m)
         for cand in built:
