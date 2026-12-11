@@ -4741,20 +4741,13 @@ def _proposal_plane_fit(
     return model, mask
 
 
-def _split_by_normals(
-    normals: np.ndarray, enforce_floor: bool = True
-) -> np.ndarray | None:
+def _split_by_normals(normals: np.ndarray) -> np.ndarray | None:
     """Deterministic spherical 2-means over local normals: seeded by
     the most-opposed pair, iterated to convergence. Returns a boolean
     mask for one side, or None when either side falls below the
     proposal floor. Faces separate by normal direction on ANY axis —
     a single principal-component cut cannot separate the north and
-    south faces of a hip roof, whose normals agree on that axis.
-    With enforce_floor=False the mask is returned regardless of the
-    sides' sizes (empty sides still refuse): the caller then lets
-    each side's own plane fit apply the floor, so a lopsided split
-    (one fittable face plus a sub-floor remainder) can still propose
-    the fittable face instead of dying whole (Stage P, item 4)."""
+    south faces of a hip roof, whose normals agree on that axis."""
     n = len(normals)
     gram = normals @ normals.T
     i, j = np.unravel_index(int(np.argmin(gram)), gram.shape)
@@ -4778,7 +4771,7 @@ def _split_by_normals(
                 return None
             centres[side] = mean / norm
     left = assign == 0
-    if enforce_floor and (
+    if (
         int(left.sum()) < PROPOSAL_MIN_POINTS
         or int((~left).sum()) < PROPOSAL_MIN_POINTS
     ):
@@ -4810,30 +4803,9 @@ def _propose_from_cluster(
             f"{'none' if fitted is None else f'share {float(fitted[1].mean()):.2f}'}",
             flush=True,
         )
-    if depth >= 3 or len(pts) < 8:
+    if depth >= 3 or len(pts) < 2 * PROPOSAL_MIN_POINTS:
         return
     left = _split_by_normals(normals)
-    if left is None:
-        # Stage P (item 4 — Heron proposal formation): the floored
-        # split vetoes the whole cluster when ONE side is sub-floor,
-        # but the floor's chartered job is per-proposal (a plane
-        # needs PROPOSAL_MIN_POINTS tight inliers to be evidence),
-        # and _proposal_plane_fit already applies it to each side.
-        # Measured at Heron: a 119-point orphan cluster (two
-        # ridge-sharing faces) fit at share 0.34 and its split died
-        # on the small side, yielding zero planes; a 47-point
-        # cluster never reached a split at all under the old
-        # 2 * PROPOSAL_MIN_POINTS node floor. Retry the split
-        # unfloored and recurse when the larger side can carry a
-        # fit; the smaller side dies at its own fit floor if it
-        # cannot. Every downstream bar (duplicate, wrinkle, MDL,
-        # adjudication on point support) is unchanged — this only
-        # lets candidates FORM.
-        left = _split_by_normals(normals, enforce_floor=False)
-        if left is not None and max(
-            int(left.sum()), int((~left).sum())
-        ) < PROPOSAL_MIN_POINTS:
-            left = None
     if left is None:
         if os.getenv("ROOF_STAGE_TRACE"):
             print(
