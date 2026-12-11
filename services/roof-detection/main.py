@@ -19184,6 +19184,36 @@ def _adjudicated_drawing_attempt(
         )
         if abs(winner_total - adjudicated_total) > 0.02 * adjudicated_total:
             return None
+        # Stage G (stated-area invariant): the labelled attempt's
+        # extension areas keep their fitted/transfer basis (the
+        # Phase 5h accounting the STANDARD path relies on), but a
+        # payload shipping this attempt states those basis numbers
+        # as the facets' areas while its rings are the rendered
+        # tiling's — at Weston the basis credited facet 1 with
+        # 656.1 sq ft against a shipped ring of 737.8, and the
+        # field-view ledger scored the pro's 804 facet DISPLACED
+        # on the stated number alone (its ring scores MATCHED).
+        # The frozen-tiling invariant is that the payload states
+        # the tiling it ships: rebase the winner's extension
+        # areas onto its final regions. Only the exact-fit case
+        # (no discovered facets in the winner) is rebased; the
+        # standard path is untouched.
+        if (
+            isinstance(lab_extension, dict)
+            and lab_extension.get("areas_sqft")
+            and len(lab_extension["areas_sqft"]) == len(lab_result)
+            and len(lab_result) == len(pitches)
+        ):
+            rebased = dict(lab_extension)
+            rebased["areas_sqft"] = [
+                float(region.area)
+                / max(math.cos(math.radians(float(pitch))), 1e-6)
+                * _SQFT_PER_SQM
+                if region is not None and not region.is_empty
+                else 0.0
+                for region, pitch in zip(lab_result, pitches)
+            ]
+            lab_extension = rebased
         return lab_result, lab_totals, lab_extension, lab_gutters
     except Exception:  # noqa: BLE001 — the attempt must never break a drawing
         return None
