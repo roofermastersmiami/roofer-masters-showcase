@@ -11564,12 +11564,26 @@ def _emitted_totals_and_classes(
     surfaces: list[dict[str, Any] | None],
     step_from_index: int,
     points: np.ndarray | None = None,
+    frame_shift: tuple[float, float] | None = None,
 ) -> tuple[dict[str, float], list[list[str]]] | None:
     """Rebuild the shipped rings in local metres and measure the
     final edge totals + per-edge classes on them (Phase 5j).
     Returns None on any doubt — the caller then ships the
     pre-emission totals and no per-edge classes, exactly the
-    pre-5j behaviour."""
+    pre-5j behaviour.
+
+    Stage H (item 3b — the frame defect): the registration shift
+    moves the SERIALIZED rings by (dx, dy) but leaves the facets'
+    plane models and the caller's point pool in the unshifted
+    frame, so every point-evidence verdict in this path (Dz,
+    phantom, perimeter step) judged borders against a cloud
+    offset by the registration vector — at Weston 1.07 m, worth
+    ~0.5 m of phantom dz along the seams, the "systematic bias"
+    Stage G measured and routed around. `frame_shift` carries
+    the applied registration translation; the pool is shifted by
+    it and each plane's intercept is re-expressed in the shifted
+    frame (c - a*dx - b*dy), so rings, planes and points share
+    one frame here — the frame the drawing actually ships in."""
     try:
         polygons: list[Polygon] = []
         for facet in facets:
@@ -11593,6 +11607,15 @@ def _emitted_totals_and_classes(
             tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
             for facet in facets
         ]
+        if frame_shift is not None:
+            dx, dy = frame_shift
+            plane_models = [
+                (a, b, c - a * dx - b * dy) for a, b, c in plane_models
+            ]
+            if points is not None:
+                points = points.copy()
+                points[:, 0] += dx
+                points[:, 1] += dy
         pitches = [float(facet["pitch_degrees"]) for facet in facets]
         curved = {
             i: surf for i, surf in enumerate(surfaces) if surf is not None
@@ -22834,6 +22857,7 @@ def _facets_from_local_points(
     # tolerance, max shift). Polygon pitches come from the finished
     # facets in shipped order, so the fit still excludes near-flat
     # appendage polygons (see _registration_fit_polygons).
+    reg_applied_shift: tuple[float, float] | None = None
     if registration:
         def _shipped_ring_polygons() -> tuple[list[Polygon], list[float]]:
             polygons: list[Polygon] = []
@@ -22903,6 +22927,13 @@ def _facets_from_local_points(
                 reg_info["magnitude_m"] = 0.0
             if registration_out is not None:
                 registration_out.update(reg_info)
+            if reg_info.get("applied"):
+                # Stage H: the emitted measurement below runs on
+                # the shifted rings; it needs the shift to bring
+                # its planes/points into the same frame.
+                reg_applied_shift = (
+                    float(reg_info["dx_m"]), float(reg_info["dy_m"])
+                )
     # Fix (b) — headline from the emitted rings (baseline audit
     # 2026-12-07): when the drawing partition is ready and covers
     # every facet, each facet's reported area is recomputed from
@@ -23013,6 +23044,7 @@ def _facets_from_local_points(
             all_facets, to_local, facet_surfaces,
             step_from_index=n_fitted_facets,
             points=unique_points,
+            frame_shift=reg_applied_shift,
         )
         if emitted is not None:
             emitted_totals, emitted_classes = emitted
