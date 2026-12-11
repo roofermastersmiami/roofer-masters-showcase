@@ -15412,9 +15412,20 @@ def _assemble_rings_from_chains(
         return common.pop() if common and len(common) == 1 else None
 
     faces: dict[int, dict[str, Any]] = {}
+    orphans: list[dict[str, Any]] = []
     for outer in outers:
         owner = cycle_owner(outer["verts"])
-        if owner is None or owner in faces:
+        if owner is None:
+            # A face whose boundary carries one edge the sampler
+            # labelled across a hairline gap (Weston: facet 0's
+            # face walks one segment of facet 2's perimeter chain,
+            # because facet 0's corner was repaired ONTO that
+            # chain — the 1 cm side probe found the gap, not
+            # facet 0, across it). The labels cannot name the
+            # owner; the area evidence below decides, or refuses.
+            orphans.append(outer)
+            continue
+        if owner in faces:
             if trace:
                 print("[cond] assembly refused: owner", owner, flush=True)
             return None
@@ -15425,6 +15436,37 @@ def _assemble_rings_from_chains(
                       flush=True)
             return None
         faces[owner] = outer
+    for outer in orphans:
+        cyc = outer["verts"]
+        named = set()
+        for a, b in zip(cyc, cyc[1:] + cyc[:1]):
+            named |= set(edge_pair[frozenset((a, b))]) - {-1}
+        area = abs(outer["area"])
+        candidates = [
+            idx
+            for idx in named
+            if idx not in faces
+            and MIN_FACET_REMAINING_FRACTION * originals[idx].area
+            <= area
+            <= 1.10 * originals[idx].area
+        ]
+        if len(candidates) != 1:
+            if trace:
+                print(
+                    "[cond] assembly refused: orphan owner candidates",
+                    candidates,
+                    "cycle pairs",
+                    [
+                        sorted(edge_pair[frozenset((a, b))])
+                        for a, b in zip(cyc, cyc[1:] + cyc[:1])
+                    ],
+                    flush=True,
+                )
+            return None
+        outer["polygon"] = Polygon(cyc)
+        if outer["polygon"].is_empty or not outer["polygon"].is_valid:
+            return None
+        faces[candidates[0]] = outer
     if set(faces) != set(range(len(originals))):
         return None
 
@@ -15492,7 +15534,16 @@ def _assemble_rings_from_chains(
     from shapely.ops import unary_union
 
     union_area = unary_union(assembled).area
-    if union_area < 0.99 * outline.area or union_area > 1.01 * outline.area:
+    # Coverage band [0.96, 1.01], not the rebuild's tighter one:
+    # the assembled rings are CHORDS where the outline is a raster
+    # trace — the straightener's own accepted deviation (0.30 m)
+    # cuts corner area the trace carried, and doubled traces leave
+    # hairline gap bands the graph walks as exterior (Weston:
+    # assembled 281.8 m2 against the 288.6 m2 outline, 0.976, every
+    # facet individually in band). A lost or doubled face moves
+    # the union far past this band; the per-facet band above and
+    # the certifier remain the per-facet protection.
+    if union_area < 0.96 * outline.area or union_area > 1.01 * outline.area:
         if trace:
             print("[cond] assembly refused: coverage", round(union_area, 2),
                   "vs outline", round(outline.area, 2), flush=True)
