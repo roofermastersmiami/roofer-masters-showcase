@@ -15682,29 +15682,42 @@ def _lab_component_floater(
         return False
     owners, counts = np.unique(lab, return_counts=True)
     top = int(np.argmax(counts))
-    if float(counts[top]) < 0.95 * len(lab):
-        return False
-    owner = int(owners[top])
-    if owner >= len(planes):
-        return False
+    share = float(counts[top]) / len(lab) if len(lab) else 0.0
+    owner = int(owners[top]) if len(owners) else -1
     xs_g, ys_g = grid.centres()
     area_m2 = float(comp.sum()) * grid.cell**2
-    if area_m2 * _SQFT_PER_SQM >= 150.0:
-        return False
     structure = np.ones((3, 3), dtype=int)
     ring = ndimage.binary_dilation(comp, structure=structure) & ~comp
     ring_lab = labels[ring]
-    if len(ring_lab) == 0 or (ring_lab < 0).any():
-        return False
-    if not bool((ring_lab == owner).all()):
-        return False
-    pa, pb, pc = planes[owner]
-    offs = (
-        (plane_new[0] - pa) * xs_g[comp]
-        + (plane_new[1] - pb) * ys_g[comp]
-        + (plane_new[2] - pc)
+    ring_pure = bool(
+        len(ring_lab) and not (ring_lab < 0).any()
+        and (ring_lab == owner).all()
     )
-    return bool(len(offs) and float(offs.min()) > 0.05)
+    min_off = None
+    if 0 <= owner < len(planes):
+        pa, pb, pc = planes[owner]
+        offs = (
+            (plane_new[0] - pa) * xs_g[comp]
+            + (plane_new[1] - pb) * ys_g[comp]
+            + (plane_new[2] - pc)
+        )
+        min_off = float(offs.min()) if len(offs) else None
+    verdict = bool(
+        share >= 0.95
+        and 0 <= owner < len(planes)
+        and area_m2 * _SQFT_PER_SQM < 150.0
+        and ring_pure
+        and min_off is not None
+        and min_off > 0.05
+    )
+    if os.getenv("ROOF_STAGE_TRACE"):
+        print(
+            f"TRACE floater-test: share={share:.2f} owner={owner} "
+            f"area_sqft={area_m2 * _SQFT_PER_SQM:.1f} ring_pure={ring_pure} "
+            f"min_off={min_off} -> {'FLOATER' if verdict else 'keep'}",
+            flush=True,
+        )
+    return verdict
 
 
 def _lab_discover_planes(

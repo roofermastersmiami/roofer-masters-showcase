@@ -177,6 +177,7 @@ def certify_payload(
     # sides agree on — and holds the totals to those.
     seg_classes: dict = {}
     seg_lengths: dict = {}
+    any_classes = False
     for facet in facets:
         classes = facet.get("edge_classes") or []
         ring = facet.get("boundary_latlon") or []
