@@ -21717,16 +21717,20 @@ def _resolve_multipart_regions(
     points at a 1.64 m median residual (the certification's
     unexplained-facet defect). When the part holds enough measured
     points to speak, the move is adjudicated in the adjudication's
-    own currency: a receiver is eligible only if its plane
-    explains the part's points within the labelling's evidence
-    tolerance AND better than the part's own facet plane does;
-    among eligible receivers the best explanation wins (longest
-    border breaks ties). A part no neighbour explains better than
-    its owner stays with its owner — the surgery's reassignment,
-    working on rebuilt faces, gets the final say, and a facet the
-    evidence will not let anyone else own is never dealt away on
-    geometry alone. Parts too point-poor for evidence keep the
-    geometric rule: no measurement contradicts the move."""
+    own currency, in three cases:
+    (1) a receiver whose plane explains the part's points within
+    the labelling's evidence tolerance AND better than the part's
+    own facet plane does takes it — best explanation wins, longest
+    border breaks ties;
+    (2) a part its own plane does NOT explain within tolerance is
+    unclaimed ground (the labelling dealt it by completion, not
+    evidence): it goes to the best-explaining neighbour whatever
+    the margin — no divorce, because the owner never explained it;
+    (3) a part its own plane explains and no neighbour beats is a
+    genuine second patch of its facet: it stays, and the surgery's
+    reassignment, working on rebuilt faces, gets the final say.
+    Parts too point-poor for evidence keep the geometric rule: no
+    measurement contradicts the move."""
     from shapely.ops import unary_union
 
     regions = list(regions)
@@ -21759,20 +21763,35 @@ def _resolve_multipart_regions(
                         part, plane_models[i], points
                     )
                     if own_med is not None:
-                        eligible: list[tuple[float, float, int]] = []
+                        scored: list[tuple[float, float, int]] = []
                         for shared, k in candidates:
                             med = _part_point_median_residual(
                                 part, plane_models[k], points
                             )
-                            if (
-                                med is not None
-                                and med <= _LAB_EVIDENCE_RESID_M
-                                and med < own_med
-                            ):
-                                eligible.append((med, -shared, k))
+                            if med is not None:
+                                scored.append((med, -shared, k))
+                        eligible = [
+                            entry for entry in scored
+                            if entry[0] <= _LAB_EVIDENCE_RESID_M
+                            and entry[0] < own_med
+                        ]
                         if eligible:
                             eligible.sort()
                             best_k = eligible[0][2]
+                        elif own_med > _LAB_EVIDENCE_RESID_M and scored:
+                            # Unclaimed ground: the owner's plane
+                            # does not explain the part either, so
+                            # the best explanation available owns
+                            # it — the move contradicts no evidence.
+                            scored.sort()
+                            best_k = scored[0][2]
+                            _attempt_trace(
+                                f"multipart: unclaimed part of facet "
+                                f"{i} ({part.area * _SQFT_PER_SQM:.1f} "
+                                f"sq ft, own median {own_med:.3f} m) "
+                                f"dealt to best-explaining facet "
+                                f"{best_k} (median {scored[0][0]:.3f} m)"
+                            )
                         else:
                             _attempt_trace(
                                 f"multipart: part of facet {i} "
