@@ -1048,28 +1048,72 @@ async def _cross_checked_footprint(
     """Re-run footprint selection from the alternate geocoder's point
     when the first selection is weak, returning the stronger result.
 
-    Stage M (fix32) item 1: geocode_with_provenance races two general
-    providers (Nominatim first, Census on failure), and their points
-    for the same address can sit ~26 m apart — far enough that
-    footprint candidate selection, which trusts the point, flips to a
-    neighbouring building (measured in Stage M's baseline work: Maria
-    and Francisco both changed buildings between runs of identical
-    code, purely on which provider answered). Selection given a point
-    is deterministic, so the instability lives entirely in which
-    point arrives. When the first point's selection is strong
-    (containment or address-attribute evidence) it stands untouched.
-    When it is weak — a proximity pick with no direct evidence — the
-    other provider's point gets its own selection run, and the
-    stronger of the two selections wins. County address-point
-    resolutions (Broward) are official records, not provider races,
-    and are never second-guessed here. Returns None when the first
-    selection stands.
+    Stage M (fix32) item 1: the address point a run is built on is
+    not stable across runs of identical code. geocode_with_provenance
+    tries the county address-point resolver first, then Nominatim,
+    then Census — and the county resolver returns None on ANY
+    transient provider error, so a run silently falls through to a
+    general provider whose street point can sit ~26 m away, outside
+    every footprint, where candidate selection (which trusts the
+    point) picks whichever building is nearest — measured in Stage
+    M's baseline work: Maria and Francisco both changed buildings
+    between runs, and Miramar flipped to a neighbouring building
+    whenever the Broward County Address Points lookup failed, while
+    its point (25.9802281, -80.3997821, folio-matched) selects the
+    correct candidate with a containment score of 150. Selection
+    given a point is deterministic, so the instability lives
+    entirely in which point arrives. When the first point's
+    selection is strong (containment or address-attribute evidence)
+    it stands untouched. When it is weak — a proximity pick with no
+    direct evidence — the check retries the county resolver (its
+    first failure may have been transient) and the other general
+    provider, runs selection from each recovered point, and the
+    strongest selection wins. A first selection that itself came
+    from the county resolver is an official record and is never
+    second-guessed here. Returns None when the first selection
+    stands.
     """
     source = str(address_provenance.get("source") or "")
     if "Broward" in source or "County" in source:
         return None
     if _footprint_selection_is_strong(footprint_meta):
         return None
+    first_strength = _footprint_selection_strength(footprint_meta)
+    best: tuple[Polygon, dict[str, Any], float, str, float, float] | None = None
+
+    async def _consider(
+        point: tuple[float, float, str] | None, provider_name: str
+    ) -> None:
+        nonlocal best
+        if point is None:
+            return
+        cand_lat, cand_lon, _matched = point
+        try:
+            cand_footprint, cand_meta = await get_footprint(
+                cand_lat, cand_lon, address
+            )
+        except Exception:  # noqa: BLE001 — never lose a selection to the check
+            return
+        cand_strength = _footprint_selection_strength(cand_meta)
+        if cand_strength > first_strength and (
+            best is None or cand_strength > best[2]
+        ):
+            best = (cand_footprint, cand_meta, cand_strength,
+                    provider_name, cand_lat, cand_lon)
+
+    # The county address-point retry comes first: when it answers at
+    # all, its folio-matched site point is the strongest evidence
+    # available for the address.
+    try:
+        county_match = await resolve_broward_address_point(address)
+    except Exception:  # noqa: BLE001 — the resolver already swallows provider errors
+        county_match = None
+    if county_match is not None:
+        c_lat, c_lon, c_matched, c_provenance = county_match
+        await _consider(
+            (c_lat, c_lon, c_matched),
+            str(c_provenance.get("source") or "Broward County Address Points"),
+        )
     alternate: tuple[float, float, str] | None = None
     alternate_source = ""
     try:
@@ -1080,19 +1124,12 @@ async def _cross_checked_footprint(
             alt_lat, alt_lon, alt_matched = await _geocode_census(address)
             alternate = (alt_lat, alt_lon, alt_matched)
             alternate_source = "US Census Geocoder"
-    except Exception:  # noqa: BLE001 — a failed cross-check keeps the first selection
+    except Exception:  # noqa: BLE001 — a failed alternate keeps the first selection
+        alternate = None
+    await _consider(alternate, alternate_source)
+    if best is None:
         return None
-    if alternate is None:
-        return None
-    alt_lat, alt_lon, _alt_matched = alternate
-    try:
-        alt_footprint, alt_meta = await get_footprint(alt_lat, alt_lon, address)
-    except Exception:  # noqa: BLE001 — same: never lose a selection to the check
-        return None
-    first_strength = _footprint_selection_strength(footprint_meta)
-    alt_strength = _footprint_selection_strength(alt_meta)
-    if alt_strength <= first_strength:
-        return None
+    alt_footprint, alt_meta, alt_strength, alt_source, alt_lat, alt_lon = best
     selection = alt_meta.get("selection")
     if isinstance(selection, dict):
         selection["cross_check"] = {
@@ -1100,7 +1137,7 @@ async def _cross_checked_footprint(
             "first_provider": source,
             "first_score": None if first_strength == float("-inf") else first_strength,
             "first_candidate_id": footprint_meta.get("candidate_id"),
-            "alternate_provider": alternate_source,
+            "alternate_provider": alt_source,
             "alternate_score": alt_strength,
             "alternate_point": {"lat": alt_lat, "lon": alt_lon},
         }
@@ -4910,12 +4947,16 @@ def _local_proposal_candidates(
             )
             _cx, _cy = inliers[:, 0].mean(), inliers[:, 1].mean()
             _sep = abs((a - _pa) * _cx + (b - _pb) * _cy + (c - _pc))
+            _own_median_resid = float(np.median(np.abs(
+                inliers[:, 2] - (a * inliers[:, 0] + b * inliers[:, 1] + c)
+            )))
             if _angle < 10.0 and _sep < 0.50:
                 _attempt_trace(
                     f"proposal rejected (wrinkle): angle "
                     f"{_angle:.2f} deg sep {_sep:.3f} m vs best-other "
                     f"plane {_best} (median resid "
-                    f"{_resid_by_plane[_best]:.3f} m), "
+                    f"{_resid_by_plane[_best]:.3f} m, own median resid "
+                    f"{_own_median_resid:.3f} m), "
                     f"inliers {len(inliers)}"
                 )
                 continue
