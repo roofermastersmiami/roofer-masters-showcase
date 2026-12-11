@@ -1114,6 +1114,23 @@ async def _cross_checked_footprint(
             (c_lat, c_lon, c_matched),
             str(c_provenance.get("source") or "Broward County Address Points"),
         )
+    # Stage N (item 5): the Miami-Dade county retry — the same
+    # county-grade evidence for Miami-Dade addresses, whose general
+    # geocoder points can sit nearer a neighbour than the correct
+    # building (Francisco). A Broward hit above already outranks
+    # everything; the two county layers cover disjoint counties, so
+    # a second county answer can only arrive where the first had
+    # nothing to say.
+    try:
+        md_match = await resolve_miamidade_address_point(address)
+    except Exception:  # noqa: BLE001 — the resolver already swallows provider errors
+        md_match = None
+    if md_match is not None:
+        m_lat, m_lon, m_matched, m_provenance = md_match
+        await _consider(
+            (m_lat, m_lon, m_matched),
+            str(m_provenance.get("source") or "Miami-Dade County Property Layer"),
+        )
     alternate: tuple[float, float, str] | None = None
     alternate_source = ""
     try:
@@ -1242,9 +1259,113 @@ async def resolve_broward_address_point(address: str) -> tuple[float, float, str
         return None
 
 
+async def resolve_miamidade_address_point(address: str) -> tuple[float, float, str, dict[str, Any]] | None:
+    """Resolve a street address against Miami-Dade County's official
+    property layer (MD_LandInformation, Property (PaGis)) — the same
+    public layer the CRM's parcel code queries for folios.
+
+    Stage N (item 5): Broward addresses have had a county-grade
+    resolver (above) while Miami-Dade selections still depended on
+    the two general geocoders, whose street points can sit ~28 m
+    from the correct building and nearer a neighbour — measured on
+    Francisco, where the correct footprint candidate then carries
+    no containment, attribute or parcel evidence under either
+    point and no honest selection rule picks it. The county parcel
+    record for an exact site-address match is the county-grade
+    evidence for where the address sits; the returned point is the
+    parcel's point-on-surface, which for a single-parcel house
+    lands inside its building footprint. Acceptance mirrors the
+    Broward resolver's conservatism: exact normalized-address
+    equality, a single active non-condo record with a well-formed
+    folio, county bounds — anything else returns None and the
+    general providers stand."""
+    street_line = address.split(",", 1)[0].strip()
+    tokens = re.findall(r"[A-Za-z0-9]+", street_line.upper())
+    if len(tokens) < 3 or not tokens[0].isdigit():
+        return None
+    house_number = tokens[0]
+    zip_match = re.search(r"\b(\d{5})(?:-\d{4})?\s*$", address.strip())
+    where = f"TRUE_SITE_ADDR LIKE '{house_number} %'"
+    if zip_match:
+        where += f" AND TRUE_SITE_ZIP_CODE LIKE '{zip_match.group(1)}%'"
+    url = (
+        "https://gisweb.miamidade.gov/arcgis/rest/services/"
+        "MD_LandInformation/MapServer/24/query"
+    )
+    params = {
+        "where": where,
+        "outFields": (
+            "FOLIO,TRUE_SITE_ADDR,TRUE_SITE_CITY,"
+            "TRUE_SITE_ZIP_CODE,CONDO_FLAG,CANCEL_FLAG"
+        ),
+        "returnGeometry": "true",
+        "outSR": "4326",
+        "resultRecordCount": "25",
+        "f": "json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0), headers={"User-Agent": USER_AGENT}) as client:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+            payload = response.json()
+        if payload.get("error"):
+            return None
+        requested = _normalize_street_address(street_line)
+        matches = []
+        for feature in payload.get("features", []):
+            attrs = feature.get("attributes") or {}
+            if str(attrs.get("CANCEL_FLAG") or "").strip() not in ("", "N", "0"):
+                continue
+            if str(attrs.get("CONDO_FLAG") or "").strip() not in ("", "N", "0"):
+                continue
+            folio = str(attrs.get("FOLIO") or "").strip()
+            if not re.fullmatch(r"\d{13}", folio):
+                continue
+            candidate_address = attrs.get("TRUE_SITE_ADDR") or ""
+            if _normalize_street_address(str(candidate_address)) != requested:
+                continue
+            geometry = feature.get("geometry") or {}
+            rings = geometry.get("rings") or []
+            ring_polys = []
+            for ring in rings:
+                if len(ring) >= 4:
+                    try:
+                        ring_polys.append(Polygon(ring))
+                    except Exception:  # noqa: BLE001 — a bad ring voids the record
+                        ring_polys = []
+                        break
+            if not ring_polys:
+                continue
+            from shapely.ops import unary_union
+
+            parcel = unary_union(ring_polys)
+            if parcel.is_empty:
+                continue
+            point = parcel.representative_point()
+            lon, lat = float(point.x), float(point.y)
+            if not (-80.99 <= lon <= -80.09 and 25.11 <= lat <= 26.05):
+                continue
+            matches.append((lat, lon, str(candidate_address), {
+                "source": "Miami-Dade County Property Layer",
+                "folio_number": folio,
+                "city": attrs.get("TRUE_SITE_CITY"),
+                "zip_code": attrs.get("TRUE_SITE_ZIP_CODE"),
+            }))
+        # Multiple exact records are not silently collapsed into
+        # one coordinate (the Broward resolver's rule).
+        return matches[0] if len(matches) == 1 else None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        # County GIS is an enhancement, never a single point of failure.
+        return None
+
+
 async def geocode_with_provenance(address: str) -> tuple[float, float, str, dict[str, Any]]:
     """Resolve an address once and retain the provider evidence for diagnostics."""
     county_match = await resolve_broward_address_point(address)
+    if county_match:
+        lat, lon, matched_address, provenance = county_match
+        return lat, lon, matched_address, dict(provenance)
+    county_match = await resolve_miamidade_address_point(address)
     if county_match:
         lat, lon, matched_address, provenance = county_match
         return lat, lon, matched_address, dict(provenance)
