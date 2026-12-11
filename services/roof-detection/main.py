@@ -7601,10 +7601,16 @@ def _apply_appendage_growth(
             # payload stays one partition and the facet's stated
             # area stays its own ring's measure. The carve keeps
             # the largest surviving part when the difference splits
-            # the ring; a facet whose ring would be halved or
-            # emptied by the cut keeps its ring and the area-only
-            # carve (the pre-Stage-M behaviour) rather than lose
-            # its territory to a bookkeeping operation.
+            # the ring. The guard is the pipeline's own minimum
+            # facet area, not a fraction of the ring: the case this
+            # carve exists for is a facet whose DRAWING ring is
+            # mostly the cover's ground (SW302 facet 3: ring 124.0
+            # sq ft of which the grown cover owns ~84 — the true
+            # remainder, 39.8 sq ft, is a third of the ring but a
+            # real facet, well above the minimum). A remainder
+            # below the minimum facet area keeps the area-only
+            # carve (the pre-Stage-M behaviour) rather than ship a
+            # sub-minimum sliver as a facet ring.
             carved_ring = False
             try:
                 ring_xy = [
@@ -7616,7 +7622,10 @@ def _apply_appendage_growth(
                 parts = _polygon_parts(remainder)
                 if parts:
                     keep = max(parts, key=lambda part: float(part.area))
-                    if float(keep.area) >= 0.5 * float(ring_poly.area):
+                    if (
+                        float(keep.area) / cos_pitch * _SQFT_PER_SQM
+                        >= MIN_FACET_AREA_SQFT
+                    ):
                         pa, pb, pc = facet["plane_model"][
                             "z_equals_ax_plus_by_plus_c"
                         ]
