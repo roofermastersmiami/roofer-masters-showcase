@@ -15560,6 +15560,69 @@ def _assemble_rings_from_chains(
                 print("[cond] assembly refused: invalid holed polygon",
                       index, flush=True)
             return None
+        assembled.append(polygon)
+    for i in range(len(assembled)):
+        for j in range(i + 1, len(assembled)):
+            if assembled[i].intersection(assembled[j]).area > 1e-6:
+                if trace:
+                    print("[cond] assembly refused: overlap", i, j,
+                          flush=True)
+                return None
+    from shapely.ops import unary_union
+
+    # Remainder absorption: chain editing moves vertices (the
+    # straightener's seam endpoint can land centimetres inside
+    # the outline; chords cut corners the trace carried), so the
+    # walked faces can leave pieces of the outline uncovered.
+    # A piece the INPUT tiling assigns to exactly one facet —
+    # its representative point inside that facet's own polygon
+    # and no other — is restored to that facet: the tiling is
+    # the territory authority and the assembly may not shrink
+    # it (the exact-tiling suite fixture pins this: a seam
+    # straightened to (19.95, 9.958) strands a 0.3 m2 sliver of
+    # the right facet along the outline, and the conditioned
+    # tiling must still union to the outline exactly). The
+    # piece is simplified at the chains' own tolerance before
+    # the union so its raster trace does not re-enter the ring;
+    # a piece no input polygon claims (a hairline gap between
+    # doubled traces) or that two polygons claim stays
+    # uncovered, and the coverage band below judges what is
+    # left. A union that would fragment the facet's ring is
+    # refused the same way.
+    remainder = outline.difference(unary_union(assembled))
+    if not remainder.is_empty:
+        pieces = _polygon_parts(remainder)
+        pieces.sort(
+            key=lambda part: (
+                part.representative_point().x,
+                part.representative_point().y,
+            )
+        )
+        for piece in pieces:
+            probe = piece.representative_point()
+            owners = [
+                idx
+                for idx, original in enumerate(originals)
+                if original.covers(probe)
+            ]
+            if len(owners) != 1:
+                continue
+            owner = owners[0]
+            simplified = piece.simplify(
+                EMISSION_CHAIN_SIMPLIFY_TOL_M, preserve_topology=True
+            )
+            if (
+                simplified.is_empty
+                or simplified.geom_type != "Polygon"
+                or simplified.area < 0.9 * piece.area
+            ):
+                simplified = piece
+            merged = unary_union([assembled[owner], simplified])
+            if merged.geom_type != "Polygon" or not merged.is_valid:
+                continue
+            assembled[owner] = merged
+    for index, original in enumerate(originals):
+        polygon = assembled[index]
         if (
             polygon.area
             < MIN_FACET_REMAINING_FRACTION * original.area - 1e-9
@@ -15570,7 +15633,6 @@ def _assemble_rings_from_chains(
                       round(polygon.area, 2), "vs", round(original.area, 2),
                       flush=True)
             return None
-        assembled.append(polygon)
     for i in range(len(assembled)):
         for j in range(i + 1, len(assembled)):
             if assembled[i].intersection(assembled[j]).area > 1e-6:
@@ -15578,7 +15640,6 @@ def _assemble_rings_from_chains(
                     print("[cond] assembly refused: overlap", i, j,
                           flush=True)
                 return None
-    from shapely.ops import unary_union
 
     union_area = unary_union(assembled).area
     # Coverage band [0.96, 1.01], not the rebuild's tighter one:
