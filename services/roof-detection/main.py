@@ -20259,14 +20259,23 @@ def _adjudicated_drawing_attempt(
         snap_union = unary_union(
             [p for p in adjudicated_polygons if not p.is_empty]
         )
-        if snap_union.is_empty or snap_union.geom_type != "Polygon":
-            _attempt_trace(
-                f"refuse: snapshot union is "
-                f"{'empty' if snap_union.is_empty else snap_union.geom_type}, "
-                f"not a single Polygon"
-            )
+        if snap_union.is_empty:
+            _attempt_trace("refuse: snapshot union is empty")
             return None
-        if snap_union.interiors:
+        # Stage L: the snapshot union may legitimately have
+        # several connected components — a facet whose adjudicated
+        # territory is severed from the main body by ground the
+        # adjudication assigned elsewhere (Miramar: a 173 plan
+        # sq ft fragment of a repeated plane, cut off when the
+        # region-growing grafts completed the fan). A tiling with
+        # two components is still one tiling; each component is a
+        # drawing domain in its own right (the same treatment the
+        # scope rule gives separate structures), so the attempt
+        # runs per component and the winners assemble. Refusing
+        # the whole attempt over the component count starved the
+        # charter's source of truth and shipped the fallback.
+        parts = _polygon_parts(snap_union)
+        if any(part.interiors for part in parts):
             # The support raster's cell-union borders leave
             # pinhole gaps between facets (Weston: five holes
             # totalling 0.05% of the union). They are raster
@@ -20293,48 +20302,160 @@ def _adjudicated_drawing_attempt(
             fitted_union = unary_union(
                 [p for p in fitted_polygons if not p.is_empty]
             )
-            uncovered_area = 0.0
-            for ring in snap_union.interiors:
-                hole = Polygon(ring)
-                uncovered_area += hole.area - hole.intersection(
-                    fitted_union
-                ).area
-            if uncovered_area > 0.001 * snap_union.area:
-                _attempt_trace(
-                    f"refuse: uncovered hole area {uncovered_area:.3f} m2 "
-                    f"> allowance {0.001 * snap_union.area:.3f} m2"
-                )
-                return None
-            snap_union = Polygon(snap_union.exterior)
-        partition = _partition_facets_to_outline(
-            adjudicated_polygons, snap_union
+            filled_parts: list[Polygon] = []
+            for part in parts:
+                if not part.interiors:
+                    filled_parts.append(part)
+                    continue
+                uncovered_area = 0.0
+                for ring in part.interiors:
+                    hole = Polygon(ring)
+                    uncovered_area += hole.area - hole.intersection(
+                        fitted_union
+                    ).area
+                if uncovered_area > 0.001 * part.area:
+                    _attempt_trace(
+                        f"refuse: uncovered hole area "
+                        f"{uncovered_area:.3f} m2 > allowance "
+                        f"{0.001 * part.area:.3f} m2"
+                    )
+                    return None
+                filled_parts.append(Polygon(part.exterior))
+            parts = filled_parts
+        if len(parts) == 1:
+            return _tiling_attempt_on_domain(
+                adjudicated_polygons, plane_models, pitches,
+                adjudicated_areas_sqft, points, parts[0],
+            )
+        return _tiling_attempt_multi_part(
+            adjudicated_polygons, plane_models, pitches,
+            adjudicated_areas_sqft, points, parts,
         )
-        if len(partition) != len(adjudicated_polygons) or any(
+    except Exception as exc:  # noqa: BLE001 — the attempt must never break a drawing
+        _attempt_trace(f"refuse: exception {type(exc).__name__}: {exc}")
+        return None
+
+
+def _single_facet_domain_render(
+    surgeried: list[Polygon],
+    planes: list[tuple[float, float, float]],
+    pitches: list[float],
+    outline: Polygon,
+) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float, dict[str, Any]] | None:
+    """The drawing of a one-facet tiling domain: the facet's own
+    rendered ring, with the labelled path's own instruments
+    (sliver excision, graph edge totals, tiling gutters,
+    divergent ruler) applied to it. Returns the labelled
+    attempt's 5-tuple shape or None. There are no seams to
+    correct and no facets to discover inside a domain the
+    adjudication settled as a single facet; anything the
+    instruments cannot measure refuses, as everywhere else."""
+    try:
+        if len(surgeried) != 1:
+            return None
+        result = _excise_outline_slivers(list(surgeried), outline)
+        if (
+            len(result) != 1
+            or result[0] is None
+            or result[0].is_empty
+            or result[0].geom_type != "Polygon"
+        ):
+            _attempt_trace("single-facet render: ring did not survive")
+            return None
+        region = result[0]
+        area = (
+            float(region.area)
+            / max(math.cos(math.radians(float(pitches[0]))), 1e-6)
+            * _SQFT_PER_SQM
+        )
+        totals = _graph_edge_totals(
+            [region], planes, pitches, outline, step_from_index=1
+        )
+        try:
+            gutters = _compute_gutters_on_tiling(
+                [region], planes, pitches, [area], outline,
+                step_from_index=1,
+            )
+        except Exception:  # noqa: BLE001 — gutters never void a drawing
+            gutters = {}
+        extension = {
+            "areas_sqft": [area],
+            "discovered": [],
+            "stats": {"discovered": 0, "single_facet_domain": 1},
+        }
+        divergent = _divergent_seam_ft([region], planes, outline)
+        return [region], totals, extension, divergent, gutters
+    except Exception as exc:  # noqa: BLE001 — a render must never break a drawing
+        _attempt_trace(
+            f"single-facet render: exception {type(exc).__name__}: {exc}"
+        )
+        return None
+
+
+def _tiling_attempt_on_domain(
+    adj_polys: list[Polygon],
+    planes: list[tuple[float, float, float]],
+    domain_pitches: list[float],
+    adj_areas: list[float],
+    points: np.ndarray,
+    outline: Polygon,
+) -> tuple[list[Polygon], dict[str, float], dict[str, Any], dict[str, Any]] | None:
+    """Render ONE connected component of the adjudicated tiling.
+
+    Extracted from _adjudicated_drawing_attempt (Stage L): the
+    partition/surgery/labelling pipeline for a single drawing
+    domain, with conservation judged against the domain's own
+    adjudicated subtotal. Single-component tilings take exactly
+    this path (their subtotal is the tiling total, so behaviour
+    is unchanged); multi-component tilings run it per component
+    and assemble (see _tiling_attempt_multi_part).
+    """
+    try:
+        domain_total = float(sum(adj_areas))
+        partition = _partition_facets_to_outline(
+            adj_polys, outline
+        )
+        if len(partition) != len(adj_polys) or any(
             region.is_empty for region in partition
         ):
             _attempt_trace("refuse: snapshot partition incomplete")
             return None
         surgeried, _stats = _surgery_partition_boundaries(
-            partition, plane_models, pitches, snap_union
+            partition, planes, domain_pitches, outline
         )
-        if len(surgeried) != len(adjudicated_polygons) or any(
+        if len(surgeried) != len(adj_polys) or any(
             region.is_empty for region in surgeried
         ):
             _attempt_trace("refuse: snapshot surgery incomplete")
             return None
         hull_divergent = _divergent_seam_ft(
-            surgeried, plane_models, snap_union
+            surgeried, planes, outline
         )
-        labelled = _labelled_drawing_attempt(
-            adjudicated_polygons,
-            plane_models,
-            pitches,
-            adjudicated_areas_sqft,
-            points,
-            snap_union,
-            partition,
-            hull_divergent=hull_divergent,
-            strip=Polygon(),
+        if len(adj_polys) == 1:
+            # A single-facet domain has no seams for the labelled
+            # machinery to rebuild — its surgery refuses outright
+            # ("fewer_than_two_partitioned_facets") — and none are
+            # needed: the drawing of a lone adjudicated facet is
+            # its own rendered territory, with totals and gutters
+            # measured on that ring by the same instruments the
+            # labelled path uses. The shared acceptance checks
+            # below (divergent, disjointness, conservation, the
+            # stated-area rebase) judge it exactly as they judge
+            # a labelled winner.
+            labelled = _single_facet_domain_render(
+                surgeried, planes, domain_pitches, outline
+            )
+        else:
+            labelled = _labelled_drawing_attempt(
+                adj_polys,
+                planes,
+                domain_pitches,
+                adj_areas,
+                points,
+                outline,
+                partition,
+                hull_divergent=hull_divergent,
+                strip=Polygon(),
             # Stage D (item 1): this attempt renders the FROZEN
             # adjudicated tiling; its surgery must conserve each
             # facet's territory within the match band, not the
@@ -20380,7 +20501,7 @@ def _adjudicated_drawing_attempt(
         # Stage L (conservation accounting): the winner's facet
         # set is the fitted facets plus whatever the labelling
         # discovered inside the snapshot domain, in that order —
-        # each region converts at its OWN pitch (fitted pitches,
+        # each region converts at its OWN pitch (fitted domain_pitches,
         # then the discovered descriptors' pitch_degrees). The
         # pre-Stage-L sum zipped the regions with the fitted
         # pitch list alone, silently dropping every discovered
@@ -20395,13 +20516,13 @@ def _adjudicated_drawing_attempt(
             if isinstance(lab_extension, dict)
             else None
         ) or []
-        winner_pitches = list(pitches) + [
+        winner_pitches = list(domain_pitches) + [
             float(desc.get("pitch_degrees", 0.0)) for desc in _discovered
         ]
         if len(winner_pitches) != len(lab_result):
             _attempt_trace(
                 f"refuse: winner regions {len(lab_result)} cannot be "
-                f"aligned with {len(winner_pitches)} facet pitches"
+                f"aligned with {len(winner_pitches)} facet domain_pitches"
             )
             return None
         winner_total = sum(
@@ -20411,14 +20532,18 @@ def _adjudicated_drawing_attempt(
             for region, pitch in zip(lab_result, winner_pitches)
             if region is not None and not region.is_empty
         )
-        if abs(winner_total - adjudicated_total) > 0.02 * adjudicated_total:
+        if abs(winner_total - domain_total) > 0.02 * domain_total:
             _attempt_trace(
                 f"refuse: conservation breach winner {winner_total:.1f} "
-                f"vs tiling {adjudicated_total:.1f}"
+                f"vs tiling {domain_total:.1f} "
+                f"(domain facets={len(adj_polys)}, "
+                f"winner regions={len(lab_result)}, "
+                f"discovered={len(_discovered)})"
             )
             return None
         _attempt_trace(
             f"WIN: tiling drawing accepted (facets={len(lab_result)}, "
+            f"domain facets={len(adj_polys)}, "
             f"divergent {lab_divergent:.1f} <= {hull_divergent:.1f})"
         )
         # Stage G (stated-area invariant): the labelled attempt's
@@ -20439,7 +20564,7 @@ def _adjudicated_drawing_attempt(
             isinstance(lab_extension, dict)
             and lab_extension.get("areas_sqft")
             and len(lab_extension["areas_sqft"]) == len(lab_result)
-            and len(lab_result) == len(pitches)
+            and len(lab_result) == len(domain_pitches)
         ):
             rebased = dict(lab_extension)
             rebased["areas_sqft"] = [
@@ -20448,12 +20573,235 @@ def _adjudicated_drawing_attempt(
                 * _SQFT_PER_SQM
                 if region is not None and not region.is_empty
                 else 0.0
-                for region, pitch in zip(lab_result, pitches)
+                for region, pitch in zip(lab_result, domain_pitches)
             ]
             lab_extension = rebased
         return lab_result, lab_totals, lab_extension, lab_gutters
+    except Exception as exc:  # noqa: BLE001 — a domain must never break a drawing
+        _attempt_trace(f"refuse: domain exception {type(exc).__name__}: {exc}")
+        return None
+
+
+def _merge_tiling_gutters(
+    acc: dict[str, Any] | None,
+    part_gutters: dict[str, Any] | None,
+    facet_index_map: dict[int, int],
+    run_base: int,
+) -> tuple[dict[str, Any] | None, int]:
+    """Merge one component's gutter accounting into the assembled
+    multi-component winner. Lengths and counts are additive across
+    disjoint domains; run records keep their identity by remapping
+    their facet names from the component's local facet positions
+    to the assembled facet positions and offsetting run indices
+    (downspouts and valley mouths reference runs by index)."""
+    if not part_gutters:
+        return acc, run_base
+    if acc is None:
+        acc = {}
+    for key, val in part_gutters.items():
+        if key == "runs":
+            merged_runs = acc.setdefault("runs", [])
+            for offset, run in enumerate(val or []):
+                entry = dict(run)
+                name = entry.get("facet")
+                if isinstance(name, str) and name.startswith("facet-"):
+                    try:
+                        local_pos = int(name.split("-", 1)[1]) - 1
+                    except ValueError:
+                        local_pos = -1
+                    if local_pos in facet_index_map:
+                        entry["facet"] = (
+                            f"facet-{facet_index_map[local_pos] + 1}"
+                        )
+                entry["run"] = run_base + offset
+                merged_runs.append(entry)
+        elif key == "downspouts":
+            merged = acc.setdefault("downspouts", [])
+            for spout in val or []:
+                entry = dict(spout)
+                if isinstance(entry.get("runs"), list):
+                    entry["runs"] = [
+                        run_base + int(r) for r in entry["runs"]
+                    ]
+                merged.append(entry)
+        elif key in ("valley_mouths", "unmatched_valley_mouths"):
+            merged = acc.setdefault(key, [])
+            for mouth in val or []:
+                entry = dict(mouth)
+                if isinstance(entry.get("run"), int):
+                    entry["run"] = run_base + entry["run"]
+                merged.append(entry)
+        elif key == "parameters":
+            acc.setdefault("parameters", val)
+        elif isinstance(val, bool):
+            acc.setdefault(key, val)
+        elif isinstance(val, (int, float)):
+            acc[key] = float(acc.get(key, 0.0)) + float(val)
+        elif isinstance(val, dict):
+            sub = acc.setdefault(key, {})
+            for sub_key, sub_val in val.items():
+                if isinstance(sub_val, (int, float)) and not isinstance(
+                    sub_val, bool
+                ):
+                    sub[sub_key] = float(sub.get(sub_key, 0.0)) + float(
+                        sub_val
+                    )
+                else:
+                    sub.setdefault(sub_key, sub_val)
+        elif isinstance(val, list):
+            acc[key] = list(acc.get(key, [])) + list(val)
+        else:
+            acc.setdefault(key, val)
+    return acc, run_base + len(part_gutters.get("runs") or [])
+
+
+def _tiling_attempt_multi_part(
+    adjudicated_polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    adjudicated_areas_sqft: list[float],
+    points: np.ndarray,
+    parts: list[Polygon],
+) -> tuple[list[Polygon], dict[str, float], dict[str, Any], dict[str, Any]] | None:
+    """Stage L: run the tiling attempt per connected component of
+    the snapshot union and assemble the winners.
+
+    Each facet belongs to exactly one component (the one its
+    snapshot polygon overlaps most); a facet overlapping no
+    component with positive area is unaccountable and refuses the
+    attempt, as does any component whose own attempt refuses —
+    a partial tiling is never shipped under the tiling's name.
+    Areas, totals and gutter accounting assemble additively
+    across the disjoint domains; discovered facets append in
+    component order (components processed largest first, a
+    canonical order, so the assembly is deterministic).
+    """
+    try:
+        ordered_parts = sorted(
+            parts,
+            key=lambda part: (
+                -float(part.area),
+                float(part.bounds[0]),
+                float(part.bounds[1]),
+            ),
+        )
+        groups: list[list[int]] = [[] for _ in ordered_parts]
+        for index, poly in enumerate(adjudicated_polygons):
+            best_part, best_area = -1, 0.0
+            for part_index, part in enumerate(ordered_parts):
+                overlap = float(poly.intersection(part).area)
+                if overlap > best_area:
+                    best_part, best_area = part_index, overlap
+            if best_part < 0 or best_area <= 0.0:
+                _attempt_trace(
+                    f"refuse: facet {index} overlaps no snapshot "
+                    f"component with positive area"
+                )
+                return None
+            groups[best_part].append(index)
+        n_fitted = len(adjudicated_polygons)
+        assembled: list[Polygon | None] = [None] * n_fitted
+        fitted_areas: list[float | None] = [None] * n_fitted
+        discovered_regions: list[Polygon] = []
+        discovered_descs: list[dict[str, Any]] = []
+        discovered_areas: list[float] = []
+        totals_acc: dict[str, float] = {}
+        extension_acc: dict[str, Any] = {}
+        stats_acc: dict[str, Any] = {}
+        gutters_acc: dict[str, Any] | None = None
+        run_base = 0
+        for part, idxs in zip(ordered_parts, groups):
+            if not idxs:
+                continue
+            sub = _tiling_attempt_on_domain(
+                [adjudicated_polygons[i] for i in idxs],
+                [plane_models[i] for i in idxs],
+                [pitches[i] for i in idxs],
+                [adjudicated_areas_sqft[i] for i in idxs],
+                points,
+                part,
+            )
+            if sub is None:
+                _attempt_trace(
+                    "refuse: a snapshot component's tiling attempt "
+                    "refused; the assembled attempt stands down"
+                )
+                return None
+            regions_p, totals_p, ext_p, gutters_p = sub
+            areas_p = (
+                ext_p.get("areas_sqft")
+                if isinstance(ext_p, dict)
+                else None
+            )
+            descs_p = (
+                ext_p.get("discovered")
+                if isinstance(ext_p, dict)
+                else None
+            ) or []
+            if (
+                not isinstance(areas_p, list)
+                or len(areas_p) != len(regions_p)
+                or len(regions_p) != len(idxs) + len(descs_p)
+            ):
+                _attempt_trace(
+                    "refuse: component winner cannot be aligned "
+                    "with its areas/discovered accounting"
+                )
+                return None
+            facet_index_map: dict[int, int] = {}
+            for local_i, global_i in enumerate(idxs):
+                assembled[global_i] = regions_p[local_i]
+                fitted_areas[global_i] = float(areas_p[local_i])
+                facet_index_map[local_i] = global_i
+            disc_base = len(discovered_descs)
+            for k, desc in enumerate(descs_p):
+                discovered_regions.append(regions_p[len(idxs) + k])
+                discovered_descs.append(desc)
+                discovered_areas.append(float(areas_p[len(idxs) + k]))
+                facet_index_map[len(idxs) + k] = n_fitted + disc_base + k
+            for key, val in (totals_p or {}).items():
+                totals_acc[key] = totals_acc.get(key, 0.0) + float(val)
+            if isinstance(ext_p, dict):
+                for key, val in ext_p.items():
+                    if key in ("areas_sqft", "discovered", "stats"):
+                        continue
+                    extension_acc.setdefault(key, val)
+                stats_p = ext_p.get("stats")
+                if isinstance(stats_p, dict):
+                    for key, val in stats_p.items():
+                        if isinstance(val, (int, float)) and not isinstance(
+                            val, bool
+                        ):
+                            stats_acc[key] = stats_acc.get(key, 0) + val
+                        else:
+                            stats_acc.setdefault(key, val)
+            gutters_acc, run_base = _merge_tiling_gutters(
+                gutters_acc, gutters_p, facet_index_map, run_base
+            )
+        if any(region is None for region in assembled):
+            _attempt_trace("refuse: assembled winner has an unfilled facet")
+            return None
+        result = [region for region in assembled if region is not None]
+        result.extend(discovered_regions)
+        if _tiling_max_overlap_sqft(result) > 0.1:
+            _attempt_trace("refuse: assembled winner regions overlap")
+            return None
+        extension_acc["areas_sqft"] = [
+            float(a) if a is not None else 0.0 for a in fitted_areas
+        ] + discovered_areas
+        extension_acc["discovered"] = discovered_descs
+        if stats_acc:
+            extension_acc["stats"] = stats_acc
+        _attempt_trace(
+            f"WIN: multi-component tiling assembled "
+            f"({sum(1 for g in groups if g)} components, "
+            f"facets={len(result)})"
+        )
+        return result, totals_acc, extension_acc, gutters_acc or {}
     except Exception as exc:  # noqa: BLE001 — the attempt must never break a drawing
-        _attempt_trace(f"refuse: exception {type(exc).__name__}: {exc}")
+        _attempt_trace(
+            f"refuse: multi-part exception {type(exc).__name__}: {exc}"
+        )
         return None
 
 
@@ -21203,6 +21551,7 @@ def _labelled_attempt_once(
         strip=strip,
     )
     if labelled is None:
+        _attempt_trace("labelled-once: DSM labelling returned None")
         return None
     ext_planes = labelled["planes"]
     ext_pitches = labelled["pitches"]
@@ -21297,6 +21646,10 @@ def _labelled_attempt_once(
         # totals no straighter than its hull's and a valley figure
         # three times the pro report's). A fallback is not a
         # drawing candidate at all: the hull stands.
+        _attempt_trace(
+            f"labelled-once: surgery fallback "
+            f"{surgery_stats.get('fallback_reason')}"
+        )
         return None
     result: list[Polygon] = []
     for fitted, region in zip(ext_fitted, surgeried):
@@ -21306,6 +21659,10 @@ def _labelled_attempt_once(
             # hull to fall back to, and a production facet
             # falling back would leave the totals describing a
             # different facet set than the areas do.
+            _attempt_trace(
+                f"labelled-once: region erased/fragmented "
+                f"({region.geom_type if not region.is_empty else 'empty'})"
+            )
             return None
         result.append(region)
     # Crease-verified seam placement (D6 correction half): move the
@@ -23864,6 +24221,13 @@ def _facets_from_local_points(
     boundary_polygons = _condition_polygons_for_emission(
         drawing_polygons, exact_tiling=drawing_ready
     )
+    if os.getenv("ROOF_STAGE_TRACE"):
+        for _bi, _bp in enumerate(boundary_polygons):
+            _attempt_trace(
+                f"emission[{_bi}]: valid={_bp.is_valid} "
+                f"area={float(_bp.area) * _SQFT_PER_SQM:.1f} "
+                f"verts={len(_ring_coords(_bp))}"
+            )
     # Phase 5j: _serialize_facet_boundaries pops each facet's
     # curved surface; the emitted-totals engine still needs them
     # (a curved pair is classified on its surface), so capture
@@ -23878,6 +24242,17 @@ def _facets_from_local_points(
         float(polygon.centroid.x),
         to_local,
     )
+    if os.getenv("ROOF_STAGE_TRACE"):
+        for _fi, _facet in enumerate(all_facets):
+            _ring = [
+                to_local.transform(lon, lat)
+                for lat, lon, *_e in _facet["boundary_latlon"][:-1]
+            ]
+            _poly = Polygon(_ring) if len(_ring) >= 3 else Polygon()
+            _attempt_trace(
+                f"converter[{_fi}]: valid={_poly.is_valid} "
+                f"empty={_poly.is_empty} npts={len(_ring)}"
+            )
     # Registration (2026-12-09, N3 fix): estimate, apply and verify
     # against the FINAL serialized rings — the exact geometry that
     # ships. Until now the fit ran on the pre-conditioning tiling
@@ -24519,6 +24894,12 @@ def _repair_boundaries_for_converter(
     for facet in facets:
         ring = [to_feet(lat, lon) for lat, lon, _elev in facet["boundary_latlon"][:-1]]
         projected.append(Polygon(ring))
+    if os.getenv("ROOF_STAGE_TRACE"):
+        for _pi, _pp in enumerate(projected):
+            _attempt_trace(
+                f"converter-in[{_pi}]: valid={_pp.is_valid} "
+                f"empty={_pp.is_empty}"
+            )
 
     # Sanitation: partition junctions can leave a vertex smeared into
     # a micro-cluster (several points a centimetre apart at one
