@@ -4489,6 +4489,31 @@ def _local_proposal_candidates(
     return out
 
 
+def _stage_trace(label: str, records: list[dict[str, Any]]) -> None:
+    """Stage F diagnostic (env-gated, ROOF_STAGE_TRACE): per-record
+    surface areas after each territory pass inside _fit_facets, so a
+    re-deal can be attributed to the exact pass that moved the
+    ground. Records print in list order with their plane and a P
+    marker for Stage E proposal-born records."""
+    if not os.getenv("ROOF_STAGE_TRACE"):
+        return
+    parts = []
+    total = 0.0
+    for i, r in enumerate(records):
+        cos_pitch = max(math.cos(math.radians(float(r["pitch"]))), 1e-6)
+        sqft = float(r["polygon"].area) / cos_pitch * _SQFT_PER_SQM
+        total += sqft
+        parts.append(
+            f"[{i}]{'P' if r.get('_proposal') else ''} "
+            f"a={float(r['a']):.3f} b={float(r['b']):.3f} "
+            f"n={int(r['point_count'])} {sqft:.1f}"
+        )
+    print(
+        f"TRACE {label}: total {total:.1f} sq ft | " + " | ".join(parts),
+        flush=True,
+    )
+
+
 def _fit_facets(
     points: np.ndarray,
     footprint: Polygon | None = None,
@@ -4497,6 +4522,7 @@ def _fit_facets(
     pair_classes_out: dict | None = None,
     fit_clip_m: float = 0.75,
     adjudicated_out: dict | None = None,
+    proposal_flags_out: list | None = None,
 ) -> list[dict[str, Any]]:
     from shapely.ops import unary_union
 
@@ -4607,12 +4633,37 @@ def _fit_facets(
     _proposals = [c for c in candidates if c.get("_proposal")]
     candidates = _merge_fragmented_candidates(
         _incumbents, footprint, fit_clip_m
-    ) + [
-        # Rebuilt candidates lose the tag in the merge; every
-        # candidate out of the proposal partition is proposal-born.
+    )
+    # Stage F (candidate re-deal isolation): proposals no longer enter
+    # the incumbent pipeline at all. Stage E seated them in the shared
+    # resolution, and although four guards kept them from CLAIMING
+    # adjudicated ground there, their presence in the resolved set
+    # re-dealt territory downstream — the flat demote's evidence, the
+    # coverage completion's claim space and the drawing's facet list
+    # all read the resolved set, and at Maria and SW302 the shipped
+    # maps changed wholesale. The charter's rule is structural:
+    # proposals may only claim ground the incumbent pipeline left
+    # UNASSIGNED. The incumbents therefore resolve, demote,
+    # adjudicate and complete exactly as they did before proposals
+    # existed, and the merged proposals are grafted afterwards onto
+    # whatever ground is still unclaimed (the graft pass just before
+    # the boundary snap below). Rebuilt candidates lose the tag in
+    # the merge; every candidate out of the proposal partition is
+    # proposal-born.
+    proposal_candidates = [
         {**c, "_proposal": True}
         for c in _merge_fragmented_candidates(_proposals, footprint, fit_clip_m)
     ]
+
+    if os.getenv("ROOF_STAGE_TRACE"):
+        for _ci, _c in enumerate(candidates):
+            print(
+                f"TRACE candidate[{_ci}]{'P' if _c.get('_proposal') else ''} "
+                f"a={float(_c['a']):.3f} b={float(_c['b']):.3f} "
+                f"n={int(_c['point_count'])} "
+                f"hull={float(_c['polygon'].area) * _SQFT_PER_SQM:.1f}",
+                flush=True,
+            )
 
     # Hulls of different planes routinely overlap in plan view (a fragmented
     # near-parallel detection, or a plane fitted across a ridge, extends under
@@ -4793,6 +4844,8 @@ def _fit_facets(
             })
             accepted_union = part if accepted_union is None else accepted_union.union(part)
 
+    _stage_trace("resolved", resolved)
+
     # Stage E guard (post-resolution same-face dedupe): a proposal
     # is deduped at generation against the GREEDY candidates' raw
     # planes, but the resolved incumbents are pooled refits whose
@@ -4875,7 +4928,9 @@ def _fit_facets(
     # classification, so no seam verdict ever involves the fill plane.
     # The dropped region travels on as an exclusion: outline
     # completion and ring growth must not re-annex it unconditionally.
+    _stage_trace("guarded", resolved)
     resolved, demoted_region = _demote_overflown_flat_facets(resolved)
+    _stage_trace("demoted", resolved)
 
     # Round 18 (order): adjudication runs AFTER the demote, not
     # before it as round 16 placed it. The demote is a plane-validity
@@ -4916,6 +4971,7 @@ def _fit_facets(
         else Polygon()
     )
     _support_adjudicate_territory(resolved, points)
+    _stage_trace("adjudicated", resolved)
 
     # Round 20 (drawing-inherits): snapshot the post-adjudication
     # territory before any completion pass re-deals it. The
@@ -5007,6 +5063,7 @@ def _fit_facets(
     # clipped footprint region so the facets tessellate the roof plan.
     if footprint is not None and resolved:
         _complete_coverage(resolved, footprint.buffer(fit_clip_m), points)
+    _stage_trace("coverage", resolved)
 
     # Classify the facet pairs now, while the structure is the one the
     # fitter established, and freeze the verdicts on the records (see
@@ -5032,6 +5089,7 @@ def _fit_facets(
     # should follow that outline rather than the smoother hull line.
     if footprint is not None and resolved:
         _complete_outline(resolved, footprint, points, exclude=demoted_region)
+    _stage_trace("outline", resolved)
 
     # Roof surface past the fitting clip (wide eave overhang) is invisible
     # to hulls and coverage completion alike; grow into the overhang ring
@@ -5086,11 +5144,103 @@ def _fit_facets(
             clipped.append(record)
         resolved = clipped
 
+    # Stage F graft: a local proposal may claim ONLY ground the
+    # incumbent pipeline left unassigned inside the fit region, and
+    # only on its own tight point support. It never enters
+    # resolution, the demote, the adjudication or the completion, so
+    # it cannot re-deal adjudicated territory; ground every incumbent
+    # passed over is the only ground it can win. The D9 clutter
+    # defence applies unchanged: a graft whose ring mostly covers a
+    # surface an incumbent plane explains is clutter, not a facet.
+    if proposal_candidates and footprint is not None and resolved:
+        graft_region = (
+            footprint if roof_outline else footprint.buffer(fit_clip_m)
+        )
+        claimed = unary_union([r["polygon"] for r in resolved])
+        free = graft_region.difference(claimed)
+        for candidate in sorted(
+            proposal_candidates,
+            key=lambda c: (
+                -int(c["point_count"]),
+                -float(c["polygon"].area),
+                float(c["a"]),
+                float(c["b"]),
+            ),
+        ):
+            if free is None or free.is_empty:
+                break
+            pitch_c = float(candidate["pitch"])
+            cos_c = max(math.cos(math.radians(pitch_c)), 1e-6)
+            parts = [
+                p
+                for p in _polygon_parts(candidate["polygon"].intersection(free))
+                if float(p.area) / cos_c * _SQFT_PER_SQM >= MIN_FACET_AREA_SQFT
+            ]
+            if not parts:
+                continue
+            part = max(parts, key=lambda p: p.area)
+            cluster = np.asarray(candidate["cluster"], dtype=float)
+            inside = contains_xy(part, cluster[:, 0], cluster[:, 1])
+            support = cluster[inside]
+            if len(support) < PROPOSAL_MIN_POINTS:
+                continue
+            model = candidate["model"]
+            residuals = support[:, 2] - model.predict(support[:, :2])
+            tight = np.abs(residuals) <= COVERAGE_EVIDENCE_RESIDUAL_M
+            if int(tight.sum()) < PROPOSAL_MIN_POINTS:
+                continue
+            support = support[tight]
+            residuals = residuals[tight]
+            if float(part.area) / cos_c * _SQFT_PER_SQM < 150.0:
+                inside_pool = np.array([
+                    point for point in points
+                    if part.buffer(0.02).covers(
+                        Point(float(point[0]), float(point[1]))
+                    )
+                ])
+                if len(inside_pool) >= 10:
+                    own_resid = np.abs(
+                        inside_pool[:, 2] - model.predict(inside_pool[:, :2])
+                    )
+                    foreign = own_resid > 0.30
+                    for record in resolved:
+                        foreign &= np.abs(
+                            inside_pool[:, 2]
+                            - (
+                                record["a"] * inside_pool[:, 0]
+                                + record["b"] * inside_pool[:, 1]
+                                + record["c"]
+                            )
+                        ) <= 0.12
+                    if (
+                        int(foreign.sum()) >= 10
+                        and float(foreign.mean()) >= 0.15
+                        and float(np.median(own_resid[foreign])) > 0.30
+                    ):
+                        continue
+            resolved.append({
+                "polygon": part,
+                "point_count": int(len(support)),
+                "fit_rmse_m": round(
+                    float(np.sqrt(np.mean(np.square(residuals)))), 4
+                ),
+                "pitch": pitch_c,
+                "pitch_rise": float(candidate["pitch_rise"]),
+                "azimuth": float(candidate["azimuth"]),
+                "a": float(candidate["a"]),
+                "b": float(candidate["b"]),
+                "c": float(model.intercept_),
+                "_proposal": True,
+            })
+            free = free.difference(part)
+
+    _stage_trace("pre-snap", resolved)
     # Finally, pull near-coincident facet boundaries onto shared lines
     # so the edge classifier sees one shared edge where two facets meet,
     # not two almost-touching perimeters.
     if resolved:
         _snap_shared_boundaries(resolved)
+    _stage_trace("final", resolved)
 
     facets: list[dict[str, Any]] = []
     emitted_records: list[dict[str, Any]] = []
@@ -5197,6 +5347,8 @@ def _fit_facets(
             },
             "boundary_xy": boundary,
         })
+        if proposal_flags_out is not None:
+            proposal_flags_out.append(bool(record.get("_proposal")))
     if adjudicated_out is not None:
         # Aligned with the returned facets (same loop, same skips):
         # the post-adjudication polygon of each emitted facet's
@@ -20554,14 +20706,24 @@ def _facets_from_local_points(
     gutter measurement itself failed, which never voids the facets
     or the totals."""
     footprint_local = _transform_polygon(polygon, to_local)
+    if os.getenv("ROOF_STAGE_TRACE"):
+        print(
+            f"TRACE facets_from_local_points ENTER: pool={len(unique_points)} "
+            f"footprint_plan_sqft={footprint_local.area * _SQFT_PER_SQM:.1f} "
+            f"provider={footprint_provider} scout={allow_scout_extension} "
+            f"registration={registration}",
+            flush=True,
+        )
     pair_classes: dict[tuple[int, int], str] = {}
     adjudicated: dict[str, Any] = {}
+    first_fit_proposal_flags: list = []
     raw_facets = _fit_facets(
         unique_points, footprint_local, ring_points=ring_points,
         footprint_provider=footprint_provider,
         pair_classes_out=pair_classes,
         fit_clip_m=fit_clip_m,
         adjudicated_out=adjudicated,
+        proposal_flags_out=first_fit_proposal_flags,
     )
     # Scout extension (NW60): the first fit's planes are the
     # evidence standard for the scout pool (see
@@ -20587,9 +20749,26 @@ def _facets_from_local_points(
     # Ballantrae it re-extended the 1,669.5 sq ft unit share by
     # 1,136.7 sq ft of the strip). The caller disables it there.
     if allow_scout_extension and scout_points is not None and len(scout_points) and raw_facets:
+        # Stage F (candidate re-deal isolation): the scout block's
+        # evidence standard is the INCUMBENT fit only. A Stage E local
+        # proposal in the first fit must not steer the extension —
+        # at Maria its plane changed which scout points counted as
+        # unexplained, the extension moved, and the refit pool (and
+        # with it the whole shipping fit) was re-dealt. Proposal
+        # facets still ship from the first fit when no extension
+        # fires; they simply hold no scout evidence.
+        incumbent_facets = [
+            facet
+            for facet, is_proposal in zip(
+                raw_facets,
+                first_fit_proposal_flags
+                + [False] * (len(raw_facets) - len(first_fit_proposal_flags)),
+            )
+            if not is_proposal
+        ]
         planes = [
             tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
-            for facet in raw_facets
+            for facet in incumbent_facets
         ]
         # Appendage evidence (round 4): a near-flat attached
         # structure the footprint truncates (SW302's patio cover)
@@ -20643,7 +20822,7 @@ def _facets_from_local_points(
                     combined,
                     effective,
                     planes,
-                    [Polygon(facet["boundary_xy"]) for facet in raw_facets],
+                    [Polygon(facet["boundary_xy"]) for facet in incumbent_facets],
                     appendage_plane_used,
                 )
             if growth_parts:
@@ -21425,6 +21604,21 @@ def _facets_from_local_points(
     if drawing_quality is None:
         drawing_quality = {}
     drawing_quality["certification"] = certification
+    if os.getenv("ROOF_STAGE_TRACE"):
+        _desc = []
+        for f in all_facets:
+            pm = f["plane_model"]["z_equals_ax_plus_by_plus_c"]
+            _desc.append(
+                f"{f['id']} a={pm[0]:.3f} b={pm[1]:.3f} "
+                f"area={f['area_sqft']} fitted={f.get('area_sqft_fitted')} "
+                f"n={f['point_count']}"
+            )
+        print(
+            f"TRACE facets_from_local_points EXIT: ready={drawing_ready} "
+            f"total={sum(float(f['area_sqft']) for f in all_facets):.1f} | "
+            + " | ".join(_desc),
+            flush=True,
+        )
     return all_facets, edge_lengths, drawing_ready, gutters, drawing_quality
 
 
