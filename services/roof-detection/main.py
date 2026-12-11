@@ -5486,6 +5486,55 @@ def _fit_facets(
             protected_zones=valley_zones,
             exclude=demoted_region,
         )
+        # Stage G (outline scope): the frozen tiling must carry
+        # the same evidence-bracketed overhang the fitted path
+        # just earned. The snapshot was captured before every
+        # growth pass, so a drawing rendered from it stopped at
+        # the fitting clip even where ring points lie on the
+        # facet's own plane past the clip (Weston: facet 1's east
+        # strip and facet 0's south strip sit 0.5-0.8 m past the
+        # shipped outline, on-plane to within centimetres). The
+        # adjudication never arbitrated the ring annulus — no
+        # claim reaches it — so extending the snapshot facets
+        # over it re-deals nothing the evidence settled; the
+        # growth machinery's own brackets (on-plane residual,
+        # chained adjacency from the facet, z-cap, valley
+        # corridors) decide how far. This is NOT the fitted
+        # polygons' growth folded in (fix21 v2's failure): the
+        # snapshot's interiors stay exactly as adjudicated.
+        snap_temps: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for record in resolved:
+            snap_poly = adjudicated_snapshot.get(id(record))
+            if snap_poly is None or snap_poly.is_empty:
+                continue
+            temp = dict(record)
+            temp["polygon"] = snap_poly
+            snap_temps.append((record, temp))
+        if snap_temps:
+            if os.getenv("ROOF_STAGE_TRACE"):
+                for record, temp in snap_temps:
+                    print(
+                        "TRACE snap-ring BEFORE "
+                        f"a={float(record['a']):.3f} b={float(record['b']):.3f} "
+                        f"area={temp['polygon'].area * _SQFT_PER_SQM:.1f}",
+                        flush=True,
+                    )
+            _grow_into_overhang_ring(
+                [temp for _record, temp in snap_temps],
+                footprint,
+                ring_points,
+                protected_zones=valley_zones,
+                exclude=demoted_region,
+            )
+            for record, temp in snap_temps:
+                adjudicated_snapshot[id(record)] = temp["polygon"]
+                if os.getenv("ROOF_STAGE_TRACE"):
+                    print(
+                        "TRACE snap-ring AFTER "
+                        f"a={float(record['a']):.3f} b={float(record['b']):.3f} "
+                        f"area={temp['polygon'].area * _SQFT_PER_SQM:.1f}",
+                        flush=True,
+                    )
 
     # Where the footprint traces the roof outline itself, that outline
     # is the roof's edge: trim anything the earlier passes pushed past
@@ -19098,7 +19147,18 @@ def _adjudicated_drawing_attempt(
             # facet 2 from 743 to ~608 sq ft (the pro's 735 facet
             # went DISPLACED) while the tiling itself carries the
             # pro-matching split.
-            area_ratio_band=(0.85, 1.176),
+            # Stage G: the full match band (0.85, 1.176) left the
+            # surgery free to spend a facet's ENTIRE scoring
+            # tolerance on re-dealing: with the snapshot grown to
+            # the ring-evidenced outline, Weston's (1, 2) surgery
+            # settled on the chord and moved facet 2 to 0.877 of
+            # its adjudicated area — inside the band, outside the
+            # pro match once any other error source applies. The
+            # frozen-tiling band is half the match band in log
+            # terms: rendering may refine seams, it may not spend
+            # more than half a facet's tolerance re-dealing the
+            # adjudication's split.
+            area_ratio_band=(0.90, 1.111),
             fuse_seam_lines=True,
         )
         if labelled is None:
