@@ -22742,7 +22742,27 @@ def _facets_from_local_points(
         ring_area = _emitted_ring_area_sqft(facet, to_local)
         if ring_area is None:
             continue
-        if hull_union is not None and facet_index < len(fitted_polygons):
+        # Stage H (stated-area integrity): when the shipped drawing
+        # IS the frozen adjudicated tiling (consumed_by_drawing),
+        # the hull discipline must not re-measure its facets against
+        # the fitted hulls — the tiling's territory was decided by
+        # point-support adjudication, a stronger authority than the
+        # hulls it arbitrated against, and clipping the stated area
+        # to the hull union made the payload state a different
+        # facet than the ring it ships (Weston facet 2: stated
+        # 656.1 vs ring 737.8; the field-view ledger scored the
+        # pro's 804 facet DISPLACED on the stated number alone).
+        # The invariant: a shipped facet's stated area IS its
+        # shipped ring's measured area. The standard path keeps
+        # the hull discipline below (Francisco's pin rests on it).
+        tiling_consumed = bool(
+            tiling_block.get("consumed_by_drawing")
+        )
+        if (
+            not tiling_consumed
+            and hull_union is not None
+            and facet_index < len(fitted_polygons)
+        ):
             supported = _supported_ring_area_sqft(facet, to_local, hull_union)
             # Starved-hull skip: when the ring outgrows the
             # facet's fitted area by more than 7%, the hull is
