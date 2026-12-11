@@ -975,6 +975,138 @@ async def _geocode_census(address: str) -> tuple[float, float, str]:
     return float(coordinates["y"]), float(coordinates["x"]), str(match.get("matchedAddress", address))
 
 
+async def _geocode_nominatim(address: str) -> tuple[float, float, str] | None:
+    """Return Nominatim's point for an address, or None when it has none.
+
+    This is the alternate-provider half of the Stage M footprint
+    cross-check; unlike geocode_with_provenance it never falls through
+    to another provider, because the caller needs to know which
+    provider produced the point it is comparing.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=25, headers={"User-Agent": USER_AGENT}) as client:
+            response = await client.get(
+                NOMINATIM_URL,
+                params={"q": address, "format": "jsonv2", "limit": 1},
+            )
+            response.raise_for_status()
+            results = response.json()
+        if not results:
+            return None
+        item = results[0]
+        return (
+            float(item["lat"]),
+            float(item["lon"]),
+            str(item.get("display_name", address)),
+        )
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def _footprint_selection_strength(footprint_meta: dict[str, Any]) -> float:
+    """The winning footprint selection's recorded score (-inf if none)."""
+    selection = footprint_meta.get("selection")
+    if not isinstance(selection, dict):
+        return float("-inf")
+    try:
+        return float(selection.get("score"))
+    except (TypeError, ValueError):
+        return float("-inf")
+
+
+def _footprint_selection_is_strong(footprint_meta: dict[str, Any]) -> bool:
+    """Whether a footprint selection rests on direct address evidence.
+
+    Strong means the address point fell inside the footprint or a
+    provider's own address attribute matched it (the two top tiers of
+    get_footprint's selection score), or the recorded score reached
+    the containment tier outright. Anything weaker is a proximity
+    pick — the class of selection the Stage M cross-check exists for.
+    """
+    selection = footprint_meta.get("selection")
+    if not isinstance(selection, dict):
+        return False
+    basis = selection.get("basis") or []
+    if any(
+        isinstance(entry, str)
+        and (
+            entry.startswith("address point inside footprint")
+            or entry.startswith("provider address attribute match")
+        )
+        for entry in basis
+    ):
+        return True
+    return _footprint_selection_strength(footprint_meta) >= 100.0
+
+
+async def _cross_checked_footprint(
+    address: str,
+    address_provenance: dict[str, Any],
+    footprint: Polygon,
+    footprint_meta: dict[str, Any],
+) -> tuple[Polygon, dict[str, Any]] | None:
+    """Re-run footprint selection from the alternate geocoder's point
+    when the first selection is weak, returning the stronger result.
+
+    Stage M (fix32) item 1: geocode_with_provenance races two general
+    providers (Nominatim first, Census on failure), and their points
+    for the same address can sit ~26 m apart — far enough that
+    footprint candidate selection, which trusts the point, flips to a
+    neighbouring building (measured in Stage M's baseline work: Maria
+    and Francisco both changed buildings between runs of identical
+    code, purely on which provider answered). Selection given a point
+    is deterministic, so the instability lives entirely in which
+    point arrives. When the first point's selection is strong
+    (containment or address-attribute evidence) it stands untouched.
+    When it is weak — a proximity pick with no direct evidence — the
+    other provider's point gets its own selection run, and the
+    stronger of the two selections wins. County address-point
+    resolutions (Broward) are official records, not provider races,
+    and are never second-guessed here. Returns None when the first
+    selection stands.
+    """
+    source = str(address_provenance.get("source") or "")
+    if "Broward" in source or "County" in source:
+        return None
+    if _footprint_selection_is_strong(footprint_meta):
+        return None
+    alternate: tuple[float, float, str] | None = None
+    alternate_source = ""
+    try:
+        if source == "US Census Geocoder":
+            alternate = await _geocode_nominatim(address)
+            alternate_source = "OpenStreetMap Nominatim"
+        elif source == "OpenStreetMap Nominatim":
+            alt_lat, alt_lon, alt_matched = await _geocode_census(address)
+            alternate = (alt_lat, alt_lon, alt_matched)
+            alternate_source = "US Census Geocoder"
+    except Exception:  # noqa: BLE001 — a failed cross-check keeps the first selection
+        return None
+    if alternate is None:
+        return None
+    alt_lat, alt_lon, _alt_matched = alternate
+    try:
+        alt_footprint, alt_meta = await get_footprint(alt_lat, alt_lon, address)
+    except Exception:  # noqa: BLE001 — same: never lose a selection to the check
+        return None
+    first_strength = _footprint_selection_strength(footprint_meta)
+    alt_strength = _footprint_selection_strength(alt_meta)
+    if alt_strength <= first_strength:
+        return None
+    selection = alt_meta.get("selection")
+    if isinstance(selection, dict):
+        selection["cross_check"] = {
+            "reason": "first geocoder selection was weak; alternate provider selection scored higher",
+            "first_provider": source,
+            "first_score": None if first_strength == float("-inf") else first_strength,
+            "first_candidate_id": footprint_meta.get("candidate_id"),
+            "alternate_provider": alternate_source,
+            "alternate_score": alt_strength,
+            "alternate_point": {"lat": alt_lat, "lon": alt_lon},
+        }
+    return alt_footprint, alt_meta
+
+
 _ORDINAL_SUFFIX_RE = re.compile(r"^(\d+)(?:ST|ND|RD|TH)$")
 
 
@@ -26894,6 +27026,22 @@ async def _run_analysis(
     if report is not None:
         report("footprint", "Matching the building footprint", None)
     footprint, footprint_meta = await get_footprint(selection_lat, selection_lon, request.street_address, request.footprint_candidate_id)
+    if request.street_address and not pin_used and not request.footprint_candidate_id:
+        # Stage M (fix32) item 1: a weak first selection may be a
+        # geocoder-provider artefact (the two general providers' points
+        # sit ~26 m apart on some addresses, enough to select a
+        # neighbouring building). Cross-check it against the alternate
+        # provider's point before any measurement is built on it. A
+        # pin or an explicit candidate choice is the user's own
+        # steering and is never second-guessed.
+        cross_checked = await _cross_checked_footprint(
+            request.street_address,
+            address_provenance,
+            footprint,
+            footprint_meta,
+        )
+        if cross_checked is not None:
+            footprint, footprint_meta = cross_checked
     # Internal multi-structure evidence (see get_footprint); popped
     # unconditionally so it can never leak into a response.
     candidate_pool = footprint_meta.pop("_candidate_pool", [])
