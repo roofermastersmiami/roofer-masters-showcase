@@ -23766,6 +23766,96 @@ def _shift_serialized_facets(
                 downspout["lon"] = nlon
 
 
+def _repair_shifted_rings(
+    all_facets: list[dict[str, Any]],
+    to_local: Transformer,
+    from_local: Transformer,
+) -> None:
+    """Stage L: repair ONLY the serialized rings the registration
+    shift's re-quantization folded (see the call site in
+    _facets_from_local_points). Each facet whose shifted ring is
+    invalid in the local frame is rebuilt from that same ring's
+    geometry — pinch lobes excised within the sub-grid bound, else
+    the make_valid largest part at >= 90% of the ring's area —
+    and re-serialized on its own plane. Valid rings are untouched,
+    byte for byte; a ring no bounded repair can save keeps its
+    shifted form and the certifier's honest veto. Curved facets
+    are skipped: their elevations live on the curved surface, not
+    the plane this pass would re-serialize from."""
+    for facet in all_facets:
+        if facet.get("curved"):
+            continue
+        ring_ll = facet.get("boundary_latlon") or []
+        if len(ring_ll) < 4:
+            continue
+        pts = [
+            to_local.transform(float(p[1]), float(p[0]))
+            for p in ring_ll[:-1]
+            if len(p) >= 2
+        ]
+        if len(pts) < 3:
+            continue
+        poly = Polygon(pts)
+        if not poly.is_empty and poly.is_valid:
+            continue
+        repaired = _excise_pinch_lobes(
+            pts, max(0.19, 0.02 * abs(poly.area))
+        )
+        if repaired is None:
+            candidate = _largest_polygon_part(make_valid(poly))
+            if (
+                candidate is not None
+                and not candidate.is_empty
+                and candidate.is_valid
+                and candidate.area >= 0.90 * abs(poly.area)
+            ):
+                repaired = candidate
+        if repaired is None:
+            _attempt_trace(
+                f"shift-repair: {facet.get('id')} ring unrepairable, "
+                f"left as shifted"
+            )
+            continue
+        model_a, model_b, model_c = facet["plane_model"][
+            "z_equals_ax_plus_by_plus_c"
+        ]
+        boundary: list[list[float]] = []
+        for x, y in _ring_coords(repaired):
+            lon, lat = from_local.transform(float(x), float(y))
+            rounded_lat, rounded_lon = round(float(lat), 7), round(
+                float(lon), 7
+            )
+            if (
+                boundary
+                and boundary[-1][0] == rounded_lat
+                and boundary[-1][1] == rounded_lon
+            ):
+                continue
+            boundary.append([
+                rounded_lat,
+                rounded_lon,
+                round(
+                    float(model_a) * float(x)
+                    + float(model_b) * float(y)
+                    + float(model_c),
+                    3,
+                ),
+            ])
+        if (
+            len(boundary) > 1
+            and boundary[-1][0] == boundary[0][0]
+            and boundary[-1][1] == boundary[0][1]
+        ):
+            boundary.pop()
+        if len(boundary) >= 3:
+            boundary.append(boundary[0])
+            facet["boundary_latlon"] = boundary
+            _attempt_trace(
+                f"shift-repair: {facet.get('id')} ring rebuilt "
+                f"({len(pts)} -> {len(boundary) - 1} verts)"
+            )
+
+
 def _revert_registration_translation(
     all_facets: list[dict[str, Any]],
     gutters: dict[str, Any] | None,
@@ -24364,6 +24454,20 @@ def _facets_from_local_points(
                 reg_applied_shift = (
                     float(reg_info["dx_m"]), float(reg_info["dy_m"])
                 )
+    if reg_applied_shift is not None:
+        # Stage L: the shift re-quantizes every serialized ring to
+        # the 7 dp grid under a new phase, and a ring whose waist
+        # sat within a grid cell of itself can fold there even
+        # though it was valid as repaired (Miramar facet-3: valid
+        # after the converter repair, pinched again by the
+        # (-1.18, +0.44) m shift's rounding — the certifier then
+        # counts a malformed ring on a drawing whose geometry is
+        # otherwise the verified one). Re-running the whole
+        # converter repair here is NOT the fix: its sanitation and
+        # trim re-decide every ring and moved this facet's ring
+        # onto foreign ground (residual 7.6 m). The surgical pass
+        # below touches only rings the shift actually broke.
+        _repair_shifted_rings(all_facets, to_local, from_local)
     # Fix (b) — headline from the emitted rings (baseline audit
     # 2026-12-07): when the drawing partition is ready and covers
     # every facet, each facet's reported area is recomputed from
@@ -24846,6 +24950,68 @@ def _serialize_facet_boundaries(
     return all_facets
 
 
+def _excise_pinch_lobes(
+    ring: list[tuple[float, float]],
+    max_drop_sqft: float,
+) -> Polygon | None:
+    """Excise point-connected lobes from a serialized ring.
+
+    A ring that visits one point twice is two territories sharing
+    a single point — a raster cell attached to its facet only at a
+    corner, or a waist the 7 dp emission grid snapped shut. Such a
+    ring is invalid in every frame, and re-serializing its
+    make_valid healing is phase roulette (the healed ring keeps
+    the sub-grid neck; whether it folds again depends on where
+    the grid lines fall). The structural fix is to split the ring
+    at the repeated vertex and drop the smaller sub-ring — but
+    only while the dropped territory stays within
+    `max_drop_sqft`: a pinch whose lobe is real territory is not
+    excised, and the caller keeps the invalid ring for the
+    certifier to veto honestly. Returns the kept polygon, or None
+    when no excision within the bound makes the ring valid.
+    """
+    points = list(ring)
+    dropped = 0.0
+    for _ in range(8):
+        if len(points) < 3:
+            return None
+        candidate = Polygon(points)
+        if candidate.is_valid and not candidate.is_empty:
+            return candidate
+        pinch: tuple[int, int] | None = None
+        for i in range(len(points)):
+            for j in range(i + 2, len(points)):
+                if i == 0 and j == len(points) - 1:
+                    continue
+                if math.hypot(
+                    points[i][0] - points[j][0],
+                    points[i][1] - points[j][1],
+                ) <= 0.02:
+                    pinch = (i, j)
+                    break
+            if pinch is not None:
+                break
+        if pinch is None:
+            return None
+        i, j = pinch
+        lobe = points[i : j + 1]
+        rest = points[j:] + points[: i + 1]
+        lobe_area = abs(Polygon(lobe).area) if len(lobe) >= 3 else 0.0
+        rest_area = abs(Polygon(rest).area) if len(rest) >= 3 else 0.0
+        if lobe_area <= rest_area:
+            small, big, small_area = lobe, rest, lobe_area
+        else:
+            small, big, small_area = rest, lobe, rest_area
+        if len(big) < 3 or dropped + small_area > max_drop_sqft:
+            return None
+        dropped += small_area
+        points = list(big)
+    candidate = Polygon(points)
+    if candidate.is_valid and not candidate.is_empty:
+        return candidate
+    return None
+
+
 def _repair_boundaries_for_converter(
     facets: list[dict[str, Any]],
     origin_lat: float,
@@ -24913,6 +25079,37 @@ def _repair_boundaries_for_converter(
     # ever merge true junction smears. Facets whose ring changed are
     # re-serialized below even when no repair was needed.
     dirty: set[int] = set()
+    # Stage L: a ring can arrive ALREADY invalid in this frame —
+    # valid in the service's CRS, folded by the 7 dp lat/lon
+    # quantization where the ring passes through a hairline waist
+    # (Miramar facet-3: a thin strip whose two edges cross once
+    # their vertices snap to the emission grid). The fidelity
+    # guard at the end cannot help such a ring (it reverts only
+    # repairs that invalidate a VALID original), and the round-
+    # trip rebuild below re-serializes the same folded geometry.
+    # Heal it here, in the converter's own frame, before any
+    # sanitation: make_valid splits the ring at its crossing into
+    # genuine cuts, and the largest part — kept only when it
+    # carries essentially the whole facet (>= 90% of the arrived
+    # area, so a true bowtie's amputation never passes) — is a
+    # valid polygon whose re-serialization the round-trip check
+    # below can verify like any other repair.
+    for _index, _poly in enumerate(projected):
+        if _poly.is_empty or _poly.is_valid:
+            continue
+        _healed = _largest_polygon_part(make_valid(_poly))
+        if (
+            _healed is not None
+            and not _healed.is_empty
+            and _healed.is_valid
+            and _healed.area >= 0.90 * _poly.area
+        ):
+            projected[_index] = _healed
+            dirty.add(_index)
+            _attempt_trace(
+                f"converter-in[{_index}]: healed folded ring "
+                f"(area {_poly.area:.1f} -> {_healed.area:.1f} sq ft)"
+            )
     vertex_refs: list[tuple[int, int]] = []
     vertex_points: list[tuple[float, float]] = []
     rings_ft: list[list[tuple[float, float]]] = []
@@ -25113,6 +25310,29 @@ def _repair_boundaries_for_converter(
             else []
         )
         if len(ring_ft) >= 3 and not Polygon(ring_ft).is_valid:
+            # Stage L: a point-connected (pinched) ring is healed
+            # structurally first — split at the repeated vertex and
+            # drop the sub-grid lobe (bounded: at most 2 sq ft and
+            # 2% of the ring, the scale of a corner-attached raster
+            # cell; a lobe carrying real territory is never
+            # excised). The make_valid rebuild below remains for
+            # true crossings.
+            excised = _excise_pinch_lobes(
+                ring_ft,
+                max(2.0, 0.02 * abs(Polygon(ring_ft).area)),
+            )
+            _attempt_trace(
+                f"converter-fix[{index}]: pinch excision "
+                f"{'ok' if excised is not None else 'FAILED'}"
+            )
+            if excised is not None:
+                boundary = serialize(excised, facet)
+                ring_ft = (
+                    [to_feet(lat, lon) for lat, lon, _e in boundary[:-1]]
+                    if len(boundary) >= 4
+                    else []
+                )
+        if len(ring_ft) >= 3 and not Polygon(ring_ft).is_valid:
             largest = _largest_polygon_part(make_valid(Polygon(ring_ft)))
             if largest is not None and not largest.is_empty:
                 boundary = serialize(largest, facet)
@@ -25179,6 +25399,11 @@ def _repair_boundaries_for_converter(
         overlaps = final_overlap > 0.1 and original_overlap <= 0.1
         invalidated = not final.is_valid and original.is_valid
         if overlaps or invalidated:
+            _attempt_trace(
+                f"converter-guard[{index}]: REVERT "
+                f"(overlaps={overlaps} {final_overlap:.2f} vs "
+                f"{original_overlap:.2f}; invalidated={invalidated})"
+            )
             facet["boundary_latlon"] = original_boundaries[index]
 
 
