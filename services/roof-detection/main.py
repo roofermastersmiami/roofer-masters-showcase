@@ -5687,7 +5687,6 @@ def _fit_facets(
         # the post-adjudication polygon of each emitted facet's
         # record, for _drawing_partition's re-pointed attempt.
         adjudicated_out["polygons"] = adjudicated_aligned
-        adjudicated_out["claim_space"] = claim_space
         # Stage B (frozen tiling): the snapshot is not just a list
         # of polygons — it is THE territory decision of this fit,
         # frozen as a content-hashed object. The hash is computed
@@ -18928,7 +18927,6 @@ def _adjudicated_drawing_attempt(
     points: np.ndarray,
     adjudicated_pure_areas_sqft: list[float] | None = None,
     jurisdiction: Any = None,
-    claim_space: Any = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], dict[str, Any]] | None:
     """Round 20 (drawing-inherits): the labelled drawing attempt
     re-pointed at the post-adjudication tiling.
@@ -18985,27 +18983,28 @@ def _adjudicated_drawing_attempt(
         # tiling does not carry it. When no jurisdiction is
         # supplied (direct callers), the round-20 totals rule
         # decides.
-        # Stage G (engagement, corrected): the adjudication only
-        # ever arbitrated the CLAIM SPACE — the union of the
-        # resolved claims. Footprint ground the hulls never
-        # claimed was never before it, so completion growth there
-        # re-deals nothing the evidence settled: on sparse roofs
-        # the hulls end where the thinning points end, the outline
-        # passes restore the facets' true extents, and the
-        # jurisdiction-wide measure mistook that restoration for a
-        # re-deal and shipped the starved snapshot (SYN-029's
-        # incumbent: snapshot 346.2 sq ft against a fitted 427.9
-        # the same evidence supports; SYN-005 likewise). When the
-        # claim space is supplied, the re-deal is measured on it
-        # alone, both sides intersected with it (a grafted facet's
-        # snapshot lies outside the claim space by construction
-        # and must not count as movement): Weston's re-annexed
-        # patio surround was claimed and refused, so it sits
-        # inside the claim space and the attempt still engages
-        # there exactly as before.
+        # Stage G (engagement, corrected): the pre-Stage-G
+        # jurisdiction measure compared the fitted polygon's
+        # jurisdiction-clipped area against the snapshot's
+        # UNCLIPPED largest-part area ("pure"). For a grafted
+        # facet whose snapshot extends past the jurisdiction
+        # (overhang side), pure exceeds anything the fitted side
+        # can show inside the jurisdiction, so the difference
+        # registered as a re-deal even when the completion passes
+        # had moved nothing the adjudication settled: SYN-029's
+        # graft showed |364.5 - 492.8| = 128 sq ft of phantom
+        # re-deal (true symmetric movement 31.2, under the
+        # threshold) and the starved snapshot shipped over a
+        # fitted drawing the same evidence supports (fitted
+        # incumbent 427.9 vs snapshot 346.2 sq ft). The corrected
+        # measure intersects BOTH sides with the jurisdiction:
+        # Weston still engages (274.9 vs a 177.6 threshold — its
+        # completion growth over footprint ground is a real
+        # re-deal of the adjudicated map), SYN-029 (31.2 vs 46.2)
+        # and SYN-005 (27.0 vs 47.7) stand down.
         if (
-            claim_space is not None
-            and not claim_space.is_empty
+            jurisdiction is not None
+            and not jurisdiction.is_empty
             and len(adjudicated_polygons) == len(fitted_polygons)
         ):
             redeal_sqft = 0.0
@@ -19016,42 +19015,18 @@ def _adjudicated_drawing_attempt(
                     math.cos(math.radians(float(pitch))), 1e-6
                 )
                 fitted_in = (
-                    float(fitted_poly.intersection(claim_space).area)
+                    float(fitted_poly.intersection(jurisdiction).area)
                     / cos_pitch
                     * _SQFT_PER_SQM
                 )
                 snap_in = (
-                    float(snap_poly.intersection(claim_space).area)
+                    float(snap_poly.intersection(jurisdiction).area)
                     / cos_pitch
                     * _SQFT_PER_SQM
                     if snap_poly is not None and not snap_poly.is_empty
                     else 0.0
                 )
                 redeal_sqft += abs(fitted_in - snap_in)
-            if (
-                redeal_sqft
-                <= _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
-            ):
-                return None
-        elif (
-            jurisdiction is not None
-            and not jurisdiction.is_empty
-            and adjudicated_pure_areas_sqft is not None
-            and len(adjudicated_pure_areas_sqft) == len(fitted_polygons)
-        ):
-            redeal_sqft = 0.0
-            for poly, pitch, pure in zip(
-                fitted_polygons, pitches, adjudicated_pure_areas_sqft
-            ):
-                cos_pitch = max(
-                    math.cos(math.radians(float(pitch))), 1e-6
-                )
-                inside_sqft = (
-                    float(poly.intersection(jurisdiction).area)
-                    / cos_pitch
-                    * _SQFT_PER_SQM
-                )
-                redeal_sqft += abs(inside_sqft - float(pure))
             if (
                 redeal_sqft
                 <= _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
@@ -19171,7 +19146,6 @@ def _drawing_partition(
     adjudicated_areas_sqft: list[float] | None = None,
     adjudicated_pure_areas_sqft: list[float] | None = None,
     adjudicated_jurisdiction: Any = None,
-    adjudicated_claim_space: Any = None,
     tiling_out: dict[str, Any] | None = None,
     tiling_meta: dict[str, Any] | None = None,
 ) -> tuple[list[Polygon], bool]:
@@ -19240,7 +19214,6 @@ def _drawing_partition(
             adjudicated_polygons, adjudicated_areas_sqft, points,
             adjudicated_pure_areas_sqft=adjudicated_pure_areas_sqft,
             jurisdiction=adjudicated_jurisdiction,
-            claim_space=adjudicated_claim_space,
         )
         if attempt is not None:
             winner = attempt
@@ -22365,7 +22338,6 @@ def _facets_from_local_points(
         adjudicated_areas_sqft=adjudicated_areas,
         adjudicated_pure_areas_sqft=adjudicated.get("pure_areas_sqft"),
         adjudicated_jurisdiction=adjudicated.get("jurisdiction"),
-        adjudicated_claim_space=adjudicated.get("claim_space"),
         tiling_out=tiling_block,
         tiling_meta=adjudicated.get("tiling"),
     )
