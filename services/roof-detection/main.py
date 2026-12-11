@@ -5045,7 +5045,15 @@ def _fit_facets(
                     own_resid = np.abs(
                         inside_pool[:, 2] - model.predict(inside_pool[:, :2])
                     )
-                    foreign = own_resid > 0.30
+                    # Foreign evidence counts only within half a
+                    # metre of the candidate's surface: points
+                    # further off it belong to another storey — the
+                    # main roof overhanging a patio cover is the
+                    # standing example — and say nothing about
+                    # whether THIS surface is clutter. (The dead
+                    # run's unbanded test rejected real patio
+                    # proposals on exactly that bleed.)
+                    foreign = (own_resid > 0.30) & (own_resid <= 0.50)
                     for record in resolved:
                         foreign &= np.abs(
                             inside_pool[:, 2]
@@ -5060,6 +5068,15 @@ def _fit_facets(
                         and float(foreign.mean()) >= 0.15
                         and float(np.median(own_resid[foreign])) > 0.30
                     ):
+                        if os.getenv("ROOF_STAGE_TRACE"):
+                            print(
+                                "TRACE graft REJECT clutter-test "
+                                f"a={float(candidate['a']):.3f} "
+                                f"b={float(candidate['b']):.3f} "
+                                f"foreign={int(foreign.sum())}/"
+                                f"{len(inside_pool)}",
+                                flush=True,
+                            )
                         continue
             resolved.append({
                 "polygon": part,
@@ -5282,6 +5299,63 @@ def _fit_facets(
     if resolved:
         _snap_shared_boundaries(resolved)
     _stage_trace("final", resolved)
+
+    # Stage F (contained-floater excision — Ballantrae's clutter
+    # facet): a small facet whose ring lies almost wholly inside
+    # another facet's ring, and whose plane floats above that
+    # facet's plane at EVERY point of its ring, is rooftop
+    # equipment, not a roof facet: two real facets always meet at a
+    # crease, where the signed offset between their planes crosses
+    # zero (a dormer, a step pad, a fan triangle all intersect
+    # their neighbours), while a curb or AC unit's top surface
+    # intersects the roof it sits on nowhere. The offset between
+    # two planes is linear, so its minimum over the ring is
+    # attained at a ring vertex — the test is exact, not sampled.
+    # Ballantrae's witness: the 46.5 sq ft facet sits 100% inside
+    # the flat facet's ring at +0.65..+1.21 m — its ring IS the
+    # 4.32 m2 pairwise overlap the certifier refuses. The real
+    # corner facet beside it (offset -0.27..+0.02, crossing zero)
+    # is untouched. Excision here, at the record level, keeps
+    # every downstream consumer (drawing attempts, totals, the
+    # tiling alignment) consistent, like the outline clip's drops.
+    if len(resolved) >= 2:
+        _kept: list[dict[str, Any]] = []
+        for _record in resolved:
+            _poly = _record["polygon"]
+            _cos = max(
+                math.cos(math.radians(float(_record["pitch"]))), 1e-6
+            )
+            _sqft = float(_poly.area) / _cos * _SQFT_PER_SQM
+            _excise = False
+            if _sqft < 150.0 and not _poly.is_empty:
+                for _other in resolved:
+                    if _other is _record:
+                        continue
+                    _inter = _poly.intersection(_other["polygon"]).area
+                    if _inter < 0.95 * _poly.area:
+                        continue
+                    _da = float(_record["a"]) - float(_other["a"])
+                    _db = float(_record["b"]) - float(_other["b"])
+                    _dc = float(_record["c"]) - float(_other["c"])
+                    _min_off = min(
+                        _da * float(x) + _db * float(y) + _dc
+                        for x, y in _poly.exterior.coords
+                    )
+                    if _min_off > 0.05:
+                        _excise = True
+                        break
+            if _excise:
+                if os.getenv("ROOF_STAGE_TRACE"):
+                    print(
+                        "TRACE excise contained floater "
+                        f"a={float(_record['a']):.3f} "
+                        f"b={float(_record['b']):.3f} {_sqft:.1f} sq ft",
+                        flush=True,
+                    )
+                continue
+            _kept.append(_record)
+        resolved = _kept
+    _stage_trace("excised", resolved)
 
     facets: list[dict[str, Any]] = []
     emitted_records: list[dict[str, Any]] = []
