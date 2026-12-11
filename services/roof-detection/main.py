@@ -15191,6 +15191,9 @@ def _assemble_rings_from_chains(
             continue  # spur: same facet both sides, bounds no area
         for a, b in zip(verts, verts[1:]):
             if not add_edge(a, b, pair):
+                if trace:
+                    print("[cond] assembly refused: edge pair conflict",
+                          flush=True)
                 return None
     if not edge_pair:
         return None
@@ -15235,6 +15238,9 @@ def _assemble_rings_from_chains(
                 w = next_vertex(u, v)
                 u, v = v, w
             if (u, v) != start:
+                if trace:
+                    print("[cond] assembly refused: walk violation",
+                          flush=True)
                 return None
             cycles.append(walk)
 
@@ -15266,6 +15272,9 @@ def _assemble_rings_from_chains(
     for walk in cycles:
         cleaned = excise_spurs(walk)
         if cleaned is None:
+            if trace:
+                print("[cond] assembly refused: real-area pinch",
+                      flush=True)
             return None
         if len(cleaned) < 3:
             continue
@@ -15301,6 +15310,9 @@ def _assemble_rings_from_chains(
             return None
         outer["polygon"] = Polygon(outer["verts"])
         if outer["polygon"].is_empty or not outer["polygon"].is_valid:
+            if trace:
+                print("[cond] assembly refused: invalid outer", owner,
+                      flush=True)
             return None
         faces[owner] = outer
     if set(faces) != set(range(len(originals))):
@@ -15309,8 +15321,23 @@ def _assemble_rings_from_chains(
     holes: dict[int, list] = {i: [] for i in faces}
     exteriors = 0
     for inner in inners:
+        # A negative cycle is the EXTERIOR when its own ring
+        # contains a facet face (the outline walked clockwise);
+        # it is a HOLE when it sits inside one facet's face (an
+        # island facet's ring walked in reverse for its host).
+        # Probing with a cycle vertex cannot separate the two —
+        # the exterior's vertices lie ON the faces' boundaries —
+        # so classify on the cycle's own ring polygon.
+        ring_polygon = Polygon(inner)
+        if ring_polygon.is_empty or not ring_polygon.is_valid:
+            return None
+        if any(
+            ring_polygon.covers(outer["polygon"]) for outer in faces.values()
+        ):
+            exteriors += 1
+            continue
         host = None
-        probe = Point(inner[0])
+        probe = ring_polygon.representative_point()
         for idx, outer in faces.items():
             if outer["polygon"].covers(probe):
                 host = idx
@@ -15330,6 +15357,9 @@ def _assemble_rings_from_chains(
         outer = faces[index]
         polygon = Polygon(outer["verts"], holes=holes[index])
         if polygon.is_empty or not polygon.is_valid:
+            if trace:
+                print("[cond] assembly refused: invalid holed polygon",
+                      index, flush=True)
             return None
         if (
             polygon.area
@@ -15345,6 +15375,9 @@ def _assemble_rings_from_chains(
     for i in range(len(assembled)):
         for j in range(i + 1, len(assembled)):
             if assembled[i].intersection(assembled[j]).area > 1e-6:
+                if trace:
+                    print("[cond] assembly refused: overlap", i, j,
+                          flush=True)
                 return None
     from shapely.ops import unary_union
 
@@ -15357,9 +15390,13 @@ def _assemble_rings_from_chains(
     for polygon in assembled:
         ring = _ring_coords(polygon)
         if len(ring) > EMISSION_MAX_RING_POINTS:
+            if trace:
+                print("[cond] assembly refused: ring cap", flush=True)
             return None
         for a, b in zip(ring, ring[1:] + ring[:1]):
             if math.hypot(a[0] - b[0], a[1] - b[1]) == 0.0:
+                if trace:
+                    print("[cond] assembly refused: zero edge", flush=True)
                 return None
         for interior in polygon.interiors:
             if len(interior.coords) - 1 > EMISSION_MAX_RING_POINTS:
