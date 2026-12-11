@@ -15146,9 +15146,12 @@ def _assemble_rings_from_chains(
 
     Method: the chains' atomic segments form a planar straight-line
     graph; each face is walked with the keep-face-on-the-left rule
-    (at each vertex take the edge next clockwise from the twin of
-    the incoming edge — a permutation on directed edges, so every
-    walk is a cycle). Zero-area sub-cycles (out-and-back spur
+    (at each vertex take the edge next counterclockwise from the
+    twin of the incoming edge — the DCEL successor rule; a
+    permutation on directed edges, so every walk is a cycle. The
+    clockwise variant walks the neighbouring face instead and
+    merges cycles at any junction of three or more facets —
+    Weston's V junction demonstrated it.) Zero-area sub-cycles (out-and-back spur
     detours, which bound no territory) are excised from a walk; a
     repeated vertex enclosing real area is a pinched, multi-lobe
     face and refuses. Positive cycles are facet faces, owned by the
@@ -15208,10 +15211,11 @@ def _assemble_rings_from_chains(
 
     def next_vertex(u, v):
         """Vertex after v on the face kept to the LEFT of u -> v:
-        the neighbour of v next clockwise from the twin v -> u."""
+        the neighbour of v next counterclockwise from the twin
+        v -> u (the DCEL successor of the twin half-edge)."""
         order = ccw[v]
         idx = order.index(u)
-        return order[(idx - 1) % len(order)]
+        return order[(idx + 1) % len(order)]
 
     def signed_area(cycle) -> float:
         total = 0.0
