@@ -16,6 +16,19 @@ and discovered-plane count when it is, and the drawing's graph
 edge totals either way. West Park's hull partition never completes
 (the production drawing_ready=False case), so its fixture pins
 exactly that: no labelling engagement, no extension.
+
+Re-pin log (mechanism named for every move; a silent bump is not
+acceptable):
+- 2026-12-11 (Stage H, contest ruling): francisco + miramar
+  expected_totals re-measured under Stage G's segment-aware seam
+  surgery (81d55883), which re-places the lab replays' seams per
+  segment. Francisco hip 58.5 -> 52.0 (valley 70.1 -> 70.3, rake
+  101.8 -> 101.4, eave 102.2 -> 102.1); Miramar ridge 62.3 ->
+  61.2. Facet sets, extended areas and discovered counts are
+  unchanged in both fixtures, and Miramar's LIVE payload is
+  untouched by this (the drift is in the lab replay's drawing
+  mechanisms only). Francisco's LIVE drawing is its Stage G
+  contest-certified payload, per the ruling.
 """
 
 import json

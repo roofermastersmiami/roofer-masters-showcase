@@ -87,17 +87,32 @@ GOLDEN = {
     # 73.7 -> 73.6). Facet sets, areas and the Phase 5e hold are
     # unchanged; SW139's exact seams are untouched by the guard
     # (see test_crease_seam_correction.py).
+    # miramar ridge re-pinned 2026-12-11 (Stage H golden
+    # reconciliation): Stage G's segment-aware seam surgery
+    # (81d55883) re-places the lab replay's seams per segment,
+    # shortening the ridge chain by 1.1 lf (62.3 -> 61.2). Facet
+    # set, areas, the Phase 5e hold and every gutter number are
+    # unchanged; the pin moves with the named mechanism, per the
+    # header convention.
     "miramar": (
-        {"ridge": 62.3, "hip": 287.9, "valley": 0.0, "eave": 248.5, "rake": 36.4, "pitch_change": 12.5},
+        {"ridge": 61.2, "hip": 287.9, "valley": 0.0, "eave": 248.5, "rake": 36.4, "pitch_change": 12.5},
         244.5, 248.5, 0.0, 0.0, 6, 12, 0, 0,
     ),
     "maria": (
         {"ridge": 53.6, "hip": 74.8, "valley": 17.5, "eave": 190.5, "rake": 1.1, "pitch_change": 0.0},
         137.5, 137.7, 0.0, 52.8, 4, 8, 1, 0,
     ),
+    # francisco totals re-pinned 2026-12-11 (Stage H golden
+    # reconciliation, per the contest ruling): Stage G's
+    # segment-aware seam surgery (81d55883) re-places this lab
+    # replay's seams per segment — hip 58.5 -> 52.0, valley
+    # 70.1 -> 70.3, rake 101.8 -> 101.4, eave 102.2 -> 102.1,
+    # gutter plan 73.9 -> 73.8. The LIVE payload's facet set is
+    # the contest's certified one (Stage G, 126 votes); facet
+    # areas, runs, downspouts and mouths here are unchanged.
     "francisco": (
-        {"ridge": 52.6, "hip": 58.5, "valley": 70.1, "eave": 102.2, "rake": 101.8, "pitch_change": 0.0},
-        73.9, 73.9, 28.3, 0.0, 4, 7, 3, 0,
+        {"ridge": 52.6, "hip": 52.0, "valley": 70.3, "eave": 102.1, "rake": 101.4, "pitch_change": 0.0},
+        73.8, 73.8, 28.3, 0.0, 4, 7, 3, 0,
     ),
     # ave148 pins re-measured 2026-12-06 with the junction-repair
     # change (_repair_inversions): one inverted junction pair on

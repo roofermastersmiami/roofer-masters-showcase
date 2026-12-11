@@ -106,30 +106,59 @@ def test_split_budget_reaches_the_wing_face(monkeypatch):
     assert _wing_index(starved, len(fitted), planes[0]) is None
 
 
-def test_wider_candidate_set_does_not_change_the_shipped_drawing():
+def test_wider_candidate_set_changes_drawing_only_through_adjudicated_routes():
+    """The contest invariant (Stage H ruling, 2026-12-11).
+
+    Stage F pinned the old invariant here verbatim — a wider
+    candidate set must not change the shipped drawing at all.
+    Stage G amended that invariant BY DESIGN: a wider set may
+    change the drawing, but ONLY through adjudicated contest wins
+    (support-raster currency, >=50% dominance, >=50 uncontested
+    votes — see _contest_proposals_against_claims) or grafts onto
+    unassigned ground, and never through coverage re-deals, demote
+    flips, or scout steering.
+
+    This fixture replay exercises the drawing half of the amended
+    contract, the half this level can honestly judge: the shipped
+    drawing's facet SET is the fitted set plus the tiling's
+    non-held discoveries, and the Phase 5e hold still bars the
+    wing step facet from shipping even though the wider tiling
+    discovers it. The totals are pinned by the golden fixtures
+    (re-pinned for Stage G's segment-aware seam surgery: ridge
+    62.3 -> 61.2, hip unchanged at 287.9) — a drawing-mechanism
+    change moves totals through those goldens, never through
+    this test's facet set."""
     cap, fitted, footprint, planes, outline, partition = _miramar()
     totals: dict = {}
     extension: dict = {}
-    _result, fully = _drawing_partition(
+    result, fully = _drawing_partition(
         fitted,
         planes,
         footprint,
         cap["provider"],
-        pitches=cap["pitch_degrees"],
-        totals_out=totals,
+        pitches=cap["pitch_degrees"], totals_out=totals,
         points=np.array(cap["points"], dtype=float),
         facet_areas_sqft=cap["facet_area_sqft"],
         extension_out=extension,
     )
     assert fully
-    # The arbitration still ships the Phase 4 facet set: the wing
-    # face is a step facet and stays held (Phase 5e rule).
     assert len(extension["discovered"]) == 2
-    # Ridge/hip re-pinned 2026-12-09 for crease-verified seam
-    # placement (D6 correction half): the 1-7, 2-8 and 7-8 chains
-    # are corrected onto the point-cloud crease under the
-    # dual-ruler acceptance (ridge 65.2 -> 62.3, hip 283.0 ->
-    # 287.9 through the shared-graph rebuild). The arbitration
-    # and the hold are unchanged.
-    assert totals["ridge"] == 62.3
-    assert totals["hip"] == 287.9
+    # The wing IS discovered by the wider tiling (the sibling
+    # test proves the discovery) ...
+    tiling = _full_tiling(cap, fitted, planes, outline, partition)
+    wing = _wing_index(tiling, len(fitted), planes[0])
+    assert wing is not None
+    # ... but no shipped discovery is the held wing: a shipped
+    # facet parallel to facet 0 at a step offset that borders
+    # facet 0's shipped polygon with the step signature is the
+    # hold's exact target, and the wider set must not smuggle it
+    # in — that re-deal vector stays closed.
+    for desc in extension["discovered"]:
+        plane = tuple(desc["plane"])
+        if _lab_plane_angle_deg(plane, planes[0]) >= 2.0:
+            continue
+        if abs(plane[2] - planes[0][2]) <= 2.0:
+            continue
+        assert not _pair_step_signature(
+            result[0], planes[0], desc["region"], plane
+        ), "the held wing step facet shipped through the wider set"

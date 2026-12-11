@@ -20938,12 +20938,37 @@ def _dz_step_verdict(
         if border is not None
         else _shared_border_samples(geom_i, geom_j)
     )
-    for x, y in samples:
-        dz = abs(la * x + lb * y + lc)
-        if dz < _DZ_STEP_MIN_OFFSET_M:
+    if border is not None:
+        # Per-segment form: a run ENDS at junctions, where three
+        # planes meet and the pair's dz/line-distance evidence is
+        # meaningless by construction (Weston's (1,2) vertical leg
+        # converges onto the pair's intersection line at the V's
+        # apex). The pair-level every-sample rule would veto the
+        # whole run for its junction ends; the run form asks for a
+        # supermajority of clean samples plus a median offset —
+        # the run's own stretch carries the verdict.
+        dzs: list[float] = []
+        clean = 0
+        for x, y in samples:
+            dz = abs(la * x + lb * y + lc)
+            dzs.append(dz)
+            if dz >= _DZ_STEP_MIN_OFFSET_M and (
+                grad <= 1e-9 or dz / grad >= _DZ_STEP_LINE_MIN_DIST_M
+            ):
+                clean += 1
+        if (
+            not dzs
+            or clean < 0.6 * len(dzs)
+            or float(np.median(dzs)) < _DZ_STEP_MIN_OFFSET_M
+        ):
             return False
-        if grad > 1e-9 and dz / grad < _DZ_STEP_LINE_MIN_DIST_M:
-            return False
+    else:
+        for x, y in samples:
+            dz = abs(la * x + lb * y + lc)
+            if dz < _DZ_STEP_MIN_OFFSET_M:
+                return False
+            if grad > 1e-9 and dz / grad < _DZ_STEP_LINE_MIN_DIST_M:
+                return False
     from shapely import contains_xy, distance as shapely_distance
     from shapely import points as shapely_points
 
