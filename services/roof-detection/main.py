@@ -21111,6 +21111,79 @@ def _tiling_attempt_multi_part(
         if _tiling_max_overlap_sqft(result) > 0.1:
             _attempt_trace("refuse: assembled winner regions overlap")
             return None
+        if len(result) == n_fitted and len(ordered_parts) > 1:
+            # Stage N (item 1b): a border BETWEEN components is
+            # inherited from the adjudicated regions and never
+            # crease-corrected — each component's attempt corrects
+            # only its own interior chains (measured on Miramar:
+            # the valley chain between the main body's facet 6 and
+            # the severed fragment facet 15 shipped 0.325 m off its
+            # fused reference while every intra-component chain
+            # passed). Correct the assembled tiling once, as one
+            # tiling; the corrector arbitrates internally and
+            # returns its input unchanged when no chain carries
+            # evidence. The corrected assembly must re-prove the
+            # invariants the uncorrected one just proved (single
+            # polygons, disjoint, area-conserving) or the
+            # uncorrected assembly stands. Assemblies carrying
+            # discovered facets keep the per-component accounting
+            # untouched: their plane/pitch alignment is the
+            # labelling's, not the assembly's.
+            try:
+                from shapely.ops import unary_union as _uu
+
+                asm_outline = _uu(ordered_parts)
+                corrected = _crease_correct_seam_tiling(
+                    result, list(plane_models), list(pitches),
+                    points, asm_outline, step_from_index=1,
+                )
+                base_area = sum(r.area for r in result)
+                if (
+                    len(corrected) == len(result)
+                    and all(
+                        r is not None and not r.is_empty
+                        and r.geom_type == "Polygon"
+                        for r in corrected
+                    )
+                    and _tiling_max_overlap_sqft(corrected) <= 0.1
+                    and abs(sum(r.area for r in corrected) - base_area)
+                    <= 0.01 * base_area
+                    and any(
+                        not corrected[k].equals(result[k])
+                        for k in range(len(result))
+                    )
+                ):
+                    result = corrected
+                    totals_acc = _graph_edge_totals(
+                        result, list(plane_models), list(pitches),
+                        asm_outline, step_from_index=1,
+                    )
+                    extension_acc["areas_sqft"] = [
+                        float(region.area)
+                        / max(
+                            math.cos(math.radians(float(pitch))), 1e-6
+                        )
+                        * _SQFT_PER_SQM
+                        for region, pitch in zip(result, pitches)
+                    ]
+                    try:
+                        gutters_acc = _compute_gutters_on_tiling(
+                            result, list(plane_models), list(pitches),
+                            extension_acc["areas_sqft"], asm_outline,
+                            step_from_index=1,
+                        )
+                    except Exception:  # noqa: BLE001 — gutters never void
+                        gutters_acc = {}
+                    _attempt_trace(
+                        "multi-part: inter-component seam correction "
+                        "applied; totals/gutters/areas re-measured on "
+                        "the corrected assembly"
+                    )
+            except Exception as exc:  # noqa: BLE001 — correction is an upgrade
+                _attempt_trace(
+                    f"multi-part: seam correction stood down "
+                    f"({type(exc).__name__}: {exc})"
+                )
         extension_acc["areas_sqft"] = [
             float(a) if a is not None else 0.0 for a in fitted_areas
         ] + discovered_areas
