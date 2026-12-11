@@ -21972,43 +21972,10 @@ def _part_point_median_residual(
     return float(np.median(resid))
 
 
-def _part_inside_points(part: Any, points: Any) -> Any | None:
-    """The measured points inside one polygon part, or None when
-    the part holds too few points for residual evidence to speak.
-    Split-off resolution computes this set once and then judges it
-    against every candidate plane in the same residual currency
-    as `_part_point_median_residual`."""
-    if points is None or len(points) == 0:
-        return None
-    if len(list(part.exterior.coords)) < 3:
-        return None
-    inside = contains_xy(part, points[:, 0], points[:, 1])
-    if int(inside.sum()) < 5:
-        return None
-    return points[inside]
-
-
-def _plane_residuals(
-    selected_points: Any, plane: tuple[float, float, float]
-) -> Any:
-    """Absolute plane residuals for an already-selected point set,
-    in the same currency as `_part_point_median_residual`."""
-    return np.abs(
-        plane[0] * selected_points[:, 0]
-        + plane[1] * selected_points[:, 1]
-        + plane[2]
-        - selected_points[:, 2]
-    )
-
-
 def _resolve_multipart_regions(
     regions: list[Any],
     plane_models: list[tuple[float, float, float]] | None = None,
     points: Any = None,
-    split_offs_out: list[tuple[int, Any, dict[str, Any]]] | None = None,
-    areas_sqft: list[float] | None = None,
-    pitches_deg: list[float] | None = None,
-    no_evidence: frozenset[int] = frozenset(),
 ) -> tuple[list[Any], int]:
     """Make every facet's region a single polygon before the
     surgery, using the surgery's own reassignment rule: a facet
@@ -22050,20 +22017,7 @@ def _resolve_multipart_regions(
     pro-comparison-fix33). The gate therefore prevents exactly
     the divorces the evidence can adjudicate, and no others.
     Parts too point-poor for evidence keep the geometric rule: no
-    measurement contradicts the move.
-
-    Stage O (split-off facets): when the caller supplies the
-    split-off accounting lists, a smaller part whose measured
-    points are explained within the same tolerance by its owner's
-    plane — or by another facet's plane that does not border the
-    part — is not geometrically divorced from that plane. It is
-    collected as a separate facet entry on the explaining plane;
-    `_labelled_attempt_once` appends its ring, plane, pitch and
-    stated area to the attempt. A bordering explainer still takes
-    the part by union under the Stage N rule above, because the
-    two territories are already one drawing region. Curved facets
-    are excluded by `no_evidence`: their stored planes are tangent
-    pseudo-planes and cannot adjudicate point evidence."""
+    measurement contradicts the move."""
     from shapely.ops import unary_union
 
     regions = list(regions)
@@ -22091,8 +22045,6 @@ def _resolve_multipart_regions(
                         candidates.append((shared, k))
                 candidates.sort(key=lambda cand: -cand[0])
                 best_k = candidates[0][1] if candidates else -1
-                evidence_dealt = False
-                split_handled = False
                 if evidence and candidates:
                     own_med = _part_point_median_residual(
                         part, plane_models[i], points
@@ -22113,7 +22065,6 @@ def _resolve_multipart_regions(
                         if eligible:
                             eligible.sort()
                             best_k = eligible[0][2]
-                            evidence_dealt = True
                         else:
                             # No neighbour adjudicates the part
                             # within tolerance: the geometric deal
@@ -22127,100 +22078,6 @@ def _resolve_multipart_regions(
                                 f"explains its points within tolerance "
                                 f"(own median {own_med:.3f} m)"
                             )
-                split_mode = (
-                    split_offs_out is not None
-                    and areas_sqft is not None
-                    and pitches_deg is not None
-                    and evidence
-                    and len(areas_sqft) == len(regions)
-                    and len(pitches_deg) == len(regions)
-                    and i not in no_evidence
-                )
-                if split_mode and not evidence_dealt:
-                    inside_points = _part_inside_points(part, points)
-                    if inside_points is not None:
-                        medians: dict[int, float] = {}
-                        for k, plane in enumerate(plane_models):
-                            if k in no_evidence:
-                                continue
-                            medians[k] = float(
-                                np.median(
-                                    _plane_residuals(inside_points, plane)
-                                )
-                            )
-                        own_median = medians.get(i)
-                        receiver: int | None = None
-                        if (
-                            own_median is not None
-                            and own_median <= _LAB_EVIDENCE_RESID_M
-                        ):
-                            receiver = i
-                        else:
-                            explainers = [
-                                (median, k)
-                                for k, median in medians.items()
-                                if k != i
-                                and median <= _LAB_EVIDENCE_RESID_M
-                                and (
-                                    own_median is None
-                                    or median < own_median
-                                )
-                            ]
-                            if explainers:
-                                receiver = min(explainers)[1]
-                        if receiver is not None:
-                            owner_cos = max(
-                                math.cos(
-                                    math.radians(float(pitches_deg[i]))
-                                ),
-                                1e-6,
-                            )
-                            part_area_sqft = (
-                                part.area / owner_cos * _SQFT_PER_SQM
-                            )
-                            if (
-                                areas_sqft[i] - part_area_sqft
-                                >= MIN_FACET_AREA_SQFT
-                            ):
-                                areas_sqft[i] -= part_area_sqft
-                                receiver_residuals = _plane_residuals(
-                                    inside_points, plane_models[receiver]
-                                )
-                                split_offs_out.append((
-                                    receiver,
-                                    part,
-                                    {
-                                        "plane": plane_models[receiver],
-                                        "pitch_degrees": float(
-                                            pitches_deg[receiver]
-                                        ),
-                                        "point_count": int(
-                                            len(inside_points)
-                                        ),
-                                        "fit_rmse_m": float(
-                                            np.sqrt(
-                                                np.mean(
-                                                    receiver_residuals ** 2
-                                                )
-                                            )
-                                        ),
-                                        "area_sqft": round(
-                                            part_area_sqft, 1
-                                        ),
-                                        "split_off_of": i,
-                                    },
-                                ))
-                                split_handled = True
-                                moved = True
-                                _attempt_trace(
-                                    f"multipart: part of facet {i} "
-                                    f"({part_area_sqft:.1f} sq ft) split "
-                                    f"off as its own facet on facet "
-                                    f"{receiver}'s plane (median "
-                                    f"{medians[receiver]:.3f} m)"
-                                )
-                if split_handled:
-                    continue
                 if best_k < 0:
                     regions[i] = unary_union([regions[i], part])
                 else:
@@ -22393,8 +22250,8 @@ def _labelled_attempt_once(
     if labelled is None:
         _attempt_trace("labelled-once: DSM labelling returned None")
         return None
-    ext_planes = list(labelled["planes"])
-    ext_pitches = list(labelled["pitches"])
+    ext_planes = labelled["planes"]
+    ext_pitches = labelled["pitches"]
     ext_fitted = list(fitted_polygons) + [
         desc["region"] for desc in labelled["discovered"]
     ]
@@ -22404,45 +22261,9 @@ def _labelled_attempt_once(
     for di, desc in enumerate(labelled["discovered"]):
         if desc.get("curved"):
             curved_map[len(fitted_polygons) + di] = desc["curved"]
-    # Stage O (split-off facets): multipart resolution may keep
-    # an evidence-explained disjoint patch out of the geometric
-    # deal and return it as a separate facet entry. The resolver
-    # debits the owner's stated area in `attempt_areas`; the new
-    # entries are appended to every parallel facet list below so
-    # the surgery, totals, certifier and serializer all consume
-    # the same facet set.
-    attempt_areas = list(labelled["areas_sqft"])
-    split_offs: list[tuple[int, Any, dict[str, Any]]] = []
     resolved_regions, parts_moved = _resolve_multipart_regions(
-        labelled["regions"],
-        plane_models=ext_planes,
-        points=points,
-        split_offs_out=split_offs,
-        areas_sqft=attempt_areas,
-        pitches_deg=ext_pitches,
-        no_evidence=frozenset(curved_map),
+        labelled["regions"], plane_models=ext_planes, points=points
     )
-    split_descs: list[dict[str, Any]] = []
-    for _receiver, part, split_desc in split_offs:
-        desc = dict(split_desc)
-        desc["region"] = part
-        split_descs.append(desc)
-        resolved_regions.append(part)
-        ext_planes.append(tuple(desc["plane"]))
-        ext_pitches.append(float(desc["pitch_degrees"]))
-        ext_fitted.append(part)
-        attempt_areas.append(float(desc["area_sqft"]))
-        owner = int(desc["split_off_of"])
-        if owner >= len(fitted_polygons):
-            # A discovered owner's stated area lives on its
-            # descriptor as well as in the parallel areas list;
-            # keep the two accounts in step.
-            owner_desc = labelled["discovered"][
-                owner - len(fitted_polygons)
-            ]
-            owner_desc["area_sqft"] = (
-                float(owner_desc["area_sqft"]) - float(desc["area_sqft"])
-            )
     # Phase 5e HOLD (owner decision, 2026-11-28): a STEP FACET
     # admitted by the arbitrated passes does not ship yet. A step
     # facet is a split/boundary/curved admission whose border with
@@ -22567,19 +22388,18 @@ def _labelled_attempt_once(
     )
     try:
         gutters = _compute_gutters_on_tiling(
-            result, ext_planes, ext_pitches, attempt_areas,
+            result, ext_planes, ext_pitches, labelled["areas_sqft"],
             outline, curved=curved_map or None,
             step_from_index=len(fitted_polygons),
         )
     except Exception:  # noqa: BLE001 — gutters never void a drawing
         gutters = {}
     extension = {
-        "areas_sqft": attempt_areas,
-        "discovered": labelled["discovered"] + split_descs,
+        "areas_sqft": labelled["areas_sqft"],
+        "discovered": labelled["discovered"],
         "stats": {
             **labelled["stats"],
             "multipart_parts_reassigned": parts_moved,
-            "split_off_facets": len(split_descs),
             "admits_step_facet": admits_step_facet,
             "tiling_invented": _tiling_invented_count(
                 resolved_regions, ext_planes, curved=curved_map or None,
