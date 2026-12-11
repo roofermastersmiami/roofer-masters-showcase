@@ -2661,6 +2661,170 @@ def _support_adjudicate_territory(
     records[:] = survivors
 
 
+def _contest_proposals_against_claims(
+    records: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
+    points: np.ndarray,
+) -> dict[int, Any]:
+    """Returns {id(candidate): won polygon} — the ground each
+    proposal took from the incumbents (empty dict when nothing
+    transferred). The graft claims the won ground directly: it
+    is support-delimited adjudicated territory, and the
+    candidate's cluster hull — which ends where its cluster's
+    points end — can be smaller than the territory its support
+    won (SYN-010: hull 214.7 plan sq ft, won piece 299.0)."""
+    """Stage G contest: an MDL proposal whose point support beats
+    an incumbent's claim on the same ground wins that ground
+    through the adjudication currency itself.
+
+    Stage F's isolation kept proposals out of adjudication
+    entirely — they graft only onto ground the incumbents left
+    unassigned. That strands the roofs where a weak incumbent (a
+    compromise plane fitted over several real facets, the
+    standing synthetic failure) claims ground a proposal's points
+    measure better: the proposal can never enter, so the
+    incumbent's merged facet ships. This pass runs AFTER the
+    incumbent adjudication (which is untouched, bit for bit) and
+    before the graft: for each proposal that passes the graft's
+    own tight-support floor, the support raster is rebuilt with
+    the proposal's plane among the voters, and the piece of an
+    incumbent's polygon inside the proposal's support region
+    transfers under the adjudication's own gates — the piece must
+    be one coherent territory (largest part at least
+    _SUPPORT_TRANSFER_DOMINANCE_SHARE of it) carrying at least
+    _SUPPORT_TRANSFER_MIN_VOTES uncontested votes for the
+    proposal. Donors are re-split with the adjudication's
+    survivor rule (sub-MIN_FACET_AREA parts drop to the
+    completion passes). The transferred ground is NOT handed to
+    the proposal here: the subtraction only frees it, and the
+    graft below claims it through its own tests (tight support,
+    the D9 clutter defence) exactly as it claims any other
+    unassigned ground — the isolation the graft's rules provide
+    is unchanged; what changes is that beaten ground counts as
+    unassigned. A proposal that cannot beat an incumbent under
+    the currency changes nothing."""
+    from shapely.ops import unary_union
+
+    if not records or not candidates or points is None or len(points) == 0:
+        return {}
+    eligible: list[dict[str, Any]] = []
+    for candidate in candidates:
+        cluster = np.asarray(candidate["cluster"], dtype=float)
+        if len(cluster) == 0:
+            continue
+        model = candidate["model"]
+        residuals = np.abs(cluster[:, 2] - model.predict(cluster[:, :2]))
+        tight = int((residuals <= COVERAGE_EVIDENCE_RESIDUAL_M).sum())
+        if tight >= PROPOSAL_LABEL_COST_POINTS:
+            eligible.append(candidate)
+    if not eligible:
+        return {}
+    planes = [
+        (float(record["a"]), float(record["b"]), float(record["c"]))
+        for record in records
+    ] + [
+        (
+            float(candidate["a"]),
+            float(candidate["b"]),
+            float(candidate["model"].intercept_),
+        )
+        for candidate in eligible
+    ]
+    union = unary_union(
+        [record["polygon"] for record in records]
+        + [candidate["polygon"] for candidate in eligible]
+    )
+    if union.is_empty:
+        return {}
+    raster = _support_raster(points, planes, union)
+    if raster is None:
+        return {}
+    labels, origin = raster
+    owner, contested = _point_support_assignment(points, planes)
+    voting = (owner >= 0) & ~contested
+    xs = np.asarray(points[:, 0], dtype=float)
+    ys = np.asarray(points[:, 1], dtype=float)
+    n_records = len(records)
+    won: dict[int, Any] = {}
+    new_polygons: list[Any] = [record["polygon"] for record in records]
+    for cand_index, _candidate in enumerate(eligible):
+        pidx = n_records + cand_index
+        region = _support_region_polygon(labels, origin, pidx)
+        if region.is_empty:
+            continue
+        for donor_index in range(n_records):
+            piece = new_polygons[donor_index].intersection(region)
+            if piece.is_empty or piece.area <= 1e-6:
+                continue
+            piece_parts = _polygon_parts(piece)
+            if not piece_parts:
+                continue
+            largest_part = max(piece_parts, key=lambda part: part.area)
+            if (
+                largest_part.area
+                < _SUPPORT_TRANSFER_DOMINANCE_SHARE * piece.area
+            ):
+                if os.getenv("ROOF_STAGE_TRACE"):
+                    print(
+                        f"TRACE contest: proposal {cand_index} piece "
+                        f"from donor {donor_index} fails dominance "
+                        f"({largest_part.area * _SQFT_PER_SQM:.1f} of "
+                        f"{piece.area * _SQFT_PER_SQM:.1f} plan sq ft)",
+                        flush=True,
+                    )
+                continue
+            inside = contains_xy(piece, xs[voting], ys[voting])
+            votes = int((owner[voting][inside] == pidx).sum())
+            if votes < _SUPPORT_TRANSFER_MIN_VOTES:
+                if os.getenv("ROOF_STAGE_TRACE"):
+                    print(
+                        f"TRACE contest: proposal {cand_index} piece "
+                        f"from donor {donor_index} fails votes "
+                        f"({votes} < {_SUPPORT_TRANSFER_MIN_VOTES}, "
+                        f"{piece.area * _SQFT_PER_SQM:.1f} plan sq ft)",
+                        flush=True,
+                    )
+                continue
+            if os.getenv("ROOF_STAGE_TRACE"):
+                print(
+                    f"TRACE contest: proposal {cand_index} wins "
+                    f"{piece.area * _SQFT_PER_SQM:.1f} plan sq ft from "
+                    f"donor {donor_index} ({votes} votes)",
+                    flush=True,
+                )
+            new_polygons[donor_index] = new_polygons[donor_index].difference(
+                piece
+            )
+            key = id(eligible[cand_index])
+            won[key] = piece if key not in won else won[key].union(piece)
+    if all(
+        new_polygons[i] is records[i]["polygon"] for i in range(n_records)
+    ):
+        return {}
+    new_polygons = [
+        polygon if polygon.is_valid else polygon.buffer(0)
+        for polygon in new_polygons
+    ]
+    survivors: list[dict[str, Any]] = []
+    for index, record in enumerate(records):
+        cos_pitch = max(
+            math.cos(math.radians(float(record["pitch"]))), 1e-6
+        )
+        for part in _polygon_parts(new_polygons[index]):
+            if part.is_empty:
+                continue
+            if (
+                float(part.area) / cos_pitch * _SQFT_PER_SQM
+                < MIN_FACET_AREA_SQFT
+            ):
+                continue
+            trimmed = dict(record)
+            trimmed["polygon"] = part
+            survivors.append(trimmed)
+    records[:] = survivors
+    return won
+
+
 def _complete_coverage(
     records: list[dict[str, Any]],
     clip: Polygon,
@@ -4987,6 +5151,16 @@ def _fit_facets(
         else Polygon()
     )
     _support_adjudicate_territory(resolved, points)
+    # Stage G contest: a proposal whose point support beats an
+    # incumbent's claim on the same ground frees that ground
+    # through the adjudication currency (see
+    # _contest_proposals_against_claims); the graft below then
+    # claims it under its own rules, like any unassigned ground.
+    contest_won: dict[int, Any] = {}
+    if proposal_candidates:
+        contest_won = _contest_proposals_against_claims(
+            resolved, proposal_candidates, points
+        )
     _stage_trace("adjudicated", resolved)
 
     # Stage F graft (re-sited by the recovery continuation): a
@@ -5026,9 +5200,18 @@ def _fit_facets(
                 break
             pitch_c = float(candidate["pitch"])
             cos_c = max(math.cos(math.radians(pitch_c)), 1e-6)
+            # Stage G: ground the contest awarded this candidate
+            # joins its claim geometry — it is support-delimited
+            # territory the candidate won from the incumbents,
+            # and the cluster hull alone can under-cover it
+            # (SYN-010: hull 214.7 plan sq ft, won piece 299.0).
+            claim_geom = candidate["polygon"]
+            won_piece = contest_won.get(id(candidate))
+            if won_piece is not None and not won_piece.is_empty:
+                claim_geom = claim_geom.union(won_piece)
             parts = [
                 p
-                for p in _polygon_parts(candidate["polygon"].intersection(free))
+                for p in _polygon_parts(claim_geom.intersection(free))
                 if float(p.area) / cos_c * _SQFT_PER_SQM >= MIN_FACET_AREA_SQFT
             ]
             if not parts:
@@ -5504,6 +5687,7 @@ def _fit_facets(
         # the post-adjudication polygon of each emitted facet's
         # record, for _drawing_partition's re-pointed attempt.
         adjudicated_out["polygons"] = adjudicated_aligned
+        adjudicated_out["claim_space"] = claim_space
         # Stage B (frozen tiling): the snapshot is not just a list
         # of polygons — it is THE territory decision of this fit,
         # frozen as a content-hashed object. The hash is computed
@@ -18744,6 +18928,7 @@ def _adjudicated_drawing_attempt(
     points: np.ndarray,
     adjudicated_pure_areas_sqft: list[float] | None = None,
     jurisdiction: Any = None,
+    claim_space: Any = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], dict[str, Any]] | None:
     """Round 20 (drawing-inherits): the labelled drawing attempt
     re-pointed at the post-adjudication tiling.
@@ -18800,7 +18985,55 @@ def _adjudicated_drawing_attempt(
         # tiling does not carry it. When no jurisdiction is
         # supplied (direct callers), the round-20 totals rule
         # decides.
+        # Stage G (engagement, corrected): the adjudication only
+        # ever arbitrated the CLAIM SPACE — the union of the
+        # resolved claims. Footprint ground the hulls never
+        # claimed was never before it, so completion growth there
+        # re-deals nothing the evidence settled: on sparse roofs
+        # the hulls end where the thinning points end, the outline
+        # passes restore the facets' true extents, and the
+        # jurisdiction-wide measure mistook that restoration for a
+        # re-deal and shipped the starved snapshot (SYN-029's
+        # incumbent: snapshot 346.2 sq ft against a fitted 427.9
+        # the same evidence supports; SYN-005 likewise). When the
+        # claim space is supplied, the re-deal is measured on it
+        # alone, both sides intersected with it (a grafted facet's
+        # snapshot lies outside the claim space by construction
+        # and must not count as movement): Weston's re-annexed
+        # patio surround was claimed and refused, so it sits
+        # inside the claim space and the attempt still engages
+        # there exactly as before.
         if (
+            claim_space is not None
+            and not claim_space.is_empty
+            and len(adjudicated_polygons) == len(fitted_polygons)
+        ):
+            redeal_sqft = 0.0
+            for fitted_poly, snap_poly, pitch in zip(
+                fitted_polygons, adjudicated_polygons, pitches
+            ):
+                cos_pitch = max(
+                    math.cos(math.radians(float(pitch))), 1e-6
+                )
+                fitted_in = (
+                    float(fitted_poly.intersection(claim_space).area)
+                    / cos_pitch
+                    * _SQFT_PER_SQM
+                )
+                snap_in = (
+                    float(snap_poly.intersection(claim_space).area)
+                    / cos_pitch
+                    * _SQFT_PER_SQM
+                    if snap_poly is not None and not snap_poly.is_empty
+                    else 0.0
+                )
+                redeal_sqft += abs(fitted_in - snap_in)
+            if (
+                redeal_sqft
+                <= _DRAWING_ADJUDICATED_MIN_REDEAL_SHARE * fitted_total
+            ):
+                return None
+        elif (
             jurisdiction is not None
             and not jurisdiction.is_empty
             and adjudicated_pure_areas_sqft is not None
@@ -18938,6 +19171,7 @@ def _drawing_partition(
     adjudicated_areas_sqft: list[float] | None = None,
     adjudicated_pure_areas_sqft: list[float] | None = None,
     adjudicated_jurisdiction: Any = None,
+    adjudicated_claim_space: Any = None,
     tiling_out: dict[str, Any] | None = None,
     tiling_meta: dict[str, Any] | None = None,
 ) -> tuple[list[Polygon], bool]:
@@ -19006,6 +19240,7 @@ def _drawing_partition(
             adjudicated_polygons, adjudicated_areas_sqft, points,
             adjudicated_pure_areas_sqft=adjudicated_pure_areas_sqft,
             jurisdiction=adjudicated_jurisdiction,
+            claim_space=adjudicated_claim_space,
         )
         if attempt is not None:
             winner = attempt
@@ -22130,6 +22365,7 @@ def _facets_from_local_points(
         adjudicated_areas_sqft=adjudicated_areas,
         adjudicated_pure_areas_sqft=adjudicated.get("pure_areas_sqft"),
         adjudicated_jurisdiction=adjudicated.get("jurisdiction"),
+        adjudicated_claim_space=adjudicated.get("claim_space"),
         tiling_out=tiling_block,
         tiling_meta=adjudicated.get("tiling"),
     )
