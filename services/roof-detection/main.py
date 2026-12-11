@@ -11049,6 +11049,7 @@ def _emitted_edge_totals(
     curved: dict[int, dict[str, Any]] | None = None,
     step_from_index: int | None = None,
     points: np.ndarray | None = None,
+    segment_overrides_out: list | None = None,
 ) -> tuple[dict[str, float], dict[frozenset, str]]:
     """Edge totals measured on the EMITTED rings (Phase 5j).
 
@@ -11115,6 +11116,34 @@ def _emitted_edge_totals(
                 polygons[j], plane_models[j], pitches[j],
                 allow_step=True,
             )
+            # Stage H (phantom precedence): the hull-phantom
+            # verdict is checked FIRST. Where the corridor points
+            # hug ONE plane on BOTH sides of the border, the
+            # surface is continuous across it — the border
+            # separates nothing, whatever offset the two planes
+            # carry (an over-claiming hull's plane is offset from
+            # the roof below it by construction, which made the
+            # Dz verdict below read the same stub as a riser).
+            # A phantom border is not a seam and takes no seam
+            # class at all: it is counted in no total ("other").
+            # Stage G shipped Weston's (0,1) stub as 6.6 ft of
+            # step this way (Dz offset 1.17-1.74 m, corridor
+            # sides hugging their own planes further from the
+            # border) against a pro key with no step at Weston.
+            # A real step border fails the phantom test on its
+            # face: each side's points hug their OWN plane there.
+            if (
+                classification in (
+                    "pitch_change", "valley", "cover_junction",
+                    "hip", "ridge",
+                )
+                and points is not None
+                and _phantom_border_verdict(
+                    polygons[i], plane_models[i],
+                    polygons[j], plane_models[j], points,
+                )
+            ):
+                classification = "other"
             # Stage C (fix22): the Dz wall/step verdict — where
             # the emitted classifier read a seam class for a pair
             # whose planes never meet along the shipped border
@@ -11132,7 +11161,7 @@ def _emitted_edge_totals(
             # Stage C classes were: Weston's (0,1) hull-phantom
             # stub (offset 1.17-1.74 m along its whole length)
             # shipped as 10.5 ft of hip against a pro hip of 0.
-            if (
+            elif (
                 classification in (
                     "pitch_change", "valley", "cover_junction",
                     "hip", "ridge",
@@ -11147,34 +11176,114 @@ def _emitted_edge_totals(
                     polygons[i], plane_models[i],
                     polygons[j], plane_models[j],
                 )
-            # Stage G: the hull-phantom override — where the Dz
-            # verdict abstains but the corridor points hug ONE
-            # side's plane on BOTH sides of the border (the other
-            # facet's hull claims ground its points never touch),
-            # the border separates nothing and is not the seam
-            # the chord test read from the planes' extensions:
-            # it takes the step/wall split like the other
-            # non-seam borders. (Weston's (0,1) stub shipped as
-            # hip 10.5 ft against a pro hip of 0.)
-            if (
-                classification in (
-                    "pitch_change", "valley", "cover_junction",
-                    "hip", "ridge",
-                )
-                and points is not None
-                and _phantom_border_verdict(
-                    polygons[i], plane_models[i],
-                    polygons[j], plane_models[j], points,
-                )
-            ):
-                classification = _step_pair_class(
-                    polygons[i], plane_models[i],
-                    polygons[j], plane_models[j],
-                )
         if classification is not None:
             pair_classes[pair] = classification
             _ctrace("emitted pair", tuple(sorted(pair)), classification)
     _demote_subordinate_ridges(polygons, plane_models, neighbours, pair_classes, curved)
+
+    if outline.interiors:
+        # _perimeter_totals iterates the outline boundary as a
+        # single line (a holed boundary is a MultiLineString and
+        # raises there); it gets the filled outline and a graph
+        # built on it. The pre-emission outline it has always
+        # consumed is hole-free by construction — a union pinhole
+        # is a tiling gap, not a courtyard.
+        outline = Polygon(outline.exterior)
+    graph = _boundary_chains(polygons, outline)
+    by_pair: dict[frozenset, list[dict[str, Any]]] = {}
+    for chain in graph["chains"]:
+        if len(chain["pair"]) == 2:
+            by_pair.setdefault(chain["pair"], []).append(chain)
+
+    # Stage H (per-segment attribution): a pair's border is not
+    # one physical thing. Weston's (1,2) border is Fredy's V: the
+    # planes MEET along the diagonal leg (a valley) and stand
+    # 0.3-1.8 m apart along the vertical leg (a step-like stretch)
+    # — the pair-level class stamps the whole border valley
+    # (60.4 ft against the pro's 42.67 across both Weston valley
+    # borders). Each straight run of a pair's chains is therefore
+    # judged on its own stretch: a run whose planes stay offset
+    # along the WHOLE run, with the Dz corridor corroboration on
+    # that stretch, takes the step/wall split for its own length;
+    # a run the phantom verdict corroborates (surface continuous
+    # across it) takes no class. Runs are the chains split at
+    # bends > 15 degrees. The overrides also flow to the stamps
+    # via segment_overrides_out, so the shipped totals remain the
+    # classified segments' sums.
+    run_classes: dict[tuple[frozenset, int], str] = {}
+    pair_runs: dict[frozenset, list[Any]] = {}
+    if points is not None:
+        from shapely.geometry import LineString as _LineString
+
+        for pair, chains in by_pair.items():
+            if pair_classes.get(pair) not in (
+                "valley", "hip", "ridge", "pitch_change",
+                "cover_junction",
+            ):
+                continue
+            i, j = sorted(pair)
+            runs: list[Any] = []
+            for chain in chains:
+                verts = [tuple(v) for v in chain["verts"]]
+                start = 0
+                for vi in range(1, len(verts) - 1):
+                    ax, ay = verts[vi][0] - verts[vi - 1][0], verts[vi][1] - verts[vi - 1][1]
+                    bx, by = verts[vi + 1][0] - verts[vi][0], verts[vi + 1][1] - verts[vi][1]
+                    la_, lb_ = math.hypot(ax, ay), math.hypot(bx, by)
+                    if la_ <= 1e-9 or lb_ <= 1e-9:
+                        continue
+                    cosang = max(-1.0, min(1.0, (ax * bx + ay * by) / (la_ * lb_)))
+                    if math.degrees(math.acos(cosang)) > 15.0:
+                        runs.append(_LineString(verts[start:vi + 1]))
+                        start = vi
+                runs.append(_LineString(verts[start:]))
+            pair_runs[pair] = runs
+            for run_idx, run in enumerate(runs):
+                if run.length < _GRAPH_MIN_SEAM_M:
+                    continue
+                if _phantom_border_verdict(
+                    polygons[i], plane_models[i],
+                    polygons[j], plane_models[j], points, border=run,
+                ):
+                    run_classes[(pair, run_idx)] = "other"
+                elif _dz_step_verdict(
+                    polygons[i], plane_models[i],
+                    polygons[j], plane_models[j], points, border=run,
+                ):
+                    run_classes[(pair, run_idx)] = _step_pair_class(
+                        polygons[i], plane_models[i],
+                        polygons[j], plane_models[j],
+                    )
+            if segment_overrides_out is not None:
+                for (p, run_idx), cls in run_classes.items():
+                    if p == pair and cls != pair_classes[pair]:
+                        segment_overrides_out.append(
+                            (pair_runs[pair][run_idx], cls)
+                        )
+
+    def _run_index(pair: frozenset, x0: float, y0: float, x1: float, y1: float) -> int:
+        runs = pair_runs.get(pair)
+        if not runs:
+            return -1
+        mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        sx, sy = x1 - x0, y1 - y0
+        sl = math.hypot(sx, sy)
+        if sl <= 1e-9:
+            return -1
+        from shapely.geometry import Point as _Point
+
+        probe = _Point(mx, my)
+        for run_idx, run in enumerate(runs):
+            if run.distance(probe) > 0.05:
+                continue
+            coords = list(run.coords)
+            rx, ry = coords[-1][0] - coords[0][0], coords[-1][1] - coords[0][1]
+            rl = math.hypot(rx, ry)
+            if rl <= 1e-9:
+                continue
+            if abs((sx * ry - sy * rx) / (sl * rl)) < 0.05:
+                return run_idx
+        return -1
 
     def _side_dz(k: int, surf: Any, x0: float, y0: float, x1: float, y1: float) -> float:
         if surf is not None:
@@ -11184,7 +11293,7 @@ def _emitted_edge_totals(
         a_k, b_k, _c_k = plane_models[k]
         return a_k * (x1 - x0) + b_k * (y1 - y0)
 
-    side_lengths: dict[frozenset, dict[int, float]] = {}
+    side_lengths: dict[tuple[frozenset, int], dict[int, float]] = {}
     for i, facet_neighbours in enumerate(neighbours):
         ring = list(polygons[i].exterior.coords)[:-1]
         surf_i = curved.get(i) if curved else None
@@ -11202,9 +11311,10 @@ def _emitted_edge_totals(
                 + _side_dz(j, surf_j, x0, y0, x1, y1)
             ) / 2.0
             length_m = math.hypot(math.hypot(x1 - x0, y1 - y0), dz)
-            sides = side_lengths.setdefault(pair, {})
+            group = (pair, _run_index(pair, x0, y0, x1, y1))
+            sides = side_lengths.setdefault(group, {})
             sides[i] = sides.get(i, 0.0) + length_m
-    for pair, sides in side_lengths.items():
+    for (pair, run_idx), sides in side_lengths.items():
         present = [length for length in sides.values() if length > 0]
         if not present:
             continue
@@ -11220,20 +11330,9 @@ def _emitted_edge_totals(
         seam_m = min(present)
         if seam_m < _GRAPH_MIN_SEAM_M:
             continue
-        totals[pair_classes[pair]] += seam_m * _FT_PER_M
-    if outline.interiors:
-        # _perimeter_totals iterates the outline boundary as a
-        # single line (a holed boundary is a MultiLineString and
-        # raises there); it gets the filled outline and a graph
-        # built on it. The pre-emission outline it has always
-        # consumed is hole-free by construction — a union pinhole
-        # is a tiling gap, not a courtyard.
-        outline = Polygon(outline.exterior)
-    graph = _boundary_chains(polygons, outline)
-    by_pair: dict[frozenset, list[dict[str, Any]]] = {}
-    for chain in graph["chains"]:
-        if len(chain["pair"]) == 2:
-            by_pair.setdefault(chain["pair"], []).append(chain)
+        cls = run_classes.get((pair, run_idx), pair_classes[pair])
+        if cls in totals:
+            totals[cls] += seam_m * _FT_PER_M
     perimeter = _perimeter_totals(
         by_pair, polygons, plane_models, outline, curved=curved,
     )
@@ -11299,6 +11398,7 @@ def _emitted_edge_classes(
     plane_models: list[tuple[float, float, float]],
     outline: Polygon,
     points: np.ndarray | None = None,
+    segment_overrides: list | None = None,
 ) -> list[list[str]]:
     """Per-facet edge classes aligned with each emitted ring's
     segments (segment k runs from ring vertex k to k+1): a segment
@@ -11330,6 +11430,28 @@ def _emitted_edge_classes(
                 if not _on_outline(outline, mx, my) or _on_pair_seam_line(
                     plane_models[i], plane_models[best_j], mx, my
                 ):
+                    # Stage H: a per-segment override from
+                    # _emitted_edge_totals (a chain run judged on
+                    # its own stretch — step/wall by corroborated
+                    # Dz, or no class for a phantom run) replaces
+                    # the pair's class on the segments that lie on
+                    # that run.
+                    if segment_overrides:
+                        from shapely.geometry import Point as _Pt
+
+                        probe = _Pt(mx, my)
+                        sx, sy = x1 - x0, y1 - y0
+                        for run_geom, run_cls in segment_overrides:
+                            if run_geom.distance(probe) > 0.05:
+                                continue
+                            rc = list(run_geom.coords)
+                            rx, ry = rc[-1][0] - rc[0][0], rc[-1][1] - rc[0][1]
+                            rl = math.hypot(rx, ry)
+                            if rl <= 1e-9:
+                                continue
+                            if abs((sx * ry - sy * rx) / (span * rl)) < 0.05:
+                                cls = run_cls
+                                break
                     facet_classes.append(cls)
                     continue
                 # D1 fix: the segment hugs a neighbour but lies ON
@@ -11451,14 +11573,17 @@ def _emitted_totals_and_classes(
         curved = {
             i: surf for i, surf in enumerate(surfaces) if surf is not None
         } or None
+        segment_overrides: list = []
         totals, pair_classes = _emitted_edge_totals(
             polygons, plane_models, pitches, outline,
             curved=curved, step_from_index=step_from_index,
             points=points,
+            segment_overrides_out=segment_overrides,
         )
         classes = _emitted_edge_classes(
             polygons, pair_classes, plane_models, outline,
             points=points,
+            segment_overrides=segment_overrides,
         )
         # Fix (d): one classification per physical line — resolve
         # any segment the two adjoining facets stamped differently
@@ -20760,12 +20885,27 @@ def _seam_lines_irreconcilable(
     return dot < math.cos(math.radians(_FUSED_MAX_LINE_ANGLE_DEG))
 
 
+def _border_samples(border: Any, step_m: float = 0.25) -> list[tuple[float, float]]:
+    """Sample points along a line geometry, roughly every step_m."""
+    pts: list[tuple[float, float]] = []
+    for comp in _line_components(border):
+        coords = list(comp.coords)
+        for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
+            seg = math.hypot(x1 - x0, y1 - y0)
+            steps = max(1, int(seg / step_m))
+            for s in range(steps + 1):
+                t = s / steps
+                pts.append((x0 + t * (x1 - x0), y0 + t * (y1 - y0)))
+    return pts
+
+
 def _dz_step_verdict(
     geom_i: Polygon,
     plane_i: tuple[float, float, float],
     geom_j: Polygon,
     plane_j: tuple[float, float, float],
     points: np.ndarray | None,
+    border: Any = None,
 ) -> bool:
     """The point-corroborated Dz wall/step verdict (see the Stage C
     note above). True only when the two planes stay offset by at
@@ -20773,17 +20913,32 @@ def _dz_step_verdict(
     border, their intersection line stays at least
     _DZ_STEP_LINE_MIN_DIST_M from every border sample, and the
     corridor points on BOTH sides hug their own plane while
-    sitting at the offset from the other plane's extension."""
+    sitting at the offset from the other plane's extension.
+
+    Stage H: `border` restricts the verdict to one stretch of the
+    shared border (a boundary-graph chain) — the per-segment form
+    the totals attribution uses, so a pair whose planes meet along
+    one leg and stand offset along another can carry both verdicts
+    on their own stretches instead of one pair-level answer."""
     if points is None or len(points) == 0:
         return False
-    shared = geom_i.boundary.intersection(geom_j.boundary)
+    shared = (
+        border
+        if border is not None
+        else geom_i.boundary.intersection(geom_j.boundary)
+    )
     if shared.is_empty or shared.length < _GRAPH_MIN_SEAM_M:
         return False
     la = plane_i[0] - plane_j[0]
     lb = plane_i[1] - plane_j[1]
     lc = plane_i[2] - plane_j[2]
     grad = math.hypot(la, lb)
-    for x, y in _shared_border_samples(geom_i, geom_j):
+    samples = (
+        _border_samples(shared)
+        if border is not None
+        else _shared_border_samples(geom_i, geom_j)
+    )
+    for x, y in samples:
         dz = abs(la * x + lb * y + lc)
         if dz < _DZ_STEP_MIN_OFFSET_M:
             return False
@@ -20831,6 +20986,7 @@ def _phantom_border_verdict(
     geom_j: Polygon,
     plane_j: tuple[float, float, float],
     points: np.ndarray | None,
+    border: Any = None,
 ) -> bool:
     """The hull-phantom verdict (Stage G): True when the pair's
     shipped border separates nothing — the corridor points on
@@ -20851,14 +21007,23 @@ def _phantom_border_verdict(
     winner plane carries both sides."""
     if points is None or len(points) == 0:
         return False
-    shared = geom_i.boundary.intersection(geom_j.boundary)
+    shared = (
+        border
+        if border is not None
+        else geom_i.boundary.intersection(geom_j.boundary)
+    )
     if shared.is_empty or shared.length < _GRAPH_MIN_SEAM_M:
         return False
     la = plane_i[0] - plane_j[0]
     lb = plane_i[1] - plane_j[1]
     lc = plane_i[2] - plane_j[2]
     grad = math.hypot(la, lb)
-    for x, y in _shared_border_samples(geom_i, geom_j):
+    samples = (
+        _border_samples(shared)
+        if border is not None
+        else _shared_border_samples(geom_i, geom_j)
+    )
+    for x, y in samples:
         dz = abs(la * x + lb * y + lc)
         if dz < _DZ_STEP_MIN_OFFSET_M:
             return False
