@@ -17138,8 +17138,28 @@ def _crease_correct_seam_tiling_inner(
             sverts = [tuple(c) for c in simp.coords]
             _ctrace("surgery", (i, j), "simplified",
                     [(round(x, 2), round(y, 2)) for x, y in sverts])
-            if len(sverts) < 3:
+            if len(sverts) < 2:
                 return None
+            single_segment = len(sverts) == 2
+            # Stage O (item 2): a chain drawn as ONE straight
+            # segment can still carry a BENT crease — the drawn
+            # segment is the chord, and the crease the points mark
+            # bends away from it and back (Miramar's (5,14) valley:
+            # chord 5.36 m, crease path 8.66 m; the classic move
+            # was refused by its length guard and this surgery
+            # stood down on the vertex count, so the chain shipped
+            # on the chord, 0.325 m off its fused reference). The
+            # regime machinery below does not read the drawn
+            # chain's segments: it bins the corridor evidence
+            # against the chain and fits its lines to the CREASE
+            # POINTS, so a two-vertex chain is a valid input — the
+            # rebuilt chain gains its interior vertices at the
+            # regime lines' junctions, which is the only way a
+            # bent crease can be drawn at all. A chain whose
+            # crease is as straight as its chord gains nothing
+            # here: the single regime refits the same line, the
+            # separation test fails, and the surgery abstains as
+            # before.
             sline = LineString(sverts)
             slength = sline.length
             if slength < _GRAPH_MIN_SEAM_M:
@@ -17497,6 +17517,55 @@ def _crease_correct_seam_tiling_inner(
             ):
                 _ctrace("surgery", (i, j), "refused: separation")
                 return None
+            if single_segment:
+                # Dual-ruler discipline for the newly-admitted
+                # population, shared with the classic move (see its
+                # guard below): the support flip is a biased crease
+                # estimator when a plane's fit is offset from the
+                # surface it names, and a single-segment chain is
+                # exactly where the classic guard has always stood
+                # — SW139's drawn seams sit 0.013 m from their
+                # intersection lines, and an unguarded rebuild
+                # chased the flip off them. A credible rebuild of
+                # such a chain must sit no further from the pair's
+                # intersection line than the drawn chain did, and
+                # must not lengthen beyond what its own evidenced
+                # move explains (the classic allowance formula,
+                # from this surgery's evidenced bins).
+                inter = _plane_intersection_line(planes[i], planes[j])
+                if inter is not None:
+                    la, lb, lc = inter
+                    lnorm = math.hypot(la, lb)
+                    if lnorm > 1e-9:
+                        def _surg_line_dev(target: LineString) -> float:
+                            n = max(2, int(target.length / 0.1) + 1)
+                            tot = 0.0
+                            for s in range(n):
+                                x, y = target.interpolate(
+                                    s / (n - 1), normalized=True
+                                ).coords[0]
+                                tot += abs(la * x + lb * y + lc) / lnorm
+                            return tot / n
+
+                        if (
+                            _surg_line_dev(new_sline)
+                            > _surg_line_dev(line_str) + 1e-9
+                        ):
+                            _ctrace("surgery", (i, j),
+                                    "refused: dual-ruler (single-segment)")
+                            return None
+                        _fb, _lb2 = min(sevidence), max(sevidence)
+                        _th = (_fb + 0.5) * _CREASE_BIN_M
+                        _tt = slength - (_lb2 + 0.5) * _CREASE_BIN_M
+                        _allow = (
+                            math.hypot(_th, sevidence[_fb]) - _th
+                            + math.hypot(_tt, sevidence[_lb2]) - _tt
+                            + 0.10 * slength
+                        )
+                        if new_sline.length > slength + _allow:
+                            _ctrace("surgery", (i, j),
+                                    "refused: length (single-segment)")
+                            return None
             # Evidenced transfer: the exact strip between the
             # drawn chain and the rebuilt chain, signed by which
             # facet's territory each part of the strip sits in.
