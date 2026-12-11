@@ -15119,6 +15119,88 @@ def _straighten_staircase_chains(
     return changed
 
 
+def _repair_chain_endpoint_tears(
+    chains: list[dict[str, Any]],
+) -> None:
+    """Rejoin chain endpoints the per-chain editors tore apart.
+
+    The straightener and simplifier edit each chain on its own. A
+    vertex that is one chain's ENDPOINT (a junction) can be an
+    interior vertex of another chain, and the interior chain's
+    editor may drop it as within-tolerance of its chord — Weston:
+    facet 0's perimeter chain ends at a junction the {0,2} seam
+    chain's simplifier dropped, leaving the endpoint dangling
+    0.9 m from the seam's end and 2.5 cm off its first chord, so
+    facet 0's ring does not close in the graph at all. The
+    polygonize rebuild never noticed (it re-nodes by intersection);
+    the arc-graph assembly walks the graph as given and must repair
+    the tear first: an endpoint that no other chain carries is
+    projected onto the nearest non-incident chain segment within
+    _ASSEMBLY_TEAR_TOL_M, the projection is inserted into that
+    chain as a vertex, and the endpoint moves onto it (the move is
+    bounded by the same tolerance the simplifier spent dropping
+    it). Endpoints still unshared afterwards are genuine dead
+    ends (spur tips) or breaks beyond the tolerance; the assembly's
+    guards decide their fate. Mutates the chains it is given.
+    """
+    def endpoint_slots():
+        slots = []
+        for ci, chain in enumerate(chains):
+            verts = chain["verts"]
+            if len(verts) < 2 or verts[0] == verts[-1]:
+                continue
+            slots.append((ci, 0))
+            slots.append((ci, len(verts) - 1))
+        return slots
+
+    for _round in range(4):
+        carried: dict[tuple[float, float], int] = {}
+        for chain in chains:
+            for vertex in chain["verts"]:
+                carried[vertex] = carried.get(vertex, 0) + 1
+        progressed = False
+        for ci, vi in endpoint_slots():
+            vertex = chains[ci]["verts"][vi]
+            if carried.get(vertex, 0) > 1:
+                continue  # shared with another chain (or a loop)
+            best = None  # (dist, chain idx, seg idx, proj, t)
+            for cj, chain in enumerate(chains):
+                verts = chain["verts"]
+                for si in range(len(verts) - 1):
+                    a, b = verts[si], verts[si + 1]
+                    if a == vertex or b == vertex:
+                        continue
+                    dx, dy = b[0] - a[0], b[1] - a[1]
+                    seg_len2 = dx * dx + dy * dy
+                    if seg_len2 < 1e-12:
+                        continue
+                    t = (
+                        (vertex[0] - a[0]) * dx + (vertex[1] - a[1]) * dy
+                    ) / seg_len2
+                    if t <= 0.02 or t >= 0.98:
+                        continue
+                    proj = (a[0] + t * dx, a[1] + t * dy)
+                    dist = math.hypot(
+                        vertex[0] - proj[0], vertex[1] - proj[1]
+                    )
+                    if dist <= _ASSEMBLY_TEAR_TOL_M and (
+                        best is None or dist < best[0]
+                    ):
+                        best = (dist, cj, si, proj)
+            if best is None:
+                continue
+            _, cj, si, proj = best
+            proj = _graph_vertex(*proj)
+            chains[cj]["verts"].insert(si + 1, proj)
+            chains[ci]["verts"][vi] = proj
+            progressed = True
+        if not progressed:
+            break
+
+
+_ASSEMBLY_TEAR_TOL_M = 0.10
+
+
 def _assemble_rings_from_chains(
     chains: list[dict[str, Any]],
     originals: list[Polygon],
@@ -15168,6 +15250,14 @@ def _assemble_rings_from_chains(
     is ambiguous (courtyard vs artefact) and refuses outright.
     """
     trace = bool(os.environ.get("ROOF_TRACE_CONDITIONING"))
+    # Work on copies: the repair below edits vertex lists, and the
+    # caller's chains are the polygonize rebuild's input too — a
+    # failed assembly must leave them exactly as they arrived.
+    chains = [
+        {"verts": list(chain["verts"]), "pair": chain["pair"]}
+        for chain in chains
+    ]
+    _repair_chain_endpoint_tears(chains)
     edge_pair: dict[frozenset, frozenset] = {}
     neighbours: dict[tuple[float, float], set] = {}
 
