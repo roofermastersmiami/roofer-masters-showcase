@@ -84,9 +84,18 @@ GOLDEN = {
     # "flat" share was a hull misread — flat 30.3 -> 0.0), runs
     # 4 -> 3, downspouts 9 -> 7, unmatched mouths 1 -> 2. Facet
     # areas still sum to the production pin (2758.9 sq ft).
+    # annel pins re-measured 2026-12-11 (Stage O item 2,
+    # single-segment segment surgery): a chain drawn as one
+    # straight segment on this house now gets the segment
+    # surgery's regime rebuild (under the dual-ruler discipline),
+    # re-placing the seam the chord misdrew: eave 77.0 -> 81.1,
+    # rake 150.1 -> 143.9, valley 102.9 -> 103.0; the gutter
+    # follows the eave (plan/3d 77.0 -> 81.1), runs 3 -> 4,
+    # downspouts 7 -> 9. Facet set and areas are unchanged
+    # (5 facets summing exactly to the 2758.9 pin).
     "annel": (
-        {"ridge": 97.6, "hip": 0.0, "valley": 102.9, "eave": 77.0, "rake": 150.1, "pitch_change": 0.0},
-        77.0, 77.0, 0.0, 0.0, 3, 7, 1, 2,
+        {"ridge": 97.6, "hip": 0.0, "valley": 103.0, "eave": 81.1, "rake": 143.9, "pitch_change": 0.0},
+        81.1, 81.1, 0.0, 0.0, 4, 9, 1, 2,
     ),
     # miramar + ave148 totals re-pinned 2026-12-09 for crease-
     # verified seam placement (D6 correction half): the labelled

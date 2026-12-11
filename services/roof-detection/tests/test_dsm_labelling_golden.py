@@ -46,6 +46,18 @@ acceptable):
   hip 14.4 -> 0.0, valley 48.2 -> 102.9, eave 123.1 -> 77.0,
   rake 102.6 -> 150.1); the gutter pins in test_gutters.py move
   with the same mechanism.
+- 2026-12-11 (Stage O item 2, single-segment segment surgery):
+  annel's expected_totals re-measured. A chain drawn as one
+  straight segment now gets the segment surgery's regime
+  rebuild under the classic move's dual-ruler discipline, and
+  on this house it re-places the seam the chord misdrew:
+  eave 77.0 -> 81.1, rake 150.1 -> 143.9, valley 102.9 ->
+  103.0 (ridge/hip unchanged). Facet set, extended areas and
+  discovered count are unchanged (5 facets, areas summing
+  exactly to the 2758.9 production pin); the gutter pins in
+  test_gutters.py move with the same mechanism. The same
+  change clears Miramar's (5,14) certification seam failure
+  in the live pipeline (pro-comparison-fix34).
 """
 
 import json
