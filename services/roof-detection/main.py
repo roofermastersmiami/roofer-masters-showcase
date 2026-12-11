@@ -11542,6 +11542,43 @@ def _emitted_edge_classes(
             nx, ny = _outward_normal(
                 outline, (x0 + x1) / 2.0, (y0 + y1) / 2.0, ux, uy
             )
+            # Stage I: a perimeter edge has open air on its
+            # outward side — that is part of what the verdict
+            # means. A doubled border trace can sit ON the union
+            # outline (passing the distance guard above) while
+            # another facet's ground lies immediately across it,
+            # a hairline gap away: the two rings leave the gap
+            # uncovered, so the outline runs along the trace, but
+            # the trace faces roof, not air, and the border it
+            # echoes is already measured from its hugging traces.
+            # Weston's middle facet carries such an echo of its
+            # ridge border with the bottom facet — ~36 ft of it
+            # shipped as EAVE on top of the ridge reading of the
+            # same physical line. Probe the outward side at gap
+            # depths: if another facet covers the far side for a
+            # majority of samples at any depth, the segment is an
+            # interior trace and takes "other".
+            n_probes = max(3, int(span / 0.5) + 1)
+            faces_roof = False
+            for gap in (0.10, 0.20, 0.35):
+                covered = 0
+                for s in range(n_probes):
+                    f = (s + 0.5) / n_probes
+                    probe = Point(
+                        x0 + (x1 - x0) * f + gap * nx,
+                        y0 + (y1 - y0) * f + gap * ny,
+                    )
+                    if any(
+                        j != i and polygons[j].covers(probe)
+                        for j in range(len(polygons))
+                    ):
+                        covered += 1
+                if covered * 2 >= n_probes:
+                    faces_roof = True
+                    break
+            if faces_roof:
+                facet_classes.append("other")
+                continue
             cls = _perimeter_edge_class(a, b, ux, uy, nx, ny)
             if points is not None:
                 # Stage G: an outline edge over a corroborated
