@@ -1285,9 +1285,16 @@ async def resolve_miamidade_address_point(address: str) -> tuple[float, float, s
         return None
     house_number = tokens[0]
     zip_match = re.search(r"\b(\d{5})(?:-\d{4})?\s*$", address.strip())
-    where = f"TRUE_SITE_ADDR LIKE '{house_number} %'"
-    if zip_match:
-        where += f" AND TRUE_SITE_ZIP_CODE LIKE '{zip_match.group(1)}%'"
+    # Server-side narrowing by house number + the second address
+    # token (the directional or the street name, in the county's
+    # spelling order); exact normalized equality is the acceptance
+    # condition. The request's ZIP is NOT a query clause: a request
+    # can carry a wrong ZIP (the validation set's Maria address
+    # says 33234; the county record says 33134) and a hard ZIP
+    # filter would silence the county entirely. The ZIP only
+    # disambiguates when several records match the street exactly.
+    second_token = tokens[1].replace("'", "''")
+    where = f"TRUE_SITE_ADDR LIKE '{house_number} {second_token}%'"
     url = (
         "https://gisweb.miamidade.gov/arcgis/rest/services/"
         "MD_LandInformation/MapServer/24/query"
@@ -1325,24 +1332,29 @@ async def resolve_miamidade_address_point(address: str) -> tuple[float, float, s
             if _normalize_street_address(str(candidate_address)) != requested:
                 continue
             geometry = feature.get("geometry") or {}
-            rings = geometry.get("rings") or []
-            ring_polys = []
-            for ring in rings:
-                if len(ring) >= 4:
-                    try:
-                        ring_polys.append(Polygon(ring))
-                    except Exception:  # noqa: BLE001 — a bad ring voids the record
-                        ring_polys = []
-                        break
-            if not ring_polys:
-                continue
-            from shapely.ops import unary_union
+            if geometry.get("x") is not None and geometry.get("y") is not None:
+                # The layer serves a point geometry per parcel — the
+                # county's own site point for the record.
+                lon, lat = float(geometry["x"]), float(geometry["y"])
+            else:
+                rings = geometry.get("rings") or []
+                ring_polys = []
+                for ring in rings:
+                    if len(ring) >= 4:
+                        try:
+                            ring_polys.append(Polygon(ring))
+                        except Exception:  # noqa: BLE001 — a bad ring voids the record
+                            ring_polys = []
+                            break
+                if not ring_polys:
+                    continue
+                from shapely.ops import unary_union
 
-            parcel = unary_union(ring_polys)
-            if parcel.is_empty:
-                continue
-            point = parcel.representative_point()
-            lon, lat = float(point.x), float(point.y)
+                parcel = unary_union(ring_polys)
+                if parcel.is_empty:
+                    continue
+                point = parcel.representative_point()
+                lon, lat = float(point.x), float(point.y)
             if not (-80.99 <= lon <= -80.09 and 25.11 <= lat <= 26.05):
                 continue
             matches.append((lat, lon, str(candidate_address), {
@@ -1351,6 +1363,15 @@ async def resolve_miamidade_address_point(address: str) -> tuple[float, float, s
                 "city": attrs.get("TRUE_SITE_CITY"),
                 "zip_code": attrs.get("TRUE_SITE_ZIP_CODE"),
             }))
+        if len(matches) > 1 and zip_match:
+            zip_winners = [
+                m for m in matches
+                if str(m[3].get("zip_code") or "").startswith(
+                    zip_match.group(1)
+                )
+            ]
+            if len(zip_winners) == 1:
+                return zip_winners[0]
         # Multiple exact records are not silently collapsed into
         # one coordinate (the Broward resolver's rule).
         return matches[0] if len(matches) == 1 else None
