@@ -4665,6 +4665,13 @@ def _fit_facets(
             f"{len(_proposals)} raw",
             flush=True,
         )
+        for _pc in proposal_candidates:
+            print(
+                f"TRACE proposal-cand n={int(_pc['point_count'])} "
+                f"cluster={len(_pc['cluster'])} "
+                f"hull={float(_pc['polygon'].area) * _SQFT_PER_SQM:.1f}",
+                flush=True,
+            )
         for _ci, _c in enumerate(candidates):
             print(
                 f"TRACE candidate[{_ci}]{'P' if _c.get('_proposal') else ''} "
@@ -5036,39 +5043,32 @@ def _fit_facets(
                 continue
             part = max(parts, key=lambda p: p.area)
             cluster = np.asarray(candidate["cluster"], dtype=float)
-            # Support is measured on the candidate's OWN hull, not
-            # on the clipped claim: the clip decides how much
-            # unassigned ground the proposal may HOLD, not whether
-            # the surface it measured exists. (Witness SYN-032,
-            # sparse fan: the sole proposal's clipped part held 28
-            # of its points against the 30-point floor and the
-            # whole roof shipped empty, where Stage E's resolution
-            # accounting seated it on its full cluster.)
-            inside = contains_xy(
-                candidate["polygon"], cluster[:, 0], cluster[:, 1]
-            )
-            support = cluster[inside]
-            if len(support) < PROPOSAL_MIN_POINTS:
-                if os.getenv("ROOF_STAGE_TRACE"):
-                    print(
-                        f"TRACE graft REJECT support {len(support)} "
-                        f"< {PROPOSAL_MIN_POINTS}",
-                        flush=True,
-                    )
-                continue
+            # Support is the candidate's own cluster, tight on its
+            # own plane, against the MDL label-cost floor — the
+            # currency the candidate already paid to exist. Two
+            # earlier graft tests measured the wrong quantities
+            # and starved real proposals: points inside the
+            # CLIPPED claim (the clip decides how much unassigned
+            # ground a proposal may HOLD, not whether its surface
+            # exists) and points inside the envelope hull (the
+            # envelope is grown from inliers, so a 40-point
+            # cluster legitimately holds 28 inside it). Witness
+            # SYN-032, sparse fan: sole proposal, 40-point
+            # cluster, 28 inliers — under a 30-point
+            # points-inside bar the whole roof shipped empty.
             model = candidate["model"]
-            residuals = support[:, 2] - model.predict(support[:, :2])
+            residuals = cluster[:, 2] - model.predict(cluster[:, :2])
             tight = np.abs(residuals) <= COVERAGE_EVIDENCE_RESIDUAL_M
-            if int(tight.sum()) < PROPOSAL_MIN_POINTS:
+            support = cluster[tight]
+            residuals = residuals[tight]
+            if len(support) < PROPOSAL_LABEL_COST_POINTS:
                 if os.getenv("ROOF_STAGE_TRACE"):
                     print(
-                        f"TRACE graft REJECT tight {int(tight.sum())} "
-                        f"< {PROPOSAL_MIN_POINTS}",
+                        f"TRACE graft REJECT tight {len(support)} "
+                        f"< label cost {PROPOSAL_LABEL_COST_POINTS}",
                         flush=True,
                     )
                 continue
-            support = support[tight]
-            residuals = residuals[tight]
             if float(part.area) / cos_c * _SQFT_PER_SQM < 150.0:
                 inside_pool = np.array([
                     point for point in points
