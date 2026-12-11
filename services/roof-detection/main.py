@@ -15661,63 +15661,61 @@ def _lab_component_floater(
     grid: _DsmGrid,
 ) -> bool:
     """True when a discovery component is rooftop equipment, not a
-    roof facet (Stage F, Ballantrae): the component is small, sits
-    INTERIOR to one existing plane's labelled territory (its
-    dilated ring never leaves that plane's cells and never reaches
-    the territory boundary), and the candidate plane floats above
-    that plane at every component cell — the two surfaces meet
-    nowhere. Real missed facets fail at least one arm: an attached
-    cover reaches the boundary, a dormer or step pad's plane
-    intersects its host's plane (offset crosses zero), a large
-    section is over the size cap. Ballantrae's witness: a 46.5 sq
-    ft component wholly inside the flat's cells, its plane
-    +0.65..+1.21 m above the flat — an AC unit's top, discovered
-    as a facet, whose ring then overlapped the flat's ring by
-    4.32 m2 and cost the house its certification."""
+    roof facet (Stage F, Ballantrae). The test, all arms required:
+
+    * small — under 150 sq ft of grid territory;
+    * interior — the component's ring never leaves the territory
+      of the planes that already label the component's own cells
+      (no outside cells, no third structure's cells): an attached
+      cover or section reaches a boundary or a neighbour;
+    * floating — the candidate plane sits above EVERY host plane
+      (each plane owning >=5% of the component's labelled cells)
+      at every component cell: the surfaces meet nowhere on the
+      component. A real missed facet fails this arm — a dormer's
+      or step pad's plane intersects its host's plane along the
+      facet's own base (offset crosses zero on the component).
+
+    Ballantrae's witness: a 46.5 sq ft component on the flat roof
+    whose cells split 62/38 between the flat's label and the
+    corner plane's extrapolated label (a sloped equipment top is
+    claimed by both extensions) — but the fitted plane floats
+    +0.59 m or more above both, meeting neither: an AC unit's
+    top, discovered as a facet, whose ring then overlapped the
+    flat's ring by 4.32 m2 and cost the house its certification.
+    """
     from scipy import ndimage
 
     lab = labels[comp]
     lab = lab[lab >= 0]
     if len(lab) == 0:
         return False
-    owners, counts = np.unique(lab, return_counts=True)
-    top = int(np.argmax(counts))
-    share = float(counts[top]) / len(lab) if len(lab) else 0.0
-    owner = int(owners[top]) if len(owners) else -1
     xs_g, ys_g = grid.centres()
     area_m2 = float(comp.sum()) * grid.cell**2
+    if area_m2 * _SQFT_PER_SQM >= 150.0:
+        return False
+    owners, counts = np.unique(lab, return_counts=True)
+    hosts = {
+        int(o) for o, c in zip(owners, counts)
+        if float(c) >= 0.05 * len(lab) and int(o) < len(planes)
+    }
+    if not hosts:
+        return False
     structure = np.ones((3, 3), dtype=int)
     ring = ndimage.binary_dilation(comp, structure=structure) & ~comp
     ring_lab = labels[ring]
-    ring_pure = bool(
-        len(ring_lab) and not (ring_lab < 0).any()
-        and (ring_lab == owner).all()
-    )
-    min_off = None
-    if 0 <= owner < len(planes):
+    if len(ring_lab) == 0 or (ring_lab < 0).any():
+        return False
+    if not bool(np.isin(ring_lab, list(hosts)).all()):
+        return False
+    cx, cy = xs_g[comp], ys_g[comp]
+    for owner in hosts:
         pa, pb, pc = planes[owner]
-        offs = (
-            (plane_new[0] - pa) * xs_g[comp]
-            + (plane_new[1] - pb) * ys_g[comp]
-            + (plane_new[2] - pc)
+        offs = (plane_new[0] - pa) * cx + (plane_new[1] - pb) * cy + (
+            plane_new[2] - pc
         )
-        min_off = float(offs.min()) if len(offs) else None
-    verdict = bool(
-        share >= 0.95
-        and 0 <= owner < len(planes)
-        and area_m2 * _SQFT_PER_SQM < 150.0
-        and ring_pure
-        and min_off is not None
-        and min_off > 0.05
-    )
-    if os.getenv("ROOF_STAGE_TRACE"):
-        print(
-            f"TRACE floater-test: share={share:.2f} owner={owner} "
-            f"area_sqft={area_m2 * _SQFT_PER_SQM:.1f} ring_pure={ring_pure} "
-            f"min_off={min_off} -> {'FLOATER' if verdict else 'keep'}",
-            flush=True,
-        )
-    return verdict
+        if not len(offs) or float(offs.min()) <= 0.05:
+            return False
+    return True
 
 
 def _lab_discover_planes(
