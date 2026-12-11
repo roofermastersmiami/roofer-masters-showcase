@@ -11010,11 +11010,63 @@ def _emitted_edge_totals(
     return {key: round(value, 1) for key, value in totals.items()}, pair_classes
 
 
+def _perimeter_step_class(
+    plane_i: tuple[float, float, float],
+    plane_models: list[tuple[float, float, float]],
+    x0: float, y0: float, x1: float, y1: float,
+    nx: float, ny: float,
+    points: np.ndarray | None,
+) -> str | None:
+    """Perimeter step/wall verdict (Stage G): does this outline
+    edge run along the top of a vertical drop to a LOWER ROOF
+    surface? The eave/rake verdict assumes the roof ends in open
+    air; where the ground just outside the edge is another roof
+    section sitting well below this facet's plane, the edge is a
+    wall/step face, and the pro reports carry it as wall (Weston:
+    the middle facet's NW edge, where the lower NW section's
+    surface runs 1.68-1.85 m below the edge plane — shipped as
+    eave, the pro's wall 21.5 read MISSED). Evidence, all
+    required: at least 8 points in the band 0.2-1.0 m outside
+    the segment (within its span); their median height at least
+    0.50 m below this facet's plane extended; and those points
+    hug SOME plane of the payload (median best-residual
+    <= 0.15 m) — they are a roof surface, not yard or trees,
+    which hug no plane and abstain. The step/wall split is the
+    slope along the edge, as in _step_pair_class."""
+    if points is None or len(points) == 0:
+        return None
+    span = math.hypot(x1 - x0, y1 - y0)
+    if span < _GRAPH_MIN_SEAM_M:
+        return None
+    ux, uy = (x1 - x0) / span, (y1 - y0) / span
+    rel_x = points[:, 0] - x0
+    rel_y = points[:, 1] - y0
+    along = rel_x * ux + rel_y * uy
+    out = rel_x * nx + rel_y * ny
+    band = (along >= 0.0) & (along <= span) & (out >= 0.2) & (out <= 1.0)
+    if int(band.sum()) < 8:
+        return None
+    sel = points[band]
+    plane_z = plane_i[0] * sel[:, 0] + plane_i[1] * sel[:, 1] + plane_i[2]
+    drop = plane_z - sel[:, 2]
+    if float(np.median(drop)) < 0.50:
+        return None
+    best = None
+    for a, b, c in plane_models:
+        resid = np.abs(sel[:, 2] - (a * sel[:, 0] + b * sel[:, 1] + c))
+        best = resid if best is None else np.minimum(best, resid)
+    if best is None or float(np.median(best)) > _DZ_STEP_OWN_RESID_MAX_M:
+        return None
+    slope_along = abs(plane_i[0] * ux + plane_i[1] * uy)
+    return "wall" if slope_along <= _STEP_WALL_LEVEL_SLOPE_MAX else "step"
+
+
 def _emitted_edge_classes(
     polygons: list[Polygon],
     pair_classes: dict[frozenset, str],
     plane_models: list[tuple[float, float, float]],
     outline: Polygon,
+    points: np.ndarray | None = None,
 ) -> list[list[str]]:
     """Per-facet edge classes aligned with each emitted ring's
     segments (segment k runs from ring vertex k to k+1): a segment
@@ -11112,7 +11164,18 @@ def _emitted_edge_classes(
             nx, ny = _outward_normal(
                 outline, (x0 + x1) / 2.0, (y0 + y1) / 2.0, ux, uy
             )
-            facet_classes.append(_perimeter_edge_class(a, b, ux, uy, nx, ny))
+            cls = _perimeter_edge_class(a, b, ux, uy, nx, ny)
+            if points is not None:
+                # Stage G: an outline edge over a corroborated
+                # lower roof surface is a wall/step face, not an
+                # eave/rake (see _perimeter_step_class).
+                step_cls = _perimeter_step_class(
+                    plane_models[i], plane_models,
+                    x0, y0, x1, y1, nx, ny, points,
+                )
+                if step_cls is not None:
+                    cls = step_cls
+            facet_classes.append(cls)
         classes.append(facet_classes)
     return classes
 
@@ -11162,7 +11225,8 @@ def _emitted_totals_and_classes(
             points=points,
         )
         classes = _emitted_edge_classes(
-            polygons, pair_classes, plane_models, outline
+            polygons, pair_classes, plane_models, outline,
+            points=points,
         )
         # Fix (d): one classification per physical line — resolve
         # any segment the two adjoining facets stamped differently
