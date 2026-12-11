@@ -14789,6 +14789,75 @@ _CREASE_MAX_MOVE_M = 2.0
 _CREASE_MAX_GAP_BINS = 2
 
 
+def _ctrace(*args):  # Stage G diagnostic, env-gated
+    if os.environ.get("ROOF_TRACE_CORRECTOR"):
+        print("[ctrace]", *args, flush=True)
+
+
+# Stage G segment surgery: the classic offset profile moves a chain
+# along its own normals, so it cannot relocate a chain's interior
+# vertex — a seam whose crease bends (Weston's V: two straight legs
+# meeting at a corner the drawn chain cuts) keeps the wrong corner
+# and the dual-ruler guard then refuses the whole move, because no
+# single line represents the crease. The surgery path simplifies
+# the drawn chain to its straight segments, fits ONE crease line
+# per segment from that segment's own bin evidence (the production
+# binning, re-run against the simplified chain), and rebuilds the
+# chain from the segment lines: interior vertices become line-line
+# intersections, endpoints stay anchored, and a segment with no
+# crease line of its own is drawn as the straight connector between
+# its neighbours' junctions. Acceptance is the scorer's own
+# standard applied per segment (the untouched 0.30 m D6 gate on
+# each segment's deviation from its fitted crease line), plus the
+# classic separation improvement and the shared rebuild
+# arbitration. Segment boundaries come from the chain's own
+# geometry and the bin evidence — never from any reference sketch.
+_CREASE_SEGMENT_SIMPLIFY_M = 0.30   # Douglas-Peucker tolerance: the
+# staircase grain of a raster chain, at the D6 gate's own scale
+_CREASE_SEGMENT_MIN_SPAN_M = 1.0    # a fitted segment's crease
+# evidence must span at least this much arc
+_CREASE_SEGMENT_MAX_CHORD_ANGLE_DEG = 45.0  # a segment's crease
+# line must run broadly along its chord, not across it
+_CREASE_SEGMENT_MERGE_ANGLE_DEG = 6.0   # adjacent segment lines
+# this close to parallel with a shared junction on both are one
+# crease regime, refitted as a single line
+
+
+def _fit_crease_line(
+    pts: list[tuple[float, float]],
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Total-least-squares line through plan points: (centroid,
+    unit direction), or None when the points carry no direction
+    (fewer than 2 distinct points)."""
+    if len(pts) < 2:
+        return None
+    arr = np.array(pts, dtype=float)
+    cen = arr.mean(axis=0)
+    rel = arr - cen
+    if float(np.abs(rel).max()) < 1e-9:
+        return None
+    cov = rel.T @ rel
+    _vals, vecs = np.linalg.eigh(cov)
+    direction = vecs[:, -1]
+    norm = math.hypot(float(direction[0]), float(direction[1]))
+    if norm < 1e-12:
+        return None
+    return (
+        (float(cen[0]), float(cen[1])),
+        (float(direction[0]) / norm, float(direction[1]) / norm),
+    )
+
+
+def _line_residuals(
+    fit: tuple[tuple[float, float], tuple[float, float]],
+    pts: list[tuple[float, float]],
+) -> list[float]:
+    (cx, cy), (dx, dy) = fit
+    return [
+        abs((px - cx) * dy - (py - cy) * dx) for px, py in pts
+    ]
+
+
 def _crease_correct_seam_tiling(
     polygons: list[Polygon],
     planes: list[tuple[float, float, float]],
@@ -14867,6 +14936,7 @@ def _crease_correct_seam_tiling_inner(
         if _pair_step_signature(
             polygons[i], planes[i], polygons[j], planes[j]
         ):
+            _ctrace("chain", (i, j), "skip: step signature")
             continue
         pair_class = _classify_pair_local_chord(
             polygons[i], planes[i], pitches[i],
@@ -14877,6 +14947,7 @@ def _crease_correct_seam_tiling_inner(
             ),
         )
         if pair_class not in ("ridge", "hip", "valley"):
+            _ctrace("chain", (i, j), "skip: class", pair_class)
             continue
         line_str = LineString(verts)
         length = line_str.length
@@ -14912,6 +14983,8 @@ def _crease_correct_seam_tiling_inner(
         # third plane explains most of them, the border between
         # these two territories is not the crease here at all.
         if int(votes.sum()) < 0.5 * int(explained.sum()):
+            _ctrace("chain", (i, j), "skip: pair owns",
+                    int(votes.sum()), "of", int(explained.sum()))
             continue
         ev = near[votes]
         ev_best = best[votes]
@@ -14983,10 +15056,14 @@ def _crease_correct_seam_tiling_inner(
                 continue
             evidence[bidx] = best_t
         if not evidence:
+            _ctrace("chain", (i, j), "skip: no bin evidence")
             continue
         if len(evidence) / n_bins < _CREASE_MIN_EVIDENCE_SHARE:
+            _ctrace("chain", (i, j), "skip: evidence share",
+                    len(evidence), "/", n_bins)
             continue
         if max(abs(t) for t in evidence.values()) < _CREASE_MIN_MOVE_M:
+            _ctrace("chain", (i, j), "skip: below min move")
             continue
         # Offset profile over arc length: junctions anchored at 0,
         # evidence bin centres at their measured offset, long
@@ -15077,11 +15154,422 @@ def _crease_correct_seam_tiling_inner(
                     correct += 1
             return correct / max(1, len(ev))
 
-        if not (
-            separation_accuracy(LineString(new_verts))
-            > separation_accuracy(line_str)
-        ):
+        def segment_surgery():
+            """Stage G segment surgery for this chain (see the
+            constants block above _fit_crease_line). Returns
+            (new_verts, signed_transfer_for_i) or None."""
+            simp = line_str.simplify(_CREASE_SEGMENT_SIMPLIFY_M)
+            sverts = [tuple(c) for c in simp.coords]
+            _ctrace("surgery", (i, j), "simplified",
+                    [(round(x, 2), round(y, 2)) for x, y in sverts])
+            if len(sverts) < 3:
+                return None
+            sline = LineString(sverts)
+            slength = sline.length
+            if slength < _GRAPH_MIN_SEAM_M:
+                return None
+            scum = [0.0]
+            for a, b in zip(sverts, sverts[1:]):
+                scum.append(
+                    scum[-1] + math.hypot(b[0] - a[0], b[1] - a[1])
+                )
+
+            def seg_index(arc: float) -> int:
+                for k in range(len(sverts) - 1):
+                    if scum[k] <= arc <= scum[k + 1] or k == len(sverts) - 2:
+                        return k
+                return len(sverts) - 2
+
+            # One normal per simplified segment, oriented toward
+            # facet j's centroid: stable along the whole segment,
+            # unlike a per-point probe against the raster polygon
+            # (whose grain flips the probe where the raster deviates
+            # from the simplified chain by more than the probe step).
+            jcx, jcy = polygons[j].centroid.coords[0]
+            seg_normals: list[tuple[float, float]] = []
+            for k in range(len(sverts) - 1):
+                dx = sverts[k + 1][0] - sverts[k][0]
+                dy = sverts[k + 1][1] - sverts[k][1]
+                nrm = math.hypot(dx, dy)
+                if nrm < 1e-9:
+                    seg_normals.append((0.0, 0.0))
+                    continue
+                nx, ny = -dy / nrm, dx / nrm
+                mx = (sverts[k][0] + sverts[k + 1][0]) / 2.0
+                my = (sverts[k][1] + sverts[k + 1][1]) / 2.0
+                if (jcx - mx) * nx + (jcy - my) * ny < 0:
+                    nx, ny = -nx, -ny
+                seg_normals.append((nx, ny))
+
+            # Re-bin this chain's corridor evidence against the
+            # simplified chain (the production binning verbatim;
+            # the raster chain's own bins are meaningless — its
+            # local tangent alternates with the staircase grain).
+            sarcs = np.array(
+                [sline.project(Point(p[0], p[1])) for p in ev]
+            )
+            soffsets = np.zeros(len(ev))
+            for k, p in enumerate(ev):
+                arc = float(sarcs[k])
+                base = sline.interpolate(arc)
+                nx, ny = seg_normals[seg_index(arc)]
+                soffsets[k] = (
+                    (p[0] - base.x) * nx + (p[1] - base.y) * ny
+                )
+            n_bins_s = max(1, int(math.ceil(slength / _CREASE_BIN_M)))
+            bin_of_s = np.minimum(
+                (sarcs / _CREASE_BIN_M).astype(int), n_bins_s - 1
+            )
+            sevidence: dict[int, float] = {}
+            for bidx in range(n_bins_s):
+                in_bin = bin_of_s == bidx
+                off_i = soffsets[in_bin & (ev_best == i)]
+                off_j = soffsets[in_bin & (ev_best == j)]
+                if (
+                    len(off_i) < _CREASE_MIN_BIN_SIDE_POINTS
+                    or len(off_j) < _CREASE_MIN_BIN_SIDE_POINTS
+                ):
+                    _ctrace("surgery bin", bidx, "few",
+                            len(off_i), len(off_j))
+                    continue
+                cand = np.unique(np.concatenate([off_i, off_j]))
+                if len(cand) < 2:
+                    continue
+                thresholds = (cand[:-1] + cand[1:]) / 2.0
+                # Sign-agnostic (surgery only): a simplified chord
+                # can cut into one facet's territory, putting that
+                # facet's seam band on the far side of the flip
+                # along the segment normal — the label order along
+                # the normal inverts. The flip's POSITION along the
+                # normal is the same either way, so score both
+                # orders and keep the better separation.
+                errors = [
+                    float((off_i > t).sum() + (off_j <= t).sum())
+                    / (len(off_i) + len(off_j))
+                    for t in thresholds
+                ]
+                errors_swapped = [
+                    float((off_j > t).sum() + (off_i <= t).sum())
+                    / (len(off_i) + len(off_j))
+                    for t in thresholds
+                ]
+                if min(errors_swapped) < min(errors):
+                    errors = errors_swapped
+                    off_i, off_j = off_j, off_i
+                best_err = min(errors)
+                _ctrace("surgery bin", bidx, "ni/nj",
+                        len(off_i), len(off_j), "err",
+                        round(best_err, 2))
+                good = [
+                    float(t)
+                    for t, err in zip(thresholds, errors)
+                    if err <= best_err + 1e-9
+                ]
+                mid_t = good[len(good) // 2]
+                below_i = off_i[off_i <= mid_t]
+                above_j = off_j[off_j > mid_t]
+                if len(below_i) and len(above_j):
+                    best_t = float(
+                        (below_i.max() + above_j.min()) / 2.0
+                    )
+                else:
+                    best_t = mid_t
+                if (
+                    best_err > _CREASE_MAX_BIN_MISCLASSIFY_SHARE
+                    or abs(best_t) > _CREASE_MAX_MOVE_M
+                ):
+                    _ctrace("surgery bin", bidx, "rej err",
+                            round(best_err, 2), "t", round(best_t, 2))
+                    continue
+                sevidence[bidx] = best_t
+            _ctrace("surgery", (i, j), "sevidence",
+                    {b: round(t, 2) for b, t in sorted(sevidence.items())},
+                    "of", n_bins_s, "bins")
+            if not sevidence:
+                return None
+            if len(sevidence) / n_bins_s < _CREASE_MIN_EVIDENCE_SHARE:
+                return None
+            if (
+                max(abs(t) for t in sevidence.values())
+                < _CREASE_MIN_MOVE_M
+            ):
+                return None
+
+            def crease_point(bidx: int) -> tuple[float, float]:
+                centre = min((bidx + 0.5) * _CREASE_BIN_M, slength)
+                base = sline.interpolate(centre)
+                nx, ny = seg_normals[seg_index(centre)]
+                t = sevidence[bidx]
+                return (base.x + t * nx, base.y + t * ny)
+
+            # Regime walk over the crease points in arc order: a
+            # point joins the running regime when it sits within
+            # the D6 gate of the regime's TLS line; a point that
+            # does not join is held as a candidate — if the next
+            # point joins without it, it was an outlier (corner or
+            # end contamination) and is dropped; if the next point
+            # also refuses, the candidate opens the next regime.
+            cps = [
+                (min((b + 0.5) * _CREASE_BIN_M, slength), crease_point(b))
+                for b in sorted(sevidence)
+            ]
+
+            def joins(fit_pts, item) -> bool:
+                fit = _fit_crease_line(fit_pts + [item[1]])
+                if fit is None:
+                    return False
+                return (
+                    _line_residuals(fit, [item[1]])[0]
+                    <= _DRAWING_QUALITY_SEAM_GATE_M
+                )
+
+            regimes: list[list] = []
+            cur = [cps[0]]
+            pending = None
+            for item in cps[1:]:
+                if pending is not None:
+                    if joins([p for _a, p in cur], item):
+                        pending = None
+                        cur.append(item)
+                        continue
+                    regimes.append(cur)
+                    cur = [pending, item]
+                    pending = None
+                    continue
+                if joins([p for _a, p in cur], item):
+                    cur.append(item)
+                else:
+                    pending = item
+            if pending is not None:
+                regimes.append(cur)
+                cur = [pending]
+            regimes.append(cur)
+            # Refinement: each regime refits on its own points,
+            # drops any point the refit condemns (an early pair can
+            # admit a bad point at zero residual), and must keep at
+            # least two points spanning the minimum arc, all within
+            # the gate, running broadly along the chain's chord
+            # over the regime's arc range.
+            fitted: list[dict] = []
+            for reg in regimes:
+                if len(reg) < 2:
+                    continue
+                pts = [p for _a, p in reg]
+                fit = _fit_crease_line(pts)
+                if fit is None:
+                    continue
+                res = _line_residuals(fit, pts)
+                kept = [
+                    entry for entry, r in zip(reg, res)
+                    if r <= _DRAWING_QUALITY_SEAM_GATE_M
+                ]
+                if len(kept) < len(reg):
+                    if len(kept) < 2:
+                        continue
+                    fit = _fit_crease_line([p for _a, p in kept])
+                    if fit is None:
+                        continue
+                    if max(
+                        _line_residuals(fit, [p for _a, p in kept])
+                    ) > _DRAWING_QUALITY_SEAM_GATE_M:
+                        continue
+                    reg = kept
+                span = reg[-1][0] - reg[0][0]
+                if span < _CREASE_SEGMENT_MIN_SPAN_M:
+                    continue
+                (_cx, _cy), (dx, dy) = fit
+                pa = sline.interpolate(reg[0][0])
+                pb = sline.interpolate(reg[-1][0])
+                chx, chy = pb.x - pa.x, pb.y - pa.y
+                cn = math.hypot(chx, chy)
+                if cn < 1e-9:
+                    continue
+                if abs((dx * chx + dy * chy) / cn) < math.cos(
+                    math.radians(_CREASE_SEGMENT_MAX_CHORD_ANGLE_DEG)
+                ):
+                    continue
+                fitted.append({
+                    "arc0": reg[0][0],
+                    "arc1": reg[-1][0],
+                    "fit": fit,
+                    "bins": len(reg),
+                })
+            _ctrace("surgery", (i, j), "regimes",
+                    [(round(r["arc0"], 2), round(r["arc1"], 2), r["bins"])
+                     for r in fitted])
+            if not fitted:
+                return None
+
+            def line_point_at(fit, arc: float) -> tuple[float, float]:
+                (cx, cy), (dx, dy) = fit
+                base = sline.interpolate(arc)
+                t = (base.x - cx) * dx + (base.y - cy) * dy
+                return (cx + t * dx, cy + t * dy)
+
+            # Stations along the new chain. Adjacent regimes whose
+            # arc gap is within the corrector's gap tolerance share
+            # a junction: their lines' intersection (validated
+            # against the drawn chain). A regime that reaches a
+            # chain end (within one bin) anchors on that end;
+            # otherwise its line is entered/exited at the regime's
+            # own arc range, and the unevidenced stretch between
+            # stations is drawn as the graph chain (the simplified
+            # chain's own verts there).
+            gap_tol = (_CREASE_MAX_GAP_BINS + 1) * _CREASE_BIN_M
+            stations: list[dict] = []  # {arc, point, regime or None}
+            for r_idx, reg in enumerate(fitted):
+                entry = None
+                if r_idx > 0:
+                    prev = fitted[r_idx - 1]
+                    if reg["arc0"] - prev["arc1"] <= gap_tol:
+                        (c1, d1), (c2, d2) = prev["fit"], reg["fit"]
+                        cross = d1[0] * d2[1] - d1[1] * d2[0]
+                        if abs(cross) > 1e-9:
+                            t = (
+                                (c2[0] - c1[0]) * d2[1]
+                                - (c2[1] - c1[1]) * d2[0]
+                            ) / cross
+                            cand_j = (
+                                c1[0] + t * d1[0],
+                                c1[1] + t * d1[1],
+                            )
+                            if sline.distance(Point(*cand_j)) <= (
+                                _CREASE_MAX_MOVE_M
+                            ):
+                                entry = cand_j
+                if entry is None:
+                    if r_idx == 0 and reg["arc0"] <= _CREASE_BIN_M:
+                        entry = sverts[0]
+                    else:
+                        entry = line_point_at(reg["fit"], reg["arc0"])
+                reg["entry"] = entry
+                reg["entry_arc"] = (
+                    reg["arc0"] if r_idx == 0 else (
+                        (fitted[r_idx - 1]["arc1"] + reg["arc0"]) / 2.0
+                        if entry is not None and r_idx > 0
+                        and reg["arc0"] - fitted[r_idx - 1]["arc1"]
+                        <= gap_tol
+                        else reg["arc0"]
+                    )
+                )
+            for r_idx, reg in enumerate(fitted):
+                if r_idx + 1 < len(fitted):
+                    nxt = fitted[r_idx + 1]
+                    reg["exit"] = nxt["entry"]
+                    reg["exit_arc"] = nxt["entry_arc"]
+                elif slength - reg["arc1"] <= _CREASE_BIN_M:
+                    reg["exit"] = sverts[-1]
+                    reg["exit_arc"] = slength
+                else:
+                    reg["exit"] = line_point_at(reg["fit"], reg["arc1"])
+                    reg["exit_arc"] = reg["arc1"]
+            # Assemble: graph-chain connectors between stations,
+            # straight regime pieces between a regime's stations.
+            new_sverts: list[tuple[float, float]] = [sverts[0]]
+
+            def push(pt) -> None:
+                if math.hypot(
+                    pt[0] - new_sverts[-1][0],
+                    pt[1] - new_sverts[-1][1],
+                ) > 0.05:
+                    new_sverts.append(pt)
+
+            def push_graph_chain(arc_from: float, arc_to: float) -> None:
+                for k in range(len(sverts) - 1):
+                    if arc_from - 1e-9 < scum[k + 1] < arc_to - 1e-9:
+                        push(sverts[k + 1])
+
+            cursor_arc = 0.0
+            for reg in fitted:
+                push_graph_chain(cursor_arc, reg["entry_arc"])
+                push(reg["entry"])
+                push(reg["exit"])
+                cursor_arc = reg["exit_arc"]
+            push_graph_chain(cursor_arc, slength)
+            push(sverts[-1])
+            if len(new_sverts) < 3:
+                return None
+            new_sline = LineString(new_sverts)
+            if not new_sline.is_simple:
+                return None
+            _ctrace("surgery", (i, j), "new verts",
+                    [(round(x, 2), round(y, 2)) for x, y in new_sverts])
+            # Per-regime acceptance at the scorer's own standard:
+            # the shipped piece between the regime's stations must
+            # sit within the 0.30 m D6 gate (mean deviation, the
+            # scorer's sampling) of the regime's fitted line.
+            for reg in fitted:
+                piece = LineString([reg["entry"], reg["exit"]])
+                if piece.length < 1e-9:
+                    return None
+                (cx, cy), (dx, dy) = reg["fit"]
+                n_s = max(2, int(piece.length / 0.1) + 1)
+                devs = []
+                for q in range(n_s):
+                    x, y = piece.interpolate(
+                        q / (n_s - 1), normalized=True
+                    ).coords[0]
+                    devs.append(abs((x - cx) * dy - (y - cy) * dx))
+                if float(np.mean(devs)) > _DRAWING_QUALITY_SEAM_GATE_M:
+                    _ctrace("surgery", (i, j),
+                            "refused: regime piece dev",
+                            round(float(np.mean(devs)), 3))
+                    return None
+            if not (
+                separation_accuracy(new_sline)
+                > separation_accuracy(line_str)
+            ):
+                _ctrace("surgery", (i, j), "refused: separation")
+                return None
+            # Evidenced transfer: the exact strip between the
+            # drawn chain and the rebuilt chain, signed by which
+            # facet's territory each part of the strip sits in.
+            try:
+                loop = Polygon(list(verts) + list(new_sverts)[::-1])
+            except Exception:  # noqa: BLE001
+                return None
+            if loop.is_empty or loop.area <= 1e-9:
+                return None
+            transfer_i = 0.0
+            for part in _polygon_parts(unary_union([loop])):
+                if part.area <= 1e-9:
+                    continue
+                owner = _tiling_side_label(
+                    part.representative_point(), polygons
+                )
+                if owner == j:
+                    transfer_i += part.area
+                elif owner == i:
+                    transfer_i -= part.area
+                else:
+                    return None
+            if abs(transfer_i) < 1e-9:
+                return None
+            _ctrace("chain", (i, j), "SURGERY accepted",
+                    "regimes", len(fitted),
+                    "transfer_i", round(transfer_i, 2))
+            return new_sverts, transfer_i
+
+        def apply_surgery() -> bool:
+            nonlocal changed
+            surg = segment_surgery()
+            if surg is None:
+                return False
+            expected_delta[i] += surg[1]
+            expected_delta[j] -= surg[1]
+            chain["verts"] = surg[0]
+            changed = True
+            return True
+
+        _sep_new = separation_accuracy(LineString(new_verts))
+        _sep_old = separation_accuracy(line_str)
+        if not (_sep_new > _sep_old):
+            _ctrace("chain", (i, j), "classic refused: separation",
+                    round(_sep_old, 4), "->", round(_sep_new, 4))
+            apply_surgery()
             continue
+        _ctrace("chain", (i, j), "separation ok",
+                round(_sep_old, 4), "->", round(_sep_new, 4))
         # Dual-ruler acceptance (measured necessity, fix round 2):
         # the support flip is a BIASED crease estimator when one
         # plane's fit is offset from the surface it names — the
@@ -15105,10 +15593,12 @@ def _crease_correct_seam_tiling_inner(
         # after flip noise, not following a crease.
         inter = _plane_intersection_line(planes[i], planes[j])
         if inter is None:
+            apply_surgery()
             continue
         la, lb, lc = inter
         lnorm = math.hypot(la, lb)
         if lnorm < 1e-9:
+            apply_surgery()
             continue
 
         def mean_line_deviation(target: LineString) -> float:
@@ -15130,12 +15620,23 @@ def _crease_correct_seam_tiling_inner(
             + math.hypot(taper_tail, evidence[last_bin]) - taper_tail
             + 0.10 * length
         )
+        _dev_new = mean_line_deviation(corrected_str)
+        _dev_old = mean_line_deviation(line_str)
         if (
-            mean_line_deviation(corrected_str)
-            > mean_line_deviation(line_str) + 1e-9
+            _dev_new > _dev_old + 1e-9
             or corrected_str.length > length + length_allowance
         ):
+            _ctrace("chain", (i, j), "classic refused: dual-ruler/length",
+                    "dev", round(_dev_old, 3), "->", round(_dev_new, 3),
+                    "len", round(length, 2), "->",
+                    round(corrected_str.length, 2),
+                    "allow", round(length_allowance, 2))
+            apply_surgery()
             continue
+        _ctrace("chain", (i, j), "ACCEPTED classic move",
+                "dev", round(_dev_old, 3), "->", round(_dev_new, 3),
+                "len", round(length, 2), "->",
+                round(corrected_str.length, 2))
         # The evidenced territory transfer this chain carries
         # (signed: positive offset toward j hands j's strip to i),
         # integrated over the offset profile — the rebuild guard
@@ -15151,6 +15652,7 @@ def _crease_correct_seam_tiling_inner(
         chain["verts"] = new_verts
         changed = True
     if not changed:
+        _ctrace("corrector call: no chain moved")
         return polygons
     # Rebuild on the shared graph, arbitrated exactly as in
     # _condition_tiling_for_emission: faces must cover the outline,
@@ -15170,20 +15672,27 @@ def _crease_correct_seam_tiling_inner(
         and outline.covers(face.representative_point())
     ]
     if sum(face.area for face in faces) < 0.99 * outline.area:
+        _ctrace("arbitration fail: coverage",
+                round(sum(face.area for face in faces), 2),
+                "vs outline", round(outline.area, 2))
         return polygons
     buckets: list[list[Polygon]] = [[] for _ in polygons]
     for face in faces:
         owner = _tiling_side_label(face.representative_point(), polygons)
         if owner < 0:
+            _ctrace("arbitration fail: unowned face")
             return polygons
         buckets[owner].append(face)
     corrected_polygons: list[Polygon] = []
     for index, bucket in enumerate(buckets):
         if not bucket:
+            _ctrace("arbitration fail: facet", index, "lost all faces")
             return polygons
         region = unary_union(bucket)
         parts = _polygon_parts(region)
         if len(parts) != 1:
+            _ctrace("arbitration fail: facet", index, "split into",
+                    len(parts), "parts")
             return polygons
         candidate = _dedupe_ring_points(parts[0])
         original = polygons[index]
@@ -15204,8 +15713,14 @@ def _crease_correct_seam_tiling_inner(
             > 0.10 * original.area + 0.25
             or len(_ring_coords(candidate)) > EMISSION_MAX_RING_POINTS
         ):
+            _ctrace("arbitration fail: facet", index, "area",
+                    round(candidate.area, 2), "orig",
+                    round(original.area, 2), "expected_delta",
+                    round(expected_delta[index], 2), "band",
+                    round(0.10 * original.area + 0.25, 2))
             return polygons
         corrected_polygons.append(candidate)
+    _ctrace("arbitration OK: corrected tiling ships")
     return corrected_polygons
 
 
@@ -19336,9 +19851,14 @@ def _drawing_quality(
     not void a measurement (the gutters discipline) — the consumer
     reads a missing block as "drawing not quality-checked"."""
     try:
-        return _drawing_quality_measured(
+        _out = _drawing_quality_measured(
             facets, to_local, points, facets_fitted, step_from_index
         )
+        if _out is not None:
+            _ctrace("dq call done: over", _out.get("seam_chains_over_gate"),
+                    "worst", _out.get("seam_mean_worst_m"),
+                    "pair", _out.get("seam_worst_pair_0based"))
+        return _out
     except Exception:  # noqa: BLE001 — quality never voids a measurement
         return None
 
@@ -19575,7 +20095,48 @@ def _support_boundary_line(
                     return dx / n, dy / n
         return 1.0, 0.0
 
-    arcs = np.array([line_str.project(Point(p[0], p[1])) for p in ev])
+    # Locality (Stage G): a point votes for this chain only when
+    # its perpendicular foot falls INSIDE one of the chain's
+    # segments. Points past a vertex — around a bend's outside, or
+    # beyond the chain's ends — project onto the vertex itself and
+    # would otherwise be clamped into the corner/end bins, where
+    # the flip they carry belongs to the neighbouring stretch, not
+    # this one (Weston's V: leg 1's support fit was dragged ~70
+    # degrees off vertical by one clamped corner bin, and the
+    # fused guard then rightly refused the blend).
+    seg_dirs: list[tuple[float, float, float]] = []
+    for k in range(len(verts) - 1):
+        dx = verts[k + 1][0] - verts[k][0]
+        dy = verts[k + 1][1] - verts[k][1]
+        n = math.hypot(dx, dy)
+        seg_dirs.append(
+            (dx / n, dy / n, n) if n > 1e-9 else (0.0, 0.0, 0.0)
+        )
+    keep_mask = np.zeros(len(ev), dtype=bool)
+    arcs = np.zeros(len(ev))
+    for idx_p, p in enumerate(ev):
+        best_arc = None
+        best_dist = None
+        for k, (dx, dy, seg_len) in enumerate(seg_dirs):
+            if seg_len <= 0:
+                continue
+            rx = float(p[0]) - verts[k][0]
+            ry = float(p[1]) - verts[k][1]
+            t = rx * dx + ry * dy
+            if t < -1e-9 or t > seg_len + 1e-9:
+                continue
+            d = abs(rx * dy - ry * dx)
+            if best_dist is None or d < best_dist:
+                best_dist = d
+                best_arc = cum[k] + min(max(t, 0.0), seg_len)
+        if best_arc is not None:
+            keep_mask[idx_p] = True
+            arcs[idx_p] = best_arc
+    ev = ev[keep_mask]
+    ev_best = ev_best[keep_mask]
+    arcs = arcs[keep_mask]
+    if len(ev) == 0:
+        return None
     offsets = np.zeros(len(ev))
     for k, p in enumerate(ev):
         arc = float(arcs[k])
@@ -19634,10 +20195,65 @@ def _support_boundary_line(
         crease_pts.append((base.x + best_t * nx, base.y + best_t * ny))
     if len(crease_pts) < _FUSED_SUPPORT_MIN_BINS:
         return None
-    line = _tls_line(crease_pts)
+    # Robust pre-trim (Stage G): a bin whose strip is dominated by
+    # a neighbouring stretch of the same seam (the inside of a
+    # bend, a corner) reports its flip at the neighbour's position,
+    # and one such crease point carries enough leverage to tilt a
+    # TLS fit tens of degrees — defeating both _tls_line's relative
+    # trim and any worst-point iteration (the tilted fit condemns
+    # good points first). Measure the points against the line
+    # through their own component-wise MEDIAN parallel to the
+    # drawn chain's chord — the seam being measured runs along the
+    # chain by construction — and drop the ones beyond the D6
+    # gate from that line before fitting. A parallel-displaced
+    # seam is untouched (its points are collinear along the same
+    # direction); a bent crease still fails the TLS isotropy
+    # refusal afterwards, exactly as before. (Weston's V: leg 1's
+    # corner bin reported the diagonal's flip 1.85 m west; the
+    # median-axis trim drops that single point and the fit lands
+    # on the leg's own crease.)
+    pts = list(crease_pts)
+    chord_x = verts[-1][0] - verts[0][0]
+    chord_y = verts[-1][1] - verts[0][1]
+    chord_n = math.hypot(chord_x, chord_y)
+    if chord_n > 1e-9 and len(pts) > _FUSED_SUPPORT_MIN_BINS:
+        med_x = float(np.median([p[0] for p in pts]))
+        med_y = float(np.median([p[1] for p in pts]))
+        anx, any_ = -chord_y / chord_n, chord_x / chord_n
+        kept = [
+            p for p in pts
+            if abs((p[0] - med_x) * anx + (p[1] - med_y) * any_)
+            <= _DRAWING_QUALITY_SEAM_GATE_M
+        ]
+        if len(kept) >= _FUSED_SUPPORT_MIN_BINS:
+            pts = kept
+    line = _tls_line(pts)
     if line is None:
         return None
-    return line, int(votes_mask.sum()), len(crease_pts)
+    # Outlier trim (Stage G): with corner leverage removed above,
+    # drop any remaining worst point while it sits beyond the D6
+    # gate from the fit and refit; the line must still be carried
+    # by at least the minimum bin count.
+    while len(pts) > _FUSED_SUPPORT_MIN_BINS:
+        la, lb, lc = line
+        norm = math.hypot(la, lb)
+        if norm <= 1e-12:
+            return None
+        devs = [
+            abs(la * x + lb * y + lc) / norm for x, y in pts
+        ]
+        worst = int(np.argmax(devs))
+        if devs[worst] <= _DRAWING_QUALITY_SEAM_GATE_M:
+            break
+        pts = pts[:worst] + pts[worst + 1:]
+        line = _tls_line(pts)
+        if line is None:
+            return None
+    _ctrace("sbl", (i, j),
+            [(round(x, 1), round(y, 1)) for x, y in verts[:2]],
+            "line", tuple(round(v, 3) for v in line),
+            "pts", [(round(x, 2), round(y, 2)) for x, y in pts])
+    return line, int(len(ev)), len(pts)
 
 
 def _fused_seam_reference(
@@ -19680,6 +20296,31 @@ def _fused_seam_reference(
     if math.hypot(la, lb) < 1e-9:
         return None
     return la, lb, lc
+
+
+def _seam_lines_irreconcilable(
+    line_a: tuple[float, float, float],
+    line_b: tuple[float, float, float],
+) -> bool:
+    """True when two candidate seam rulers cannot be the same
+    feature: their directions differ by more than
+    _FUSED_MAX_LINE_ANGLE_DEG — the fused reference's own refusal
+    test, restated for the support-only fallback in the scorer.
+    When the planes' intersection line and the point-support line
+    disagree by that much, at most one of them is the seam; a
+    chain that sits within the D6 gate of the support line is
+    sitting on the seam the points make, and the intersection
+    line (an extrapolation the surfaces themselves disown along
+    such a stretch — a step/wall run or a hull-phantom border) is
+    not a ruler for it."""
+    ga = math.hypot(line_a[0], line_a[1])
+    gb = math.hypot(line_b[0], line_b[1])
+    if ga <= 1e-12 or gb <= 1e-12:
+        return False
+    dot = abs(
+        (line_a[0] * line_b[0] + line_a[1] * line_b[1]) / (ga * gb)
+    )
+    return dot < math.cos(math.radians(_FUSED_MAX_LINE_ANGLE_DEG))
 
 
 def _dz_step_verdict(
@@ -19999,6 +20640,8 @@ def _drawing_quality_measured(
         ) or _pair_step_signature(
             polygons[i], planes[i], polygons[j], planes[j],
             slope_family_cap=None,
+        ) or _dz_step_verdict(
+            polygons[i], planes[i], polygons[j], planes[j], points
         ):
             # A step border is drawn on the tiling border by design;
             # the two planes never meet along it, so there is no
@@ -20018,6 +20661,17 @@ def _drawing_quality_measured(
             # and the 0.30 m gate are untouched: a border the
             # planes meet along (offset pinching to ~0, line
             # nearby) fails both calls and is scored as before.
+            # The third call (Stage G) is the point-corroborated
+            # Dz verdict, the charter's own wall/step evidence: the
+            # geometric signature's line-distance floor (3.0 m)
+            # misses borders whose planes are strongly tilted —
+            # Weston's (0,1) stub stays 1.17-1.74 m offset along
+            # its whole length with the intersection line 2.5-3.8 m
+            # away and both sides' points hugging their own
+            # planes, which the verdict's own floors (0.30 m
+            # offset, 1.0 m line distance, corroboration on both
+            # sides) certify as a step; the signature's coarser
+            # floor is the only reason it was seam-scored at all.
             step_chains += 1
             continue
         # Straightness is class-agnostic (a drawn border should be
@@ -20106,6 +20760,28 @@ def _drawing_quality_measured(
                         mean_dev = float(np.mean(devs))
                         max_dev = float(np.max(devs))
                         fused_chains += 1
+                    elif (
+                        float(np.mean(sup_devs))
+                        <= _DRAWING_QUALITY_SEAM_GATE_M
+                        and _seam_lines_irreconcilable(
+                            line, support[0]
+                        )
+                    ):
+                        # Support-only fallback (Stage G): the two
+                        # rulers are irreconcilable (directions more
+                        # than the fused guard's own angle apart), so
+                        # at most one is the seam — and the chain
+                        # sits within the gate of the support line,
+                        # the seam the points make. The 0.30 m gate
+                        # itself is untouched; only the ruler
+                        # changes, and only where the blend is
+                        # undefined. (Weston's V leg 1: support
+                        # vertical, intersection at 45 degrees,
+                        # chain 0.049 m from the support line and
+                        # 1.9 m from the intersection line.)
+                        mean_dev = float(np.mean(sup_devs))
+                        max_dev = float(np.max(sup_devs))
+                        fused_chains += 1
         # Stage E (fix24): a BENT chain is several graph edges, not one
         # line. The one-line rulers above are a category error for it:
         # Weston's (1,2) valley is a V — two legs meeting at the centre
@@ -20140,17 +20816,38 @@ def _drawing_quality_measured(
                         points, polygons, planes, i, j, seg_verts
                     )
                     if s_support is not None:
-                        sup_mean, _ = _line_deviation(
+                        sup_mean, sup_max = _line_deviation(
                             s_support[0], seg_verts
                         )
+                        _ctrace("dq seg rescue", (i, j),
+                                "raw", round(s_mean, 3),
+                                "sup", round(sup_mean, 3))
                         if sup_mean < s_mean:
                             s_fused = _fused_seam_reference(
                                 planes[i], planes[j], line, s_support[0]
                             )
+                            _ctrace("dq seg fused", (i, j),
+                                    "None" if s_fused is None else
+                                    round(_line_deviation(
+                                        s_fused, seg_verts)[0], 3))
                             if s_fused is not None:
                                 s_mean, s_max = _line_deviation(
                                     s_fused, seg_verts
                                 )
+                            elif (
+                                sup_mean
+                                <= _DRAWING_QUALITY_SEAM_GATE_M
+                                and _seam_lines_irreconcilable(
+                                    line, s_support[0]
+                                )
+                            ):
+                                # Support-only fallback (Stage G):
+                                # see the whole-chain site above.
+                                s_mean, s_max = sup_mean, sup_max
+                                _ctrace("dq seg sup-only", (i, j),
+                                        round(s_mean, 3))
+                _ctrace("dq seg", (i, j), seg_verts,
+                        "mean", round(s_mean, 3))
                 if s_mean > _DRAWING_QUALITY_SEAM_GATE_M:
                     seg_ok = False
                     seg_worst_mean = max(seg_worst_mean, s_mean)
@@ -20162,6 +20859,10 @@ def _drawing_quality_measured(
                 max_dev = seg_worst_max
                 segment_rescued_chains += 1
         seam_chains += 1
+        _ctrace("dq chain", (i, j), pair_class,
+                "mean", round(mean_dev, 3), "max", round(max_dev, 3),
+                "over" if mean_dev > _DRAWING_QUALITY_SEAM_GATE_M
+                else "ok")
         if mean_dev > _DRAWING_QUALITY_SEAM_GATE_M:
             seam_over_gate += 1
         if seam_mean_worst is None or mean_dev > seam_mean_worst:
