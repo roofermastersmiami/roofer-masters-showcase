@@ -21716,19 +21716,22 @@ def _resolve_multipart_regions(
     fragments into a facet whose plane leaves the shipped ring's
     points at a 1.64 m median residual (the certification's
     unexplained-facet defect). When the part holds enough measured
-    points to speak, the move is adjudicated in the adjudication's
-    own currency, in three cases:
-    (1) a receiver whose plane explains the part's points within
-    the labelling's evidence tolerance AND better than the part's
-    own facet plane does takes it — best explanation wins, longest
-    border breaks ties;
-    (2) a part its own plane does NOT explain within tolerance is
-    unclaimed ground (the labelling dealt it by completion, not
-    evidence): it goes to the best-explaining neighbour whatever
-    the margin — no divorce, because the owner never explained it;
-    (3) a part its own plane explains and no neighbour beats is a
-    genuine second patch of its facet: it stays, and the surgery's
-    reassignment, working on rebuilt faces, gets the final say.
+    points to speak AND a border neighbour explains those points
+    within the labelling's evidence tolerance AND better than the
+    part's own facet plane does, that neighbour takes the part —
+    best explanation wins, longest border breaks ties. Every
+    other part keeps the geometric rule, deliberately: the
+    measured alternative (parts staying with their owners as
+    second patches) makes the surgery refuse the whole attempt
+    (its reassignment cannot place an evidence-owned patch, and
+    the labelled attempt ships one ring per facet), and dealing
+    an evidence-orphaned part to its least-bad explainer is a
+    worse divorce than the geometric deal (Miramar's west-strip
+    fragments sit 7+ m from EVERY candidate plane — their points
+    belong to a tall section and low stepped sections the label
+    grid fragmented across five facets; the full accounting is in
+    pro-comparison-fix33). The gate therefore prevents exactly
+    the divorces the evidence can adjudicate, and no others.
     Parts too point-poor for evidence keep the geometric rule: no
     measurement contradicts the move."""
     from shapely.ops import unary_union
@@ -21778,29 +21781,19 @@ def _resolve_multipart_regions(
                         if eligible:
                             eligible.sort()
                             best_k = eligible[0][2]
-                        elif own_med > _LAB_EVIDENCE_RESID_M and scored:
-                            # Unclaimed ground: the owner's plane
-                            # does not explain the part either, so
-                            # the best explanation available owns
-                            # it — the move contradicts no evidence.
-                            scored.sort()
-                            best_k = scored[0][2]
-                            _attempt_trace(
-                                f"multipart: unclaimed part of facet "
-                                f"{i} ({part.area * _SQFT_PER_SQM:.1f} "
-                                f"sq ft, own median {own_med:.3f} m) "
-                                f"dealt to best-explaining facet "
-                                f"{best_k} (median {scored[0][0]:.3f} m)"
-                            )
                         else:
+                            # No neighbour adjudicates the part
+                            # within tolerance: the geometric deal
+                            # stands (see the docstring — staying
+                            # breaks the surgery, and a least-bad
+                            # explainer can be metres worse).
                             _attempt_trace(
                                 f"multipart: part of facet {i} "
                                 f"({part.area * _SQFT_PER_SQM:.1f} sq ft) "
-                                f"stays — no neighbour explains its "
-                                f"points better than its own plane "
+                                f"dealt geometrically — no neighbour "
+                                f"explains its points within tolerance "
                                 f"(own median {own_med:.3f} m)"
                             )
-                            best_k = -1
                 if best_k < 0:
                     regions[i] = unary_union([regions[i], part])
                 else:
