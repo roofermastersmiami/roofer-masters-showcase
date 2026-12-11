@@ -4993,9 +4993,13 @@ def _fit_facets(
     # 0 -> 6). The D9 clutter defence applies unchanged: a graft
     # whose ring mostly covers a surface an incumbent plane explains
     # is clutter, not a facet.
-    if proposal_candidates and footprint is not None and resolved:
+    if proposal_candidates and footprint is not None:
         graft_region = footprint.buffer(fit_clip_m)
-        claimed = unary_union([r["polygon"] for r in resolved])
+        claimed = (
+            unary_union([r["polygon"] for r in resolved])
+            if resolved
+            else Polygon()
+        )
         free = graft_region.difference(claimed)
         for candidate in sorted(
             proposal_candidates,
@@ -5165,11 +5169,30 @@ def _fit_facets(
     # thin out. Complete the coverage over the evidenced part of the
     # clipped footprint region so the facets tessellate the roof plan.
     if footprint is not None and resolved:
+        # Stage F (two-phase coverage): the completion tessellation
+        # was the surviving re-deal suspect, so it runs in two
+        # claim-respecting phases. Phase 1 deals the uncovered ground
+        # among the INCUMBENTS alone, with grafted ground counted as
+        # covered — bit-for-bit the pre-proposal dealing, so an
+        # incumbent's completion can never be re-dealt by a proposal's
+        # presence. Phase 2 then lets the grafted proposals complete
+        # over what is STILL uncovered (the ground their own planes
+        # evidence and no incumbent's does — the fan at Miramar, the
+        # sparse roofs where proposals are the only fit), with all
+        # incumbent ground frozen as covered. A proposal therefore
+        # ships whole-facet geometry without ever winning a point an
+        # incumbent's plane already explained.
         _complete_coverage(
             [r for r in resolved if not r.get("_proposal")],
             footprint.buffer(fit_clip_m),
             points,
             frozen=[r for r in resolved if r.get("_proposal")],
+        )
+        _complete_coverage(
+            [r for r in resolved if r.get("_proposal")],
+            footprint.buffer(fit_clip_m),
+            points,
+            frozen=[r for r in resolved if not r.get("_proposal")],
         )
     _stage_trace("coverage", resolved)
 
