@@ -15119,6 +15119,261 @@ def _straighten_staircase_chains(
     return changed
 
 
+def _assemble_rings_from_chains(
+    chains: list[dict[str, Any]],
+    originals: list[Polygon],
+    outline: Polygon,
+) -> list[Polygon] | None:
+    """Stage J (item 1): assemble the facet rings directly from the
+    boundary graph's chains — the charter's ordered-arc-list
+    extraction (faces as ordered arc lists over a shared-edge graph).
+
+    The polygonize rebuild this replaces fed the edited chains PLUS
+    the raw outline boundary to polygonize: the outline is the
+    raster union's own staircase trace, so every rebuilt face
+    re-inherited the outline's vertices along its perimeter (Weston:
+    chains carry 37 vertices after straightening/thinning, the
+    rebuild ships 146, the payload 107 — against the pro's ~16
+    segments), and the perimeter runs the pro draws whole arrive
+    fragmented, their ends spent in corner fragments (Weston rake
+    83.9 against the pro's 143.25 with every class verdict correct).
+    Assembling faces from the chains alone keeps exactly the graph's
+    own vertices: junctions (chain endpoints, never moved) and the
+    corners the straightener/simplifier kept. Ownership is by
+    construction — a face's edges are the chains whose pair names
+    it — never by a representative-point vote, and no outline trace
+    is re-introduced.
+
+    Method: the chains' atomic segments form a planar straight-line
+    graph; each face is walked with the keep-face-on-the-left rule
+    (at each vertex take the edge next clockwise from the twin of
+    the incoming edge — a permutation on directed edges, so every
+    walk is a cycle). Zero-area sub-cycles (out-and-back spur
+    detours, which bound no territory) are excised from a walk; a
+    repeated vertex enclosing real area is a pinched, multi-lobe
+    face and refuses. Positive cycles are facet faces, owned by the
+    single facet every one of their edge pairs names; negative
+    cycles are the exterior or a facet's hole (an island facet's
+    ring, walked in reverse for its host). The result must pass the
+    same guards the polygonize rebuild answers to — per-facet area
+    band against the surgery's own polygons, validity, pairwise
+    disjointness, outline coverage, the emission ring limits — and
+    any doubt returns None: the caller falls back to the rebuild,
+    today's behaviour. Open chains whose pair names a single facet
+    (spurs: a segment with the same facet on both sides) bound no
+    area and are left out of the graph; a CLOSED single-pair chain
+    is ambiguous (courtyard vs artefact) and refuses outright.
+    """
+    trace = bool(os.environ.get("ROOF_TRACE_CONDITIONING"))
+    edge_pair: dict[frozenset, frozenset] = {}
+    neighbours: dict[tuple[float, float], set] = {}
+
+    def add_edge(a, b, pair):
+        if a == b:
+            return True
+        key = frozenset((a, b))
+        if key in edge_pair:
+            return edge_pair[key] == pair
+        edge_pair[key] = pair
+        neighbours.setdefault(a, set()).add(b)
+        neighbours.setdefault(b, set()).add(a)
+        return True
+
+    for chain in chains:
+        verts = chain["verts"]
+        pair = chain["pair"]
+        if len(verts) < 2:
+            continue
+        closed = verts[0] == verts[-1]
+        if len(pair) == 1:
+            if closed:
+                return None
+            continue  # spur: same facet both sides, bounds no area
+        for a, b in zip(verts, verts[1:]):
+            if not add_edge(a, b, pair):
+                return None
+    if not edge_pair:
+        return None
+
+    # Neighbours in CCW order around each vertex.
+    ccw: dict[tuple[float, float], list] = {}
+    for vertex, nbrs in neighbours.items():
+        ccw[vertex] = sorted(
+            nbrs,
+            key=lambda w: math.atan2(w[1] - vertex[1], w[0] - vertex[0]),
+        )
+
+    def next_vertex(u, v):
+        """Vertex after v on the face kept to the LEFT of u -> v:
+        the neighbour of v next clockwise from the twin v -> u."""
+        order = ccw[v]
+        idx = order.index(u)
+        return order[(idx - 1) % len(order)]
+
+    def signed_area(cycle) -> float:
+        total = 0.0
+        for (x0, y0), (x1, y1) in zip(cycle, cycle[1:] + cycle[:1]):
+            total += x0 * y1 - x1 * y0
+        return total / 2.0
+
+    visited: set[tuple] = set()
+    cycles: list[list] = []
+    for a, b in edge_pair:
+        for start in ((a, b), (b, a)):
+            if start in visited:
+                continue
+            # The next-edge rule is a permutation on directed edges,
+            # so the walk from an unvisited edge traverses its cycle
+            # and returns to it exactly; landing on any other visited
+            # edge means the graph is not the subdivision the chains
+            # promised, and assembly refuses.
+            walk: list = []
+            u, v = start
+            while (u, v) not in visited:
+                visited.add((u, v))
+                walk.append(u)
+                w = next_vertex(u, v)
+                u, v = v, w
+            if (u, v) != start:
+                return None
+            cycles.append(walk)
+
+    def excise_spurs(cycle):
+        """Remove zero-area sub-cycles (out-and-back detours) from a
+        walked cycle. Returns the cleaned cycle, [] for a wholly
+        degenerate walk, or None on a real-area pinch."""
+        cycle = list(cycle)
+        while True:
+            seen: dict[tuple, int] = {}
+            pinch = None
+            for idx, vertex in enumerate(cycle):
+                if vertex in seen:
+                    pinch = (seen[vertex], idx)
+                    break
+                seen[vertex] = idx
+            if pinch is None:
+                return cycle
+            i, j = pinch
+            sub = cycle[i:j]
+            if abs(signed_area(sub)) > 1e-9:
+                return None
+            cycle = cycle[:i] + cycle[j:]
+            if not cycle:
+                return []
+
+    outers: list[dict[str, Any]] = []
+    inners: list[list] = []
+    for walk in cycles:
+        cleaned = excise_spurs(walk)
+        if cleaned is None:
+            return None
+        if len(cleaned) < 3:
+            continue
+        area = signed_area(cleaned)
+        if area > 1e-9:
+            outers.append({"verts": cleaned, "area": area})
+        elif area < -1e-9:
+            inners.append(cleaned)
+    if len(outers) != len(originals):
+        if trace:
+            print("[cond] assembly refused:", len(outers),
+                  "outer faces for", len(originals), "facets", flush=True)
+        return None
+
+    def cycle_owner(verts) -> int | None:
+        common: set | None = None
+        for a, b in zip(verts, verts[1:] + verts[:1]):
+            pair = edge_pair.get(frozenset((a, b)))
+            if pair is None:
+                return None
+            labels = set(pair) - {-1}
+            common = labels if common is None else (common & labels)
+            if not common:
+                return None
+        return common.pop() if common and len(common) == 1 else None
+
+    faces: dict[int, dict[str, Any]] = {}
+    for outer in outers:
+        owner = cycle_owner(outer["verts"])
+        if owner is None or owner in faces:
+            if trace:
+                print("[cond] assembly refused: owner", owner, flush=True)
+            return None
+        outer["polygon"] = Polygon(outer["verts"])
+        if outer["polygon"].is_empty or not outer["polygon"].is_valid:
+            return None
+        faces[owner] = outer
+    if set(faces) != set(range(len(originals))):
+        return None
+
+    holes: dict[int, list] = {i: [] for i in faces}
+    exteriors = 0
+    for inner in inners:
+        host = None
+        probe = Point(inner[0])
+        for idx, outer in faces.items():
+            if outer["polygon"].covers(probe):
+                host = idx
+                break
+        if host is None:
+            exteriors += 1
+            continue
+        holes[host].append(inner)
+    if exteriors != 1:
+        if trace:
+            print("[cond] assembly refused:", exteriors, "exteriors",
+                  flush=True)
+        return None
+
+    assembled: list[Polygon] = []
+    for index, original in enumerate(originals):
+        outer = faces[index]
+        polygon = Polygon(outer["verts"], holes=holes[index])
+        if polygon.is_empty or not polygon.is_valid:
+            return None
+        if (
+            polygon.area
+            < MIN_FACET_REMAINING_FRACTION * original.area - 1e-9
+            or polygon.area > 1.10 * original.area + 1e-9
+        ):
+            if trace:
+                print("[cond] assembly refused: facet", index, "area",
+                      round(polygon.area, 2), "vs", round(original.area, 2),
+                      flush=True)
+            return None
+        assembled.append(polygon)
+    for i in range(len(assembled)):
+        for j in range(i + 1, len(assembled)):
+            if assembled[i].intersection(assembled[j]).area > 1e-6:
+                return None
+    from shapely.ops import unary_union
+
+    union_area = unary_union(assembled).area
+    if union_area < 0.99 * outline.area or union_area > 1.01 * outline.area:
+        if trace:
+            print("[cond] assembly refused: coverage", round(union_area, 2),
+                  "vs outline", round(outline.area, 2), flush=True)
+        return None
+    for polygon in assembled:
+        ring = _ring_coords(polygon)
+        if len(ring) > EMISSION_MAX_RING_POINTS:
+            return None
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            if math.hypot(a[0] - b[0], a[1] - b[1]) == 0.0:
+                return None
+        for interior in polygon.interiors:
+            if len(interior.coords) - 1 > EMISSION_MAX_RING_POINTS:
+                return None
+    if trace:
+        print(
+            "[cond] assembly accepted: ring verts",
+            sum(len(_ring_coords(p)) for p in assembled),
+            "per facet", [len(_ring_coords(p)) for p in assembled],
+            flush=True,
+        )
+    return assembled
+
+
 def _condition_tiling_for_emission(
     polygons: list[Polygon],
 ) -> list[Polygon] | None:
@@ -15204,8 +15459,30 @@ def _condition_tiling_for_emission(
     thinned = _simplify_tiling_chains(
         graph["chains"], EMISSION_CHAIN_SIMPLIFY_TOL_M
     )
+    if os.environ.get("ROOF_TRACE_CONDITIONING"):
+        print(
+            "[cond] facets", len(repaired),
+            "ring verts in", sum(len(_ring_coords(p)) for p in repaired),
+            "chains", len(graph["chains"]),
+            "chain verts", sum(len(c["verts"]) for c in graph["chains"]),
+            "straightened", straightened, "thinned", thinned,
+            flush=True,
+        )
     if not straightened and not thinned:
         return repaired
+    # Stage J (item 1): assemble the rings from the chains alone
+    # (ordered arc lists over the shared-edge graph) before the
+    # polygonize rebuild below — the rebuild's linework includes
+    # the raw outline boundary, whose raster trace re-nodes every
+    # perimeter face at staircase vertices the chains had already
+    # straightened away. Assembly keeps only the graph's vertices
+    # and assigns ownership by construction; on any doubt it
+    # returns None and the rebuild decides, exactly as before.
+    assembled = _assemble_rings_from_chains(
+        graph["chains"], repaired, outline
+    )
+    if assembled is not None:
+        return assembled
     linework = [
         LineString(chain["verts"])
         for chain in graph["chains"]
@@ -15236,6 +15513,8 @@ def _condition_tiling_for_emission(
         if face.area > 1e-9 and outline.covers(face.representative_point())
     ]
     if sum(face.area for face in faces) < 0.99 * outline.area:
+        if os.environ.get("ROOF_TRACE_CONDITIONING"):
+            print("[cond] rebuild rejected: face coverage", flush=True)
         return None
     buckets: list[list[Polygon]] = [[] for _ in repaired]
     for face in faces:
@@ -15275,9 +15554,13 @@ def _condition_tiling_for_emission(
             < MIN_FACET_REMAINING_FRACTION * original.area - 1e-9
             or candidate.area > 1.10 * original.area + 1e-9
         ):
+            if os.environ.get("ROOF_TRACE_CONDITIONING"):
+                print("[cond] rebuild rejected: facet guard", index, flush=True)
             return None
         thinned.append(candidate)
     if not within_limits(thinned):
+        if os.environ.get("ROOF_TRACE_CONDITIONING"):
+            print("[cond] rebuild rejected: within_limits", flush=True)
         return None
     # The rebuild re-nodes rings at every graph vertex and can ADD
     # vertices a clean tiling never carried (a T-junction landing on
@@ -15289,6 +15572,12 @@ def _condition_tiling_for_emission(
     # today's behaviour for an over-cap tiling.
     thinned_total = sum(len(_ring_coords(p)) for p in thinned)
     repaired_total = sum(len(_ring_coords(p)) for p in repaired)
+    if os.environ.get("ROOF_TRACE_CONDITIONING"):
+        print(
+            "[cond] rebuild thinned verts", thinned_total,
+            "vs repaired", repaired_total,
+            flush=True,
+        )
     if thinned_total > repaired_total and within_limits(repaired):
         return repaired
     return thinned
