@@ -21667,8 +21667,34 @@ def _drawing_partition_standard(
         return fitted_polygons, False
 
 
+def _part_point_median_residual(
+    part: Any, plane: tuple[float, float, float], points: Any
+) -> float | None:
+    """Median |residual| of the measured points inside `part`
+    against `plane` — the adjudication's own currency for a
+    territory question. None when the part holds too few points
+    for the evidence to speak."""
+    if points is None or len(points) == 0:
+        return None
+    from matplotlib.path import Path as _MplPath
+
+    verts = list(part.exterior.coords)
+    if len(verts) < 3:
+        return None
+    inside = _MplPath(verts).contains_points(points[:, :2])
+    if int(inside.sum()) < 5:
+        return None
+    sel = points[inside]
+    resid = np.abs(
+        plane[0] * sel[:, 0] + plane[1] * sel[:, 1] + plane[2] - sel[:, 2]
+    )
+    return float(np.median(resid))
+
+
 def _resolve_multipart_regions(
     regions: list[Any],
+    plane_models: list[tuple[float, float, float]] | None = None,
+    points: Any = None,
 ) -> tuple[list[Any], int]:
     """Make every facet's region a single polygon before the
     surgery, using the surgery's own reassignment rule: a facet
@@ -21685,11 +21711,34 @@ def _resolve_multipart_regions(
     and unaffected; only drawing territory moves. A part with no
     edge-sharing neighbour stays with its facet (the surgery's own
     reassignment, working on rebuilt faces, gets the final say).
-    Returns (regions, parts_reassigned)."""
+    Returns (regions, parts_reassigned).
+
+    Stage N (evidence gate): longest-border alone divorces
+    territory from the plane that explains it — measured on
+    Miramar, where this resolution dealt ~79 sq ft of fan-field
+    fragments into a facet whose plane leaves the shipped ring's
+    points at a 1.64 m median residual (the certification's
+    unexplained-facet defect). When the part holds enough measured
+    points to speak, the move is adjudicated in the adjudication's
+    own currency: a receiver is eligible only if its plane
+    explains the part's points within the labelling's evidence
+    tolerance AND better than the part's own facet plane does;
+    among eligible receivers the best explanation wins (longest
+    border breaks ties). A part no neighbour explains better than
+    its owner stays with its owner — the surgery's reassignment,
+    working on rebuilt faces, gets the final say, and a facet the
+    evidence will not let anyone else own is never dealt away on
+    geometry alone. Parts too point-poor for evidence keep the
+    geometric rule: no measurement contradicts the move."""
     from shapely.ops import unary_union
 
     regions = list(regions)
     reassigned = 0
+    evidence = (
+        plane_models is not None
+        and points is not None
+        and len(plane_models) == len(regions)
+    )
     while True:
         moved = False
         for i, region in enumerate(regions):
@@ -21699,14 +21748,44 @@ def _resolve_multipart_regions(
             parts.sort(key=lambda part: -part.area)
             regions[i] = parts[0]
             for part in parts[1:]:
-                best_k, best_len = -1, 0.0
+                candidates: list[tuple[float, int]] = []
                 for k, other in enumerate(regions):
                     if k == i or other.is_empty:
                         continue
                     shared = part.boundary.intersection(other.boundary).length
-                    if shared > best_len:
-                        best_len, best_k = shared, k
-                if best_k < 0 or best_len <= 1e-9:
+                    if shared > 1e-9:
+                        candidates.append((shared, k))
+                candidates.sort(key=lambda cand: -cand[0])
+                best_k = candidates[0][1] if candidates else -1
+                if evidence and candidates:
+                    own_med = _part_point_median_residual(
+                        part, plane_models[i], points
+                    )
+                    if own_med is not None:
+                        eligible: list[tuple[float, float, int]] = []
+                        for shared, k in candidates:
+                            med = _part_point_median_residual(
+                                part, plane_models[k], points
+                            )
+                            if (
+                                med is not None
+                                and med <= _LAB_EVIDENCE_RESID_M
+                                and med < own_med
+                            ):
+                                eligible.append((med, -shared, k))
+                        if eligible:
+                            eligible.sort()
+                            best_k = eligible[0][2]
+                        else:
+                            _attempt_trace(
+                                f"multipart: part of facet {i} "
+                                f"({part.area * _SQFT_PER_SQM:.1f} sq ft) "
+                                f"stays — no neighbour explains its "
+                                f"points better than its own plane "
+                                f"(own median {own_med:.3f} m)"
+                            )
+                            best_k = -1
+                if best_k < 0:
                     regions[i] = unary_union([regions[i], part])
                 else:
                     regions[best_k] = unary_union([regions[best_k], part])
@@ -21890,7 +21969,7 @@ def _labelled_attempt_once(
         if desc.get("curved"):
             curved_map[len(fitted_polygons) + di] = desc["curved"]
     resolved_regions, parts_moved = _resolve_multipart_regions(
-        labelled["regions"]
+        labelled["regions"], plane_models=ext_planes, points=points
     )
     # Phase 5e HOLD (owner decision, 2026-11-28): a STEP FACET
     # admitted by the arbitrated passes does not ship yet. A step
