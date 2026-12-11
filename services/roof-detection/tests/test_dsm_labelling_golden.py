@@ -29,6 +29,23 @@ acceptable):
   untouched by this (the drift is in the lab replay's drawing
   mechanisms only). Francisco's LIVE drawing is its Stage G
   contest-certified payload, per the ruling.
+- 2026-12-11 (Stage K, topology preservation): annel's fixture
+  flips from expected_extension=None (labelling refused) to an
+  accepted extension. The refusal at capture was the surgery's
+  phantom-adjacency guard: the face bucketing had manufactured a
+  (2,3) adjacency sharing 3.45 m through a 0.501 m2
+  divergent-seam sliver bucketed to region 2. Stage K's bucket
+  repair re-buckets such a face to a graph neighbour of the
+  phantom pair when the move demonstrably reduces the phantom
+  count (here: donor facet 2 -> facet 4, the face's largest
+  overlap), so the veto no longer fires and the DSM-labelling
+  upgrade — the production path — is accepted: 5 facets
+  [1100.4, 1222.1, 200.0, 136.5, 99.9] sq ft summing exactly to
+  the production area pin (2758.9), 0 discovered. The drawing
+  totals move with the accepted drawing (ridge 81.2 -> 97.6,
+  hip 14.4 -> 0.0, valley 48.2 -> 102.9, eave 123.1 -> 77.0,
+  rake 102.6 -> 150.1); the gutter pins in test_gutters.py move
+  with the same mechanism.
 """
 
 import json

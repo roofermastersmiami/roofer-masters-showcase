@@ -71,9 +71,22 @@ GOLDEN = {
     # Facet areas, runs, downspouts and mouths are unchanged. The
     # pins move with the geometry change, per the convention in
     # the header above.
+    # annel pins re-measured 2026-12-11 (Stage K topology
+    # preservation): the labelling surgery's bucket repair
+    # re-buckets a 0.501 m2 divergent-seam sliver whose bucketing
+    # had manufactured a phantom (2,3) adjacency (3.45 m), so the
+    # phantom-adjacency veto no longer fires and the DSM-labelling
+    # upgrade is accepted where the golden previously pinned the
+    # refused fallback. The drawing is the labelled one: ridge
+    # 81.2 -> 97.6, hip 14.4 -> 0.0, valley 48.2 -> 102.9, eave
+    # 123.1 -> 77.0, rake 102.6 -> 150.1; the gutter split follows
+    # the eave (plan/3d 93.2 -> 77.0, the old fallback's 30.3 lf
+    # "flat" share was a hull misread — flat 30.3 -> 0.0), runs
+    # 4 -> 3, downspouts 9 -> 7, unmatched mouths 1 -> 2. Facet
+    # areas still sum to the production pin (2758.9 sq ft).
     "annel": (
-        {"ridge": 81.2, "hip": 14.4, "valley": 48.2, "eave": 123.1, "rake": 102.6, "pitch_change": 0.0},
-        93.2, 93.2, 30.3, 0.0, 4, 9, 1, 1,
+        {"ridge": 97.6, "hip": 0.0, "valley": 102.9, "eave": 77.0, "rake": 150.1, "pitch_change": 0.0},
+        77.0, 77.0, 0.0, 0.0, 3, 7, 1, 2,
     ),
     # miramar + ave148 totals re-pinned 2026-12-09 for crease-
     # verified seam placement (D6 correction half): the labelled

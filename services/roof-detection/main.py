@@ -9886,6 +9886,20 @@ def _surgery_partition_boundaries(
                     buckets[donor] = rest
                     buckets[k].append(face)
                     phantom_repairs += 1
+                    stats.setdefault("phantom_repair_faces", []).append(
+                        (
+                            active[donor],
+                            active[k],
+                            round(face.area, 3),
+                            round(
+                                face.boundary.intersection(
+                                    regions[pj if donor == pi else pi]
+                                    .boundary
+                                ).length,
+                                3,
+                            ),
+                        )
+                    )
                     moved = True
                     break
                 regions[donor], regions[k] = saved_donor, saved_k
