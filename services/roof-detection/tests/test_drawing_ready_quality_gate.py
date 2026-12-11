@@ -30,11 +30,20 @@ Pinned here:
 * end to end through _facets_from_local_points: a clean
   synthetic gable stays ready with ring-derived areas and
   emitted totals, and the same roof with a condemning quality
-  verdict (Ave148's measured numbers) comes out NOT ready on
-  the existing not-ready fallbacks — fitted-geometry totals and
-  areas, no per-edge classes, gutters reconciled against the
-  shipped (fitted) eave — never ring-derived numbers presented
-  as trusted.
+  verdict (Ave148's measured numbers) comes out NOT ready.
+  Stage M (fix32) re-pin: the veto used to also swap the
+  payload back to fitted-geometry totals/areas and strip the
+  per-edge classes, so a vetoed payload shipped the drawing's
+  rings described by a different drawing's numbers — the
+  certifier then failed it on the manufactured mismatch
+  (Miramar facet 3: stated 82.8 vs its own ring's 197.5) and
+  the classless scope re-tag merged detachable sections the
+  evidence had split (Maria). The veto now drops ONLY the
+  trust flag: the shipped rings keep their own ring-derived
+  areas, emitted totals and classes, and the fitted areas
+  remain on each facet as area_sqft_fitted. Trust is carried
+  by drawing_ready alone, which is what report generation
+  consumes.
 """
 
 import math
@@ -229,11 +238,16 @@ def test_clean_roof_stays_drawing_ready():
     assert sum(edges.values()) > edges["eave"]
 
 
-def test_condemned_drawing_ships_not_ready_on_fitted_fallbacks(monkeypatch):
+def test_condemned_drawing_ships_not_ready_with_its_own_numbers(monkeypatch):
     # Ave148's measured quality verdict, replayed against a roof
-    # whose partition IS ready: the flag must fall, and the
-    # payload must fall back exactly as a partition-vetoed house
-    # does — fitted totals/areas, no emitted classes.
+    # whose partition IS ready: the flag must fall. Stage M
+    # (fix32): the payload keeps the shipped drawing's own
+    # numbers — ring-derived areas, emitted totals, per-edge
+    # classes — because the veto judges trust, and a payload
+    # describing two drawings at once (the drawing's rings with
+    # the fitted path's numbers) fails the certifier on defects
+    # the fallback itself manufactured. The fitted areas remain
+    # recorded per facet as area_sqft_fitted.
     real_quality = svc._drawing_quality
 
     def condemning(facets, to_local, points, fitted, step_from_index=None):
@@ -253,14 +267,12 @@ def test_condemned_drawing_ships_not_ready_on_fitted_fallbacks(monkeypatch):
     assert ready is False
     assert quality is not None
     assert quality["readiness_veto"]
-    assert all(facet["area_source"] == "fitted_geometry" for facet in facets)
-    assert all(
-        facet["area_sqft"] == facet["area_sqft_fitted"] for facet in facets
-    )
-    assert all("edge_classes" not in facet for facet in facets)
-    # The shipped totals are the fitted-geometry totals, and the
-    # gutters reconcile against the shipped eave, as on the
-    # existing not-ready path.
+    assert all(facet["area_source"] == "emitted_ring" for facet in facets)
+    assert all("area_sqft_fitted" in facet for facet in facets)
+    assert all("edge_classes" in facet for facet in facets)
+    # The shipped totals are the emitted totals measured on the
+    # shipped rings, and the gutters reconcile against the
+    # shipped eave.
     assert edges is not None and edges["step"] == 0.0 and edges["wall"] == 0.0
     if gutters is not None:
         assert gutters["shipped_eave_lf"] == edges["eave"]

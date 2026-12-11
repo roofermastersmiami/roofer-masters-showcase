@@ -4950,7 +4950,36 @@ def _local_proposal_candidates(
             _own_median_resid = float(np.median(np.abs(
                 inliers[:, 2] - (a * inliers[:, 0] + b * inliers[:, 1] + c)
             )))
-            if _angle < 10.0 and _sep < 0.50:
+            # Stage M (fix32) item 1: the Stage L test fired on angle
+            # and separation alone, without ever checking whether the
+            # incumbent plane actually EXPLAINS the proposal's points.
+            # Measured on the Stage M diagnostic fits (median absolute
+            # residual of the inliers under the best-other plane vs
+            # under the proposal's own plane): genuine wrinkles sit at
+            # 3.3-3.8x their own residual with the other plane's
+            # median at or below 0.18 m (Ballantrae 0.092/0.024,
+            # 0.148/0.042, 0.098/0.030; Maria 0.125/0.036; SW302
+            # 0.179/0.049) — the incumbent explains the points nearly
+            # as well as the proposal does, because they are the same
+            # surface. Miramar's genuine offset sheets, rejected by
+            # the Stage L test on the correct footprint candidate,
+            # sit at 4.5-33x (0.408/0.015, 0.206/0.020, 0.401/0.012,
+            # 0.143/0.026, 0.127/0.028): the incumbent cannot reach
+            # them at any noise level this sensor produces. A wrinkle
+            # verdict now requires that explanation: the best-other
+            # plane's median residual must be within 4x the proposal's
+            # own AND within 0.20 m absolute. (One Miramar proposal —
+            # 30 inliers, own median 0.051 m, the noisiest own fit in
+            # the measured set — remains rejected under this rule: its
+            # own plane barely explains its points either, so the
+            # evidence cannot separate it from a wrinkle.)
+            if (
+                _angle < 10.0
+                and _sep < 0.50
+                and _resid_by_plane[_best]
+                <= 4.0 * max(_own_median_resid, 1e-6)
+                and _resid_by_plane[_best] <= 0.20
+            ):
                 _attempt_trace(
                     f"proposal rejected (wrinkle): angle "
                     f"{_angle:.2f} deg sep {_sep:.3f} m vs best-other "
@@ -7469,10 +7498,15 @@ def _apply_appendage_growth(
     position, so the seam classes computed for it stay aligned —
     and further parts are appended as records of the same plane
     (the scope tagger groups adjoining near-flat facets into one
-    cover component). Both area fields move together: on the
-    not-ready path the payload reads area_sqft, which the veto
-    restored from area_sqft_fitted. Returns True when the facet
-    list changed."""
+    cover component). Both area fields move together: the grown
+    record's stated area is its own ring's surface area. The
+    territory carve also cuts the grown ground out of the shipped
+    rings it overlaps (Stage M, fix32): before that, the carve
+    moved only the areas, so the payload's rings still overlapped
+    the grown parts and a carved facet's stated area contradicted
+    the ring it shipped (SW302's post-veto payload failed the
+    certifier's partition check at 4.01% ring overlap). Returns
+    True when the facet list changed."""
     try:
         a, b, c = plane
         appended = list(range(n_fitted_facets, len(all_facets)))
@@ -7536,9 +7570,18 @@ def _apply_appendage_growth(
         if not changed:
             return False
         # Territory carve (see docstring).
+        from shapely.affinity import translate as _translate
         from shapely.ops import unary_union
 
         grown_union = unary_union([part for part, _s, _p in growth_parts])
+        # The shipped rings live in the registration-shifted frame;
+        # the growth parts were computed in the fitted frame (the
+        # _fill calls above shift them by shift_xy when writing).
+        grown_union_shipped = (
+            _translate(grown_union, xoff=shift_xy[0], yoff=shift_xy[1])
+            if shift_xy[0] or shift_xy[1]
+            else grown_union
+        )
         for index in range(min(n_fitted_facets, len(drawing_polygons))):
             tile = drawing_polygons[index]
             if tile is None or tile.is_empty:
@@ -7551,9 +7594,57 @@ def _apply_appendage_growth(
                 math.cos(math.radians(float(facet["pitch_degrees"]))), 1e-6
             )
             moved = float(overlap.area) / cos_pitch * _SQFT_PER_SQM
-            for key in ("area_sqft", "area_sqft_fitted"):
-                facet[key] = round(
-                    max(float(facet[key]) - moved, 0.0), 1
+            facet["area_sqft_fitted"] = round(
+                max(float(facet["area_sqft_fitted"]) - moved, 0.0), 1
+            )
+            # Stage M (fix32): carve the shipped ring itself, so the
+            # payload stays one partition and the facet's stated
+            # area stays its own ring's measure. The carve keeps
+            # the largest surviving part when the difference splits
+            # the ring; a facet whose ring would be halved or
+            # emptied by the cut keeps its ring and the area-only
+            # carve (the pre-Stage-M behaviour) rather than lose
+            # its territory to a bookkeeping operation.
+            carved_ring = False
+            try:
+                ring_xy = [
+                    to_local.transform(float(p[1]), float(p[0]))
+                    for p in facet["boundary_latlon"]
+                ]
+                ring_poly = Polygon(ring_xy)
+                remainder = ring_poly.difference(grown_union_shipped)
+                parts = _polygon_parts(remainder)
+                if parts:
+                    keep = max(parts, key=lambda part: float(part.area))
+                    if float(keep.area) >= 0.5 * float(ring_poly.area):
+                        pa, pb, pc = facet["plane_model"][
+                            "z_equals_ax_plus_by_plus_c"
+                        ]
+                        new_ring = []
+                        for x, y in keep.exterior.coords:
+                            lon, lat = from_local.transform(
+                                float(x), float(y)
+                            )
+                            new_ring.append([
+                                round(float(lat), 7),
+                                round(float(lon), 7),
+                                round(
+                                    float(pa) * float(x)
+                                    + float(pb) * float(y)
+                                    + float(pc),
+                                    3,
+                                ),
+                            ])
+                        facet["boundary_latlon"] = new_ring
+                        facet["area_sqft"] = round(
+                            float(keep.area) / cos_pitch * _SQFT_PER_SQM, 1
+                        )
+                        carved_ring = True
+            except Exception:  # noqa: BLE001 — fall back to the area-only carve
+                carved_ring = False
+            if not carved_ring:
+                facet["area_sqft"] = round(
+                    max(float(facet["area_sqft"]) - moved, 0.0), 1
                 )
             facet["squares"] = round(float(facet["area_sqft"]) / 100.0, 3)
         return True
@@ -24705,8 +24796,26 @@ def _facets_from_local_points(
     # "emitted_ring" here, "curved_surface" for cone facets (their
     # true curved-surface area is not the chord ring's plan area
     # over cos(pitch), so they keep the fitted path), and
-    # "fitted_geometry" as the named fallback whenever the drawing
-    # is not ready or a ring cannot carry an area.
+    # "fitted_geometry" as the named fallback whenever a ring
+    # cannot carry an area.
+    # Stage M (fix32) item 2: the rebase — and the emitted
+    # totals/classes pass below — now run on the shipped rings
+    # REGARDLESS of the readiness verdict. The verdict judges
+    # whether the drawing may be trusted; it must not change what
+    # the payload states about the drawing it ships. The previous
+    # split (rebase only when the partition said ready, then a
+    # veto-time restore of fitted areas over the drawing's rings)
+    # shipped payloads describing two drawings at once — the
+    # tiling's rings with the fitted path's numbers — and the
+    # certifier then failed those payloads on defects the restore
+    # itself manufactured (Miramar facet 3: stated 82.8 against
+    # its own ring's 197.5; SW302 facet 3: 21.5 against 117.8),
+    # while the scope tagger, re-run after the restore had popped
+    # the edge classes, was starved of the cover evidence the
+    # drawing had earned (Maria's patio sheet stayed main_house).
+    # drawing_ready remains the sole trust signal: report
+    # generation consumes only certified drawings, exactly as
+    # Stage E wired it.
     # Hull discipline for the drawn headline (round 4, item 3):
     # a fitted facet's ring area is measured on the ring clipped
     # to the fitted hulls' union, dilated by the seam tolerance
@@ -24718,28 +24827,25 @@ def _facets_from_local_points(
     # Francisco: main 2,248.2 (+3.8% vs pro) → 2,187.0 (+1.0%)
     # with the detachable subtotal untouched at 159.0.
     hull_union = None
-    if drawing_ready:
-        try:
-            from shapely.ops import unary_union
+    try:
+        from shapely.ops import unary_union
 
-            # Dilated by the seam tolerance: adjacent hulls wobble
-            # across their shared seam and leave uncovered slivers
-            # the drawing's continuous tiling assigns to a facet,
-            # and a hull's edge under-reads its points' spacing.
-            # The growth band the discipline exists to remove is
-            # the outline growth beyond the points (0.3–0.7 m per
-            # edge at the audit houses), which the dilation only
-            # partly restores.
-            hull_union = unary_union(fitted_polygons).buffer(0.30)
-        except Exception:  # noqa: BLE001 — discipline must never void a measurement
-            hull_union = None
+        # Dilated by the seam tolerance: adjacent hulls wobble
+        # across their shared seam and leave uncovered slivers
+        # the drawing's continuous tiling assigns to a facet,
+        # and a hull's edge under-reads its points' spacing.
+        # The growth band the discipline exists to remove is
+        # the outline growth beyond the points (0.3–0.7 m per
+        # edge at the audit houses), which the dilation only
+        # partly restores.
+        hull_union = unary_union(fitted_polygons).buffer(0.30)
+    except Exception:  # noqa: BLE001 — discipline must never void a measurement
+        hull_union = None
     for facet_index, (facet, surface) in enumerate(
         zip(all_facets, facet_surfaces)
     ):
         facet["area_sqft_fitted"] = facet["area_sqft"]
         facet["area_source"] = "fitted_geometry"
-        if not drawing_ready:
-            continue
         if surface is not None:
             facet["area_source"] = "curved_surface"
             continue
@@ -24789,40 +24895,43 @@ def _facets_from_local_points(
         facet["area_sqft"] = round(ring_area, 1)
         facet["squares"] = round(ring_area / 100.0, 3)
         facet["area_source"] = "emitted_ring"
-    if drawing_ready:
-        # Phase 5j (benchmark P2/P3): the totals above were
-        # measured on the tiling BEFORE conditioning and the
-        # converter-frame repair reshaped the rings — re-measure
-        # them on the exact rings that ship, with the single
-        # geometric seam classifier, and stamp each facet's ring
-        # segments with their classes so the CRM converter
-        # consumes the service's classification instead of
-        # re-deriving it. Any doubt keeps the pre-emission totals
-        # and emits no classes (the pre-5j behaviour).
-        emitted = _emitted_totals_and_classes(
-            all_facets, to_local, facet_surfaces,
-            step_from_index=n_fitted_facets,
-            points=unique_points,
-            frame_shift=reg_applied_shift,
-        )
-        if emitted is not None:
-            emitted_totals, emitted_classes = emitted
-            edge_lengths = emitted_totals
-            for facet, facet_classes in zip(all_facets, emitted_classes):
-                facet["edge_classes"] = facet_classes
-            if gutters:
-                # The gutter pass reconciled its eave partition
-                # against the pre-emission eave; point its
-                # reconciliation at the shipped eave so the
-                # recorded difference is the true one.
-                gutters["shipped_eave_lf"] = float(emitted_totals["eave"])
-                gutters["reconciliation_ft"] = round(
-                    gutters["gutter_length_3d_lf"]
-                    + gutters["flat_eave_lf"]
-                    + gutters["head_eave_lf"]
-                    - emitted_totals["eave"],
-                    1,
-                )
+    # Phase 5j (benchmark P2/P3): the totals above were measured
+    # on the tiling BEFORE conditioning and the converter-frame
+    # repair reshaped the rings — re-measure them on the exact
+    # rings that ship, with the single geometric seam classifier,
+    # and stamp each facet's ring segments with their classes so
+    # the CRM converter consumes the service's classification
+    # instead of re-deriving it. Any doubt keeps the pre-emission
+    # totals and emits no classes (the pre-5j behaviour).
+    # Stage M (fix32) item 2: this pass runs on the shipped rings
+    # regardless of the readiness verdict, for the same reason as
+    # the area rebase above — the totals and classes must describe
+    # the drawing the payload ships, not a second, fitted drawing
+    # the payload does not ship.
+    emitted = _emitted_totals_and_classes(
+        all_facets, to_local, facet_surfaces,
+        step_from_index=n_fitted_facets,
+        points=unique_points,
+        frame_shift=reg_applied_shift,
+    )
+    if emitted is not None:
+        emitted_totals, emitted_classes = emitted
+        edge_lengths = emitted_totals
+        for facet, facet_classes in zip(all_facets, emitted_classes):
+            facet["edge_classes"] = facet_classes
+        if gutters:
+            # The gutter pass reconciled its eave partition
+            # against the pre-emission eave; point its
+            # reconciliation at the shipped eave so the
+            # recorded difference is the true one.
+            gutters["shipped_eave_lf"] = float(emitted_totals["eave"])
+            gutters["reconciliation_ft"] = round(
+                gutters["gutter_length_3d_lf"]
+                + gutters["flat_eave_lf"]
+                + gutters["head_eave_lf"]
+                - emitted_totals["eave"],
+                1,
+            )
     if appendage_growth is not None:
         # Round 6, item 1: mark the facet(s) built on the scouted
         # appendage plane, so the scope tagger can read their house
@@ -24880,22 +24989,25 @@ def _facets_from_local_points(
     # nothing — so Ave148 (5 of 7 seam chains over gate, worst
     # mean 2.013 m) and Weston (all 5 chains over gate, worst
     # mean 3.639 m) shipped drawing_ready=True on drawings their
-    # own scorer condemned. A vetoed drawing falls back EXACTLY
-    # as a partition-vetoed one does (the _drawing_partition
-    # not-ready path above): the fitted-geometry totals and
-    # areas ship, no per-edge classes are emitted, and the
-    # gutters are re-measured on the fitted path. The scope
-    # verdicts are the one thing the fallback must NOT re-decide:
-    # they were reached above WITH the emitted edge classes (the
-    # structural evidence), and re-tagging without them can only
-    # return the no-evidence verdict — silently merging a
-    # detachable section back into the main-house headline,
-    # which Fredy's scope rule (2026-12-07) forbids. The
-    # verdicts are therefore snapshotted before the classes are
-    # stripped and restored after the re-tag below; a split the
-    # evidence made ships as a split, at its fitted area. The
-    # drawing itself still ships — only the trust flag falls —
-    # and the veto reasons ride in
+    # own scorer condemned.
+    # Stage M (fix32) item 2 supersedes the D6 fallback's number
+    # handling: a vetoed drawing used to fall back to
+    # fitted-geometry totals and areas with the per-edge classes
+    # stripped, so the payload shipped the drawing's rings
+    # described by a different drawing's numbers (and the final
+    # certifier failed it on the manufactured mismatch). The
+    # veto now drops ONLY the trust flag: the shipped rings keep
+    # their own measured areas, totals and classes, the fitted
+    # numbers remain available per facet as area_sqft_fitted,
+    # and drawing_ready=False is what report generation reads.
+    # The scope verdicts are still snapshotted and restored
+    # around the re-tag below — they were reached above WITH
+    # the point-height evidence, which has since been popped,
+    # and re-tagging on ring evidence alone must not re-decide
+    # them (silently merging a detachable section back into the
+    # main-house headline is what Fredy's scope rule,
+    # 2026-12-07, forbids). The drawing itself still ships —
+    # only the trust flag falls — and the veto reasons ride in
     # drawing_quality["readiness_veto"] so the payload says why.
     # The veto judges the drawing's INTRINSIC quality (its seams
     # against its own planes, its planes against the points under
@@ -24944,8 +25056,9 @@ def _facets_from_local_points(
         # ship: the emitted facet rings, their stated areas, the
         # emitted edge totals, and the quality evidence on the same
         # registration-adjusted basis the D6 veto above uses. A
-        # decertified drawing takes the ordinary veto path below —
-        # fitted totals ship, no per-edge classes are emitted — so
+        # decertified drawing takes the ordinary veto path below,
+        # which (Stage M) drops only the trust flag and leaves the
+        # shipped drawing's own numbers standing — so
         # drawing_ready from here on IS the certifier's verdict,
         # and report generation consuming drawing_ready consumes
         # only certified drawings.
@@ -24968,66 +25081,28 @@ def _facets_from_local_points(
                 for failure in _pre_cert["failures"]
             ]
     if veto_reasons:
+        # Stage M (fix32) item 2: the veto drops the trust flag and
+        # nothing else. The shipped rings keep the areas the rebase
+        # measured on them, the emitted totals and the per-edge
+        # classes; the fitted numbers stay on each facet as
+        # area_sqft_fitted for diagnosis. (The pre-Stage-M fallback
+        # restored fitted areas over the shipped rings and stripped
+        # the classes — the payload then described two drawings at
+        # once, the certifier failed it on the manufactured
+        # mismatch, and the classless re-tag below merged
+        # detachable sections the evidence had split.) The scope
+        # snapshot/restore still guards the re-tag: the first tag
+        # ran with point-height evidence that has since been
+        # popped, so a verdict the evidence earned must not be
+        # re-decided on ring evidence alone. The gutters already
+        # reconcile against the shipped (emitted) eave from the
+        # pass above, so they stand as computed.
         drawing_ready = False
         if drawing_quality is not None:
             drawing_quality["readiness_veto"] = veto_reasons
-        edge_lengths = fitted_edge_lengths
         scope_snapshot = _scope_verdict_snapshot(all_facets)
-        for facet in all_facets:
-            facet["area_sqft"] = facet["area_sqft_fitted"]
-            facet["squares"] = round(facet["area_sqft_fitted"] / 100.0, 3)
-            facet["area_source"] = "fitted_geometry"
-            facet.pop("edge_classes", None)
-            facet.pop("section_reason", None)
         _tag_detachable_sections(all_facets)
         _restore_scope_verdicts(all_facets, scope_snapshot)
-        # Gutters on the fitted path, as the not-ready branch
-        # above computes them. Serialization popped the raw
-        # facets' boundary_xy, so the gutter engine gets shallow
-        # copies of the finished facets carrying their fitted
-        # areas and their shipped rings in local metres; the
-        # reconciliation below records any difference against
-        # the shipped (fitted) eave, as on that path.
-        try:
-            gutter_facets = []
-            for facet in all_facets:
-                local_ring = [
-                    list(to_local.transform(lon, lat))
-                    for lat, lon, _z in facet["boundary_latlon"]
-                ]
-                gutter_facets.append({
-                    **facet,
-                    "boundary_xy": local_ring,
-                    "area_sqft": facet["area_sqft_fitted"],
-                })
-            gutters = _compute_gutters_from_facets(
-                gutter_facets,
-                frozen_pair_classes=pair_classes,
-                measured_totals=edge_lengths,
-            )
-            if gutters:
-                for downspout in gutters.get("downspouts", []):
-                    lon, lat = from_local.transform(
-                        downspout.pop("x"), downspout.pop("y")
-                    )
-                    downspout["lon"] = round(float(lon), 7)
-                    downspout["lat"] = round(float(lat), 7)
-                shipped_eave = (
-                    float(edge_lengths["eave"])
-                    if edge_lengths and edge_lengths.get("eave") is not None
-                    else None
-                )
-                gutters["shipped_eave_lf"] = shipped_eave
-                if shipped_eave is not None:
-                    gutters["reconciliation_ft"] = round(
-                        gutters["gutter_length_3d_lf"]
-                        + gutters["flat_eave_lf"]
-                        + gutters["head_eave_lf"]
-                        - shipped_eave,
-                        1,
-                    )
-        except Exception:  # noqa: BLE001 — gutters never void a measurement
-            gutters = None
     # D3 schema stability: whichever totals path produced the
     # shipped dict (the graph totals carry no step/wall keys —
     # their key set is golden-pinned), edge_lengths_lf always
