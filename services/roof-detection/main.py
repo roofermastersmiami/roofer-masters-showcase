@@ -4676,6 +4676,7 @@ def _local_proposal_candidates(
         eps=PROPOSAL_CLUSTER_EPS_M, min_samples=6
     ).fit_predict(orphans[:, :2])
     proposals: list[tuple[Any, np.ndarray]] = []
+    grown_proposal_ids: set[int] = set()
     for label in sorted(set(labels.tolist())):
         if label < 0:
             continue
@@ -4698,6 +4699,8 @@ def _local_proposal_candidates(
             # It fires only where the split proposer yielded
             # nothing, so clusters it already reads are untouched.
             _region_grow_proposals(orphans[sel], proposals)
+            for _gm, _gi in proposals[_before:]:
+                grown_proposal_ids.add(id(_gm))
         if os.getenv("ROOF_STAGE_TRACE"):
             print(
                 f"TRACE proposals-diag: cluster {label} size "
@@ -4735,6 +4738,55 @@ def _local_proposal_candidates(
                 break
         if duplicate:
             continue
+        if accepted_planes:
+            # Stage L (seam conditioning, all proposals):
+            # a region-grown plane nearly parallel to the accepted
+            # plane that best explains its inliers, and nearly
+            # coincident with it at the region's own centroid, is a
+            # wrinkle on that plane's surface, not a facet: the
+            # seam the drawing would draw between them is the two
+            # planes' intersection line, whose position under the
+            # fit's own slope uncertainty wanders by metres at
+            # small inter-plane angles (Ballantrae: a 5.2 deg grown
+            # fragment against the 3.8 deg incumbent, 0.42 m apart
+            # — seam chain 4.30 m off the line; SW302: three grown
+            # fragments of one near-flat surface). A real parallel
+            # facet stands OFF the other plane (Miramar's fan
+            # grafts: separations 1.6-5.3 m at their centroids).
+            # The test is scoped to proposals (Stage E machinery):
+            # incumbent facets from the greedy regime are never
+            # re-judged, and a proposal that stands off its
+            # best-other plane — in angle or in height — is
+            # untouched by it.
+            _resid_by_plane = [
+                np.median(
+                    np.abs(
+                        inliers[:, 2]
+                        - (pa * inliers[:, 0] + pb * inliers[:, 1] + pc)
+                    )
+                )
+                for pa, pb, pc in accepted_planes
+            ]
+            _best = int(np.argmin(_resid_by_plane))
+            _pa, _pb, _pc = accepted_planes[_best]
+            _na = np.array([-a, -b, 1.0])
+            _na /= np.linalg.norm(_na)
+            _nb = np.array([-_pa, -_pb, 1.0])
+            _nb /= np.linalg.norm(_nb)
+            _angle = math.degrees(
+                math.acos(min(1.0, abs(float(_na @ _nb))))
+            )
+            _cx, _cy = inliers[:, 0].mean(), inliers[:, 1].mean()
+            _sep = abs((a - _pa) * _cx + (b - _pb) * _cy + (c - _pc))
+            if _angle < 10.0 and _sep < 0.50:
+                _attempt_trace(
+                    f"proposal rejected (wrinkle): angle "
+                    f"{_angle:.2f} deg sep {_sep:.3f} m vs best-other "
+                    f"plane {_best} (median resid "
+                    f"{_resid_by_plane[_best]:.3f} m), "
+                    f"inliers {len(inliers)}"
+                )
+                continue
         own = np.abs(
             inliers[:, 2] - (a * inliers[:, 0] + b * inliers[:, 1] + c)
         )
