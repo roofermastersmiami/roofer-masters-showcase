@@ -4741,13 +4741,20 @@ def _proposal_plane_fit(
     return model, mask
 
 
-def _split_by_normals(normals: np.ndarray) -> np.ndarray | None:
+def _split_by_normals(
+    normals: np.ndarray, enforce_floor: bool = True
+) -> np.ndarray | None:
     """Deterministic spherical 2-means over local normals: seeded by
     the most-opposed pair, iterated to convergence. Returns a boolean
     mask for one side, or None when either side falls below the
     proposal floor. Faces separate by normal direction on ANY axis —
     a single principal-component cut cannot separate the north and
-    south faces of a hip roof, whose normals agree on that axis."""
+    south faces of a hip roof, whose normals agree on that axis.
+    With enforce_floor=False the mask is returned regardless of the
+    sides' sizes (empty sides still refuse): the caller then lets
+    each side's own plane fit apply the floor, so a lopsided split
+    (one fittable face plus a sub-floor remainder) can still propose
+    the fittable face instead of dying whole (Stage P, item 4)."""
     n = len(normals)
     gram = normals @ normals.T
     i, j = np.unravel_index(int(np.argmin(gram)), gram.shape)
@@ -4771,7 +4778,7 @@ def _split_by_normals(normals: np.ndarray) -> np.ndarray | None:
                 return None
             centres[side] = mean / norm
     left = assign == 0
-    if (
+    if enforce_floor and (
         int(left.sum()) < PROPOSAL_MIN_POINTS
         or int((~left).sum()) < PROPOSAL_MIN_POINTS
     ):
@@ -4803,9 +4810,30 @@ def _propose_from_cluster(
             f"{'none' if fitted is None else f'share {float(fitted[1].mean()):.2f}'}",
             flush=True,
         )
-    if depth >= 3 or len(pts) < 2 * PROPOSAL_MIN_POINTS:
+    if depth >= 3 or len(pts) < 8:
         return
     left = _split_by_normals(normals)
+    if left is None:
+        # Stage P (item 4 — Heron proposal formation): the floored
+        # split vetoes the whole cluster when ONE side is sub-floor,
+        # but the floor's chartered job is per-proposal (a plane
+        # needs PROPOSAL_MIN_POINTS tight inliers to be evidence),
+        # and _proposal_plane_fit already applies it to each side.
+        # Measured at Heron: a 119-point orphan cluster (two
+        # ridge-sharing faces) fit at share 0.34 and its split died
+        # on the small side, yielding zero planes; a 47-point
+        # cluster never reached a split at all under the old
+        # 2 * PROPOSAL_MIN_POINTS node floor. Retry the split
+        # unfloored and recurse when the larger side can carry a
+        # fit; the smaller side dies at its own fit floor if it
+        # cannot. Every downstream bar (duplicate, wrinkle, MDL,
+        # adjudication on point support) is unchanged — this only
+        # lets candidates FORM.
+        left = _split_by_normals(normals, enforce_floor=False)
+        if left is not None and max(
+            int(left.sum()), int((~left).sum())
+        ) < PROPOSAL_MIN_POINTS:
+            left = None
     if left is None:
         if os.getenv("ROOF_STAGE_TRACE"):
             print(
@@ -5182,7 +5210,9 @@ def _local_proposal_candidates(
                 print(
                     f"TRACE proposals-diag: MDL reject inliers="
                     f"{len(inliers)} gain={gain:.1f} <= cost "
-                    f"{PROPOSAL_LABEL_COST_POINTS}",
+                    f"{PROPOSAL_LABEL_COST_POINTS} plane="
+                    f"({a:.3f}, {b:.3f}, {c:.3f}) own_med="
+                    f"{float(np.median(own)):.3f}",
                     flush=True,
                 )
             continue
@@ -16166,6 +16196,10 @@ def _assemble_rings_from_chains(
         closed = verts[0] == verts[-1]
         if len(pair) == 1:
             if closed:
+                if trace:
+                    print("[cond] assembly refused: closed single-pair "
+                          "chain", sorted(pair), "verts", len(verts),
+                          flush=True)
                 return None
             continue  # spur: same facet both sides, bounds no area
         for a, b in zip(verts, verts[1:]):
@@ -16175,6 +16209,8 @@ def _assemble_rings_from_chains(
                           flush=True)
                 return None
     if not edge_pair:
+        if trace:
+            print("[cond] assembly refused: no edges", flush=True)
         return None
 
     # Neighbours in CCW order around each vertex.
@@ -16354,6 +16390,9 @@ def _assemble_rings_from_chains(
             return None
         faces[candidates[0]] = outer
     if set(faces) != set(range(len(originals))):
+        if trace:
+            print("[cond] assembly refused: faces owned",
+                  sorted(faces), "of", len(originals), flush=True)
         return None
 
     holes: dict[int, list] = {i: [] for i in faces}
@@ -16368,6 +16407,9 @@ def _assemble_rings_from_chains(
         # so classify on the cycle's own ring polygon.
         ring_polygon = Polygon(inner)
         if ring_polygon.is_empty or not ring_polygon.is_valid:
+            if trace:
+                print("[cond] assembly refused: invalid inner ring",
+                      flush=True)
             return None
         if any(
             ring_polygon.covers(outer["polygon"]) for outer in faces.values()
@@ -16508,6 +16550,9 @@ def _assemble_rings_from_chains(
                 return None
         for interior in polygon.interiors:
             if len(interior.coords) - 1 > EMISSION_MAX_RING_POINTS:
+                if trace:
+                    print("[cond] assembly refused: interior ring cap",
+                          flush=True)
                 return None
     if trace:
         print(
@@ -16672,15 +16717,27 @@ def _condition_tiling_for_emission(
         # rebuild's acceptance margin is not this stage's to move.
         owner = _tiling_side_label(face.representative_point(), repaired)
         if owner < 0:
+            if os.environ.get("ROOF_TRACE_CONDITIONING"):
+                print("[cond] rebuild rejected: unowned face", flush=True)
             return None
         buckets[owner].append(face)
     thinned: list[Polygon] = []
     for index, bucket in enumerate(buckets):
         if not bucket:
+            if os.environ.get("ROOF_TRACE_CONDITIONING"):
+                print(
+                    "[cond] rebuild rejected: facet", index,
+                    "got no faces", flush=True,
+                )
             return None
         region = unary_union(bucket)
         parts = _polygon_parts(region)
         if len(parts) != 1:
+            if os.environ.get("ROOF_TRACE_CONDITIONING"):
+                print(
+                    "[cond] rebuild rejected: facet", index,
+                    "multipart", len(parts), flush=True,
+                )
             return None
         # The union of polygonized faces re-nodes shared junctions and
         # can leave micrometre-apart vertex pairs along the seams;
