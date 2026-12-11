@@ -170,7 +170,22 @@ def test_apply_appendage_growth_replaces_sliver_and_carves():
     # The sliver's scope tags survive the in-place replacement.
     assert facets[1]["structure"] == "detachable"
     # Carve: the overlap is the tile's south half (50 m2 plan) at
-    # the facet's own pitch, off both area fields.
+    # the facet's own pitch, off the FITTED area field, as before.
     expected = 1200.0 - 50.0 / math.cos(math.radians(18.0)) * svc._SQFT_PER_SQM
-    assert abs(facet["area_sqft"] - round(expected, 1)) < 0.2
     assert abs(facet["area_sqft_fitted"] - round(expected, 1)) < 0.2
+    # Stage M (fix32) re-pin: the carve now cuts the shipped RING
+    # itself, not just the areas — the area-only carve left the
+    # payload's rings overlapping the grown parts and a carved
+    # facet's stated area contradicting its own ring (SW302's
+    # shipped payload failed the certifier's partition check at
+    # 4.01% ring overlap, its facet 3 stating 21.5 sq ft against a
+    # 117.8 sq ft ring). The stated area is therefore the carved
+    # ring's own measure: the tile's surviving north half, 50 m2
+    # plan at the facet's pitch.
+    carved = 50.0 / math.cos(math.radians(18.0)) * svc._SQFT_PER_SQM
+    assert abs(facet["area_sqft"] - round(carved, 1)) < 0.2
+    ring = facet["boundary_latlon"]
+    ys = [
+        to_local.transform(lon, lat)[1] for lat, lon, _z in ring
+    ]
+    assert min(ys) > 4.9  # the south half is gone from the ring
