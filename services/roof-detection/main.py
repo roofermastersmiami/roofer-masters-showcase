@@ -15653,6 +15653,60 @@ def _lab_pool_floor(area_m2: float) -> int:
     return _LAB_SMALL_MIN_POINTS
 
 
+def _lab_component_floater(
+    plane_new: tuple[float, float, float],
+    comp: Any,
+    labels: np.ndarray,
+    planes: list[tuple[float, float, float]],
+    grid: _DsmGrid,
+) -> bool:
+    """True when a discovery component is rooftop equipment, not a
+    roof facet (Stage F, Ballantrae): the component is small, sits
+    INTERIOR to one existing plane's labelled territory (its
+    dilated ring never leaves that plane's cells and never reaches
+    the territory boundary), and the candidate plane floats above
+    that plane at every component cell — the two surfaces meet
+    nowhere. Real missed facets fail at least one arm: an attached
+    cover reaches the boundary, a dormer or step pad's plane
+    intersects its host's plane (offset crosses zero), a large
+    section is over the size cap. Ballantrae's witness: a 46.5 sq
+    ft component wholly inside the flat's cells, its plane
+    +0.65..+1.21 m above the flat — an AC unit's top, discovered
+    as a facet, whose ring then overlapped the flat's ring by
+    4.32 m2 and cost the house its certification."""
+    from scipy import ndimage
+
+    lab = labels[comp]
+    lab = lab[lab >= 0]
+    if len(lab) == 0:
+        return False
+    owners, counts = np.unique(lab, return_counts=True)
+    top = int(np.argmax(counts))
+    if float(counts[top]) < 0.95 * len(lab):
+        return False
+    owner = int(owners[top])
+    if owner >= len(planes):
+        return False
+    xs_g, ys_g = grid.centres()
+    area_m2 = float(comp.sum()) * grid.cell**2
+    if area_m2 * _SQFT_PER_SQM >= 150.0:
+        return False
+    structure = np.ones((3, 3), dtype=int)
+    ring = ndimage.binary_dilation(comp, structure=structure) & ~comp
+    ring_lab = labels[ring]
+    if len(ring_lab) == 0 or (ring_lab < 0).any():
+        return False
+    if not bool((ring_lab == owner).all()):
+        return False
+    pa, pb, pc = planes[owner]
+    offs = (
+        (plane_new[0] - pa) * xs_g[comp]
+        + (plane_new[1] - pb) * ys_g[comp]
+        + (plane_new[2] - pc)
+    )
+    return bool(len(offs) and float(offs.min()) > 0.05)
+
+
 def _lab_discover_planes(
     planes: list[tuple[float, float, float]],
     grid: _DsmGrid,
@@ -15733,6 +15787,8 @@ def _lab_discover_planes(
                 a2 * xs_g[comp] + b2 * ys_g[comp] + c2 - grid.z[comp]
             )
             if float(np.mean(new_resid)) > 0.5 * float(np.mean(best[comp])):
+                continue
+            if _lab_component_floater((a2, b2, c2), comp, labels, planes, grid):
                 continue
             ys_c, xs_c = np.where(comp)
             region = unary_union([
@@ -16153,6 +16209,8 @@ def _lab_ransac_stage(
             if judged is None:
                 continue
             plane, claim, descriptor = judged
+            if _lab_component_floater(plane, claim, labels, planes, grid):
+                continue
             planes.append(plane)
             masks.append(
                 ndimage.binary_dilation(claim, structure=structure)
