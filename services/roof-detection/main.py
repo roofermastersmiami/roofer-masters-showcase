@@ -1315,7 +1315,7 @@ async def resolve_miamidade_address_point(address: str) -> tuple[float, float, s
             response = await client.get(url, params=params)
             response.raise_for_status()
             payload = response.json()
-        if payload.get("error"):
+        if not isinstance(payload, dict) or payload.get("error"):
             return None
         requested = _normalize_street_address(street_line)
         matches = []
@@ -1375,7 +1375,7 @@ async def resolve_miamidade_address_point(address: str) -> tuple[float, float, s
         # Multiple exact records are not silently collapsed into
         # one coordinate (the Broward resolver's rule).
         return matches[0] if len(matches) == 1 else None
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
         # County GIS is an enhancement, never a single point of failure.
         return None
 
