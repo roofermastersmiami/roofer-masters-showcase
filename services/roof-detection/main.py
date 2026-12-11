@@ -10661,6 +10661,16 @@ def _surgery_partition_boundaries(
                         labels[i].area - ref_active[i]
                     ) + 1e-9:
                         continue
+                _attempt_trace(
+                    f"surgery band: facet {active[i]} ratio "
+                    f"{ratios[i]:.3f} out {regions[i].area:.2f} m2 vs "
+                    f"input {labels[i].area:.2f} m2"
+                    + (
+                        f" ref {ref_active[i]:.2f} m2"
+                        if ref_active is not None
+                        else ""
+                    )
+                )
                 return None, f"facet_{active[i]}_area_drift"
         stats["junctions_moved"] = moved
         stats["clamp_used_m"] = clamp_m
