@@ -9842,6 +9842,9 @@ def _surgery_partition_boundaries(
                 and (min(pj, k), max(pj, k)) in graph_pairs
             ]
             if not common:
+                stats["phantom_blocked"] = (
+                    f"no_common_neighbour_{pi}_{pj}"
+                )
                 break
             trials: list[tuple[float, int, Any, int]] = []
             for donor, other in ((pj, pi), (pi, pj)):
@@ -9887,6 +9890,9 @@ def _surgery_partition_boundaries(
                     break
                 regions[donor], regions[k] = saved_donor, saved_k
             if not moved:
+                stats["phantom_blocked"] = (
+                    f"no_reducing_move_{pi}_{pj}"
+                )
                 break
         if phantom_repairs:
             stats["phantom_repairs"] = (
@@ -9906,16 +9912,46 @@ def _surgery_partition_boundaries(
             parts.sort(key=lambda part: -part.area)
             regions[i] = parts[0]
             for part in parts[1:]:
-                best_k, best_len = -1, 0.0
+                candidates: list[tuple[float, int]] = []
                 for k in range(count):
                     if k == i or regions[k].is_empty:
                         continue
                     shared_len = part.boundary.intersection(
                         regions[k].boundary
                     ).length
-                    if shared_len > best_len:
-                        best_len, best_k = shared_len, k
-                if best_k < 0 or best_len <= 1e-9:
+                    if shared_len > 1e-9:
+                        candidates.append((shared_len, k))
+                candidates.sort(key=lambda cand: -cand[0])
+                best_k = -1
+                for _shared_len, k in candidates:
+                    # Stage K (topology preservation): the part may
+                    # join k only if every region the part borders
+                    # in the rebuilt tiling is a graph neighbour of
+                    # k. Longest-border alone manufactures phantom
+                    # adjacencies here (Miramar: a disjoint south
+                    # crescent handed to region 1, creating a 2.4 m
+                    # 1~9 border the boundary graph does not have,
+                    # failing every rung of the ladder). A receiver
+                    # that passes this check is exactly one the
+                    # partition guard would accept for this part, so
+                    # no currently-passing reassignment changes.
+                    eligible = True
+                    for m in range(count):
+                        if m == k or regions[m].is_empty:
+                            continue
+                        if (
+                            part.boundary.intersection(
+                                regions[m].boundary
+                            ).length
+                            > 0.05
+                            and (min(k, m), max(k, m)) not in graph_pairs
+                        ):
+                            eligible = False
+                            break
+                    if eligible:
+                        best_k = k
+                        break
+                if best_k < 0:
                     return None, "multipart_facet"
                 merged_parts = _polygon_parts(
                     unary_union([regions[best_k], part])
