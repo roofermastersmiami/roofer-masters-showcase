@@ -9889,6 +9889,15 @@ def _surgery_partition_boundaries(
             exc_candidate = None
         stats.clear()
         stats.update(_saved_stats)
+        if exc_candidate is None:
+            # Stage J diagnosability: the exception candidate's
+            # failure used to vanish (its reason was discarded),
+            # leaving the ladder's drift failures as the only
+            # visible story even when the candidate died on a
+            # different cause entirely (Miramar: phantom
+            # adjacency, not drift). Recorded after the stats
+            # restore so it survives into the caller's stats.
+            stats["exc_reason"] = _exc_reason
     while True:
         result, reason = attempt(_SURGERY_JUNCTION_CLAMP_M)
         if result is not None:
