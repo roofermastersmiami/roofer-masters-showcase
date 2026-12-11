@@ -11207,7 +11207,9 @@ def _emitted_edge_totals(
     # that stretch, takes the step/wall split for its own length;
     # a run the phantom verdict corroborates (surface continuous
     # across it) takes no class. Runs are the chains split at
-    # bends > 15 degrees. The overrides also flow to the stamps
+    # corners (heading change > 20 degrees against the run's own
+    # heading — densified rings round their corners over several
+    # vertices). The overrides also flow to the stamps
     # via segment_overrides_out, so the shipped totals remain the
     # classified segments' sums.
     run_classes: dict[tuple[frozenset, int], str] = {}
@@ -11225,17 +11227,39 @@ def _emitted_edge_totals(
             runs: list[Any] = []
             for chain in chains:
                 verts = [tuple(v) for v in chain["verts"]]
+                # Split at corners, measured against the RUN's
+                # heading, not the previous segment: the shipped
+                # rings are densified, so a corner is rounded over
+                # several vertices that each turn a few degrees —
+                # a per-vertex bend test never fires and the whole
+                # chain judges as one run (Weston's V shipped that
+                # way: leg verdicts diluted below the run rule).
+                # A vertex whose outgoing segment deviates more
+                # than 20 degrees from the run's first-segment
+                # heading ends the run there.
                 start = 0
+                ref: tuple[float, float] | None = None
                 for vi in range(1, len(verts) - 1):
-                    ax, ay = verts[vi][0] - verts[vi - 1][0], verts[vi][1] - verts[vi - 1][1]
-                    bx, by = verts[vi + 1][0] - verts[vi][0], verts[vi + 1][1] - verts[vi][1]
-                    la_, lb_ = math.hypot(ax, ay), math.hypot(bx, by)
-                    if la_ <= 1e-9 or lb_ <= 1e-9:
+                    if ref is None:
+                        rx = verts[start + 1][0] - verts[start][0]
+                        ry = verts[start + 1][1] - verts[start][1]
+                        rl = math.hypot(rx, ry)
+                        if rl <= 1e-9:
+                            continue
+                        ref = (rx / rl, ry / rl)
+                    bx = verts[vi + 1][0] - verts[vi][0]
+                    by = verts[vi + 1][1] - verts[vi][1]
+                    lb_ = math.hypot(bx, by)
+                    if lb_ <= 1e-9:
                         continue
-                    cosang = max(-1.0, min(1.0, (ax * bx + ay * by) / (la_ * lb_)))
-                    if math.degrees(math.acos(cosang)) > 15.0:
+                    cosang = max(
+                        -1.0,
+                        min(1.0, (ref[0] * bx + ref[1] * by) / lb_),
+                    )
+                    if math.degrees(math.acos(cosang)) > 20.0:
                         runs.append(_LineString(verts[start:vi + 1]))
                         start = vi
+                        ref = None
                 runs.append(_LineString(verts[start:]))
             pair_runs[pair] = runs
             for run_idx, run in enumerate(runs):
