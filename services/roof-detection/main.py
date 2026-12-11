@@ -2665,6 +2665,7 @@ def _complete_coverage(
     records: list[dict[str, Any]],
     clip: Polygon,
     points: np.ndarray,
+    frozen: list[dict[str, Any]] | None = None,
 ) -> None:
     """Grow facet polygons so they tessellate the evidenced roof plan.
 
@@ -2686,7 +2687,10 @@ def _complete_coverage(
 
     if not records:
         return
-    covered = unary_union([record["polygon"] for record in records])
+    covered = unary_union(
+        [record["polygon"] for record in records]
+        + [record["polygon"] for record in (frozen or [])]
+    )
     uncovered = clip.difference(covered)
     if uncovered.is_empty or uncovered.area <= 1e-6:
         return
@@ -4973,6 +4977,105 @@ def _fit_facets(
     _support_adjudicate_territory(resolved, points)
     _stage_trace("adjudicated", resolved)
 
+    # Stage F graft (re-sited by the recovery continuation): a
+    # local proposal may claim ONLY ground the incumbent adjudication
+    # left unassigned inside the fit region, and only on its own
+    # tight point support. It never enters resolution, the demote or
+    # the adjudication itself, and coverage completion below treats
+    # its ground as covered but never grows it (see the frozen list
+    # at the coverage call), so it cannot re-deal adjudicated
+    # territory; ground every incumbent passed over is the only
+    # ground it can win. The graft sits here — after adjudication,
+    # before the snapshot and the completion passes — because the
+    # dead run's first siting (after completion) starved it:
+    # coverage tessellates the whole fit region, so no unassigned
+    # ground survived to claim (synthetic 68 -> 58, zero-facet roofs
+    # 0 -> 6). The D9 clutter defence applies unchanged: a graft
+    # whose ring mostly covers a surface an incumbent plane explains
+    # is clutter, not a facet.
+    if proposal_candidates and footprint is not None and resolved:
+        graft_region = footprint.buffer(fit_clip_m)
+        claimed = unary_union([r["polygon"] for r in resolved])
+        free = graft_region.difference(claimed)
+        for candidate in sorted(
+            proposal_candidates,
+            key=lambda c: (
+                -int(c["point_count"]),
+                -float(c["polygon"].area),
+                float(c["a"]),
+                float(c["b"]),
+            ),
+        ):
+            if free is None or free.is_empty:
+                break
+            pitch_c = float(candidate["pitch"])
+            cos_c = max(math.cos(math.radians(pitch_c)), 1e-6)
+            parts = [
+                p
+                for p in _polygon_parts(candidate["polygon"].intersection(free))
+                if float(p.area) / cos_c * _SQFT_PER_SQM >= MIN_FACET_AREA_SQFT
+            ]
+            if not parts:
+                continue
+            part = max(parts, key=lambda p: p.area)
+            cluster = np.asarray(candidate["cluster"], dtype=float)
+            inside = contains_xy(part, cluster[:, 0], cluster[:, 1])
+            support = cluster[inside]
+            if len(support) < PROPOSAL_MIN_POINTS:
+                continue
+            model = candidate["model"]
+            residuals = support[:, 2] - model.predict(support[:, :2])
+            tight = np.abs(residuals) <= COVERAGE_EVIDENCE_RESIDUAL_M
+            if int(tight.sum()) < PROPOSAL_MIN_POINTS:
+                continue
+            support = support[tight]
+            residuals = residuals[tight]
+            if float(part.area) / cos_c * _SQFT_PER_SQM < 150.0:
+                inside_pool = np.array([
+                    point for point in points
+                    if part.buffer(0.02).covers(
+                        Point(float(point[0]), float(point[1]))
+                    )
+                ])
+                if len(inside_pool) >= 10:
+                    own_resid = np.abs(
+                        inside_pool[:, 2] - model.predict(inside_pool[:, :2])
+                    )
+                    foreign = own_resid > 0.30
+                    for record in resolved:
+                        foreign &= np.abs(
+                            inside_pool[:, 2]
+                            - (
+                                record["a"] * inside_pool[:, 0]
+                                + record["b"] * inside_pool[:, 1]
+                                + record["c"]
+                            )
+                        ) <= 0.12
+                    if (
+                        int(foreign.sum()) >= 10
+                        and float(foreign.mean()) >= 0.15
+                        and float(np.median(own_resid[foreign])) > 0.30
+                    ):
+                        continue
+            resolved.append({
+                "polygon": part,
+                "point_count": int(len(support)),
+                "fit_rmse_m": round(
+                    float(np.sqrt(np.mean(np.square(residuals)))), 4
+                ),
+                "pitch": pitch_c,
+                "pitch_rise": float(candidate["pitch_rise"]),
+                "azimuth": float(candidate["azimuth"]),
+                "a": float(candidate["a"]),
+                "b": float(candidate["b"]),
+                "c": float(model.intercept_),
+                "_proposal": True,
+            })
+            free = free.difference(part)
+
+    _stage_trace("grafted", resolved)
+
+
     # Round 20 (drawing-inherits): snapshot the post-adjudication
     # territory before any completion pass re-deals it. The
     # completion passes below (coverage, outline, ring growth) grow
@@ -5062,7 +5165,12 @@ def _fit_facets(
     # thin out. Complete the coverage over the evidenced part of the
     # clipped footprint region so the facets tessellate the roof plan.
     if footprint is not None and resolved:
-        _complete_coverage(resolved, footprint.buffer(fit_clip_m), points)
+        _complete_coverage(
+            [r for r in resolved if not r.get("_proposal")],
+            footprint.buffer(fit_clip_m),
+            points,
+            frozen=[r for r in resolved if r.get("_proposal")],
+        )
     _stage_trace("coverage", resolved)
 
     # Classify the facet pairs now, while the structure is the one the
@@ -5143,96 +5251,6 @@ def _fit_facets(
             record["polygon"] = max(parts, key=lambda part: part.area)
             clipped.append(record)
         resolved = clipped
-
-    # Stage F graft: a local proposal may claim ONLY ground the
-    # incumbent pipeline left unassigned inside the fit region, and
-    # only on its own tight point support. It never enters
-    # resolution, the demote, the adjudication or the completion, so
-    # it cannot re-deal adjudicated territory; ground every incumbent
-    # passed over is the only ground it can win. The D9 clutter
-    # defence applies unchanged: a graft whose ring mostly covers a
-    # surface an incumbent plane explains is clutter, not a facet.
-    if proposal_candidates and footprint is not None and resolved:
-        graft_region = (
-            footprint if roof_outline else footprint.buffer(fit_clip_m)
-        )
-        claimed = unary_union([r["polygon"] for r in resolved])
-        free = graft_region.difference(claimed)
-        for candidate in sorted(
-            proposal_candidates,
-            key=lambda c: (
-                -int(c["point_count"]),
-                -float(c["polygon"].area),
-                float(c["a"]),
-                float(c["b"]),
-            ),
-        ):
-            if free is None or free.is_empty:
-                break
-            pitch_c = float(candidate["pitch"])
-            cos_c = max(math.cos(math.radians(pitch_c)), 1e-6)
-            parts = [
-                p
-                for p in _polygon_parts(candidate["polygon"].intersection(free))
-                if float(p.area) / cos_c * _SQFT_PER_SQM >= MIN_FACET_AREA_SQFT
-            ]
-            if not parts:
-                continue
-            part = max(parts, key=lambda p: p.area)
-            cluster = np.asarray(candidate["cluster"], dtype=float)
-            inside = contains_xy(part, cluster[:, 0], cluster[:, 1])
-            support = cluster[inside]
-            if len(support) < PROPOSAL_MIN_POINTS:
-                continue
-            model = candidate["model"]
-            residuals = support[:, 2] - model.predict(support[:, :2])
-            tight = np.abs(residuals) <= COVERAGE_EVIDENCE_RESIDUAL_M
-            if int(tight.sum()) < PROPOSAL_MIN_POINTS:
-                continue
-            support = support[tight]
-            residuals = residuals[tight]
-            if float(part.area) / cos_c * _SQFT_PER_SQM < 150.0:
-                inside_pool = np.array([
-                    point for point in points
-                    if part.buffer(0.02).covers(
-                        Point(float(point[0]), float(point[1]))
-                    )
-                ])
-                if len(inside_pool) >= 10:
-                    own_resid = np.abs(
-                        inside_pool[:, 2] - model.predict(inside_pool[:, :2])
-                    )
-                    foreign = own_resid > 0.30
-                    for record in resolved:
-                        foreign &= np.abs(
-                            inside_pool[:, 2]
-                            - (
-                                record["a"] * inside_pool[:, 0]
-                                + record["b"] * inside_pool[:, 1]
-                                + record["c"]
-                            )
-                        ) <= 0.12
-                    if (
-                        int(foreign.sum()) >= 10
-                        and float(foreign.mean()) >= 0.15
-                        and float(np.median(own_resid[foreign])) > 0.30
-                    ):
-                        continue
-            resolved.append({
-                "polygon": part,
-                "point_count": int(len(support)),
-                "fit_rmse_m": round(
-                    float(np.sqrt(np.mean(np.square(residuals)))), 4
-                ),
-                "pitch": pitch_c,
-                "pitch_rise": float(candidate["pitch_rise"]),
-                "azimuth": float(candidate["azimuth"]),
-                "a": float(candidate["a"]),
-                "b": float(candidate["b"]),
-                "c": float(model.intercept_),
-                "_proposal": True,
-            })
-            free = free.difference(part)
 
     _stage_trace("pre-snap", resolved)
     # Finally, pull near-coincident facet boundaries onto shared lines
