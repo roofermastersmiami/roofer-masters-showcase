@@ -21676,12 +21676,9 @@ def _part_point_median_residual(
     for the evidence to speak."""
     if points is None or len(points) == 0:
         return None
-    from matplotlib.path import Path as _MplPath
-
-    verts = list(part.exterior.coords)
-    if len(verts) < 3:
+    if len(list(part.exterior.coords)) < 3:
         return None
-    inside = _MplPath(verts).contains_points(points[:, :2])
+    inside = contains_xy(part, points[:, 0], points[:, 1])
     if int(inside.sum()) < 5:
         return None
     sel = points[inside]
