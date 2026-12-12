@@ -7777,12 +7777,126 @@ def _appendage_growth_parts(
         return []
 
 
+def _deal_contested_ground(
+    clipped: Polygon,
+    part_points: np.ndarray,
+    adjudicated: dict[str, Any],
+    owner_planes: list[tuple[float, float, float] | None],
+    owner_pitches: list[float],
+    snapshot_union: Polygon,
+) -> Polygon:
+    """Stage T (item 1, contested ground): the part of an
+    injected appendage piece that overlaps the frozen snapshot
+    is dealt by POINT SUPPORT — the adjudication's own
+    currency — not by a blanket difference against the union.
+
+    For each contested part, the snapshot facets whose polygons
+    cover it are asked to explain the piece's support points
+    there with their OWN planes (share within the coverage
+    evidence residual, majority rules). An owner that explains
+    the points keeps its ground: the appendage hull swept those
+    points in only because that owner's plane was not among the
+    scout's incumbent evidence — SW302's east piece is the
+    measured case (its 38 points fit the east gable's plane at
+    median 0.024 m, share 1.00, while the gable's plane was
+    absent from the incumbent list because the gable is a
+    proposal facet; the old differencing was accidentally right
+    there, and this deal keeps that outcome for the reason, not
+    the accident).
+
+    Where NO owner explains the points, the candidate's
+    evidence is the only claim the ground has: the candidate
+    keeps it and the ground is carved out of the owner polygons
+    (their pure areas recomputed at their own pitches) — unless
+    the carve would empty or split an owner, in which case the
+    owner keeps the ground and the refusal is traced: a broken
+    snapshot is worse than a starved candidate. A contested
+    part holding no support points has no evidence either way
+    and stays with the owner."""
+    contested = clipped.intersection(snapshot_union)
+    if contested.is_empty or float(contested.area) <= 1e-9:
+        return clipped
+    polys = adjudicated.get("polygons")
+    if not polys:
+        return clipped.difference(snapshot_union)
+    pure = adjudicated.get("pure_areas_sqft")
+    claimed = clipped
+    for cpart in _polygon_parts(contested):
+        cpts = np.zeros((0, 3))
+        if part_points is not None and len(part_points):
+            inside = contains_xy(
+                cpart, part_points[:, 0], part_points[:, 1]
+            )
+            cpts = part_points[inside]
+        if not len(cpts):
+            claimed = claimed.difference(cpart)
+            continue
+        owners = [
+            idx
+            for idx in range(min(len(polys), len(owner_planes)))
+            if polys[idx] is not None
+            and not polys[idx].is_empty
+            and float(polys[idx].intersection(cpart).area) > 1e-9
+        ]
+        explained = False
+        for idx in owners:
+            owner_plane = owner_planes[idx]
+            if owner_plane is None:
+                continue
+            oa, ob, oc = owner_plane
+            resid = np.abs(
+                cpts[:, 2] - (oa * cpts[:, 0] + ob * cpts[:, 1] + oc)
+            )
+            if (
+                float(np.mean(resid <= COVERAGE_EVIDENCE_RESIDUAL_M))
+                >= 0.5
+            ):
+                explained = True
+                break
+        if explained or not owners:
+            claimed = claimed.difference(cpart)
+            continue
+        carved: dict[int, Polygon] = {}
+        carve_ok = True
+        for idx in owners:
+            rest_parts = _polygon_parts(polys[idx].difference(cpart))
+            if len(rest_parts) != 1:
+                carve_ok = False
+                break
+            carved[idx] = rest_parts[0]
+        if not carve_ok:
+            _attempt_trace(
+                "appendage injection: contested carve refused "
+                "(an owner would empty or split); the owner "
+                "keeps the ground"
+            )
+            claimed = claimed.difference(cpart)
+            continue
+        for idx, rest in carved.items():
+            polys[idx] = rest
+            if pure is not None and idx < len(pure):
+                cos_o = max(
+                    math.cos(
+                        math.radians(float(owner_pitches[idx]))
+                    ),
+                    1e-6,
+                )
+                pure[idx] = float(rest.area) / cos_o * _SQFT_PER_SQM
+        _attempt_trace(
+            "appendage injection: contested ground carved to "
+            "the candidate (no snapshot owner explains its "
+            "points)"
+        )
+    return claimed
+
+
 def _inject_appendage_candidates(
     raw_facets: list[dict[str, Any]],
     adjudicated: dict[str, Any],
     growth_parts: list[tuple[Polygon, float, np.ndarray]],
     plane: tuple[float, float, float],
     footprint: Polygon,
+    claim_domain: Polygon | None = None,
 ) -> int:
     """Stage Q (item 2, cover-as-candidates): the appendage's
     measured territory enters the pipeline as CANDIDATE FACETS
@@ -7797,29 +7911,42 @@ def _inject_appendage_candidates(
 
     The candidate's ground is the growth parts' own evidence
     (points on the appendage plane that no fitted plane
-    explains), clipped to the footprint — the drawing's domain;
-    growth ground beyond the footprint polygon is named in the
-    scout diagnostics, not drawn. Its snapshot polygon is that
-    same clipped territory: pure adjudicated ground by
-    construction (point support, unclaimed by every fitted
-    facet), so the tiling meta is extended in exactly the
-    format the fit itself writes — hash recomputed over all
-    entries, totals and the unassigned accounting (jurisdiction
-    minus snapshot union, the fit's own definition) updated by
-    the claimed amounts. Returns the number of candidate
-    records appended (0 = nothing drawable in-domain)."""
+    explains), clipped to the CLAIM DOMAIN: the footprint the
+    appendage extension measured — the corrected footprint, not
+    the provider's truncated one. Stage T (item 1): the growth
+    parts are measured on the effective footprint by
+    construction (hull ∩ effective, minus the fitted hulls);
+    clipping them back to the truncated footprint at injection
+    re-imposed the provider's error the extension exists to
+    correct — at SW302 it cut the cover's measured 347.8 plan
+    sq ft to 170.8, leaving the cover facet at 171.0 sq ft
+    against the pro's 462 with 264.2 sq ft unassigned, and the
+    cover_junction/rake/step verdicts starved with it (the
+    fitted path, which draws the same extension, carries the
+    cover at 367.8). Its snapshot polygon is that same claimed
+    territory: pure adjudicated ground by construction (point
+    support, unclaimed by every fitted facet), so the tiling
+    meta is extended in exactly the format the fit itself
+    writes — hash recomputed over all entries, totals and the
+    unassigned accounting (jurisdiction minus snapshot union,
+    the fit's own definition, recomputed geometrically so
+    claimed ground outside the jurisdiction never counts
+    against the unassigned remainder) updated. Returns the
+    number of candidate records appended (0 = nothing drawable
+    in-domain)."""
     a, b, c = plane
     cos_pitch = max(math.cos(math.atan(math.hypot(a, b))), 1e-6)
     pitch = math.degrees(math.atan(math.hypot(a, b)))
     # The candidate may only claim ground the frozen snapshot
-    # leaves UNASSIGNED: the growth territory inside the
-    # footprint overlaps fitted facets' snapshot polygons
-    # wherever their hulls overhang the appendage's evidence,
-    # and appending overlapping polygons breaks the partition
-    # invariant the labelling and surgery rely on — measured on
-    # SW302's first injection, whose un-clipped pieces re-dealt
-    # the main house (facet 0: 768 -> 1,009 sq ft) and took the
-    # shipped seams from 2 chains over gate to 7.
+    # leaves UNASSIGNED — but Stage T (item 1) deals the overlap
+    # by point support instead of a blanket difference: see
+    # _deal_contested_ground. The partition invariant still
+    # holds (the labelling and surgery rely on it — measured on
+    # SW302's first injection, whose un-clipped overlapping
+    # pieces re-dealt the main house, facet 0: 768 -> 1,009 sq
+    # ft, and took the shipped seams from 2 chains over gate to
+    # 7); what changed is WHO decides contested ground: the
+    # points, not the union's mere extent.
     _snapshot_union = None
     _snap_polys = adjudicated.get("polygons")
     if _snap_polys:
@@ -7828,11 +7955,36 @@ def _inject_appendage_candidates(
             from shapely.ops import unary_union as _uu
 
             _snapshot_union = _uu(_nonempty)
+    _domain = (
+        claim_domain
+        if claim_domain is not None and not claim_domain.is_empty
+        else footprint
+    )
+    # Owner planes/pitches for the contested-ground deal,
+    # index-aligned with the snapshot as it stands at entry
+    # (the fit's own records; candidates appended below are not
+    # owners of record for ground claimed in this pass).
+    _owner_planes: list[tuple[float, float, float] | None] = []
+    _owner_pitches: list[float] = []
+    if _snap_polys:
+        for _rec in raw_facets[: len(_snap_polys)]:
+            _pm = (_rec.get("plane_model") or {}).get(
+                "z_equals_ax_plus_by_plus_c"
+            )
+            _owner_planes.append(tuple(_pm) if _pm else None)
+            _owner_pitches.append(float(_rec.get("pitch_degrees") or 0.0))
     added: list[tuple[Polygon, float]] = []
     for part, _surface, part_points in growth_parts:
-        clipped = part.intersection(footprint)
-        if _snapshot_union is not None:
-            clipped = clipped.difference(_snapshot_union)
+        clipped = part.intersection(_domain)
+        if _snapshot_union is not None and not clipped.is_empty:
+            clipped = _deal_contested_ground(
+                clipped,
+                part_points,
+                adjudicated,
+                _owner_planes,
+                _owner_pitches,
+                _snapshot_union,
+            )
         for piece in _polygon_parts(clipped):
             pts_in = part_points
             if part_points is not None and len(part_points):
@@ -7999,17 +8151,46 @@ def _inject_appendage_candidates(
                 meta["adjudicated_area_sqft"] = round(
                     sum(float(v) for v in pure), 1
                 )
-            claimed_plan_sqft = sum(
-                float(piece.area) for piece, _s in added
-            ) * _SQFT_PER_SQM
-            meta["unassigned_area_sqft"] = round(
-                max(
-                    float(meta.get("unassigned_area_sqft") or 0.0)
-                    - claimed_plan_sqft,
-                    0.0,
-                ),
-                1,
-            )
+            jurisdiction = adjudicated.get("jurisdiction")
+            if jurisdiction is not None and not jurisdiction.is_empty:
+                # Unassigned is jurisdiction minus snapshot union
+                # BY DEFINITION (the fit's own accounting);
+                # recompute it geometrically over the extended
+                # snapshot so candidate ground claimed OUTSIDE
+                # the jurisdiction (the appendage extension's
+                # corrected territory) never counts against the
+                # unassigned remainder.
+                from shapely.ops import unary_union as _uu2
+
+                _new_union = _uu2(
+                    [
+                        p
+                        for p in polys
+                        if p is not None and not p.is_empty
+                    ]
+                )
+                meta["unassigned_area_sqft"] = round(
+                    max(
+                        float(
+                            jurisdiction.difference(_new_union).area
+                        ),
+                        0.0,
+                    )
+                    * _SQFT_PER_SQM,
+                    1,
+                )
+            else:
+                claimed_plan_sqft = sum(
+                    float(piece.area) for piece, _s in added
+                ) * _SQFT_PER_SQM
+                meta["unassigned_area_sqft"] = round(
+                    max(
+                        float(meta.get("unassigned_area_sqft") or 0.0)
+                        - claimed_plan_sqft,
+                        0.0,
+                    ),
+                    1,
+                )
     return len(added)
 
 
@@ -26172,15 +26353,18 @@ def _facets_from_local_points(
                 # post-veto growth swap is retired from the
                 # shipping path: no raw rings are written into a
                 # serialized payload any more, and no territory
-                # carve re-deals a fitted facet. Ground the
-                # footprint truncates away is reported here, not
-                # drawn.
+                # carve re-deals a fitted facet. Stage T (item
+                # 1): the candidates claim the appendage
+                # extension's corrected footprint (the domain
+                # their territory was measured on), not the
+                # provider's truncated one.
                 n_candidates = _inject_appendage_candidates(
                     raw_facets,
                     adjudicated,
                     growth_parts,
                     appendage_plane_used,
                     footprint_local,
+                    claim_domain=effective,
                 )
                 if n_candidates:
                     appendage_candidate_plane = appendage_plane_used
