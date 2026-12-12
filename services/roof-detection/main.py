@@ -12391,6 +12391,7 @@ def _classify_emitted_pair(
 
 def _segment_neighbours(
     polygons: list[Polygon],
+    gap_pairs_out: set | None = None,
 ) -> list[list[tuple[int, float]]]:
     """For every facet ring segment, the neighbour it borders and
     the share of its samples lying on that neighbour's boundary
@@ -12480,6 +12481,64 @@ def _segment_neighbours(
                 if across >= 0.5:
                     best_j, best_fraction = j, fraction
                     break
+            if best_j < 0 and gap_pairs_out is not None:
+                # Stage U (fix40): GAP attribution. The segment
+                # borders no facet exactly, but another facet's
+                # ground may lie straight across an unassigned
+                # moat — two shipped components the tiling never
+                # joined (Miramar's fan sections; SW302's cover
+                # across its 0.3-0.5 m moat). Such a border is a
+                # pair border read across the gap, not open
+                # perimeter: probes along the exterior normal land
+                # inside the facing facet at a consistent offset
+                # (0.35-0.75 m — the same reach _shared_edge_span
+                # already tolerates, so every pair formed here is
+                # classifiable there), the facing boundary runs
+                # alongside the segment (at least half its samples
+                # within offset + 0.25 m of that boundary), and
+                # the smallest passing offset wins, so a facet
+                # genuinely in between takes precedence over one
+                # behind it. The pair is recorded in
+                # gap_pairs_out: pair FORMATION and classification
+                # treat it as any pair, but the stamping is
+                # one-sided (see _emitted_edge_classes) — the two
+                # moat traces are parallel lines, not one physical
+                # segment, and stamping both would double-count.
+                gap_best: tuple[float, float, int, float] | None = None
+                for j, other in enumerate(polygons):
+                    if j == i or other.is_empty:
+                        continue
+                    for offset in (0.35, 0.5, 0.75):
+                        inside = sum(
+                            1
+                            for (sx, sy) in samples
+                            if other.covers(
+                                Point(
+                                    sx + nx * offset,
+                                    sy + ny * offset,
+                                )
+                            )
+                        ) / steps
+                        if inside < 0.5:
+                            continue
+                        near = sum(
+                            1
+                            for (sx, sy) in samples
+                            if other.boundary.distance(
+                                Point(sx, sy)
+                            )
+                            <= offset + 0.25
+                        ) / steps
+                        if near < 0.5:
+                            continue
+                        cand = (offset, -inside, j, inside)
+                        if gap_best is None or cand < gap_best:
+                            gap_best = cand
+                        break
+                if gap_best is not None:
+                    best_j = gap_best[2]
+                    best_fraction = gap_best[3]
+                    gap_pairs_out.add(frozenset((i, best_j)))
             facet_neighbours.append((best_j, best_fraction))
         neighbours.append(facet_neighbours)
     return neighbours
@@ -12626,6 +12685,7 @@ def _emitted_edge_totals(
     step_from_index: int | None = None,
     points: np.ndarray | None = None,
     segment_overrides_out: list | None = None,
+    gap_stamp_side_out: dict | None = None,
 ) -> tuple[dict[str, float], dict[frozenset, str]]:
     """Edge totals measured on the EMITTED rings (Phase 5j).
 
@@ -12651,7 +12711,8 @@ def _emitted_edge_totals(
         "eave": 0.0, "rake": 0.0, "pitch_change": 0.0,
         "cover_junction": 0.0, "step": 0.0, "wall": 0.0,
     }
-    neighbours = _segment_neighbours(polygons)
+    gap_pairs: set = set()
+    neighbours = _segment_neighbours(polygons, gap_pairs_out=gap_pairs)
     pairs: set[frozenset] = set()
     for i, facet_neighbours in enumerate(neighbours):
         for j, fraction in facet_neighbours:
@@ -12933,6 +12994,30 @@ def _emitted_edge_totals(
         cls = run_classes.get((pair, run_idx), pair_classes[pair])
         if cls in totals:
             totals[cls] += seam_m * _FT_PER_M
+    if gap_stamp_side_out is not None:
+        # Stage U (fix40): for a gap pair, the side carrying the
+        # pair's stamp is the side whose attributed length is the
+        # smaller — the same side the min-side seam convention
+        # above measures — so the stamp sums (which replace these
+        # totals in _emitted_totals_and_classes) count the border
+        # exactly once, at the honest length. Ties go to the
+        # lower facet index, deterministically.
+        for pair in gap_pairs:
+            if pair not in pair_classes:
+                continue
+            per_side: dict[int, float] = {}
+            for (p, _run_idx), sides in side_lengths.items():
+                if p != pair:
+                    continue
+                for side_idx, length in sides.items():
+                    per_side[side_idx] = (
+                        per_side.get(side_idx, 0.0) + length
+                    )
+            if per_side:
+                gap_stamp_side_out[pair] = min(
+                    sorted(per_side),
+                    key=lambda s: (per_side[s], s),
+                )
     perimeter = _perimeter_totals(
         by_pair, polygons, plane_models, outline, curved=curved,
     )
@@ -12999,6 +13084,7 @@ def _emitted_edge_classes(
     outline: Polygon,
     points: np.ndarray | None = None,
     segment_overrides: list | None = None,
+    gap_stamp_side: dict | None = None,
 ) -> list[list[str]]:
     """Per-facet edge classes aligned with each emitted ring's
     segments (segment k runs from ring vertex k to k+1): a segment
@@ -13008,7 +13094,8 @@ def _emitted_edge_classes(
     _perimeter_totals applies to the same stretch. The sharing
     test is the same one the CRM converter uses, so the two sides
     of a seam agree on its class."""
-    neighbours = _segment_neighbours(polygons)
+    gap_pairs: set = set()
+    neighbours = _segment_neighbours(polygons, gap_pairs_out=gap_pairs)
     classes: list[list[str]] = []
     for i, polygon in enumerate(polygons):
         ring = list(polygon.exterior.coords)[:-1]
@@ -13025,6 +13112,31 @@ def _emitted_edge_classes(
             cls = (
                 pair_classes.get(frozenset((i, best_j))) if attributed else None
             )
+            if cls is not None and frozenset((i, best_j)) in gap_pairs:
+                # Stage U (fix40): a gap pair's border exists as
+                # TWO parallel traces (one on each component,
+                # across the moat) — not one physical segment —
+                # so exactly one side carries the pair's class:
+                # the side _emitted_edge_totals named (the
+                # smaller attributed side, the min-side seam
+                # convention). The other trace takes "other",
+                # like an interior trace: the border is counted
+                # once, and neither trace falls through to a
+                # perimeter verdict — the segment faces the pair
+                # across a measured gap, which is the opposite
+                # of open air. The D1 outline guard below does
+                # not apply: both traces sit on the union outline
+                # by construction (the moat is unassigned), and
+                # the pair classification IS this border's
+                # verdict.
+                if (
+                    gap_stamp_side is not None
+                    and gap_stamp_side.get(frozenset((i, best_j))) == i
+                ):
+                    facet_classes.append(cls)
+                else:
+                    facet_classes.append("other")
+                continue
             if cls is not None:
                 mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
                 if not _on_outline(outline, mx, my) or _on_pair_seam_line(
@@ -13234,16 +13346,19 @@ def _emitted_totals_and_classes(
             i: surf for i, surf in enumerate(surfaces) if surf is not None
         } or None
         segment_overrides: list = []
+        gap_stamp_side: dict = {}
         totals, pair_classes = _emitted_edge_totals(
             polygons, plane_models, pitches, outline,
             curved=curved, step_from_index=step_from_index,
             points=points,
             segment_overrides_out=segment_overrides,
+            gap_stamp_side_out=gap_stamp_side,
         )
         classes = _emitted_edge_classes(
             polygons, pair_classes, plane_models, outline,
             points=points,
             segment_overrides=segment_overrides,
+            gap_stamp_side=gap_stamp_side,
         )
         # Fix (d): one classification per physical line — resolve
         # any segment the two adjoining facets stamped differently
@@ -14209,6 +14324,138 @@ def _facets_share_plane(
     return True
 
 
+def _gap_seam_entries(
+    facets: list[dict[str, Any]],
+) -> dict[tuple[int, int], dict[str, Any]]:
+    """Stage U (fix40): seam-table entries for facet pairs whose
+    rings share no exact segment because an unassigned moat runs
+    between their facing borders. The key-based seam table in
+    _tag_detachable_sections is built on identical serialized
+    endpoints; two components separated by a 0.3-0.5 m moat
+    (SW302's cover against the main slope: 35.6 ft of border
+    within 0.5 m, 0.7 ft within 0.05 m) never produce a shared
+    key, so the junction the cover's scope verdict turns on is
+    invisible to the tagger and the cover ships as main-house
+    ground. This pass pairs FACING segments geometrically —
+    parallel (either orientation), overlapping by at least
+    _TAGGER_MIN_SHARED_BORDER_M along their shared direction,
+    separated by 0.05-0.80 m — and reports the classes stamped
+    on those segments (the emitted path's own verdicts, read
+    across the gap by _segment_neighbours' gap attribution) and
+    each side's segment-top z, in the seam table's own shape.
+    Positions are read in an equirectangular frame around the
+    rings' centroid, the _facets_share_plane pattern — at house
+    scale its error is millimetric against these bars.
+
+    One class-set rule: "other" is dropped whenever any real
+    class was found on the pair's facing segments. On a gap
+    pair the two traces are different physical lines and the
+    emitted path stamps the pair's class on ONE side only (the
+    min-side convention in _emitted_edge_classes) — the far
+    trace's "other" is that bookkeeping, not a junction reading,
+    and reading it as a structural tie would refuse every gap
+    split on the stamp convention itself (SW302's cover: the
+    (1,3) entry read {cover_junction, other} and 'other' alone
+    kept the section in the house). When "other" is ALL the
+    facing segments carry, it stands: a border no side classed
+    is unclassed evidence, exactly as the key table reads it."""
+    all_pts = [
+        p
+        for facet in facets
+        for p in (facet.get("boundary_latlon") or [])
+    ]
+    if len(facets) < 2 or not all_pts:
+        return {}
+    lat0 = sum(float(p[0]) for p in all_pts) / len(all_pts)
+    lon0 = sum(float(p[1]) for p in all_pts) / len(all_pts)
+    kx = 111412.84 * math.cos(math.radians(lat0)) - 93.5 * math.cos(
+        math.radians(3.0 * lat0)
+    )
+    ky = (
+        111132.92
+        - 559.82 * math.cos(math.radians(2.0 * lat0))
+        + 1.175 * math.cos(math.radians(4.0 * lat0))
+    )
+    rings_xy: list[list[tuple[float, float]]] = []
+    for facet in facets:
+        ring = facet.get("boundary_latlon") or []
+        rings_xy.append(
+            [
+                (
+                    (float(p[1]) - lon0) * kx,
+                    (float(p[0]) - lat0) * ky,
+                )
+                for p in ring
+            ]
+        )
+    entries: dict[tuple[int, int], dict[str, Any]] = {}
+    for i in range(len(facets)):
+        classes_i = facets[i].get("edge_classes") or []
+        ring_i = facets[i].get("boundary_latlon") or []
+        for j in range(i + 1, len(facets)):
+            classes_j = facets[j].get("edge_classes") or []
+            ring_j = facets[j].get("boundary_latlon") or []
+            found_classes: set = set()
+            zmax: dict[int, float] = {}
+            for ki in range(len(rings_xy[i]) - 1):
+                ax, ay = rings_xy[i][ki]
+                bx, by = rings_xy[i][ki + 1]
+                adx, ady = bx - ax, by - ay
+                la = math.hypot(adx, ady)
+                if la < 0.3:
+                    continue
+                ux, uy = adx / la, ady / la
+                for kj in range(len(rings_xy[j]) - 1):
+                    cx, cy = rings_xy[j][kj]
+                    dx, dy = rings_xy[j][kj + 1]
+                    bdx, bdy = dx - cx, dy - cy
+                    lb = math.hypot(bdx, bdy)
+                    if lb < 0.3:
+                        continue
+                    # Parallel, either orientation.
+                    if abs(ux * bdy - uy * bdx) / lb >= 0.25:
+                        continue
+                    # Separation of the two lines, read at the
+                    # second segment's midpoint.
+                    mx, my = (cx + dx) / 2.0, (cy + dy) / 2.0
+                    gap = abs(ux * (my - ay) - uy * (mx - ax))
+                    if gap < 0.05 or gap > 0.80:
+                        continue
+                    # Overlap along the shared direction.
+                    t0 = ux * (cx - ax) + uy * (cy - ay)
+                    t1 = ux * (dx - ax) + uy * (dy - ay)
+                    overlap = min(la, max(t0, t1)) - max(
+                        0.0, min(t0, t1)
+                    )
+                    if overlap < _TAGGER_MIN_SHARED_BORDER_M:
+                        continue
+                    if ki < len(classes_i):
+                        found_classes.add(classes_i[ki])
+                    if kj < len(classes_j):
+                        found_classes.add(classes_j[kj])
+                    for side, ring, k in (
+                        (i, ring_i, ki),
+                        (j, ring_j, kj),
+                    ):
+                        zs = [
+                            float(p[2])
+                            for p in (ring[k], ring[k + 1])
+                            if len(p) > 2
+                        ]
+                        if zs:
+                            zmax[side] = max(
+                                zmax.get(side, max(zs)), max(zs)
+                            )
+            if len(found_classes) > 1:
+                found_classes.discard("other")
+            if found_classes:
+                entries[(i, j)] = {
+                    "classes": found_classes,
+                    "zmax": zmax,
+                }
+    return entries
+
+
 def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     """Tag every facet with its structure membership (in place):
     `structure` ("main_house" | "detachable"), `section_id` and
@@ -14315,6 +14562,21 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                             entry["zmax"][i] = max(
                                 zmax, entry["zmax"].get(i, zmax)
                             )
+    # Stage U (fix40): gap seams — pairs whose facing borders
+    # run across an unassigned moat share no serialized segment,
+    # so the key table above is blind to their junction (see
+    # _gap_seam_entries). Their entries merge here, BEFORE the
+    # point-population override below, so a measured point top
+    # still replaces a ring reading on any seam that has one.
+    for (gi, gj), gap_entry in _gap_seam_entries(facets).items():
+        entry = seams.setdefault(
+            (gi, gj), {"classes": set(), "zmax": {}}
+        )
+        entry["classes"] |= gap_entry["classes"]
+        for side, z in gap_entry["zmax"].items():
+            entry["zmax"][side] = max(
+                z, entry["zmax"].get(side, z)
+            )
     # Round 10, item 2: where the point population measured a
     # seam's per-side top, it replaces the ring-vertex reading in
     # the seam table (the ring z is the facet's plane evaluated at
