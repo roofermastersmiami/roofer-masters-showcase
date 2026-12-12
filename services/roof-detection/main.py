@@ -9588,6 +9588,53 @@ def _surgery_partition_boundaries(
     ref_active: list[float] | None = None
     if reference_areas is not None and len(reference_areas) == len(partition):
         ref_active = [float(reference_areas[i]) for i in active]
+    # Stage Q (hole-aware surgery): the input labels do not always
+    # tile the outline — the DSM labelling leaves cells no plane
+    # explains unassigned, and multipart resolution now deals such
+    # territory OUT of every facet (Stage Q deal-out in
+    # _resolve_multipart_regions). That ground used to break the
+    # surgery twice over (Stage P, fix35 item 1): its borders
+    # classified as EXTERIOR (i,-1) chains (the side probe finds no
+    # label within its hairline reach), so no chain wall separated
+    # the hole from its neighbours and rebuilt faces merged across
+    # it; and the faces polygonize recovered over it had no legal
+    # owner (largest overlap hands them to a neighbour; a face
+    # lying wholly in the hole refuses the attempt as
+    # unowned_face). The hole therefore enters the surgery as an
+    # explicit PSEUDO-LABEL appended after the facets: its borders
+    # classify as interior chains (facet, pseudo), faces over it
+    # bucket to it legally, and its chains are born unsnapped and
+    # exempt from the area-ratio band (it has no plane and no area
+    # of its own to corrupt — the band still judges every facet
+    # against its own input region, and conservation is judged by
+    # the callers over the whole outline, pseudo ground included).
+    # The pseudo region is dropped from the result: the shipped
+    # drawing simply does not cover that ground, and the payload's
+    # scope review records it as uncovered — explicitly unassigned,
+    # never silently dealt. Only MATERIAL holes become the pseudo
+    # label (a part at least 0.10 m2 and at least ~4 cm wide):
+    # raster dust and hairline slivers keep today's treatment, and
+    # tilings that cover the outline exactly (the partition path)
+    # see no pseudo label at all.
+    facet_labels = labels
+    facet_planes = planes
+    pseudo_pos: int | None = None
+    if not outline.is_empty and labels:
+        _covered = unary_union([p for p in labels if not p.is_empty])
+        _hole = outline.difference(_covered)
+        _hole_parts = [
+            part
+            for part in _polygon_parts(_hole)
+            if part.area >= 0.10 and not part.buffer(-0.02).is_empty
+        ]
+        if _hole_parts:
+            _pseudo = unary_union(_hole_parts)
+            pseudo_pos = count
+            labels = labels + [_pseudo]
+            planes = planes + [(0.0, 0.0, 0.0)]
+            stats["hole_pseudo_area_sqft"] = round(
+                float(_pseudo.area) * _SQFT_PER_SQM, 1
+            )
     # Stage D (item 1): the per-facet area-drift band. The default
     # (0.6, 1.5) is production behaviour for the standard drawing.
     # A caller rendering a FROZEN tiling (the adjudicated attempt)
@@ -9710,6 +9757,16 @@ def _surgery_partition_boundaries(
         for chain in chains
         if len(chain["pair"]) == 2 and -1 not in chain["pair"]
     }
+    if pseudo_pos is not None:
+        # Stage Q: adjacency to the pseudo-label is adjacency to
+        # unassigned ground, not an adjacency between facets — the
+        # partition guard polices invented FACET adjacencies, and
+        # the pseudo label borders whatever it borders by
+        # construction (a facet part reassigned beside a hole must
+        # not read as a phantom for touching the hole). Every
+        # facet~pseudo pair is therefore graph-legal.
+        for k in range(count):
+            graph_pairs.add(tuple(sorted((k, pseudo_pos))))
 
     pair_lines: dict[frozenset, Any] = {}
     for chain in chains:
@@ -9744,6 +9801,15 @@ def _surgery_partition_boundaries(
     # fused evidence puts the seam and the territory the support
     # raster settled is conserved. Callers that pass no points
     # keep the raw-line behaviour exactly.
+    if pseudo_pos is not None:
+        # Stage Q: the pseudo label has no plane, so it has no
+        # intersection line with anything — voiding its pairs here
+        # keeps every snap path (classic, fused, junction-first)
+        # off its chains: they ship their traced borders, exactly
+        # as the charter's unassigned ground should.
+        for _pair in pair_lines:
+            if pseudo_pos in _pair:
+                pair_lines[_pair] = None
     fused_lines = 0
     if points is not None and len(points):
         _chains_by_pair: dict[Any, list[dict[str, Any]]] = {}
@@ -10129,7 +10195,13 @@ def _surgery_partition_boundaries(
                 or chain["verts"][0] == chain["verts"][-1]
                 or len(chain["verts"]) < 3
                 or _is_rim_chain(chain)
+                or (pseudo_pos is not None and pseudo_pos in pair)
             ):
+                # Stage Q: pseudo-label chains are born unsnapped
+                # AND unstraightened — the hole's border is drawn
+                # where the labelling left it; straightening it
+                # would re-deal the neighbouring facet's ring
+                # along ground no plane explains.
                 rebuilt_chains.append(chain)
                 continue
             pieces = _straighten_chain_pieces(chain)
@@ -10429,7 +10501,7 @@ def _surgery_partition_boundaries(
         covered = sum(face.area for face in faces)
         if covered < 0.99 * outline.area:
             return None, f"faces_cover_{covered / outline.area:.3f}"
-        buckets: list[list[Polygon]] = [[] for _ in range(count)]
+        buckets: list[list[Polygon]] = [[] for _ in range(len(labels))]
         for face in faces:
             # Phase 5g (owner-approved 2026-11-28; diagnosed in
             # Phase 5f, results-phase5f/summary.md Workstream 2):
@@ -10449,7 +10521,7 @@ def _surgery_partition_boundaries(
             # overlaps.
             owner = -1
             best_overlap = 0.0
-            for k in range(count):
+            for k in range(len(labels)):
                 if labels[k].is_empty:
                     continue
                 overlap = face.intersection(labels[k]).area
@@ -10464,7 +10536,7 @@ def _surgery_partition_boundaries(
             buckets[owner].append(face)
         regions: list[Any] = [
             unary_union(buckets[i]) if buckets[i] else Polygon()
-            for i in range(count)
+            for i in range(len(labels))
         ]
         # Stage K (topology preservation at rebuild time): face
         # bucketing can manufacture an adjacency the boundary graph
@@ -10699,7 +10771,9 @@ def _surgery_partition_boundaries(
     attempts: list[str] = []
     vetoed: list[str] = []
     result = None
-    divergent_before = _divergent_seam_ft(labels, planes, outline)
+    divergent_before = _divergent_seam_ft(
+        facet_labels, facet_planes, outline
+    )
     stats["divergent_before_ft"] = divergent_before
     # Round 9: a with-exception rebuild of the full snap set (see
     # attempt()) is a CANDIDATE, never a verdict on its own: the
@@ -22043,7 +22117,7 @@ def _resolve_multipart_regions(
     regions: list[Any],
     plane_models: list[tuple[float, float, float]] | None = None,
     points: Any = None,
-) -> tuple[list[Any], int]:
+) -> tuple[list[Any], int, int]:
     """Make every facet's region a single polygon before the
     surgery, using the surgery's own reassignment rule: a facet
     keeps its largest part; each smaller part goes to the neighbour
@@ -22084,11 +22158,30 @@ def _resolve_multipart_regions(
     pro-comparison-fix33). The gate therefore prevents exactly
     the divorces the evidence can adjudicate, and no others.
     Parts too point-poor for evidence keep the geometric rule: no
-    measurement contradicts the move."""
+    measurement contradicts the move.
+
+    Stage Q (deal-out): a part whose points NO plane explains —
+    its own facet's plane leaves them beyond the evidence
+    tolerance AND no border neighbour explains them within
+    tolerance either — is not dealt anywhere: it leaves every
+    region and stays explicitly UNASSIGNED (the charter's frozen
+    partition: unassignable cells stay unassigned; the hole-aware
+    surgery carries such ground as pseudo-labels, see
+    _surgery_partition_boundaries). Stage P measured the
+    fragments this governs at Miramar (own medians 0.437 / 0.331 /
+    0.221 m; vertical-span mixed columns and ground points — no
+    plane exists for them, fix35 item 1(b)) and proved that
+    dealing them into a facet is exactly the certification's
+    unexplained-facet defect: the dealt ground's points sit inside
+    the receiving ring and convict its plane. Owner-explained
+    parts (own median within tolerance) are never dropped: their
+    evidence is adjudicated by the rules above, as before.
+    Returns (regions, parts_reassigned, parts_dropped)."""
     from shapely.ops import unary_union
 
     regions = list(regions)
     reassigned = 0
+    dropped = 0
     evidence = (
         plane_models is not None
         and points is not None
@@ -22112,6 +22205,7 @@ def _resolve_multipart_regions(
                         candidates.append((shared, k))
                 candidates.sort(key=lambda cand: -cand[0])
                 best_k = candidates[0][1] if candidates else -1
+                drop_part = False
                 if evidence and candidates:
                     own_med = _part_point_median_residual(
                         part, plane_models[i], points
@@ -22132,12 +22226,28 @@ def _resolve_multipart_regions(
                         if eligible:
                             eligible.sort()
                             best_k = eligible[0][2]
+                        elif own_med > _LAB_EVIDENCE_RESID_M:
+                            # Stage Q (deal-out): the part's own
+                            # plane does not explain its points
+                            # and no border neighbour does either
+                            # — the part is unassignable territory,
+                            # not a facet fragment. It leaves every
+                            # region (see the docstring).
+                            drop_part = True
+                            _attempt_trace(
+                                f"multipart: part of facet {i} "
+                                f"({part.area * _SQFT_PER_SQM:.1f} sq ft) "
+                                f"left UNASSIGNED — no plane explains "
+                                f"its points within tolerance "
+                                f"(own median {own_med:.3f} m)"
+                            )
                         else:
                             # No neighbour adjudicates the part
-                            # within tolerance: the geometric deal
-                            # stands (see the docstring — staying
-                            # breaks the surgery, and a least-bad
-                            # explainer can be metres worse).
+                            # within tolerance, but its own plane
+                            # explains it: the geometric deal stands
+                            # (see the docstring — staying breaks
+                            # the surgery, and a least-bad explainer
+                            # can be metres worse).
                             _attempt_trace(
                                 f"multipart: part of facet {i} "
                                 f"({part.area * _SQFT_PER_SQM:.1f} sq ft) "
@@ -22145,14 +22255,36 @@ def _resolve_multipart_regions(
                                 f"explains its points within tolerance "
                                 f"(own median {own_med:.3f} m)"
                             )
-                if best_k < 0:
+                elif evidence and not candidates and best_k < 0:
+                    # A part bordering no other region at all: the
+                    # same deal-out question, with an empty neighbour
+                    # set. Owner-explained parts rejoin their facet
+                    # below, as before; unexplained ones drop.
+                    own_med = _part_point_median_residual(
+                        part, plane_models[i], points
+                    )
+                    if (
+                        own_med is not None
+                        and own_med > _LAB_EVIDENCE_RESID_M
+                    ):
+                        drop_part = True
+                        _attempt_trace(
+                            f"multipart: isolated part of facet {i} "
+                            f"({part.area * _SQFT_PER_SQM:.1f} sq ft) "
+                            f"left UNASSIGNED — its own plane does "
+                            f"not explain its points "
+                            f"(own median {own_med:.3f} m)"
+                        )
+                if drop_part:
+                    dropped += 1
+                elif best_k < 0:
                     regions[i] = unary_union([regions[i], part])
                 else:
                     regions[best_k] = unary_union([regions[best_k], part])
                     reassigned += 1
                     moved = True
         if not moved:
-            return regions, reassigned
+            return regions, reassigned, dropped
 
 
 _SLIVER_EXCISE_RADIUS_M = 0.03
@@ -22328,7 +22460,11 @@ def _labelled_attempt_once(
     for di, desc in enumerate(labelled["discovered"]):
         if desc.get("curved"):
             curved_map[len(fitted_polygons) + di] = desc["curved"]
-    resolved_regions, parts_moved = _resolve_multipart_regions(
+    (
+        resolved_regions,
+        parts_moved,
+        parts_dropped,
+    ) = _resolve_multipart_regions(
         labelled["regions"], plane_models=ext_planes, points=points
     )
     # Phase 5e HOLD (owner decision, 2026-11-28): a STEP FACET
@@ -22467,6 +22603,7 @@ def _labelled_attempt_once(
         "stats": {
             **labelled["stats"],
             "multipart_parts_reassigned": parts_moved,
+            "multipart_parts_dropped_unassigned": parts_dropped,
             "admits_step_facet": admits_step_facet,
             "tiling_invented": _tiling_invented_count(
                 resolved_regions, ext_planes, curved=curved_map or None,
