@@ -4984,6 +4984,21 @@ def _merge_fragmented_candidates(
 
     for i in range(len(candidates)):
         for j in range(i + 1, len(candidates)):
+            # Stage X (fix43): a split-born candidate never enters
+            # the fragment merge — not with its sibling (the MDL
+            # split already paid to separate the two surfaces; the
+            # geometric same-face test cannot see that evidence and
+            # re-pooled them at Miramar, Stage W) and not with a
+            # third candidate (a pooled refit would blur the
+            # sibling's own plane and, transitively, could reunite
+            # the family through the third candidate). Split-born
+            # candidates are not RANSAC fragments of one surface;
+            # they are two surfaces by construction.
+            if (
+                candidates[i].get("_split_group") is not None
+                or candidates[j].get("_split_group") is not None
+            ):
+                continue
             if _candidates_same_face(candidates[i], candidates[j]):
                 root_i, root_j = find(i), find(j)
                 if root_i != root_j:
@@ -5648,6 +5663,7 @@ def _split_fitted_candidate(
     footprint: Polygon | None,
     fit_clip_m: float,
     depth: int = 0,
+    _group: Any = None,
 ) -> list[dict[str, Any]]:
     """Stage W item 3: the sub-plane split test inside ONE fitted
     (greedy) candidate.
@@ -5757,10 +5773,42 @@ def _split_fitted_candidate(
         f"MDL gain {gain:.1f} > {_SPLIT_LABEL_COST_POINTS}, "
         f"{len(built_all)} sub-candidates at depth {depth}"
     )
+    # Stage X (fix43): the accepted sub-candidates are SIBLINGS —
+    # one joint claim in the parent's place, not independent new
+    # claimants. The tag carries the family through the pipeline:
+    # the fragment merge never re-pools a split-born candidate
+    # (Stage W measured the re-pool: the siblings merged back into
+    # a perturbed parent — n 117 -> 114, plane (0.006, 0.020) ->
+    # (0.003, 0.001) — and the perturbation cascaded through the
+    # orphan pool and the labelling until Miramar's tiling
+    # fragmented 15 -> 13 facets and certification was lost), and
+    # the resolution incumbent cap counts the family once, the
+    # parent's single RANSAC slot (see the cap check in
+    # _fit_facets). The siblings' mutual border is settled by
+    # their own planes in the ordinary point-support adjudication;
+    # against the rest of the roof the family holds exactly the
+    # ground the parent's points support.
+    group = _group
+    if group is None:
+        _model = candidate.get("model")
+        _intercept = (
+            float(_model.intercept_)
+            if _model is not None
+            else float(candidate.get("c", 0.0))
+        )
+        group = (
+            round(float(candidate["a"]), 6),
+            round(float(candidate["b"]), 6),
+            round(_intercept, 4),
+            int(candidate["point_count"]),
+        )
     out: list[dict[str, Any]] = []
     for built, _inliers, _model in built_all:
+        built["_split_group"] = group
         out.extend(
-            _split_fitted_candidate(built, footprint, fit_clip_m, depth + 1)
+            _split_fitted_candidate(
+                built, footprint, fit_clip_m, depth + 1, _group=group
+            )
         )
     return out
 
@@ -6229,16 +6277,21 @@ def _fit_facets(
     # _split_fitted_candidate). Proposals then judge orphanhood
     # against the refined incumbents.
     #
-    # STOOD DOWN by default (Stage W measurement): the split fires
-    # correctly on Miramar's fan blob (9.24 m^2, gain 11.9) — and
-    # the adjudication then re-deals Miramar to 13 facets and the
-    # certification is LOST (baseline: certified, 15 facets). The
-    # mechanism is candidate-correct and adjudication-fragile; it
-    # stays available behind ROOF_FAN_SPLIT=1 for the stage that
-    # takes on the adjudication interaction. ROOF_NO_SPLIT=1 is
-    # the bisection kill-switch (diagnosability precedent,
-    # Stage P).
-    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
+    # Stage X (fix43): ON BY DEFAULT. Stage W stood the split down
+    # because the adjudication re-dealt Miramar to 13 facets and
+    # certification was lost; the trace (fix43) showed the siblings
+    # never reached the adjudication as siblings at all — the
+    # fragment merge re-pooled them into a perturbed parent and
+    # the perturbation cascaded. The sibling-handling repair (the
+    # _split_group tag: merge exemption + one incumbent slot per
+    # family in resolution) is what this default stands on.
+    # ROOF_NO_SPLIT=1 remains the bisection kill-switch
+    # (diagnosability precedent, Stage P); ROOF_FAN_SPLIT=0 also
+    # disables.
+    if (
+        os.getenv("ROOF_FAN_SPLIT", "1") != "0"
+        and not os.getenv("ROOF_NO_SPLIT")
+    ):
         candidates = [
             refined
             for candidate in candidates
@@ -6353,7 +6406,7 @@ def _fit_facets(
     ):
         if len(resolved) >= RESOLUTION_MAX_FACETS:
             break
-        if not candidate.get("_proposal") and len(resolved) >= MAX_PLANES:
+        if not candidate.get("_proposal"):
             # Stage E guard: the raised resolution cap exists so
             # proposals have headroom AFTER the incumbents; it must
             # not also admit incumbent fragments the baseline cap
@@ -6361,7 +6414,24 @@ def _fit_facets(
             # re-dealt whole sections among near-parallel planes.
             # Incumbents resolve under exactly the baseline cap;
             # only proposals use the headroom beyond it.
-            continue
+            # Stage X (fix43): a split family counts ONCE against
+            # the cap — the siblings jointly hold the parent's
+            # single RANSAC slot, so the split can never push an
+            # unrelated incumbent (or the second sibling) out of
+            # the resolution the parent would have entered.
+            _units = 0
+            _seen_groups: set = set()
+            for _record in resolved:
+                if _record.get("_proposal"):
+                    continue
+                _g = _record.get("_split_group")
+                if _g is not None:
+                    if _g in _seen_groups:
+                        continue
+                    _seen_groups.add(_g)
+                _units += 1
+            if _units >= MAX_PLANES:
+                continue
         polygon: Polygon = candidate["polygon"]
         pitch = float(candidate["pitch"])
         cos_pitch = max(math.cos(math.radians(pitch)), 1e-6)
@@ -6491,6 +6561,7 @@ def _fit_facets(
                 "b": float(candidate["b"]),
                 "c": float(model.intercept_),
                 "_proposal": bool(candidate.get("_proposal")),
+                "_split_group": candidate.get("_split_group"),
             })
             accepted_union = part if accepted_union is None else accepted_union.union(part)
 
