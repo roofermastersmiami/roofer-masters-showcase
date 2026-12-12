@@ -25521,6 +25521,7 @@ def _drawing_quality_measured(
         if line_str.length < _GRAPH_MIN_SEAM_M:
             continue
         pair = chain["pair"]
+        graph_pair = pair
         # Pairing resolution (N4, pro-comparison-fix round 2): the
         # graph's pair comes from segment-midpoint probes only,
         # which misattribute chains whose physical pairing differs
@@ -25880,6 +25881,7 @@ def _drawing_quality_measured(
                 segment_rescued_chains += 1
         if (
             mean_dev > _DRAWING_QUALITY_SEAM_GATE_M
+            and pair != graph_pair
             and points is not None
             and len(points)
             and _min_line_distance(line, verts)
@@ -25890,7 +25892,18 @@ def _drawing_quality_measured(
             is None
         ):
             # Stage U (fix40): the chain-level form of the segment
-            # rule above. A chain the two planes never meet along —
+            # rule above, restricted to RE-ATTRIBUTED chains —
+            # chains the boundary graph itself did NOT attribute
+            # to this pair (a singleton or perimeter chain the
+            # majority probe re-paired). A chain the graph
+            # attributes to the pair IS the pair's border,
+            # however far it sits from the line: the offset-ridge
+            # breach (a ridge drawn 1.2 m off its line, the
+            # suite's standing test) is a genuine seam failure
+            # and keeps its conviction — its crease can sit
+            # outside the support corridor entirely, so the
+            # no-support-line condition alone cannot acquit it.
+            # A chain the two planes never meet along —
             # their intersection line stays at least
             # _DZ_STEP_LINE_MIN_DIST_M away at EVERY sample — with
             # no support line fittable anywhere along it (the
