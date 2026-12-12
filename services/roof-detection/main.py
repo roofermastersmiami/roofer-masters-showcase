@@ -4298,7 +4298,47 @@ def _condition_polygons_for_emission(
             or candidate.area < MIN_FACET_REMAINING_FRACTION * original.area - 1e-9
             or candidate.area > 1.10 * original.area + 1e-9
         ):
-            result.append(original)
+            # Stage Z (fix45): the verbatim restore was the one
+            # ring in the result that had never been
+            # overlap-resolved against the conditioned set —
+            # restoring it re-dealt ground the subtraction had
+            # assigned to a neighbour, and the shipped drawing
+            # stopped being a partition (split-on Miramar: the
+            # split-born sibling's restored ring overlapped its
+            # neighbour by 2.99 m² — the certifier's "not a
+            # partition" veto). Restore the original CLIPPED to
+            # its partitioned territory instead: the conditioned
+            # rings are pairwise disjoint, so a restore minus
+            # their union is disjoint from every conditioned ring
+            # and from every other restore (each restore excludes
+            # the same union). A clip that destroys the facet
+            # falls back to the conditioned candidate, which is
+            # disjoint-safe by the same construction.
+            others = [
+                conditioned[j] for j in range(len(conditioned))
+                if j != index and not conditioned[j].is_empty
+            ]
+            restored = None
+            if others:
+                from shapely.ops import unary_union as _uu
+
+                clipped = _largest_polygon_part(
+                    original.difference(_uu(others))
+                )
+                if clipped is not None:
+                    restored = _repaired_polygon(clipped)
+            elif not original.is_empty:
+                restored = original
+            if (
+                restored is not None
+                and not restored.is_empty
+                and restored.is_valid
+                and restored.area
+                >= MIN_FACET_REMAINING_FRACTION * original.area - 1e-9
+            ):
+                result.append(restored)
+            else:
+                result.append(candidate)
         else:
             result.append(candidate)
     return result
