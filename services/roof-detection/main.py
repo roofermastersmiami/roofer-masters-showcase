@@ -4136,6 +4136,334 @@ def _tidy_ring(polygon: Polygon) -> Polygon:
     return rebuilt if not rebuilt.is_empty else polygon
 
 
+def _shared_edge_extract(
+    polygons: list[Polygon],
+) -> list[Polygon] | None:
+    """Defensive wrapper: an extraction failure is a refusal
+    (None), never an exception into the emission path."""
+    try:
+        return _shared_edge_extract_inner(polygons)
+    except Exception:  # noqa: BLE001 — extraction never breaks emission
+        return None
+
+
+def _shared_edge_extract_inner(
+    polygons: list[Polygon],
+) -> list[Polygon] | None:
+    """Stage AA (item 1 — the four-AI consultation's Priority 1):
+    shared-edge (DCEL-style) extraction of an exact facet tiling.
+
+    The tiling enters emission as ONE frozen partition, but the
+    legacy conditioning carried it as independent per-facet rings:
+    each ring kept its own copy of every shared border, the passes
+    judged facets one at a time, and a facet the per-facet guard
+    gutted shipped its raw FITTED HULL from the serializer's
+    fallback — measured at Ave148 (split-on), two gutted facets
+    shipped hulls overlapping their neighbour by 9.53 m^2 and the
+    drawing stopped being a partition. This extraction renders
+    the partition from one structure instead — the arrangement
+    the consultation prescribed:
+
+    * every facet boundary is noded together into ONE planar
+      graph (the canonical vertex/edge registry: the graph's
+      vertices and atomic segments);
+    * the graph's FACES are the atoms — each face lies inside
+      exactly one facet (or in explicitly unassigned territory:
+      a facet's hole, or a rounding-jitter sliver between two
+      facets' double-traced borders) — and each facet's ring is
+      re-derived as the boundary of the union of its faces: the
+      faces adjacent across a border carry that border as the
+      same atomic segments with the same endpoints, so the two
+      sides' rings agree vertex for vertex by construction (the
+      audit below verifies it, expanding any ring edge that
+      spans several atomic segments). Nothing re-deals
+      territory: each output is verified geometrically equal to
+      its input (a zero-area needle excursion may dissolve — it
+      is not territory).
+
+    The topology invariants are asserted at emit time (the
+    consultation's list); any breach returns None and the caller
+    keeps the previous behaviour for that drawing:
+      * the input is a partition (pairwise overlap ~ 0) and the
+        faces cover its domain (unexplained gap zero except the
+        explicitly unassigned territory above);
+      * every interior atomic segment has exactly two incident
+        faces in opposite directions (a segment incident twice to
+        the SAME facet in opposite directions is an out-and-back
+        spur — degenerate, but the same segment on both sides by
+        construction); every boundary segment exactly one;
+      * every facet's face survives (non-empty in, non-empty out)
+        and keeps its territory; the facet areas sum to the
+        input's assigned domain;
+      * the shared border between any two facets measures the
+        same length walked from either side.
+    """
+    from shapely.ops import polygonize, unary_union
+
+    if not polygons:
+        return None
+    if any(
+        polygon is None
+        or polygon.is_empty
+        or polygon.geom_type != "Polygon"
+        or not polygon.is_valid
+        for polygon in polygons
+    ):
+        return None
+    # The premise: the input really is a partition.
+    for i in range(len(polygons)):
+        for j in range(i + 1, len(polygons)):
+            if polygons[i].intersection(polygons[j]).area > 1e-6:
+                _attempt_trace(
+                    f"extract refuse: input facets {i}/{j} overlap"
+                )
+                return None
+    noded = unary_union([polygon.boundary for polygon in polygons])
+    atomic: set[tuple[tuple[float, float], tuple[float, float]]] = set()
+    vertices: set[tuple[float, float]] = set()
+    for component in _line_components(noded):
+        coords = [(float(x), float(y)) for x, y in component.coords]
+        for a, b in zip(coords, coords[1:]):
+            if a == b:
+                continue
+            atomic.add((a, b) if a <= b else (b, a))
+            vertices.add(a)
+            vertices.add(b)
+    if not atomic or not vertices:
+        _attempt_trace("extract refuse: empty registry")
+        return None
+    vertex_list = sorted(vertices)
+    vertex_arr = np.array(vertex_list, dtype=float)
+
+    # The arrangement's faces, assigned by containment. A face no
+    # facet contains is unassigned territory: legitimate only as
+    # a facet's hole interior (the surgery's explicitly
+    # unassigned ground, enclosed by that facet's ring) or as a
+    # jitter sliver between double-traced borders; anything else
+    # is an unexplained gap in the tiling and refuses.
+    hole_regions: list[Polygon] = []
+    for polygon in polygons:
+        for interior in polygon.interiors:
+            hole_regions.append(Polygon(interior))
+    faces = [
+        face
+        for face in polygonize(noded)
+        if face.area > 0.0
+    ]
+    if not faces:
+        _attempt_trace("extract refuse: no faces")
+        return None
+    buckets: list[list[Polygon]] = [[] for _ in polygons]
+    domain = unary_union(polygons)
+    covered = 0.0
+    for face in faces:
+        rep = face.representative_point()
+        owner = -1
+        for index, polygon in enumerate(polygons):
+            if polygon.covers(rep):
+                owner = index
+                break
+        if owner >= 0:
+            buckets[owner].append(face)
+            covered += float(face.area)
+            continue
+        if face.area <= 1e-4 or any(
+            region.covers(rep) for region in hole_regions
+        ):
+            covered += float(face.area)
+            continue
+        _attempt_trace(
+            "extract refuse: unexplained gap face in the tiling"
+        )
+        return None
+    if abs(covered - float(domain.area)) > 1e-4 + 1e-6 * float(domain.area):
+        _attempt_trace("extract refuse: faces do not cover the domain")
+        return None
+
+    def expand_edge(
+        a: tuple[float, float], b: tuple[float, float]
+    ) -> list[tuple[tuple[float, float], tuple[float, float]]] | None:
+        """One ring edge expanded into the atomic segments it is
+        composed of: the edge itself when it is atomic, else the
+        chain of atomic segments between the registry vertices
+        lying exactly on it (a union ring may span several atomic
+        segments where two of a facet's faces meet collinearly).
+        None when the edge is not registry geometry at all."""
+        key = (a, b) if a <= b else (b, a)
+        if key in atomic:
+            return [(a, b)]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        seg_len2 = dx * dx + dy * dy
+        if seg_len2 <= 1e-18:
+            return None
+        lo_x, hi_x = min(a[0], b[0]) - 1e-9, max(a[0], b[0]) + 1e-9
+        lo_y, hi_y = min(a[1], b[1]) - 1e-9, max(a[1], b[1]) + 1e-9
+        cand = vertex_arr[
+            (vertex_arr[:, 0] >= lo_x) & (vertex_arr[:, 0] <= hi_x)
+            & (vertex_arr[:, 1] >= lo_y) & (vertex_arr[:, 1] <= hi_y)
+        ]
+        on: list[tuple[float, tuple[float, float]]] = [(0.0, a), (1.0, b)]
+        for vx, vy in cand:
+            v = (float(vx), float(vy))
+            if v == a or v == b:
+                continue
+            t = ((vx - a[0]) * dx + (vy - a[1]) * dy) / seg_len2
+            if t <= 1e-9 or t >= 1.0 - 1e-9:
+                continue
+            px, py = a[0] + t * dx, a[1] + t * dy
+            # Only a vertex the noding itself put on this edge
+            # (exact to float precision) splits it: a vertex a
+            # rounding hair OFF the edge belongs to the
+            # neighbour's own trace of a double-traced border.
+            if math.hypot(float(vx) - px, float(vy) - py) > 1e-9:
+                continue
+            on.append((t, v))
+        if len(on) <= 2:
+            return None
+        on.sort()
+        chain = [(on[k][1], on[k + 1][1]) for k in range(len(on) - 1)]
+        for p, q in chain:
+            if ((p, q) if p <= q else (q, p)) not in atomic:
+                return None
+        return chain
+
+    extracted: list[Polygon] = []
+    for index, polygon in enumerate(polygons):
+        if not buckets[index]:
+            _attempt_trace(
+                f"extract refuse: facet {index} owns no face"
+            )
+            return None
+        region = unary_union(buckets[index])
+        parts = _polygon_parts(region)
+        if len(parts) != 1:
+            _attempt_trace(
+                f"extract refuse: facet {index} faces are multipart"
+            )
+            return None
+        rebuilt = parts[0]
+        if rebuilt.is_empty or not rebuilt.is_valid:
+            _attempt_trace(
+                f"extract refuse: facet {index} rebuilt ring "
+                "invalid"
+            )
+            return None
+        if len(_ring_coords(rebuilt)) > EMISSION_MAX_RING_POINTS:
+            _attempt_trace(
+                f"extract refuse: facet {index} rebuilt ring "
+                "over the vertex cap"
+            )
+            return None
+        # Territory identity: the only territory the extraction
+        # can drop is a zero-area needle excursion (it bounds no
+        # face), whose loss is ~0 m^2 — the tolerance sits three
+        # orders below anything the rulers score. A larger
+        # difference means the faces re-drew the facet, and the
+        # extraction refuses rather than re-deal.
+        if (
+            rebuilt.symmetric_difference(polygon).area
+            > 1e-4 + 1e-6 * polygon.area
+        ):
+            _attempt_trace(
+                f"extract refuse: facet {index} territory moved"
+            )
+            return None
+        extracted.append(rebuilt)
+    # Incidence audit over the canonical edge registry: walk every
+    # output ring and record each atomic segment's incidences.
+    incidence: dict[
+        tuple[tuple[float, float], tuple[float, float]],
+        list[tuple[int, int]],
+    ] = {}
+    for facet_index, polygon in enumerate(extracted):
+        for ring in [polygon.exterior, *polygon.interiors]:
+            coords = [(float(x), float(y)) for x, y in ring.coords]
+            if len(coords) >= 2 and coords[0] == coords[-1]:
+                coords = coords[:-1]
+            for a, b in zip(coords, coords[1:] + coords[:1]):
+                if a == b:
+                    _attempt_trace(
+                        "extract refuse: zero-length segment"
+                    )
+                    return None
+                chain = expand_edge(a, b)
+                if chain is None:
+                    _attempt_trace(
+                        "extract refuse: ring edge not in registry"
+                    )
+                    return None
+                for p, q in chain:
+                    key = (p, q) if p <= q else (q, p)
+                    direction = 1 if (p, q) == key else -1
+                    incidence.setdefault(key, []).append(
+                        (facet_index, direction)
+                    )
+    shared_length: dict[tuple[int, int], float] = {}
+    for key, hits in incidence.items():
+        if len(hits) == 1:
+            continue  # boundary segment: one incident face
+        if len(hits) == 2:
+            (f0, d0), (f1, d1) = hits
+            if d0 == d1:
+                _attempt_trace(
+                    "extract refuse: segment incident twice in "
+                    "the same direction"
+                )
+                return None
+            if f0 != f1:
+                pair = (min(f0, f1), max(f0, f1))
+                seg_len = math.hypot(
+                    key[1][0] - key[0][0], key[1][1] - key[0][1]
+                )
+                shared_length[pair] = shared_length.get(pair, 0.0) + seg_len
+            continue
+        _attempt_trace(
+            "extract refuse: segment with 3+ incident faces"
+        )
+        return None
+    # Shared border measured identically from both sides: recompute
+    # each facet's border length against each neighbour from its
+    # own rings and compare with the registry's account.
+    for (i, j), total in shared_length.items():
+        for facet_index, other in ((i, j), (j, i)):
+            walked = 0.0
+            polygon = extracted[facet_index]
+            for ring in [polygon.exterior, *polygon.interiors]:
+                coords = [(float(x), float(y)) for x, y in ring.coords]
+                if len(coords) >= 2 and coords[0] == coords[-1]:
+                    coords = coords[:-1]
+                for a, b in zip(coords, coords[1:] + coords[:1]):
+                    chain = expand_edge(a, b) or []
+                    for p, q in chain:
+                        key = (p, q) if p <= q else (q, p)
+                        hits = incidence.get(key) or []
+                        if any(
+                            f == other for f, _d in hits
+                        ) and any(f == facet_index for f, _d in hits):
+                            walked += math.hypot(
+                                q[0] - p[0], q[1] - p[1]
+                            )
+            if abs(walked - total) > 1e-6:
+                _attempt_trace(
+                    "extract refuse: shared border length differs "
+                    "between sides"
+                )
+                return None
+    # Conservation: the extracted facets tile exactly the input's
+    # assigned domain — no overlap, no unexplained gap.
+    total_in = sum(float(polygon.area) for polygon in polygons)
+    total_out = sum(float(polygon.area) for polygon in extracted)
+    if abs(total_out - total_in) > 1e-4 + 1e-6 * total_in:
+        _attempt_trace("extract refuse: area conservation")
+        return None
+    for i in range(len(extracted)):
+        for j in range(i + 1, len(extracted)):
+            if extracted[i].intersection(extracted[j]).area > 1e-6:
+                _attempt_trace("extract refuse: output overlap")
+                return None
+    return extracted
+
+
 def _condition_polygons_for_emission(
     polygons: list[Polygon],
     exact_tiling: bool = False,
@@ -4173,7 +4501,27 @@ def _condition_polygons_for_emission(
         # _condition_tiling_for_emission). If that cannot be done,
         # fall through to the legacy passes below — today's behaviour
         # for every house — rather than ship no drawing at all.
+        # Stage AA (item 1): whatever this path ships is rendered
+        # from the shared-edge extraction (see _shared_edge_extract)
+        # — the conditioned tiling when the conditioner and the
+        # no-worse guard accept it, the frozen partition itself
+        # when they refuse. The legacy per-facet passes below are
+        # the NON-tiling path's discipline (and this path's last
+        # resort when the extraction itself refuses: input not a
+        # partition, a facet's face lost): a tiling that reaches
+        # them is conditioned facet by facet, and a facet they gut
+        # ships its fitted hull from the serializer — the Ave148
+        # split-on overlap (9.53 m^2) was born exactly there.
         tiling = _condition_tiling_for_emission(polygons)
+        if tiling is None:
+            extracted = _shared_edge_extract(polygons)
+            if extracted is not None:
+                _attempt_trace(
+                    "emission: tiling conditioner refused; the "
+                    "frozen partition ships via shared-edge "
+                    "extraction"
+                )
+                return extracted
         if tiling is not None:
             if seam_guard is not None and len(
                 seam_guard["planes"]
@@ -4213,7 +4561,7 @@ def _condition_polygons_for_emission(
                     )
                     _worse = _seam_pair_worsenings(_before, _after)
                     if not _worse:
-                        return tiling
+                        return _shared_edge_extract(tiling) or tiling
                     _attempt_trace(
                         "emission conditioning refused by the "
                         f"no-worse guard (pairs worsened: "
@@ -4260,13 +4608,36 @@ def _condition_polygons_for_emission(
                         "conditioning (refusal births, crosses or "
                         "materially worsens a clean pair)"
                     )
+                    # Stage AA (item 1): the refusal classification
+                    # above is still traced for the record, but the
+                    # tiling path no longer falls through to the
+                    # legacy passes — the frozen partition itself,
+                    # rendered through the shared-edge extraction,
+                    # is the refusal's rendering (the partition's
+                    # own seams are the guard's `_before` scores:
+                    # the rebuild was refused for worsening them,
+                    # so the drawing ships them un-worsened). The
+                    # Stage S measurements that kept the legacy
+                    # fallback were taken against shipping the raw
+                    # per-facet rings; the extraction is a different
+                    # object — one canonical graph, every facet's
+                    # face preserved, partition asserted at emit
+                    # time. Only an extraction refusal (input not
+                    # a partition) reaches the legacy passes now.
+                    extracted = _shared_edge_extract(polygons)
+                    if extracted is not None:
+                        _attempt_trace(
+                            "emission guard fallback: frozen "
+                            "partition via shared-edge extraction"
+                        )
+                        return extracted
                 except Exception as exc:  # noqa: BLE001 — guard never breaks emission
                     _attempt_trace(
                         f"emission no-worse guard stood down ({exc!r})"
                     )
                     return tiling
             else:
-                return tiling
+                return _shared_edge_extract(tiling) or tiling
     originals = list(polygons)
     # A single pass, in a fixed order — deliberately NOT a loop.
     # Sparsify and conflate first (they only move or drop vertices),
