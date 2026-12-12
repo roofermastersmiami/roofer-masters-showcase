@@ -7644,6 +7644,140 @@ def _appendage_growth_parts(
         return []
 
 
+def _inject_appendage_candidates(
+    raw_facets: list[dict[str, Any]],
+    adjudicated: dict[str, Any],
+    growth_parts: list[tuple[Polygon, float, np.ndarray]],
+    plane: tuple[float, float, float],
+    footprint: Polygon,
+) -> int:
+    """Stage Q (item 2, cover-as-candidates): the appendage's
+    measured territory enters the pipeline as CANDIDATE FACETS
+    before the drawing partition — appended to the fitted facet
+    list and, in the same order, to the frozen adjudicated
+    snapshot — instead of being swapped into a finished payload
+    after the veto (the retired round-5 growth application,
+    whose raw rings bypassed conditioning, the seam table and
+    the certifier, and whose territory carve re-dealt the
+    proposal facet it overlapped: SW302's facet 3, grafted at
+    105.5 sq ft, shipped at 27.5 with its hip chains at 1.365 m).
+
+    The candidate's ground is the growth parts' own evidence
+    (points on the appendage plane that no fitted plane
+    explains), clipped to the footprint — the drawing's domain;
+    growth ground beyond the footprint polygon is named in the
+    scout diagnostics, not drawn. Its snapshot polygon is that
+    same clipped territory: pure adjudicated ground by
+    construction (point support, unclaimed by every fitted
+    facet), so the tiling meta is extended in exactly the
+    format the fit itself writes — hash recomputed over all
+    entries, totals and the unassigned accounting (jurisdiction
+    minus snapshot union, the fit's own definition) updated by
+    the claimed amounts. Returns the number of candidate
+    records appended (0 = nothing drawable in-domain)."""
+    a, b, c = plane
+    cos_pitch = max(math.cos(math.atan(math.hypot(a, b))), 1e-6)
+    pitch = math.degrees(math.atan(math.hypot(a, b)))
+    added: list[tuple[Polygon, float]] = []
+    for part, _surface, part_points in growth_parts:
+        clipped = part.intersection(footprint)
+        for piece in _polygon_parts(clipped):
+            surface = float(piece.area) / cos_pitch * _SQFT_PER_SQM
+            if surface < MIN_FACET_AREA_SQFT:
+                continue
+            pts_in = part_points
+            if part_points is not None and len(part_points):
+                inside = contains_xy(
+                    piece, part_points[:, 0], part_points[:, 1]
+                )
+                pts_in = part_points[inside]
+            rmse = 0.0
+            if pts_in is not None and len(pts_in):
+                residuals = np.abs(
+                    pts_in[:, 2]
+                    - (a * pts_in[:, 0] + b * pts_in[:, 1] + c)
+                )
+                rmse = float(np.sqrt(np.mean(np.square(residuals))))
+            raw_facets.append({
+                "id": f"facet-{len(raw_facets) + 1}",
+                "point_count": int(len(pts_in)) if pts_in is not None else 0,
+                "fit_rmse_m": round(rmse, 4),
+                "pitch_degrees": round(pitch, 2),
+                "pitch_rise_per_12": round(math.hypot(a, b) * 12.0, 2),
+                "azimuth_degrees": round(
+                    (math.degrees(math.atan2(-a, -b)) + 360.0) % 360.0, 1
+                ),
+                "area_sqft": round(surface, 1),
+                "squares": round(surface / 100.0, 3),
+                "plane_model": {
+                    "z_equals_ax_plus_by_plus_c": [a, b, c]
+                },
+                "boundary_xy": [
+                    list(coord) for coord in piece.exterior.coords
+                ],
+            })
+            added.append((piece, surface))
+    if not added:
+        return 0
+    polys = adjudicated.get("polygons")
+    if polys is not None and len(polys) == len(raw_facets) - len(added):
+        polys.extend(piece for piece, _surface in added)
+        pure = adjudicated.get("pure_areas_sqft")
+        if pure is not None and len(pure) == len(raw_facets) - len(added):
+            pure.extend(surface for _piece, surface in added)
+        meta = adjudicated.get("tiling")
+        if meta is not None:
+            import hashlib
+
+            tiling_parts: list[str] = []
+            tiling_total_sqft = 0.0
+            for snap, record in zip(polys, raw_facets):
+                if snap is None or snap.is_empty:
+                    tiling_parts.append("empty")
+                    continue
+                rec_cos = max(
+                    math.cos(
+                        math.radians(float(record["pitch_degrees"]))
+                    ),
+                    1e-6,
+                )
+                tiling_total_sqft += (
+                    float(snap.area) / rec_cos * _SQFT_PER_SQM
+                )
+                ring = ",".join(
+                    f"{float(x):.3f}:{float(y):.3f}"
+                    for x, y in snap.exterior.coords
+                )
+                pa, pb, pc = record["plane_model"][
+                    "z_equals_ax_plus_by_plus_c"
+                ]
+                tiling_parts.append(
+                    f"{ring}|{float(pa):.6f},{float(pb):.6f},"
+                    f"{float(pc):.6f}|{len(snap.interiors)}"
+                )
+            meta["hash"] = hashlib.sha256(
+                ";".join(tiling_parts).encode("utf-8")
+            ).hexdigest()
+            meta["facet_count"] = len(polys)
+            meta["total_area_sqft"] = round(tiling_total_sqft, 1)
+            if pure is not None and len(pure) == len(polys):
+                meta["adjudicated_area_sqft"] = round(
+                    sum(float(v) for v in pure), 1
+                )
+            claimed_plan_sqft = sum(
+                float(piece.area) for piece, _s in added
+            ) * _SQFT_PER_SQM
+            meta["unassigned_area_sqft"] = round(
+                max(
+                    float(meta.get("unassigned_area_sqft") or 0.0)
+                    - claimed_plan_sqft,
+                    0.0,
+                ),
+                1,
+            )
+    return len(added)
+
+
 def _apply_appendage_growth(
     all_facets: list[dict[str, Any]],
     n_fitted_facets: int,
@@ -10706,6 +10840,58 @@ def _surgery_partition_boundaries(
                         best_k = k
                         break
                 if best_k < 0:
+                    # Stage Q (hole-aware completion): a part no
+                    # facet may take without manufacturing a
+                    # phantom adjacency, whose separation from its
+                    # facet's main part is the explicitly
+                    # unassigned ground itself (it borders the
+                    # pseudo-label's rebuilt region), is
+                    # unassignable under the partition's own rules
+                    # — it joins the pseudo-label as explicitly
+                    # unassigned instead of refusing the whole
+                    # attempt (NW60: facet 0's dropped fragments
+                    # split its rebuilt faces; every rung of the
+                    # fallback ladder failed multipart_facet and
+                    # the standard flow's worse drawing shipped).
+                    # Its surface area is accounted in the stats
+                    # so the callers' conservation over the whole
+                    # outline still balances.
+                    if (
+                        pseudo_pos is not None
+                        and not regions[pseudo_pos].is_empty
+                        and part.boundary.intersection(
+                            regions[pseudo_pos].boundary
+                        ).length
+                        > 0.05
+                    ):
+                        regions[pseudo_pos] = unary_union(
+                            [regions[pseudo_pos], part]
+                        )
+                        _pa, _pb, _pc = planes[i]
+                        stats["surgery_unassigned_surface_sqft"] = (
+                            float(
+                                stats.get(
+                                    "surgery_unassigned_surface_sqft",
+                                    0.0,
+                                )
+                            )
+                            + float(part.area)
+                            * math.sqrt(
+                                1.0 + _pa * _pa + _pb * _pb
+                            )
+                            * _SQFT_PER_SQM
+                        )
+                        _attempt_trace(
+                            f"surgery: multipart part of facet {i} "
+                            f"({part.area:.2f} m2 of "
+                            f"{labels[i].area:.2f} m2 input) left "
+                            f"UNASSIGNED — split off by unassigned "
+                            f"ground, no eligible facet receiver"
+                        )
+                        stats["parts_reassigned"] = (
+                            stats.get("parts_reassigned", 0) + 1
+                        )
+                        continue
                     return None, "multipart_facet"
                 if pseudo_pos is not None:
                     _attempt_trace(
@@ -17015,7 +17201,21 @@ def _condition_tiling_component(
             flush=True,
         )
     if not straightened and not thinned:
-        return repaired
+        if len(repaired) != 1:
+            return repaired
+        # Stage Q: a singleton component's closed ring never
+        # straightens or thins (both passes skip closed chains by
+        # design), yet the graph's own chain extraction may
+        # already carry a leaner faithful trace of the ring
+        # (Maria's island facet: 52 ring vertices, 24 chain
+        # vertices — the raw trace would otherwise ship
+        # untouched). Let the assembly below judge the graph's
+        # ring by the same guards every other facet answers to;
+        # when the graph carries no leaner trace, ship as before.
+        _chain_verts = sum(len(c["verts"]) for c in graph["chains"])
+        _ring_verts = sum(len(_ring_coords(p)) for p in repaired)
+        if _chain_verts >= _ring_verts:
+            return repaired
     # Stage J (item 1): assemble the rings from the chains alone
     # (ordered arc lists over the shared-edge graph) before the
     # polygonize rebuild below — the rebuild's linework includes
@@ -21588,9 +21788,30 @@ def _tiling_attempt_on_domain(
             for region, pitch in zip(lab_result, winner_pitches)
             if region is not None and not region.is_empty
         )
-        if abs(winner_total - domain_total) > 0.02 * domain_total:
+        # Stage Q (conservation accounting): ground the attempt
+        # dealt OUT as explicitly unassigned (the deal-out in
+        # _resolve_multipart_regions; the surgery carries it as
+        # pseudo-labels) is conserved ground, not lost territory —
+        # the charter's invariant is conservation over the whole
+        # outline INCLUDING pseudo-labels. Heron measured the
+        # need: the deal-out dropped 159.9 sq ft of unexplained
+        # fragments and the winner-only sum read 1,871.7 against
+        # the tiling's 2,021.9 — a phantom 7.4% breach that
+        # refused the tiling attempt and shipped the standard
+        # flow's worse-seamed drawing instead.
+        _dropped_surface = float(
+            (
+                (lab_extension.get("stats") or {})
+                if isinstance(lab_extension, dict)
+                else {}
+            ).get("multipart_dropped_surface_sqft")
+            or 0.0
+        )
+        accounted_total = winner_total + _dropped_surface
+        if abs(accounted_total - domain_total) > 0.02 * domain_total:
             _attempt_trace(
                 f"refuse: conservation breach winner {winner_total:.1f} "
+                f"+ unassigned {_dropped_surface:.1f} "
                 f"vs tiling {domain_total:.1f} "
                 f"(domain facets={len(adj_polys)}, "
                 f"winner regions={len(lab_result)}, "
@@ -22555,12 +22776,16 @@ def _resolve_multipart_regions(
     the receiving ring and convict its plane. Owner-explained
     parts (own median within tolerance) are never dropped: their
     evidence is adjudicated by the rules above, as before.
-    Returns (regions, parts_reassigned, parts_dropped)."""
+    Returns (regions, parts_reassigned, parts_dropped,
+    dropped_surface_sqft) — the last the dropped parts' surface
+    area at their owner facets' pitches, for conservation
+    accounting."""
     from shapely.ops import unary_union
 
     regions = list(regions)
     reassigned = 0
     dropped = 0
+    dropped_surface_sqft = 0.0
     evidence = (
         plane_models is not None
         and points is not None
@@ -22656,6 +22881,19 @@ def _resolve_multipart_regions(
                         )
                 if drop_part:
                     dropped += 1
+                    # Stage Q (conservation accounting): the
+                    # dropped ground stays in the attempt's ledger
+                    # as explicitly unassigned — its surface area
+                    # at its owner facet's pitch — so the frozen-
+                    # tiling conservation check can account for the
+                    # whole outline, pseudo-label ground included,
+                    # instead of reading the deal-out as a breach.
+                    _pa, _pb, _pc = plane_models[i]
+                    dropped_surface_sqft += (
+                        float(part.area)
+                        * math.sqrt(1.0 + _pa * _pa + _pb * _pb)
+                        * _SQFT_PER_SQM
+                    )
                 elif best_k < 0:
                     regions[i] = unary_union([regions[i], part])
                 else:
@@ -22663,7 +22901,7 @@ def _resolve_multipart_regions(
                     reassigned += 1
                     moved = True
         if not moved:
-            return regions, reassigned, dropped
+            return regions, reassigned, dropped, dropped_surface_sqft
 
 
 _SLIVER_EXCISE_RADIUS_M = 0.03
@@ -22843,6 +23081,7 @@ def _labelled_attempt_once(
         resolved_regions,
         parts_moved,
         parts_dropped,
+        dropped_surface_sqft,
     ) = _resolve_multipart_regions(
         labelled["regions"], plane_models=ext_planes, points=points
     )
@@ -22983,6 +23222,20 @@ def _labelled_attempt_once(
             **labelled["stats"],
             "multipart_parts_reassigned": parts_moved,
             "multipart_parts_dropped_unassigned": parts_dropped,
+            # The conservation ledger for explicitly unassigned
+            # ground: the resolve's deal-out plus any part the
+            # surgery itself had to leave unassigned (split off
+            # by hole ground with no eligible facet receiver).
+            "multipart_dropped_surface_sqft": round(
+                dropped_surface_sqft
+                + float(
+                    surgery_stats.get(
+                        "surgery_unassigned_surface_sqft"
+                    )
+                    or 0.0
+                ),
+                1,
+            ),
             "admits_step_facet": admits_step_facet,
             "tiling_invented": _tiling_invented_count(
                 resolved_regions, ext_planes, curved=curved_map or None,
@@ -25241,7 +25494,7 @@ def _facets_from_local_points(
     # block below, applied after the drawing partition (the
     # partition must run on the first fit exactly as the
     # no-extension run's did).
-    appendage_growth: tuple | None = None
+    appendage_candidate_plane: tuple | None = None
     # A parcel-bounded footprint (round 7) is an exact legal
     # boundary, not a truncated trace: the roof surface continuing
     # past it is the neighbour's unit, and the scout extension —
@@ -25307,9 +25560,9 @@ def _facets_from_local_points(
             combined = _deduplicate_lidar_points(np.vstack(parts))
             # Round 5, item 2: when the APPENDAGE path produced the
             # extension and its territory measures cleanly on the
-            # plane's own evidence, grow only the appendage facet
-            # (applied after the drawing partition, see
-            # _apply_appendage_growth) and leave the main house's
+            # plane's own evidence, inject only the appendage
+            # facet as an adjudication candidate (Stage Q item 2,
+            # see _inject_appendage_candidates) and leave the main house's
             # fit, pools and footprint exactly as first measured —
             # round 4's whole-roof refit on the extended footprint
             # re-segmented the main house it had already measured
@@ -25327,7 +25580,24 @@ def _facets_from_local_points(
                     appendage_plane_used,
                 )
             if growth_parts:
-                appendage_growth = (growth_parts, appendage_plane_used)
+                # Stage Q (item 2): the cover enters adjudication
+                # as candidate facets (see
+                # _inject_appendage_candidates) — the round-5
+                # post-veto growth swap is retired from the
+                # shipping path: no raw rings are written into a
+                # serialized payload any more, and no territory
+                # carve re-deals a fitted facet. Ground the
+                # footprint truncates away is reported here, not
+                # drawn.
+                n_candidates = _inject_appendage_candidates(
+                    raw_facets,
+                    adjudicated,
+                    growth_parts,
+                    appendage_plane_used,
+                    footprint_local,
+                )
+                if n_candidates:
+                    appendage_candidate_plane = appendage_plane_used
                 if scout_out is not None:
                     scout_out.update({
                         "extended": True,
@@ -25349,6 +25619,7 @@ def _facets_from_local_points(
                             1,
                         ),
                         "appendage_growth_parts": len(growth_parts),
+                        "appendage_candidates": n_candidates,
                     })
             else:
                 fit_mask = contains_xy(
@@ -25926,15 +26197,18 @@ def _facets_from_local_points(
                 - emitted_totals["eave"],
                 1,
             )
-    if appendage_growth is not None:
+    if appendage_candidate_plane is not None:
         # Round 6, item 1: mark the facet(s) built on the scouted
         # appendage plane, so the scope tagger can read their house
         # junction from the appendage-plane evidence itself (see
-        # _tag_detachable_sections). The growth application below
-        # finds the same facet(s) by the same test.
-        _appendage_plane = appendage_growth[1]
+        # _tag_detachable_sections). Stage Q: the marked facets are
+        # now the adjudication candidates injected before the
+        # drawing partition (plus any discovered facet the drawing
+        # itself built on the same plane), found by the same test.
         for facet in all_facets:
-            if _facet_plane_matches(facet, _appendage_plane, to_local):
+            if _facet_plane_matches(
+                facet, appendage_candidate_plane, to_local
+            ):
                 facet["appendage_cover"] = True
     # Scope decision (2026-12-07): tag detachable sections on the
     # finished facets — the reconciled seam classes and the ring
@@ -26104,29 +26378,14 @@ def _facets_from_local_points(
     if edge_lengths is not None:
         for _key in ("step", "wall"):
             edge_lengths.setdefault(_key, 0.0)
-    if appendage_growth is not None and not drawing_ready:
-        # Round 5, item 2: the appendage facet's grown territory
-        # replaces its sliver record (see _apply_appendage_growth).
-        # Only here is the ship decision final; a shipped drawing
-        # keeps its own accounting untouched. The scope tags were
-        # computed above on the same facet positions, and the
-        # appended records inherit the sliver's tags by copy.
-        _growth_parts, _growth_plane = appendage_growth
-        _shift = (
-            (float(reg_info.get("dx_m") or 0.0), float(reg_info.get("dy_m") or 0.0))
-            if reg_info.get("applied")
-            else (0.0, 0.0)
-        )
-        _apply_appendage_growth(
-            all_facets,
-            n_fitted_facets,
-            drawing_polygons,
-            _growth_parts,
-            _growth_plane,
-            to_local,
-            from_local,
-            shift_xy=_shift,
-        )
+    # Stage Q (item 2): the round-5 appendage growth application
+    # that used to run here — swapping grown territory into the
+    # finished payload after the veto, raw rings and all — is
+    # retired. The cover now enters as adjudication candidates
+    # before the drawing partition (see
+    # _inject_appendage_candidates); a payload therefore only
+    # ever ships geometry that passed through the normal
+    # emission path, or no cover at all.
     # Stage E (fix24): the FINAL payload's certification block —
     # the certifier's verdict on the payload exactly as it ships
     # (after any veto fallback above), computed on the same

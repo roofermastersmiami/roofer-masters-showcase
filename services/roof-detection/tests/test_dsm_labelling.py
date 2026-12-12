@@ -235,9 +235,12 @@ def test_multipart_resolution_moves_small_parts_to_longest_border():
                       (12, 10), (8, 10)])
     facet3 = Polygon([(12, 6), (14, 6), (14, 10), (12, 10)])
     regions = [facet0, facet1, facet2, facet3]
-    resolved, moved, dropped = main._resolve_multipart_regions(regions)
+    resolved, moved, dropped, dropped_surface = (
+        main._resolve_multipart_regions(regions)
+    )
     assert moved == 1
     assert dropped == 0  # no evidence supplied: nothing can be dropped
+    assert dropped_surface == 0.0
     assert all(r.geom_type == "Polygon" for r in resolved)
     assert resolved[0].area == pytest.approx(big.area)
     assert resolved[2].area == pytest.approx(facet2.area + island.area)
