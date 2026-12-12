@@ -20906,6 +20906,106 @@ def _lab_phantom_facets(
     return phantom
 
 
+# Stage R (item 0): the labelling front half — discovery, the
+# Phase 5c split/boundary passes and the Phase 5d curved pass —
+# is a pure function of (group planes, points, outline) and the
+# _LAB_* tuning constants: it reads neither max_discovered, the
+# fitted areas, the pitches nor the prior partition (verified by
+# an AST sweep of its transitive callees: the only module globals
+# it touches are the _LAB_* constants and _SQFT_PER_SQM). The
+# Phase 5e arbitration ladder re-runs the whole tiling once per
+# admission suffix, so without sharing, that front half — the
+# pipeline's RANSAC stage, the dominant cost of a drawing — is
+# paid once per rung for identical work. _lab_front_state
+# memoizes it in a small process-level cache keyed on an exact
+# fingerprint of everything it reads; hits hand out deep copies,
+# so each caller mutates its own state exactly as it did when
+# every call recomputed the front half. The cache is an
+# optimization only: a miss is always a full recompute, and no
+# verdict can move.
+_LAB_FRONT_CACHE: dict = {}
+_LAB_FRONT_CACHE_MAX = 4
+
+
+def _lab_front_fingerprint(
+    group_planes: list[tuple[float, float, float]],
+    points: np.ndarray,
+    outline: Polygon,
+) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    h.update(np.ascontiguousarray(points, dtype=np.float64).tobytes())
+    h.update(
+        repr([tuple(float(v) for v in p) for p in group_planes]).encode()
+    )
+    h.update(outline.wkb)
+    consts = tuple(
+        (name, repr(value))
+        for name, value in sorted(globals().items())
+        if (name.startswith("_LAB_") or name == "_SQFT_PER_SQM")
+        and isinstance(value, (int, float, str, tuple))
+    )
+    h.update(repr(consts).encode())
+    return h.hexdigest()
+
+
+def _lab_front_state(
+    group_planes: list[tuple[float, float, float]],
+    points: np.ndarray,
+    outline: Polygon,
+):
+    """The labelling front half's state after the curved pass:
+    (planes_all, discovered, labels, best, masks, curved_map,
+    n_discovery, n_split, n_boundary, n_curved). See the Stage R
+    note above _LAB_FRONT_CACHE."""
+    import copy
+
+    key = _lab_front_fingerprint(group_planes, points, outline)
+    hit = _LAB_FRONT_CACHE.get(key)
+    if hit is not None:
+        return copy.deepcopy(hit)
+    grid = _DsmGrid(points, outline)
+    labels, best = _lab_label_grid(group_planes, grid)
+    planes_all, discovered, labels, best, masks = _lab_discover_planes(
+        group_planes, grid, points, labels, best
+    )
+    # Phase 5c fitter-stage passes: split the components discovery
+    # refused into their real faces, then look for boundary faces
+    # (hip triangles) hiding under the seeding tolerance. Both
+    # append (plane, mask, descriptor) on discovery's terms, so
+    # everything downstream treats their facets as discovered.
+    n_discovery = len(discovered)
+    planes_all, discovered, labels, best, masks = _lab_split_planes(
+        planes_all, discovered, labels, best, masks, grid, points
+    )
+    n_split = len(discovered) - n_discovery
+    planes_all, discovered, labels, best, masks = _lab_boundary_planes(
+        planes_all, discovered, labels, best, masks, grid, points
+    )
+    n_boundary = len(discovered) - n_discovery - n_split
+    # Phase 5d curved pass: sections no plane can express (a
+    # turret's cone, a barrel vault) fitted as surfaces over the
+    # still-unexplained components. Appended last, so arbitration
+    # truncation withdraws a curved facet before any Phase 5c
+    # admission, and the ladder can still try every suffix down to
+    # the Phase 4 set.
+    planes_all, discovered, labels, best, masks, curved_map = (
+        _lab_curved_pass(
+            planes_all, discovered, labels, best, masks, grid, points
+        )
+    )
+    n_curved = len(discovered) - n_discovery - n_split - n_boundary
+    state = (
+        planes_all, discovered, labels, best, masks, curved_map,
+        n_discovery, n_split, n_boundary, n_curved,
+    )
+    if len(_LAB_FRONT_CACHE) >= _LAB_FRONT_CACHE_MAX:
+        _LAB_FRONT_CACHE.clear()
+    _LAB_FRONT_CACHE[key] = copy.deepcopy(state)
+    return state
+
+
 def _dsm_labelling_tiling(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -20944,36 +21044,10 @@ def _dsm_labelling_tiling(
         )
 
     grid = _DsmGrid(points, outline)
-    labels, best = _lab_label_grid(group_planes, grid)
-    planes_all, discovered, labels, best, masks = _lab_discover_planes(
-        group_planes, grid, points, labels, best
-    )
-    # Phase 5c fitter-stage passes: split the components discovery
-    # refused into their real faces, then look for boundary faces
-    # (hip triangles) hiding under the seeding tolerance. Both
-    # append (plane, mask, descriptor) on discovery's terms, so
-    # everything downstream treats their facets as discovered.
-    n_discovery = len(discovered)
-    planes_all, discovered, labels, best, masks = _lab_split_planes(
-        planes_all, discovered, labels, best, masks, grid, points
-    )
-    n_split = len(discovered) - n_discovery
-    planes_all, discovered, labels, best, masks = _lab_boundary_planes(
-        planes_all, discovered, labels, best, masks, grid, points
-    )
-    n_boundary = len(discovered) - n_discovery - n_split
-    # Phase 5d curved pass: sections no plane can express (a
-    # turret's cone, a barrel vault) fitted as surfaces over the
-    # still-unexplained components. Appended last, so arbitration
-    # truncation withdraws a curved facet before any Phase 5c
-    # admission, and the ladder can still try every suffix down to
-    # the Phase 4 set.
-    planes_all, discovered, labels, best, masks, curved_map = (
-        _lab_curved_pass(
-            planes_all, discovered, labels, best, masks, grid, points
-        )
-    )
-    n_curved = len(discovered) - n_discovery - n_split - n_boundary
+    (
+        planes_all, discovered, labels, best, masks, curved_map,
+        n_discovery, n_split, n_boundary, n_curved,
+    ) = _lab_front_state(group_planes, points, outline)
     if max_discovered is not None and len(discovered) > max_discovered:
         # Facet-admission arbitration (see _labelled_drawing_attempt):
         # rebuild the tiling as if the most recently accepted
