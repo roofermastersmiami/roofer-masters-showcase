@@ -6134,12 +6134,16 @@ def _fit_facets(
     # fan blobs are incumbent evidence, and the split is a
     # stricter-gated refinement of that evidence (see
     # _split_fitted_candidate). Proposals then judge orphanhood
-    # against the refined incumbents.
-    candidates = [
-        refined
-        for candidate in candidates
-        for refined in _split_fitted_candidate(candidate, footprint, fit_clip_m)
-    ]
+    # against the refined incumbents. ROOF_NO_SPLIT=1 is the
+    # bisection kill-switch (diagnosability precedent, Stage P).
+    if not os.getenv("ROOF_NO_SPLIT"):
+        candidates = [
+            refined
+            for candidate in candidates
+            for refined in _split_fitted_candidate(
+                candidate, footprint, fit_clip_m
+            )
+        ]
 
     # Stage E (rebuild item 1): local proposals from the orphan
     # evidence — the points no greedy plane explains tightly. The
