@@ -5594,6 +5594,18 @@ def _region_grow_proposals(
         assigned[seed] = True
 
 
+# Stage W (item 3): the sub-plane split test's scope bound — the
+# largest measured fan blob is 10.04 m^2 (fix41 trace); the cap
+# sits above it and below the smallest measured non-fan split
+# (NW60's 17.1 m^2 column-contaminated candidate).
+_SPLIT_MAX_PARENT_AREA_M2 = 12.0
+# The split's own label cost (see _split_fitted_candidate): the
+# MDL noise floor on identical points measures 1.2-1.4, a hinged
+# pair at the fan's tilt difference 5.5-6.5, the real fan blobs
+# 7.2 and 11.9.
+_SPLIT_LABEL_COST_POINTS = 5.0
+
+
 def _sub_candidate_acceptable(
     built: dict[str, Any], inliers: np.ndarray, model: Any
 ) -> bool:
@@ -5640,22 +5652,42 @@ def _split_fitted_candidate(
     split test fires ONLY inside a fitted candidate's own points:
     partition them by local-normal direction (the quantity that
     distinguishes fan triangles), refit each side tightly, and let
-    the split compete on the pipeline's own MDL currency — the
-    summed capped squared-residual gain over the pool against the
-    parent plane must beat one extra plane label
-    (PROPOSAL_LABEL_COST_POINTS at PROPOSAL_COST_TAU_M). Each
-    sub-candidate must also clear the small-facet evidence floors.
-    A genuinely single-plane pool gains ~0 and keeps its parent:
-    the MDL gate is the control, and Stage P's lesson (no global
-    proposer widening) is honoured — nothing outside fitted facets
-    is touched. Recursion depth <= 2 (the _propose_from_cluster
-    precedent). Sub-candidates stay INCUMBENTS: a stricter-gated
-    refinement of incumbent evidence, not proposals."""
+    the split compete on the pipeline's MDL currency — the summed
+    capped squared-residual gain over the pool against the parent
+    plane, at PROPOSAL_COST_TAU_M. Each sub-candidate must also
+    clear the small-facet evidence floors.
+
+    The split's label cost is its OWN, _SPLIT_LABEL_COST_POINTS,
+    not the proposal judge's 25: that judge prices a NEW label
+    against the best existing explanation of orphan points no
+    incumbent explains, while the split prices REPLACING one paid
+    label with two on the same points. Measured on synthetic
+    controls at the fan's scale (Stage W): a single plane's pool
+    gains 1.2-1.4 (the currency's noise floor), a hinged pair at
+    the fan's ~3-degree tilt difference gains 5.5-6.5, a
+    three-sector fan 17-23; the real Miramar blobs gain 7.2 and
+    11.9. A cost of 5 sits above the noise floor with margin and
+    below every measured fan gain. The partition/refit floors are
+    the small-facet floor (16), not the proposal floor (30): the
+    smallest fan triangle carries ~26 points, and the output
+    floors in _sub_candidate_acceptable judge what ships.
+    Recursion depth <= 2 (the _propose_from_cluster precedent).
+    Sub-candidates stay INCUMBENTS: a stricter-gated refinement
+    of incumbent evidence, not proposals."""
     if depth > 2:
         return [candidate]
     polygon = candidate["polygon"]
     cluster = candidate["cluster"]
-    if polygon is None or polygon.is_empty or len(cluster) < 2 * PROPOSAL_MIN_POINTS:
+    if polygon is None or polygon.is_empty or len(cluster) < 2 * _LAB_SMALL_MIN_POINTS:
+        return [candidate]
+    # Scope bound (the brief's own scoping): the split test exists
+    # for fan-triangle-scale blobs — the measured Miramar blobs are
+    # 6.7-10.0 m^2. Above that scale a fitted candidate is a main
+    # slope whose separation is the greedy loop's own business, and
+    # splitting it re-deals the house (NW60: a 17.1 m^2 candidate
+    # with a column-contaminated pool split, and the adjudication
+    # re-dealt the whole tiling to a non-consumed 3-facet drawing).
+    if polygon.area > _SPLIT_MAX_PARENT_AREA_M2:
         return [candidate]
     buffered = polygon.buffer(0.02)
     pool = np.array(
@@ -5665,31 +5697,24 @@ def _split_fitted_candidate(
             if buffered.covers(Point(float(point[0]), float(point[1])))
         ]
     )
-    if len(pool) < 2 * PROPOSAL_MIN_POINTS:
+    if len(pool) < 2 * _LAB_SMALL_MIN_POINTS:
         return [candidate]
     parent_model = candidate["model"]
     pa, pb = (float(parent_model.coef_[0]), float(parent_model.coef_[1]))
     pc = float(parent_model.intercept_)
     parent_resid = np.abs(pool[:, 2] - (pa * pool[:, 0] + pb * pool[:, 1] + pc))
-    # The fan signature (fix41): the blob plane does NOT explain its
-    # own points tightly — adjacent fan triangles deviate ~0.15 m
-    # from the shared plane, so the pool's median residual sits far
-    # above the tight band. A candidate whose points its plane
-    # already explains tightly is one surface, whatever its normals
-    # do at the edges, and splitting it only re-deals the house
-    # (Stage W's first NW60 run: a split fired on a well-fitting
-    # candidate and the adjudication re-dealt the whole tiling).
-    # The precondition is stated in the pipeline's own currency:
-    # the parent must fail the proposal tight band on its own pool.
-    if float(np.median(parent_resid)) <= PROPOSAL_TIGHT_RESID_M:
-        return [candidate]
+    # NOTE (measured, Stage W): no median-residual precondition —
+    # the fan blobs' pools sit at median 0.024 m against their
+    # compromise plane (the triangles deviate at their extremes,
+    # ~0.15 m, not at the median), so a tight-band precondition
+    # blocks the fan itself. The MDL gain is the discriminator.
     normals = _local_normals(pool, np.arange(len(pool)))
-    left = _split_by_normals(normals, floor=PROPOSAL_MIN_POINTS)
+    left = _split_by_normals(normals, floor=_LAB_SMALL_MIN_POINTS)
     if left is None:
         return [candidate]
     sides: list[tuple[Any, np.ndarray]] = []
     for mask in (left, ~left):
-        fitted = _proposal_plane_fit(pool[mask], floor=PROPOSAL_MIN_POINTS)
+        fitted = _proposal_plane_fit(pool[mask], floor=_LAB_SMALL_MIN_POINTS)
         if fitted is None:
             return [candidate]
         model, inlier_mask = fitted
@@ -5705,7 +5730,7 @@ def _split_fitted_candidate(
             - np.minimum(1.0, (own_resid / tau) ** 2)
         )
     )
-    if gain <= PROPOSAL_LABEL_COST_POINTS:
+    if gain <= _SPLIT_LABEL_COST_POINTS:
         return [candidate]
     built_all: list[tuple[dict[str, Any], np.ndarray, Any]] = []
     for model, inliers in sides:
@@ -5715,12 +5740,13 @@ def _split_fitted_candidate(
         return [candidate]
     if any(
         not _sub_candidate_acceptable(built, inliers, model)
+        or float(built["polygon"].area) > _SPLIT_MAX_PARENT_AREA_M2
         for built, inliers, model in built_all
     ):
         return [candidate]
     _attempt_trace(
         f"fitted-facet split accepted: pool {len(pool)} pts, "
-        f"MDL gain {gain:.1f} > {PROPOSAL_LABEL_COST_POINTS}, "
+        f"MDL gain {gain:.1f} > {_SPLIT_LABEL_COST_POINTS}, "
         f"{len(built_all)} sub-candidates at depth {depth}"
     )
     out: list[dict[str, Any]] = []
@@ -6193,9 +6219,18 @@ def _fit_facets(
     # fan blobs are incumbent evidence, and the split is a
     # stricter-gated refinement of that evidence (see
     # _split_fitted_candidate). Proposals then judge orphanhood
-    # against the refined incumbents. ROOF_NO_SPLIT=1 is the
-    # bisection kill-switch (diagnosability precedent, Stage P).
-    if not os.getenv("ROOF_NO_SPLIT"):
+    # against the refined incumbents.
+    #
+    # STOOD DOWN by default (Stage W measurement): the split fires
+    # correctly on Miramar's fan blob (9.24 m^2, gain 11.9) — and
+    # the adjudication then re-deals Miramar to 13 facets and the
+    # certification is LOST (baseline: certified, 15 facets). The
+    # mechanism is candidate-correct and adjudication-fragile; it
+    # stays available behind ROOF_FAN_SPLIT=1 for the stage that
+    # takes on the adjudication interaction. ROOF_NO_SPLIT=1 is
+    # the bisection kill-switch (diagnosability precedent,
+    # Stage P).
+    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
         candidates = [
             refined
             for candidate in candidates
