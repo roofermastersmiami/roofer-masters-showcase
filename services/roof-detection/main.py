@@ -12417,6 +12417,7 @@ def _segment_neighbours(
     for both pairs — the across test names the one facet truly
     on the other side."""
     neighbours: list[list[tuple[int, float]]] = []
+    gap_hits: list[tuple[int, int, int, float]] = []
     for i, polygon in enumerate(polygons):
         ring = list(polygon.exterior.coords)[:-1]
         # Emitted rings arrive in MIXED orientations (the
@@ -12508,6 +12509,29 @@ def _segment_neighbours(
                 for j, other in enumerate(polygons):
                     if j == i or other.is_empty:
                         continue
+                    # A gap border does not TOUCH its partner:
+                    # the segment's samples keep a real median
+                    # distance from the partner's boundary. A
+                    # segment lying ON that boundary is the
+                    # hugging test's jurisdiction, and where the
+                    # hugging/across tests declined it (an
+                    # overlap pathology, a third facet tracing
+                    # the same line) that refusal is a verdict,
+                    # not an oversight the gap path may override
+                    # — the first batch measurement reclassed
+                    # NW60's and Heron's coincident borders
+                    # (median distance 0.000 m) as ridge/valley
+                    # against their pro keys, and Maria's island
+                    # traces (0.12-0.19 m) as a cover junction.
+                    # True moats measure 0.3 m and up (SW302's
+                    # cover 0.32 m; Miramar's fan moat 0.31 m).
+                    dists = [
+                        other.boundary.distance(Point(sx, sy))
+                        for (sx, sy) in samples
+                    ]
+                    dists.sort()
+                    if dists[len(dists) // 2] < 0.15:
+                        continue
                     for offset in (0.35, 0.5, 0.75):
                         inside = sum(
                             1
@@ -12523,11 +12547,8 @@ def _segment_neighbours(
                             continue
                         near = sum(
                             1
-                            for (sx, sy) in samples
-                            if other.boundary.distance(
-                                Point(sx, sy)
-                            )
-                            <= offset + 0.25
+                            for d in dists
+                            if d <= offset + 0.25
                         ) / steps
                         if near < 0.5:
                             continue
@@ -12538,9 +12559,32 @@ def _segment_neighbours(
                 if gap_best is not None:
                     best_j = gap_best[2]
                     best_fraction = gap_best[3]
-                    gap_pairs_out.add(frozenset((i, best_j)))
+                    gap_hits.append((i, k, best_j, best_fraction))
             facet_neighbours.append((best_j, best_fraction))
         neighbours.append(facet_neighbours)
+    if gap_pairs_out is not None and gap_hits:
+        # Stage U (fix40): gap attribution must be MUTUAL. A
+        # moat has two facing banks: if facet i's border reaches
+        # facet j across a gap, facet j's facing border reaches
+        # back. A one-sided reach is a segment looking across
+        # open air (or around a corner) at a facet that does not
+        # face it, and classing it as a pair border invents a
+        # seam: the first batch measurement of the unmutual rule
+        # moved Maria (a spurious cover_junction off the island
+        # facet's one-sided reach), Heron (ridge) and NW60 (wall)
+        # AWAY from their pro keys, while every true moat pair
+        # (SW302's cover, Miramar's fan) attributes both ways.
+        # One-sided hits revert to no-neighbour, exactly the
+        # pre-gap reading of those segments.
+        directed = {(i, j) for i, _k, j, _f in gap_hits}
+        mutual = {
+            (i, j) for (i, j) in directed if (j, i) in directed
+        }
+        for i, k, j, _f in gap_hits:
+            if (i, j) in mutual:
+                gap_pairs_out.add(frozenset((i, j)))
+            else:
+                neighbours[i][k] = (-1, 0.0)
     return neighbours
 
 
