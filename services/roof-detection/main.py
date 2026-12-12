@@ -9635,6 +9635,11 @@ def _surgery_partition_boundaries(
             stats["hole_pseudo_area_sqft"] = round(
                 float(_pseudo.area) * _SQFT_PER_SQM, 1
             )
+            _attempt_trace(
+                f"surgery: hole pseudo-label engaged "
+                f"({stats['hole_pseudo_area_sqft']} sq ft, "
+                f"{len(_hole_parts)} part(s))"
+            )
     # Stage D (item 1): the per-facet area-drift band. The default
     # (0.6, 1.5) is production behaviour for the standard drawing.
     # A caller rendering a FROZEN tiling (the adjudicated attempt)
@@ -10702,6 +10707,13 @@ def _surgery_partition_boundaries(
                         break
                 if best_k < 0:
                     return None, "multipart_facet"
+                if pseudo_pos is not None:
+                    _attempt_trace(
+                        f"surgery: multipart part of facet {i} "
+                        f"({part.area:.2f} m2 of "
+                        f"{labels[i].area:.2f} m2 input) dealt to "
+                        f"facet {best_k}"
+                    )
                 merged_parts = _polygon_parts(
                     unary_union([regions[best_k], part])
                 )
@@ -16167,6 +16179,8 @@ def _assemble_rings_from_chains(
     chains: list[dict[str, Any]],
     originals: list[Polygon],
     outline: Polygon,
+    closed_single_ok: bool = False,
+    unassigned_area: float = 0.0,
 ) -> list[Polygon] | None:
     """Stage J (item 1): assemble the facet rings directly from the
     boundary graph's chains — the charter's ordered-arc-list
@@ -16242,12 +16256,23 @@ def _assemble_rings_from_chains(
         closed = verts[0] == verts[-1]
         if len(pair) == 1:
             if closed:
-                if trace:
-                    print("[cond] assembly refused: closed single-pair "
-                          "chain", sorted(pair), "verts", len(verts),
-                          flush=True)
-                return None
-            continue  # spur: same facet both sides, bounds no area
+                # Stage Q (component-aware conditioning): a closed
+                # single-pair chain is ambiguous ONLY when other
+                # facets share the component — it could be a
+                # courtyard cut out of a host. When the caller
+                # conditions a component consisting of this one
+                # facet (an island: Maria's facet 6, Miramar's
+                # lone facets), the chain is unambiguously that
+                # facet's own ring, and the walk below owns it by
+                # the same pair rule as any other face.
+                if not (closed_single_ok and len(originals) == 1):
+                    if trace:
+                        print("[cond] assembly refused: closed single-pair "
+                              "chain", sorted(pair), "verts", len(verts),
+                              flush=True)
+                    return None
+            else:
+                continue  # spur: same facet both sides, bounds no area
         for a, b in zip(verts, verts[1:]):
             if not add_edge(a, b, pair):
                 if trace:
@@ -16469,6 +16494,21 @@ def _assemble_rings_from_chains(
                 host = idx
                 break
         if host is None:
+            # Stage Q: a negative cycle inside the outline that
+            # hosts no facet face and is no facet's hole is the
+            # component's explicitly unassigned ground (the
+            # surgery's pseudo-label hole) — it is not a second
+            # exterior, and counting it as one refused every
+            # holed component's assembly. The caller's accounting
+            # (unassigned_area) bounds what may be excused this
+            # way; with none declared, the cycle keeps its old
+            # reading.
+            if (
+                unassigned_area > 0.0
+                and ring_polygon.area <= unassigned_area + 1e-6
+                and outline.covers(ring_polygon)
+            ):
+                continue
             exteriors += 1
             continue
         holes[host].append(inner)
@@ -16578,7 +16618,17 @@ def _assemble_rings_from_chains(
     # facet individually in band). A lost or doubled face moves
     # the union far past this band; the per-facet band above and
     # the certifier remain the per-facet protection.
-    if union_area < 0.96 * outline.area or union_area > 1.01 * outline.area:
+    # Stage Q: the coverage floor is judged against the outline
+    # MINUS the ground the input tiling leaves explicitly
+    # unassigned (the surgery's pseudo-label ground, dropped from
+    # the result): the assembled facets are not supposed to cover
+    # it, and a hole bigger than the band's 4% would otherwise
+    # refuse every holed component no matter how faithful the
+    # rings are. The ceiling is unchanged.
+    if (
+        union_area < 0.96 * (outline.area - unassigned_area)
+        or union_area > 1.01 * outline.area
+    ):
         if trace:
             print("[cond] assembly refused: coverage", round(union_area, 2),
                   "vs outline", round(outline.area, 2), flush=True)
@@ -16610,6 +16660,207 @@ def _assemble_rings_from_chains(
     return assembled
 
 
+_MOAT_SNAP_M = 0.06
+_MOAT_MIN_RUN_M = 1.0
+
+
+def _snap_moat_borders(repaired: list[Polygon]) -> list[Polygon]:
+    """Stage Q (component-aware conditioning): shared-border
+    snapping across the moat. A gapped partition can carry two
+    facets whose borders run coincident within a few centimetres
+    without touching (Maria: the island facet's ring hugs its
+    neighbour's border for 3.06 m at ~5 cm — a real shallow sheet
+    the labelling left separate). The boundary graph then sees
+    two exterior chains, the shipped rings share no segment key,
+    and the seam scorer never learns the pair is a seam at all.
+    Where a guest facet's border run of at least _MOAT_MIN_RUN_M
+    lies within _MOAT_SNAP_M of a host facet's border, the guest's
+    run adopts the host's own vertices along the stretch: both
+    rings then carry identical segments there, the graph extracts
+    one shared chain, and the seam exists in every downstream
+    table. Only the guest's border vertices move, by at most the
+    moat width plus vertex spacing; the snap is validated like
+    any conditioning edit (ring valid, area inside the
+    destruction band, no overlap with the host, borders actually
+    touching afterwards) and skipped when it cannot be made
+    safely — a gapped partition then conditions exactly as
+    before."""
+    from shapely.geometry import LineString, Point
+
+    snapped = list(repaired)
+    order = sorted(range(len(snapped)), key=lambda i: snapped[i].area)
+    for guest_idx in order:
+        guest = snapped[guest_idx]
+        if guest.is_empty or guest.geom_type != "Polygon":
+            continue
+        for host_idx, host in enumerate(snapped):
+            if host_idx == guest_idx or host.is_empty:
+                continue
+            if host.geom_type != "Polygon":
+                continue
+            host_line = LineString(host.exterior.coords)
+            gcoords = [tuple(c) for c in guest.exterior.coords][:-1]
+            if len(gcoords) < 3:
+                continue
+            dists = [host_line.distance(Point(v)) for v in gcoords]
+            close = [d <= _MOAT_SNAP_M for d in dists]
+            if not any(close) or all(close):
+                continue
+            # Rotate so the walk starts at a non-close vertex:
+            # runs are then linear, never wrapping.
+            start = close.index(False)
+            rot = [
+                (start + k) % len(gcoords) for k in range(len(gcoords))
+            ]
+            rcoords = [gcoords[k] for k in rot]
+            rclose = [close[k] for k in rot]
+            runs: list[tuple[int, int, float]] = []
+            k = 0
+            while k < len(rcoords):
+                if rclose[k]:
+                    s = k
+                    while k + 1 < len(rcoords) and rclose[k + 1]:
+                        k += 1
+                    run_len = sum(
+                        math.hypot(
+                            rcoords[m + 1][0] - rcoords[m][0],
+                            rcoords[m + 1][1] - rcoords[m][1],
+                        )
+                        for m in range(s, k)
+                    )
+                    if run_len >= _MOAT_MIN_RUN_M:
+                        runs.append((s, k, run_len))
+                k += 1
+            if not runs:
+                continue
+            runs.sort(key=lambda run: -run[2])
+            hcoords = [tuple(c) for c in host.exterior.coords][:-1]
+            applied = False
+            for s, e, run_len in runs:
+                run_line = LineString(rcoords[s : e + 1])
+                hclose = [
+                    run_line.distance(Point(v)) <= _MOAT_SNAP_M
+                    for v in hcoords
+                ]
+                if not any(hclose) or all(hclose):
+                    continue
+                # Longest cyclic run of host vertices hugging the
+                # guest's run (walk the doubled list, keep the
+                # best window).
+                doubled = hclose + hclose
+                best_h: tuple[int, int] | None = None
+                k = 0
+                while k < len(hcoords):
+                    if doubled[k]:
+                        hs = k
+                        while (
+                            k + 1 < len(hcoords) + hs
+                            and doubled[k + 1]
+                        ):
+                            k += 1
+                        he = k
+                        if he - hs + 1 >= 2 and (
+                            best_h is None
+                            or he - hs > best_h[1] - best_h[0]
+                        ):
+                            best_h = (hs, he)
+                    k += 1
+                if best_h is None:
+                    continue
+                hs, he = best_h
+                host_run = [
+                    hcoords[m % len(hcoords)]
+                    for m in range(hs, he + 1)
+                ]
+                host_len = sum(
+                    math.hypot(
+                        host_run[m + 1][0] - host_run[m][0],
+                        host_run[m + 1][1] - host_run[m][1],
+                    )
+                    for m in range(len(host_run) - 1)
+                )
+                if not (
+                    0.7 * run_len
+                    <= host_len
+                    <= 1.4 * run_len + 0.3
+                ):
+                    continue
+                # Order the host run along the guest's traversal.
+                if math.hypot(
+                    host_run[0][0] - rcoords[s][0],
+                    host_run[0][1] - rcoords[s][1],
+                ) > math.hypot(
+                    host_run[-1][0] - rcoords[s][0],
+                    host_run[-1][1] - rcoords[s][1],
+                ):
+                    host_run = host_run[::-1]
+                new_coords = rcoords[:s] + host_run + rcoords[e + 1 :]
+                deduped: list[tuple[float, float]] = []
+                for v in new_coords:
+                    if not deduped or v != deduped[-1]:
+                        deduped.append(v)
+                if len(deduped) < 3:
+                    continue
+                try:
+                    candidate = Polygon(
+                        deduped,
+                        holes=[
+                            list(ring.coords)
+                            for ring in guest.interiors
+                        ],
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+                if (
+                    candidate.is_empty
+                    or not candidate.is_valid
+                    or candidate.area
+                    < MIN_FACET_REMAINING_FRACTION * guest.area - 1e-9
+                    or candidate.area > 1.10 * guest.area + 1e-9
+                    or candidate.intersection(host).area > 1e-6
+                    or candidate.boundary.intersection(
+                        host.boundary
+                    ).is_empty
+                ):
+                    continue
+                snapped[guest_idx] = candidate
+                guest = candidate
+                applied = True
+                break
+            if applied:
+                continue
+    return snapped
+
+
+def _tiling_components(polys: list[Polygon]) -> list[list[int]]:
+    """Connected components of a facet set under border contact
+    (a shared border stretch or a single shared point both count:
+    conditioning must never move one side of a contact the other
+    side does not see)."""
+    parent = list(range(len(polys)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(len(polys)):
+        for j in range(i + 1, len(polys)):
+            if polys[i].is_empty or polys[j].is_empty:
+                continue
+            if not polys[i].boundary.intersection(
+                polys[j].boundary
+            ).is_empty:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[ri] = rj
+    groups: dict[int, list[int]] = {}
+    for i in range(len(polys)):
+        groups.setdefault(find(i), []).append(i)
+    return sorted(groups.values(), key=lambda g: g[0])
+
+
 def _condition_tiling_for_emission(
     polygons: list[Polygon],
 ) -> list[Polygon] | None:
@@ -16631,7 +16882,22 @@ def _condition_tiling_for_emission(
     tiling ships exactly as repaired. Returns
     None when the tiling cannot be conditioned without breaking
     coincidence; the caller then falls back to the legacy
-    conditioning, today's behaviour."""
+    conditioning, today's behaviour.
+
+    Stage Q (component-aware conditioning): the input may be a
+    GAPPED partition — an island facet its neighbours never touch
+    (Maria's facet 6), lone components (Miramar's facet 14), or
+    ground the surgery left explicitly unassigned inside the
+    outline. The whole-set graph this function used to build
+    cannot represent any of those: its outline is the largest
+    union part (islands fall outside it and lose their faces),
+    and the assembly refuses an island's closed ring as a
+    courtyard ambiguity. Conditioning therefore runs per
+    connected component, each against its own outline, after a
+    moat-snapping pass lets gapped neighbours share their border
+    exactly (see _snap_moat_borders). A single-component input —
+    every tiling that conditions today — takes exactly the path
+    it always took."""
     if not polygons:
         return list(polygons)
     originals = list(polygons)
@@ -16674,6 +16940,37 @@ def _condition_tiling_for_emission(
                     return False
         return True
 
+    repaired = _snap_moat_borders(repaired)
+    components = _tiling_components(repaired)
+    if len(components) == 1:
+        return _condition_tiling_component(
+            repaired, originals, within_limits
+        )
+    result: list[Polygon | None] = [None] * len(repaired)
+    for comp in components:
+        conditioned = _condition_tiling_component(
+            [repaired[i] for i in comp],
+            [originals[i] for i in comp],
+            within_limits,
+        )
+        if conditioned is None:
+            return None
+        for i, polygon in zip(comp, conditioned):
+            result[i] = polygon
+    return [polygon for polygon in result if polygon is not None]
+
+
+def _condition_tiling_component(
+    repaired: list[Polygon],
+    originals: list[Polygon],
+    within_limits,
+) -> list[Polygon] | None:
+    """One connected component's shared-graph conditioning (the
+    pre-Stage-Q whole-set body, unchanged for a single component):
+    graph, straighten/simplify, assembly, polygonize rebuild —
+    against the component's OWN outline, so an island component
+    keeps its faces and a holed component's unassigned ground is
+    accounted rather than refused."""
     # Ring simplification on the shared graph (see
     # _simplify_tiling_chains and _straighten_staircase_chains).
     # When no chain changes, the tiling
@@ -16690,6 +16987,19 @@ def _condition_tiling_for_emission(
     outline = _largest_polygon_part(unary_union(repaired))
     if outline is None:
         return None
+    # Stage Q: ground inside the component outline that the
+    # facets do not cover — the surgery's explicitly unassigned
+    # pseudo-label ground — is accounted, not refused: the
+    # assembly's coverage floor is judged net of it, and the
+    # rebuild's faces over it belong to no facet by design.
+    _claimed = unary_union(repaired)
+    _hole_parts = [
+        part
+        for part in _polygon_parts(outline.difference(_claimed))
+        if part.area >= 0.10 and not part.buffer(-0.02).is_empty
+    ]
+    _holes = unary_union(_hole_parts) if _hole_parts else None
+    _holes_area = float(_holes.area) if _holes is not None else 0.0
     graph = _boundary_chains(repaired, outline)
     straightened = _straighten_staircase_chains(graph["chains"])
     thinned = _simplify_tiling_chains(
@@ -16715,7 +17025,9 @@ def _condition_tiling_for_emission(
     # and assigns ownership by construction; on any doubt it
     # returns None and the rebuild decides, exactly as before.
     assembled = _assemble_rings_from_chains(
-        graph["chains"], repaired, outline
+        graph["chains"], repaired, outline,
+        closed_single_ok=len(repaired) == 1,
+        unassigned_area=_holes_area,
     )
     if assembled is not None:
         return assembled
@@ -16763,6 +17075,18 @@ def _condition_tiling_for_emission(
         # rebuild's acceptance margin is not this stage's to move.
         owner = _tiling_side_label(face.representative_point(), repaired)
         if owner < 0:
+            # Stage Q: a face over the component's explicitly
+            # unassigned ground (or polygonize dust) has no owner
+            # by design — it is not a facet's face, and refusing
+            # it vetoed the whole rebuild for holed components
+            # exactly as it did in the crease corrector. A face
+            # over CLAIMED ground with no owner still refuses.
+            if _holes is not None and (
+                face.intersection(_holes).area >= 0.99 * face.area
+            ):
+                continue
+            if face.area < 1e-4:
+                continue
             if os.environ.get("ROOF_TRACE_CONDITIONING"):
                 print("[cond] rebuild rejected: unowned face", flush=True)
             return None
@@ -17863,10 +18187,65 @@ def _crease_correct_seam_tiling_inner(
                 "vs outline", round(outline.area, 2))
         return polygons
     buckets: list[list[Polygon]] = [[] for _ in polygons]
+    # Stage Q (hole-aware correction): ground the input tiling
+    # leaves explicitly UNASSIGNED (the resolve's dealt-out parts,
+    # carried through the surgery as pseudo-labels and dropped
+    # from its result) has no owner by design — a rebuilt face
+    # lying over it is not an arbitration failure, it is simply
+    # not any facet's face, and refusing it here vetoed every
+    # correction the pass had accepted (Miramar: the (5, 14)
+    # valley rebuild). Only MATERIAL unassigned ground excuses a
+    # face, and only a face lying (nearly) wholly over it; a
+    # straddling face keeps the ownership rule below, and a
+    # tiling that covers its outline sees no change at all.
+    _claimed = unary_union([p for p in polygons if not p.is_empty])
+    _hole_parts = [
+        part
+        for part in _polygon_parts(outline.difference(_claimed))
+        if part.area >= 0.10 and not part.buffer(-0.02).is_empty
+    ]
+    _holes = unary_union(_hole_parts) if _hole_parts else None
     for face in faces:
+        if face.area < 1e-4:
+            # Polygonize dust: chain lines crossing a hair outside
+            # the facet set mint sub-cm2 faces that own no
+            # territory and can belong to no facet; letting one
+            # veto the whole correction (Miramar: a <1e-6 m2 face
+            # 0.96 m from the nearest polygon, at the outline's
+            # edge) discards evidenced seam rebuilds over an
+            # artefact four orders of magnitude below the
+            # arbitration's own 0.25 m2 fidelity tolerance.
+            continue
+        if (
+            _holes is not None
+            and face.intersection(_holes).area >= 0.99 * face.area
+        ):
+            continue
         owner = _tiling_side_label(face.representative_point(), polygons)
         if owner < 0:
-            _ctrace("arbitration fail: unowned face")
+            _rep = face.representative_point()
+            _ctrace(
+                "arbitration fail: unowned face",
+                "area", round(face.area, 6),
+                "hole_overlap",
+                0.0
+                if _holes is None
+                else round(face.intersection(_holes).area, 3),
+                "rep", tuple(
+                    round(c, 2) for c in _rep.coords[0]
+                ),
+                "n_polys", len(polygons),
+                "min_dist",
+                round(
+                    min(
+                        p.distance(_rep)
+                        for p in polygons
+                        if not p.is_empty
+                    ),
+                    3,
+                ),
+                "wkt", face.wkt[:120],
+            )
             return polygons
         buckets[owner].append(face)
     corrected_polygons: list[Polygon] = []
@@ -22611,8 +22990,37 @@ def _labelled_attempt_once(
             ),
         },
     }
+    # Stage Q (hole-aware divergent): ground the resolve left
+    # explicitly UNASSIGNED (the surgery's pseudo-label) is not
+    # drawn, so a facet border facing it is a single line, not a
+    # doubled trace — yet the across-aware ruler reads it as one
+    # whenever another facet passes within 0.75 m beyond the hole
+    # (the facet "across" the segment is the hole, which has no
+    # boundary in the list). Appending the material unassigned
+    # ground as a dummy-plane region for THIS measurement only
+    # gives those segments their true across-side: coincident
+    # with the hole's border, they are excused exactly like any
+    # coincident seam; a segment floating off the hole's border
+    # still counts. The hull baseline it is compared against has
+    # no unassigned ground and is unchanged.
+    from shapely.ops import unary_union as _div_union
+
+    _div_polys = list(result)
+    _div_planes = list(ext_planes)
+    if parts_dropped:
+        _covered = _div_union(
+            [p for p in result if not p.is_empty]
+        )
+        _hole_parts = [
+            part
+            for part in _polygon_parts(outline.difference(_covered))
+            if part.area >= 0.10 and not part.buffer(-0.02).is_empty
+        ]
+        if _hole_parts:
+            _div_polys.append(_div_union(_hole_parts))
+            _div_planes.append((0.0, 0.0, 0.0))
     divergent = _divergent_seam_ft(
-        result, ext_planes, outline, curved=curved_map or None
+        _div_polys, _div_planes, outline, curved=curved_map or None
     )
     return result, totals, extension, divergent, gutters
 
@@ -22729,7 +23137,8 @@ def _labelled_drawing_attempt(
                 best[2]["discovered"]
             )
         return best
-    except Exception:  # noqa: BLE001 — the upgrade must never break a drawing
+    except Exception as exc:  # noqa: BLE001 — the upgrade must never break a drawing
+        _attempt_trace(f"labelled attempt exception: {exc!r}")
         return None
 
 
