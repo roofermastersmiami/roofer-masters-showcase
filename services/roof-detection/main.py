@@ -4650,6 +4650,29 @@ def _reseat_junction_vertices(
                         )
                         if best is None or move_c < best[0]:
                             best = (move_c, crossing)
+                    # Perimeter form (NW60's (0,4) chain end): the
+                    # junction sits ON the perimeter — facets 0 and
+                    # 3 both meet the outline there — and the strip
+                    # facet's two long borders are near-parallel, so
+                    # no triple point exists nearby (49.6 m away).
+                    # The seam's end then belongs where its own line
+                    # crosses its own perimeter, the two-facet seat
+                    # applied per pair.
+                    crossing = _pair_line_perimeter_crossing(
+                        plane_models[i],
+                        plane_models[j],
+                        i,
+                        j,
+                        graph["chains"],
+                        vertex,
+                    )
+                    if crossing is not None:
+                        move_c = math.hypot(
+                            crossing[0] - vertex[0],
+                            crossing[1] - vertex[1],
+                        )
+                        if best is None or move_c < best[0]:
+                            best = (move_c, crossing)
                 candidate = best[1] if best is not None else None
         else:
             candidate = _pair_line_perimeter_crossing(
@@ -4734,8 +4757,10 @@ def _reseat_junction_vertices(
 
 
 def _represent_island_facets(
-    polygons: list[Any], raw_facets: list[dict[str, Any]]
-) -> tuple[list[Any], list[dict[str, Any]], float, int]:
+    polygons: list[Any],
+    raw_facets: list[dict[str, Any]],
+    tiling_facet_count: int | None = None,
+) -> tuple[list[Any], list[dict[str, Any]], float, list[int]]:
     """Stage W item 2: the island/moat representation.
 
     Evidence (checked against the actual consumer, Dec 12 2026):
@@ -4780,6 +4805,28 @@ def _represent_island_facets(
             if Polygon(host.exterior.coords).covers(poly):
                 dropped[i] = j
                 break
+    # Covered form (NW60, measured): the emission conditioner can
+    # fill the host's hole before this site runs — the island then
+    # sits entirely INSIDE the host's filled polygon (facet 1 covers
+    # facet 2's whole 3.63 m^2; the tiling's hole was the island's
+    # 3.99 m^2 exterior plus the 1.33 m^2 moat). The serializer
+    # ships the overlap the certifier refuses (3.99 m^2). A tiling
+    # facet >= 99.5% covered by a larger facet is the same island
+    # after conditioning: drop it on the same terms.
+    if tiling_facet_count is not None:
+        for i, poly in enumerate(polygons):
+            if i in dropped or i >= tiling_facet_count:
+                continue
+            if poly is None or poly.is_empty or poly.geom_type != "Polygon":
+                continue
+            for j, host in enumerate(polygons):
+                if i == j or host is None or host.is_empty:
+                    continue
+                if host.geom_type != "Polygon" or host.area <= poly.area:
+                    continue
+                if poly.intersection(host).area >= 0.995 * poly.area:
+                    dropped[i] = j
+                    break
     island_area_sqft = 0.0
     for i in sorted(dropped):
         pitch = math.radians(float(raw_facets[i].get("pitch_degrees") or 0.0))
@@ -5620,6 +5667,22 @@ def _split_fitted_candidate(
     )
     if len(pool) < 2 * PROPOSAL_MIN_POINTS:
         return [candidate]
+    parent_model = candidate["model"]
+    pa, pb = (float(parent_model.coef_[0]), float(parent_model.coef_[1]))
+    pc = float(parent_model.intercept_)
+    parent_resid = np.abs(pool[:, 2] - (pa * pool[:, 0] + pb * pool[:, 1] + pc))
+    # The fan signature (fix41): the blob plane does NOT explain its
+    # own points tightly — adjacent fan triangles deviate ~0.15 m
+    # from the shared plane, so the pool's median residual sits far
+    # above the tight band. A candidate whose points its plane
+    # already explains tightly is one surface, whatever its normals
+    # do at the edges, and splitting it only re-deals the house
+    # (Stage W's first NW60 run: a split fired on a well-fitting
+    # candidate and the adjudication re-dealt the whole tiling).
+    # The precondition is stated in the pipeline's own currency:
+    # the parent must fail the proposal tight band on its own pool.
+    if float(np.median(parent_resid)) <= PROPOSAL_TIGHT_RESID_M:
+        return [candidate]
     normals = _local_normals(pool, np.arange(len(pool)))
     left = _split_by_normals(normals, floor=PROPOSAL_MIN_POINTS)
     if left is None:
@@ -5631,10 +5694,6 @@ def _split_fitted_candidate(
             return [candidate]
         model, inlier_mask = fitted
         sides.append((model, pool[mask][inlier_mask]))
-    parent_model = candidate["model"]
-    pa, pb = (float(parent_model.coef_[0]), float(parent_model.coef_[1]))
-    pc = float(parent_model.intercept_)
-    parent_resid = np.abs(pool[:, 2] - (pa * pool[:, 0] + pb * pool[:, 1] + pc))
     own_resid = np.full(len(pool), np.inf)
     for model, _inliers in sides:
         resid = np.abs(pool[:, 2] - model.predict(pool[:, :2]))
@@ -28178,7 +28237,16 @@ def _facets_from_local_points(
         raw_facets,
         _island_area_sqft,
         _dropped_indices,
-    ) = _represent_island_facets(boundary_polygons, raw_facets)
+    ) = _represent_island_facets(
+        boundary_polygons,
+        raw_facets,
+        tiling_facet_count=(
+            int(tiling_block["facet_count"])
+            if tiling_block.get("consumed_by_drawing")
+            and tiling_block.get("facet_count")
+            else None
+        ),
+    )
     if _dropped_indices:
         n_fitted_facets -= sum(
             1 for index in _dropped_indices if index < n_fitted_facets
