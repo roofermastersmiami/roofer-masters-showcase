@@ -6384,11 +6384,21 @@ def _fit_facets(
     # unassigned cells) and the union of the shipped facets covers
     # the segment's neighbourhood — there is no gap in the ground
     # or the labels. The refusal was the divergent ruler's
-    # across-probe going blind at the triple point (see
-    # _facet_across_segment's shared-border fallback). With that
-    # repaired, the split runs BY DEFAULT; ROOF_NO_SPLIT=1 is the
-    # kill-switch.
-    if not os.getenv("ROOF_NO_SPLIT"):
+    # across-probe going blind at the triple point, repaired by
+    # _facet_across_segment's shared-border fallback: with it, the
+    # tiling attempt's labelled rendering scores divergent 0.0 and
+    # the ruler change alone is verdict-identical on all ten
+    # houses. The default flip was TRIED and stood back down: with
+    # the split on, Miramar's shipped (standard-flow) drawing
+    # fails certification — the siblings' rings overlap by
+    # 2.98 m^2 (0.68% of the union, "not a partition") with 3 seam
+    # chains over the 0.30 m gate — and the split perturbs other
+    # houses' candidate sets (Ballantrae decertifies; Ave148,
+    # Hialeah and Maria change drawings; ledger 42 -> 40). The
+    # new blocker level is the shipped sibling rings' overlap in
+    # the hull rendering, documented in pro-comparison-fix44.
+    # The split therefore STAYS OPT-IN (ROOF_FAN_SPLIT=1).
+    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
         candidates = [
             refined
             for candidate in candidates
