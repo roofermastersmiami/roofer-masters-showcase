@@ -5425,6 +5425,131 @@ def _region_grow_proposals(
         assigned[seed] = True
 
 
+def _sub_candidate_acceptable(
+    built: dict[str, Any], inliers: np.ndarray, model: Any
+) -> bool:
+    """The small-facet evidence floors (the _lab_accepts tiers)
+    applied to one split-born candidate: standard tier (area >=
+    2.0 m^2, >= 40 points, rmse <= 0.08 m) or the small tier
+    (area >= 0.5 m^2, >= 16 points, rmse <= 0.035 m, density
+    >= 8 pts/m^2). Fewer points are excused by area, never by
+    fit quality."""
+    area = float(built["polygon"].area)
+    count = int(built["point_count"])
+    if area <= 0 or count <= 0 or len(inliers) == 0:
+        return False
+    resid = inliers[:, 2] - model.predict(inliers[:, :2])
+    rmse = float(np.sqrt(np.mean(resid**2)))
+    if (
+        area >= _LAB_DISC_MIN_AREA_M2
+        and count >= _LAB_DISC_MIN_POINTS
+        and rmse <= _LAB_DISC_MAX_RMSE_M
+    ):
+        return True
+    return (
+        area >= _LAB_SMALL_MIN_AREA_M2
+        and count >= _LAB_SMALL_MIN_POINTS
+        and rmse <= _LAB_SMALL_MAX_RMSE_M
+        and count / area >= _LAB_SMALL_MIN_DENSITY
+    )
+
+
+def _split_fitted_candidate(
+    candidate: dict[str, Any],
+    footprint: Polygon | None,
+    fit_clip_m: float,
+    depth: int = 0,
+) -> list[dict[str, Any]]:
+    """Stage W item 3: the sub-plane split test inside ONE fitted
+    (greedy) candidate.
+
+    fix41's fan trace: Miramar's fan triangles never form as
+    candidates — the fitted facets over the fan are 6.7-10 m^2
+    blobs spanning multiple pro triangles, because adjacent fan
+    triangles deviate <~0.15 m from a shared plane over ~2 m and
+    discovery's 0.30 m seed tolerance accepts the blob plane. The
+    split test fires ONLY inside a fitted candidate's own points:
+    partition them by local-normal direction (the quantity that
+    distinguishes fan triangles), refit each side tightly, and let
+    the split compete on the pipeline's own MDL currency — the
+    summed capped squared-residual gain over the pool against the
+    parent plane must beat one extra plane label
+    (PROPOSAL_LABEL_COST_POINTS at PROPOSAL_COST_TAU_M). Each
+    sub-candidate must also clear the small-facet evidence floors.
+    A genuinely single-plane pool gains ~0 and keeps its parent:
+    the MDL gate is the control, and Stage P's lesson (no global
+    proposer widening) is honoured — nothing outside fitted facets
+    is touched. Recursion depth <= 2 (the _propose_from_cluster
+    precedent). Sub-candidates stay INCUMBENTS: a stricter-gated
+    refinement of incumbent evidence, not proposals."""
+    if depth > 2:
+        return [candidate]
+    polygon = candidate["polygon"]
+    cluster = candidate["cluster"]
+    if polygon is None or polygon.is_empty or len(cluster) < 2 * PROPOSAL_MIN_POINTS:
+        return [candidate]
+    buffered = polygon.buffer(0.02)
+    pool = np.array(
+        [
+            point
+            for point in cluster
+            if buffered.covers(Point(float(point[0]), float(point[1])))
+        ]
+    )
+    if len(pool) < 2 * PROPOSAL_MIN_POINTS:
+        return [candidate]
+    normals = _local_normals(pool, np.arange(len(pool)))
+    left = _split_by_normals(normals, floor=PROPOSAL_MIN_POINTS)
+    if left is None:
+        return [candidate]
+    sides: list[tuple[Any, np.ndarray]] = []
+    for mask in (left, ~left):
+        fitted = _proposal_plane_fit(pool[mask], floor=PROPOSAL_MIN_POINTS)
+        if fitted is None:
+            return [candidate]
+        model, inlier_mask = fitted
+        sides.append((model, pool[mask][inlier_mask]))
+    parent_model = candidate["model"]
+    pa, pb = (float(parent_model.coef_[0]), float(parent_model.coef_[1]))
+    pc = float(parent_model.intercept_)
+    parent_resid = np.abs(pool[:, 2] - (pa * pool[:, 0] + pb * pool[:, 1] + pc))
+    own_resid = np.full(len(pool), np.inf)
+    for model, _inliers in sides:
+        resid = np.abs(pool[:, 2] - model.predict(pool[:, :2]))
+        own_resid = np.minimum(own_resid, resid)
+    tau = PROPOSAL_COST_TAU_M
+    gain = float(
+        np.sum(
+            np.minimum(1.0, (parent_resid / tau) ** 2)
+            - np.minimum(1.0, (own_resid / tau) ** 2)
+        )
+    )
+    if gain <= PROPOSAL_LABEL_COST_POINTS:
+        return [candidate]
+    built_all: list[tuple[dict[str, Any], np.ndarray, Any]] = []
+    for model, inliers in sides:
+        for built in _candidate_from_points(inliers, model, footprint, fit_clip_m):
+            built_all.append((built, inliers, model))
+    if len(built_all) < 2:
+        return [candidate]
+    if any(
+        not _sub_candidate_acceptable(built, inliers, model)
+        for built, inliers, model in built_all
+    ):
+        return [candidate]
+    _attempt_trace(
+        f"fitted-facet split accepted: pool {len(pool)} pts, "
+        f"MDL gain {gain:.1f} > {PROPOSAL_LABEL_COST_POINTS}, "
+        f"{len(built_all)} sub-candidates at depth {depth}"
+    )
+    out: list[dict[str, Any]] = []
+    for built, _inliers, _model in built_all:
+        out.extend(
+            _split_fitted_candidate(built, footprint, fit_clip_m, depth + 1)
+        )
+    return out
+
+
 def _local_proposal_candidates(
     points: np.ndarray,
     incumbents: list[dict[str, Any]],
@@ -5881,6 +6006,18 @@ def _fit_facets(
                     "azimuth": azimuth,
                 })
         remaining = remaining[~inliers]
+
+    # Stage W (item 3): the sub-plane split test inside the greedy
+    # loop's fitted candidates, before proposals are computed — the
+    # fan blobs are incumbent evidence, and the split is a
+    # stricter-gated refinement of that evidence (see
+    # _split_fitted_candidate). Proposals then judge orphanhood
+    # against the refined incumbents.
+    candidates = [
+        refined
+        for candidate in candidates
+        for refined in _split_fitted_candidate(candidate, footprint, fit_clip_m)
+    ]
 
     # Stage E (rebuild item 1): local proposals from the orphan
     # evidence — the points no greedy plane explains tightly. The
