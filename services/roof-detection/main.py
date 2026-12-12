@@ -19878,6 +19878,11 @@ def _fit_plane_lsq(
     )
 
 
+_DSM_BAND_REOPEN_POOLED_M = 1.0  # Stage V (fix41): a split cell
+# reopens for banded judging only when its best POOLED residual
+# exceeds this — the column signature (see _lab_resid_stack).
+
+
 def _dsm_cell_bands(
     sorted_zs: np.ndarray,
 ) -> tuple[float, float] | None:
@@ -20035,10 +20040,11 @@ def _lab_resid_stack(
     stack = np.stack(layers)
     if pooled_only or not layers:
         return stack
-    # Stage V (fix41): banded residuals for cells the pooled
-    # reading leaves unexplained. Where a cell's points split
-    # into height bands (_dsm_cell_bands) and NO plane explains
-    # the pooled median within the facet residual gate, each
+    # Stage V (fix41): banded residuals for cells whose pooled
+    # reading carries the column signature. Where a cell's
+    # points split into height bands (_dsm_cell_bands) and the
+    # pooled median sits over _DSM_BAND_REOPEN_POOLED_M from
+    # every plane, each
     # plane is instead judged against the band it explains —
     # the smaller of its residuals to the two band medians. The
     # guards are the discipline: a cell some plane already
@@ -20081,15 +20087,21 @@ def _lab_resid_stack(
                 banded_layers.append(banded)
             banded_stack = np.stack(banded_layers)
             banded_best = np.min(banded_stack, axis=0)
-            # A cell reopens only when the pooled reading
-            # explains NOTHING there and a band reading explains
-            # something: some plane must explain a band within
-            # the gate. A cell unexplained under both readings
-            # keeps its pooled residuals — no evidence either
-            # way is not a reason to move a border.
+            # A cell reopens only when the pooled reading is
+            # the COLUMN signature — its best pooled residual
+            # over _DSM_BAND_REOPEN_POOLED_M, metres not
+            # decimetres: a cell holding a surface plus a
+            # vertical column reads a median displaced by
+            # roughly half the column's span, while a cell a
+            # few decimetres unexplained is ordinary fit noise
+            # or curved-surface territory the existing machinery
+            # owns — and a band reading must explain a surface
+            # there (some plane within the gate). A cell
+            # unexplained under both readings keeps its pooled
+            # residuals: no evidence either way is not a reason
+            # to move a border.
             reopen = split_cells & (
-                pooled_best
-                > _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
+                pooled_best > _DSM_BAND_REOPEN_POOLED_M
             ) & (
                 banded_best
                 <= _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
