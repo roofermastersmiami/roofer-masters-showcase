@@ -4187,10 +4187,11 @@ def _condition_polygons_for_emission(
                 # conditioned rings on the certifier's ruler
                 # (_tiling_seam_pair_scores) against the rings
                 # that entered conditioning: a rebuild that leaves
-                # any pair's worst chain worse, or births a scored
-                # pair already over the gate, is refused and the
-                # legacy passes below take over — the same
-                # fallback a conditioner refusal has always had.
+                # any pair's worst chain materially worse, or
+                # births a scored pair already over the gate, is
+                # refused. Stage S (item 1): the refusal no longer
+                # falls through to the legacy passes below — see
+                # the fallback at the refusal site.
                 try:
                     _before = _tiling_seam_pair_scores(
                         polygons, seam_guard["planes"],
@@ -4223,6 +4224,51 @@ def _condition_polygons_for_emission(
                     )
                     if os.getenv("ROOF_GUARD_TRACE_ONLY"):
                         return tiling
+                    # Stage S (item 1): the guard-fallback redesign.
+                    # A refusal used to fall through to the legacy
+                    # passes below, which re-derive the drawing from
+                    # the fitted hulls. Measured at SW302 (fix38):
+                    # the legacy re-derivation shipped 163 vertices
+                    # of hull-era geometry and displaced the cover
+                    # junction (36.4 -> 50.9 ft) and hip the tiling
+                    # had matched — over a refusal whose worsened
+                    # pairs ((0,2) 0.419 -> 0.605, (1,4) 2.618 ->
+                    # 3.102) were ALREADY over the gate in the
+                    # input: the rebuild cost no chain its gate, it
+                    # only re-noded borders inside pairs that were
+                    # failing before it ran. (Shipping the raw input
+                    # rings instead was also measured: worse —
+                    # cover 52.0 ft, ~170 vertices, and Francisco's
+                    # rake displaced.) The fallback is now decided
+                    # by what the refusal is FOR:
+                    # - Every worsened pair was already over the
+                    #   gate in the input (no pair born over the
+                    #   gate, none crossed, no clean pair materially
+                    #   worsened): the conditioned tiling — the
+                    #   pipeline's own best drawing — ships.
+                    # - Anything else (Francisco's case: the rebuild
+                    #   BIRTHED its (1,3) pair at 2.241 m from a
+                    #   clean 0.000): the refusal stands and the
+                    #   legacy passes below take over, exactly as
+                    #   Stage R shipped them.
+                    _gate = _DRAWING_QUALITY_SEAM_GATE_M
+                    _only_pre_failed = all(
+                        _before.get(_p) is not None
+                        and _before[_p] > _gate
+                        for _p in _worse
+                    )
+                    if _only_pre_failed:
+                        _attempt_trace(
+                            "emission guard fallback: refusal "
+                            "covers only pairs already over the "
+                            "gate; shipping the conditioned tiling"
+                        )
+                        return tiling
+                    _attempt_trace(
+                        "emission guard fallback: refusal stands "
+                        "(a clean pair was born, crossed or "
+                        "materially worsened); legacy conditioning"
+                    )
                 except Exception as exc:  # noqa: BLE001 — guard never breaks emission
                     _attempt_trace(
                         f"emission no-worse guard stood down ({exc!r})"
@@ -7799,35 +7845,118 @@ def _inject_appendage_candidates(
         if _snapshot_union is not None:
             clipped = clipped.difference(_snapshot_union)
         for piece in _polygon_parts(clipped):
-            surface = float(piece.area) / cos_pitch * _SQFT_PER_SQM
-            if surface < MIN_FACET_AREA_SQFT:
-                continue
             pts_in = part_points
             if part_points is not None and len(part_points):
                 inside = contains_xy(
                     piece, part_points[:, 0], part_points[:, 1]
                 )
                 pts_in = part_points[inside]
-            rmse = 0.0
-            if pts_in is not None and len(pts_in):
-                residuals = np.abs(
-                    pts_in[:, 2]
-                    - (a * pts_in[:, 0] + b * pts_in[:, 1] + c)
+            if pts_in is None or not len(pts_in):
+                # Stage S (item 1): a piece with no evidence
+                # points inside it is a clip remnant of the
+                # appendage's hull, not a measured surface — the
+                # charter's currency is point support, and a
+                # zero-point facet draws borders no points own
+                # (SW302's north sliver: 0 points inside, its
+                # 7.2 m border with the main facet scored 2.134 m
+                # as a seam the roof does not have). The ground
+                # stays unassigned in the snapshot; the labelling
+                # deals it to the planes that explain it.
+                _attempt_trace(
+                    "appendage injection: skipped a piece with "
+                    "no support points inside it"
                 )
-                rmse = float(np.sqrt(np.mean(np.square(residuals))))
+                continue
+            residuals = np.abs(
+                pts_in[:, 2]
+                - (a * pts_in[:, 0] + b * pts_in[:, 1] + c)
+            )
+            rmse = float(np.sqrt(np.mean(np.square(residuals))))
+            rec_a, rec_b, rec_c = a, b, c
+            rec_rmse = rmse
+            rec_cos = cos_pitch
+            rec_pitch = pitch
+            if len(pts_in) >= _LAB_DISC_MIN_POINTS:
+                # Stage S (item 1): the piece's own-plane audit.
+                # A growth piece is the appendage hull's territory,
+                # and a hull spans whatever the appendage's support
+                # touches — including ground whose surface is NOT
+                # the appendage's (SW302's west piece: 47 support
+                # points at rmse 0.108 m on the cover plane that
+                # fit their own 17.5-degree plane at ~0.02 m — a
+                # pitched section of the main roof the hull swept
+                # in, whose borders then scored as cover seams
+                # metres off every ruler). When the piece's points
+                # fit their own plane at discovery grade while the
+                # appendage plane's fit is materially worse, and
+                # the two planes are genuinely different surfaces
+                # (the refit guard: not the same face re-measured),
+                # the piece enters as its own facet on its own
+                # plane; the labelling and surgery then deal its
+                # borders against the planes that actually meet
+                # there. A piece that fits the appendage plane the
+                # way the appendage's own pieces do (~0.03 m) never
+                # fires this.
+                oa, ob, oc, own_rmse = _fit_plane_lsq(pts_in)
+                if (
+                    own_rmse <= _LAB_DISC_MAX_RMSE_M
+                    and rmse >= 0.08
+                    and rmse - own_rmse >= 0.05
+                ):
+                    own_pitch = math.degrees(
+                        math.atan(math.hypot(oa, ob))
+                    )
+                    _n1 = np.array([-a, -b, 1.0])
+                    _n2 = np.array([-oa, -ob, 1.0])
+                    _angle = math.degrees(math.acos(float(np.clip(
+                        _n1 @ _n2
+                        / (np.linalg.norm(_n1) * np.linalg.norm(_n2)),
+                        -1.0, 1.0,
+                    ))))
+                    _offset = float(np.mean(np.abs(
+                        (oa - a) * pts_in[:, 0]
+                        + (ob - b) * pts_in[:, 1]
+                        + (oc - c)
+                    )))
+                    if (
+                        own_pitch <= _LAB_DISC_MAX_PITCH_DEG
+                        and (
+                            _angle >= _LAB_REFIT_ANGLE_DEG
+                            or _offset >= _LAB_REFIT_OFFSET_M
+                        )
+                    ):
+                        rec_a, rec_b, rec_c = oa, ob, oc
+                        rec_rmse = own_rmse
+                        rec_pitch = own_pitch
+                        rec_cos = max(
+                            math.cos(math.atan(math.hypot(oa, ob))),
+                            1e-6,
+                        )
+                        _attempt_trace(
+                            "appendage injection: piece re-founded "
+                            "on its own plane (appendage rmse "
+                            f"{rmse:.3f} -> own {own_rmse:.3f}, "
+                            f"pitch {own_pitch:.1f} deg)"
+                        )
+            surface = float(piece.area) / rec_cos * _SQFT_PER_SQM
+            if surface < MIN_FACET_AREA_SQFT:
+                continue
             raw_facets.append({
                 "id": f"facet-{len(raw_facets) + 1}",
-                "point_count": int(len(pts_in)) if pts_in is not None else 0,
-                "fit_rmse_m": round(rmse, 4),
-                "pitch_degrees": round(pitch, 2),
-                "pitch_rise_per_12": round(math.hypot(a, b) * 12.0, 2),
+                "point_count": int(len(pts_in)),
+                "fit_rmse_m": round(rec_rmse, 4),
+                "pitch_degrees": round(rec_pitch, 2),
+                "pitch_rise_per_12": round(
+                    math.hypot(rec_a, rec_b) * 12.0, 2
+                ),
                 "azimuth_degrees": round(
-                    (math.degrees(math.atan2(-a, -b)) + 360.0) % 360.0, 1
+                    (math.degrees(math.atan2(-rec_a, -rec_b)) + 360.0)
+                    % 360.0, 1
                 ),
                 "area_sqft": round(surface, 1),
                 "squares": round(surface / 100.0, 3),
                 "plane_model": {
-                    "z_equals_ax_plus_by_plus_c": [a, b, c]
+                    "z_equals_ax_plus_by_plus_c": [rec_a, rec_b, rec_c]
                 },
                 "boundary_xy": [
                     list(coord) for coord in piece.exterior.coords
