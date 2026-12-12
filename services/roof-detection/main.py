@@ -6418,7 +6418,10 @@ def _fit_facets(
             # the cap — the siblings jointly hold the parent's
             # single RANSAC slot, so the split can never push an
             # unrelated incumbent (or the second sibling) out of
-            # the resolution the parent would have entered.
+            # the resolution the parent would have entered. A
+            # candidate whose family already holds a slot is
+            # admitted on that slot; only a candidate needing a
+            # NEW slot is refused at the cap.
             _units = 0
             _seen_groups: set = set()
             for _record in resolved:
@@ -6430,7 +6433,8 @@ def _fit_facets(
                         continue
                     _seen_groups.add(_g)
                 _units += 1
-            if _units >= MAX_PLANES:
+            _cand_group = candidate.get("_split_group")
+            if _units >= MAX_PLANES and _cand_group not in _seen_groups:
                 continue
         polygon: Polygon = candidate["polygon"]
         pitch = float(candidate["pitch"])
