@@ -7719,9 +7719,28 @@ def _inject_appendage_candidates(
     a, b, c = plane
     cos_pitch = max(math.cos(math.atan(math.hypot(a, b))), 1e-6)
     pitch = math.degrees(math.atan(math.hypot(a, b)))
+    # The candidate may only claim ground the frozen snapshot
+    # leaves UNASSIGNED: the growth territory inside the
+    # footprint overlaps fitted facets' snapshot polygons
+    # wherever their hulls overhang the appendage's evidence,
+    # and appending overlapping polygons breaks the partition
+    # invariant the labelling and surgery rely on — measured on
+    # SW302's first injection, whose un-clipped pieces re-dealt
+    # the main house (facet 0: 768 -> 1,009 sq ft) and took the
+    # shipped seams from 2 chains over gate to 7.
+    _snapshot_union = None
+    _snap_polys = adjudicated.get("polygons")
+    if _snap_polys:
+        _nonempty = [p for p in _snap_polys if p is not None and not p.is_empty]
+        if _nonempty:
+            from shapely.ops import unary_union as _uu
+
+            _snapshot_union = _uu(_nonempty)
     added: list[tuple[Polygon, float]] = []
     for part, _surface, part_points in growth_parts:
         clipped = part.intersection(footprint)
+        if _snapshot_union is not None:
+            clipped = clipped.difference(_snapshot_union)
         for piece in _polygon_parts(clipped):
             surface = float(piece.area) / cos_pitch * _SQFT_PER_SQM
             if surface < MIN_FACET_AREA_SQFT:
