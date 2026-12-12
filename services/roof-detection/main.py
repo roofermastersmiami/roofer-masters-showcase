@@ -20011,6 +20011,7 @@ def _lab_resid_stack(
     grid: _DsmGrid,
     masks: list[np.ndarray | None] | None = None,
     curved: dict[int, dict[str, Any]] | None = None,
+    pooled_only: bool = False,
 ) -> np.ndarray:
     """Per-index absolute-residual layers over the DSM grid — the
     shared currency of the labelling competition (label grid,
@@ -20031,7 +20032,54 @@ def _lab_resid_stack(
         if masks is not None and masks[i] is not None:
             layer = np.where(masks[i], layer, np.inf)
         layers.append(layer)
-    return np.stack(layers)
+    stack = np.stack(layers)
+    if pooled_only or not layers:
+        return stack
+    # Stage V (fix41): banded residuals for cells the pooled
+    # reading leaves unexplained. Where a cell's points split
+    # into height bands (_dsm_cell_bands) and NO plane explains
+    # the pooled median within the facet residual gate, each
+    # plane is instead judged against the band it explains —
+    # the smaller of its residuals to the two band medians. The
+    # pooled-unexplained guard is the discipline: a cell some
+    # plane already explains keeps its pooled residuals for
+    # every plane, so a stray low band can never reopen a
+    # settled cell, and a genuine two-surface cell (both planes
+    # near a band) is decided by the bands the surfaces
+    # actually form rather than a median between them. This
+    # stack is the label competition's currency (label choice,
+    # smoothing, cleanup); the best-residual FIELD the
+    # discovery stages seed from stays pooled (see
+    # _lab_label_grid), because seeding must keep reading the
+    # unexplained map it always read.
+    band_lo = getattr(grid, "z_band_lo", None)
+    if band_lo is not None:
+        split_cells = np.isfinite(band_lo)
+        if split_cells.any():
+            pooled_best = np.min(stack, axis=0)
+            reopen = split_cells & (
+                pooled_best
+                > _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
+            )
+            if reopen.any():
+                for i, (a, b, c) in enumerate(planes):
+                    if curved is not None and i in curved:
+                        surf = _curved_surface_z(curved[i], xs, ys)
+                        banded = np.minimum(
+                            np.abs(surf - band_lo),
+                            np.abs(surf - grid.z_band_hi),
+                        )
+                    else:
+                        pred = a * xs + b * ys + c
+                        banded = np.minimum(
+                            np.abs(pred - band_lo),
+                            np.abs(pred - grid.z_band_hi),
+                        )
+                    if masks is not None and masks[i] is not None:
+                        banded = np.where(
+                            masks[i], banded, np.inf)
+                    stack[i] = np.where(reopen, banded, stack[i])
+    return stack
 
 
 def _lab_label_grid(
@@ -20052,48 +20100,20 @@ def _lab_label_grid(
     if not planes or not valid.any():
         return labels, best
     resid = _lab_resid_stack(planes, grid, masks, curved)
-    best_vals = np.min(resid, axis=0)
     choice = np.argmin(resid, axis=0)
-    # Stage V (fix41): banded choice for cells the pooled reading
-    # leaves unexplained. Where a cell's points split into
-    # height bands (_dsm_cell_bands) and NO plane explains the
-    # pooled median within the facet residual gate, the cell's
-    # LABEL is chosen against the band each plane explains (the
-    # smaller of its residuals to the two band medians) instead
-    # of the pooled median no plane explains — at NW60 the
-    # pooled argmin coin-flipped the (1,2) corridor cells
-    # between facets (pooled residuals 3–7 m to BOTH planes)
-    # while the low band fit facet 1 at 0.00–0.07 m, and the
-    # dealt border staircased 2.2 m off the seam line. The
-    # discipline is deliberate and narrow: only the label choice
-    # changes, only in pooled-unexplained split cells. The
-    # returned best residual stays the pooled field, so the
-    # discovery/split stages keep seeding from exactly the
-    # unexplained map they always read, and the smoothing and
-    # cleanup passes (which read _lab_resid_stack directly)
-    # keep their pooled costs.
-    band_lo = getattr(grid, "z_band_lo", None)
-    if band_lo is not None:
-        reopen = np.isfinite(band_lo) & (
-            best_vals > _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
-        )
-        if reopen.any():
-            xs, ys = grid.centres()
-            banded = resid.copy()
-            for i, (a, b, c) in enumerate(planes):
-                if curved is not None and i in curved:
-                    pred = _curved_surface_z(curved[i], xs, ys)
-                else:
-                    pred = a * xs + b * ys + c
-                layer = np.minimum(
-                    np.abs(pred - band_lo),
-                    np.abs(pred - grid.z_band_hi),
-                )
-                if masks is not None and masks[i] is not None:
-                    layer = np.where(masks[i], layer, np.inf)
-                banded[i] = np.where(reopen, layer, resid[i])
-            choice = np.where(
-                reopen, np.argmin(banded, axis=0), choice)
+    # Stage V (fix41): the returned best residual is the POOLED
+    # field even though the label choice above reads the banded
+    # stack — the discovery and split stages seed their
+    # candidates from this field's unexplained map (cells over
+    # the seed tolerance), and that map is the baseline's
+    # contract: banding it shrank the very territory the split
+    # stage exists to reach (the phase5f wing face stopped being
+    # discovered on the Miramar capture). Labels follow the
+    # surfaces the points form; seeding follows the pooled
+    # unexplained map, exactly as before.
+    pooled = _lab_resid_stack(
+        planes, grid, masks, curved, pooled_only=True)
+    best_vals = np.min(pooled, axis=0)
     labels[valid] = choice[valid]
     best[valid] = best_vals[valid]
     return labels, best
