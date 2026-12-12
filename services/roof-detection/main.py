@@ -18059,6 +18059,15 @@ def _crease_correct_seam_tiling_inner(
         return 1.0, 0.0
 
     changed = False
+    # Stage T (item 2): snapshot every chain's verts before the
+    # move loop so the scoped application below can tell exactly
+    # which chains the evidence moved (both acceptance paths —
+    # classic and surgery — write chain["verts"] only on
+    # acceptance, with the junction endpoints anchored).
+    _verts_before = {
+        id(chain): [tuple(v) for v in chain["verts"]]
+        for chain in chains
+    }
     for chain in chains:
         verts = [tuple(v) for v in chain["verts"]]
         pair = chain["pair"]
@@ -18983,6 +18992,380 @@ def _crease_correct_seam_tiling_inner(
                     round(0.10 * original.area + 0.25, 2))
             return polygons
         corrected_polygons.append(candidate)
+    # Stage T (item 2): SEGMENT-SCOPED APPLICATION. The rebuild
+    # above re-derives EVERY facet's ring from the chain graph —
+    # noding and micro-segment contraction re-draw borders no
+    # evidence moved, at graph fidelity rather than ring
+    # fidelity. Measured at SW302: the (1,4) surgery rebuild
+    # reaches 0.216 m on the certifier's ruler, but the same
+    # rebuild re-derives the untouched (1,2) border at 0.199 m
+    # (input: 0.044) and the guard refuses the whole correction
+    # for collateral it can see but the moves never caused. The
+    # scoped form applies each accepted move as a LOCAL RING
+    # REPLACEMENT, one chain at a time: in each of the chain's
+    # two facets, the ring's border arc between the chain's
+    # junction endpoints is replaced by the corrected chain line
+    # itself — the same polyline on both sides, so the shared
+    # border coincides by construction, and every vertex outside
+    # the replaced arcs is the input's own (an unmoved pair's
+    # border is byte-identical, so its certifier score cannot
+    # move; a junction neighbour's corner is never re-dealt,
+    # because only the pair's two arcs change). Both move paths
+    # anchor the junction endpoints, so a moved chain meets its
+    # unmoved neighbours at the same points the input rings
+    # already share. The whole-tiling rebuild above remains the
+    # oracle of last resort: it is what ships when no chain's
+    # replacement can be applied, and the guard below judges it
+    # exactly as before.
+    #
+    # Each chain's deal is transactional and stands or falls on
+    # its own: a deal that would split a facet is dropped, and
+    # every kept deal must pass the Stage R no-worse test — the
+    # guard's own materiality rule (_seam_pair_worsenings
+    # against the corrector's input scores), applied to the
+    # cumulative scoped tiling. That per-chain test is what the
+    # whole-tiling scope could never express: at SW302 the
+    # corrector's corridor ruler accepts the (0,2) classic move
+    # (its separation deviation improves 0.505 -> 0.466) while
+    # the certifier's fused-line ruler scores the moved chain
+    # worse (0.331 -> 0.407) — the guard's rule decides, the
+    # (0,2) deal is dropped by it, and the (1,4) surgery the
+    # guard accepts ships. The guard block below then judges
+    # the final tiling exactly as before, unchanged.
+    _moved_chains = []
+    for chain in chains:
+        _pair = chain["pair"]
+        if len(_pair) != 2 or -1 in _pair:
+            continue
+        _before_v = _verts_before.get(id(chain))
+        _after_v = [tuple(v) for v in chain["verts"]]
+        if _before_v is not None and _before_v != _after_v:
+            _ci, _cj = sorted(_pair)
+            _moved_chains.append((_ci, _cj, _before_v, _after_v))
+    if _moved_chains:
+        try:
+            _scoped = list(polygons)
+            _applied = 0
+            _dropped = 0
+            _touched = [0.0] * len(polygons)
+            _base_scores = None
+            def _run_replace(ring_poly, a_pt, b_pt, new_pts, old_line):
+                """Replace ring_poly's border arc between the
+                chain's endpoints a_pt/b_pt with new_pts (the
+                corrected chain line, in a_pt -> b_pt order) and
+                return the new polygon, or None when the arc
+                cannot be identified unambiguously.
+
+                The chain's endpoints are graph junctions: where
+                a chain meets the outline, the junction is the
+                border line's crossing of the outline, which can
+                sit centimetres past the rings' own corner vertex
+                (measured at SW302: 4.3 cm). Each endpoint is
+                therefore inserted into the ring at its nearest
+                edge (the same graph point on both facets' rings,
+                so the junction stays shared), the shared arc is
+                the one whose interior vertices lie on the drawn
+                chain line, and the rest of the ring is
+                untouched."""
+                coords = [
+                    tuple(c) for c in ring_poly.exterior.coords
+                ][:-1]
+                if len(coords) < 3:
+                    return None
+
+                def _insert(pt):
+                    # Index of the vertex AFTER which pt is
+                    # inserted (or of pt's own vertex when it
+                    # already is one, within 1e-4 m).
+                    for k, c in enumerate(coords):
+                        if math.hypot(
+                            c[0] - pt[0], c[1] - pt[1]
+                        ) <= 1e-4:
+                            return k, True
+                    best_k, best_d = None, 0.10
+                    n = len(coords)
+                    for k in range(n):
+                        p = coords[k]
+                        q = coords[(k + 1) % n]
+                        vx, vy = q[0] - p[0], q[1] - p[1]
+                        wx, wy = pt[0] - p[0], pt[1] - p[1]
+                        seg2 = vx * vx + vy * vy
+                        t = (
+                            0.0
+                            if seg2 <= 0.0
+                            else max(
+                                0.0,
+                                min(
+                                    1.0,
+                                    (wx * vx + wy * vy) / seg2,
+                                ),
+                            )
+                        )
+                        d = math.hypot(
+                            wx - t * vx, wy - t * vy
+                        )
+                        if d < best_d:
+                            best_k, best_d = k, d
+                    if best_k is None:
+                        return None, False
+                    return best_k, False
+
+                ins_a = _insert(a_pt)
+                ins_b = _insert(b_pt)
+                if ins_a[0] is None or ins_b[0] is None:
+                    return None
+                # Insert b first when it sits later in the ring
+                # so a's index stays valid; both insertions are
+                # recorded as (vertex index after which to add,
+                # point) and applied in descending index order.
+                todo = []
+                if not ins_a[1]:
+                    todo.append((ins_a[0], tuple(a_pt)))
+                if not ins_b[1]:
+                    todo.append((ins_b[0], tuple(b_pt)))
+                # Apply in descending index order so earlier
+                # indices stay valid; points sharing one edge are
+                # ordered along it (farther from the edge's start
+                # vertex inserted first, so the nearer one lands
+                # closer to the vertex).
+                todo.sort(
+                    key=lambda item: (
+                        -item[0],
+                        -math.hypot(
+                            item[1][0] - coords[item[0]][0],
+                            item[1][1] - coords[item[0]][1],
+                        ),
+                    )
+                )
+                for k, pt in todo:
+                    coords.insert(k + 1, pt)
+
+                def _locate(pt):
+                    for k, c in enumerate(coords):
+                        if math.hypot(
+                            c[0] - pt[0], c[1] - pt[1]
+                        ) <= 1e-4:
+                            return k
+                    return None
+
+                ka = _locate(a_pt)
+                kb = _locate(b_pt)
+                if ka is None or kb is None or ka == kb:
+                    return None
+                n = len(coords)
+
+                def _walk(k_from, k_to):
+                    out = []
+                    k = k_from
+                    while True:
+                        out.append(coords[k])
+                        if k == k_to:
+                            return out
+                        k = (k + 1) % n
+
+                span_ab = _walk(ka, kb)  # ring direction, a -> b
+                span_ba = _walk(kb, ka)  # ring direction, b -> a
+
+                def _arc_cost(arc):
+                    if len(arc) <= 2:
+                        return 0.0
+                    return max(
+                        old_line.distance(Point(p))
+                        for p in arc[1:-1]
+                    )
+
+                cost_ab = _arc_cost(span_ab)
+                cost_ba = _arc_cost(span_ba)
+                if min(cost_ab, cost_ba) > 0.05:
+                    return None
+                # The corrected line's endpoints are the CHAIN's
+                # graph vertices (rounded to the graph's 1e-7
+                # grid), but this ring's own junction vertices are
+                # the tiling's exact floats, shared bit-for-bit
+                # with the neighbouring rings the tiling was
+                # polygonized from. Building the loop from the
+                # graph-rounded endpoints leaves every OTHER
+                # border of this facet meeting its neighbour at
+                # one endpoint only — a wedge gap up to 1e-7 m
+                # wide that splits the union into a MultiPolygon
+                # and collapses the scorer's graph (measured at
+                # SW302: facet 0's ridge, shared with facet 1,
+                # degraded to a point touch, the ridge chain
+                # re-labelled perimeter, pairs (0,1)/(1,2)
+                # unscored and a phantom (0,3) born). The loop
+                # therefore runs endpoint-to-endpoint on the
+                # RING'S OWN located vertices; only the line's
+                # interior points are the chain's (identical
+                # floats on both pair members' rings).
+                line_pts = (
+                    [coords[ka]]
+                    + [tuple(p) for p in new_pts[1:-1]]
+                    + [coords[kb]]
+                )
+                # Build the new loop IN THE RING'S OWN DIRECTION
+                # and rotate it to start at the input ring's
+                # first vertex: the seam scorer's chain extraction
+                # is sensitive to ring parameterization (a pure
+                # re-serialization of facet 1's ring, geometry
+                # unchanged, flipped the untouched (1,2) chain's
+                # extracted direction and its binned score
+                # 0.044 -> 0.155 at SW302), so a replacement that
+                # preserves the ring's start and direction leaves
+                # every other chain's measurement where it was.
+                if cost_ab <= cost_ba:
+                    # The shared border runs a -> b in ring
+                    # direction: new line (a -> b) + the far
+                    # span's interior (b -> a).
+                    loop = line_pts + span_ba[1:-1]
+                else:
+                    # The shared border runs b -> a in ring
+                    # direction: the far span (a -> b, its last
+                    # point dropped) + the new line reversed
+                    # (b -> a, its last point dropped).
+                    loop = span_ab[:-1] + list(
+                        reversed(line_pts)
+                    )[:-1]
+                deduped = [
+                    p for k, p in enumerate(loop)
+                    if k == 0 or p != loop[k - 1]
+                ]
+                if len(deduped) < 3:
+                    return None
+                origin = tuple(ring_poly.exterior.coords[0])
+                start_k = min(
+                    range(len(deduped)),
+                    key=lambda k: math.hypot(
+                        deduped[k][0] - origin[0],
+                        deduped[k][1] - origin[1],
+                    ),
+                )
+                deduped = deduped[start_k:] + deduped[:start_k]
+                try:
+                    poly = Polygon(deduped)
+                except Exception:  # noqa: BLE001
+                    return None
+                if (
+                    poly.is_empty
+                    or not poly.is_valid
+                    or poly.geom_type != "Polygon"
+                ):
+                    return None
+                return poly
+
+            for _ci, _cj, _old_v, _new_v in _moved_chains:
+                _old_line = LineString(_old_v)
+                _trial = list(_scoped)
+                _trial_touched = list(_touched)
+                _deal_ok = True
+                for _idx in (_ci, _cj):
+                    _cand = _run_replace(
+                        _trial[_idx],
+                        tuple(_new_v[0]),
+                        tuple(_new_v[-1]),
+                        [tuple(v) for v in _new_v],
+                        _old_line,
+                    )
+                    if _cand is None:
+                        _ctrace(
+                            "scoped application: chain",
+                            (_ci, _cj), "dropped — border arc "
+                            "not identifiable in facet", _idx,
+                        )
+                        _deal_ok = False
+                        break
+                    _trial_touched[_idx] += abs(
+                        _cand.area - _trial[_idx].area
+                    )
+                    _trial[_idx] = _dedupe_ring_points(_cand)
+                if not _deal_ok:
+                    _dropped += 1
+                    continue
+                if not os.getenv("ROOF_GUARD_TRACE_ONLY"):
+                    if _base_scores is None:
+                        _base_scores = _tiling_seam_pair_scores(
+                            polygons, planes, pitches, points,
+                            step_from_index=step_from_index,
+                            curved=curved,
+                        )
+                    _trial_scores = _tiling_seam_pair_scores(
+                        _trial, planes, pitches, points,
+                        step_from_index=step_from_index,
+                        curved=curved,
+                    )
+                    _worse = _seam_pair_worsenings(
+                        _base_scores, _trial_scores
+                    )
+                    if _worse:
+                        _ctrace(
+                            "scoped application: chain",
+                            (_ci, _cj),
+                            "dropped by the no-worse test",
+                            [(
+                                p,
+                                None
+                                if _base_scores.get(p) is None
+                                else round(_base_scores[p], 3),
+                                round(_trial_scores[p], 3),
+                            ) for p in _worse],
+                        )
+                        _attempt_trace(
+                            "scoped trial pair map: "
+                            f"before={ {p: round(s, 3) for p, s in sorted(_base_scores.items())} } "
+                            f"after={ {p: round(s, 3) for p, s in sorted(_trial_scores.items())} }"
+                        )
+                        _dropped += 1
+                        continue
+                _scoped = _trial
+                _touched = _trial_touched
+                _applied += 1
+            if _applied:
+                # Final structural sanity on the scoped tiling:
+                # every facet valid and non-empty, no facet
+                # shrunk past the remaining-fraction floor, area
+                # movement within its zone exposure, ring-point
+                # cap. (Single-part was enforced per deal.)
+                _sane = True
+                for _idx, _cand in enumerate(_scoped):
+                    _orig = polygons[_idx]
+                    if (
+                        _cand.is_empty
+                        or not _cand.is_valid
+                        or _cand.area
+                        < MIN_FACET_REMAINING_FRACTION * _orig.area
+                        - 1e-9
+                        or abs(_cand.area - _orig.area)
+                        > _touched[_idx] + 0.05
+                        or len(_ring_coords(_cand))
+                        > EMISSION_MAX_RING_POINTS
+                    ):
+                        _ctrace(
+                            "scoped application: facet", _idx,
+                            "fails final sanity (area",
+                            round(_cand.area, 2), "orig",
+                            round(_orig.area, 2), "touched",
+                            round(_touched[_idx], 2), ")",
+                        )
+                        _sane = False
+                        break
+                if _sane:
+                    _ctrace(
+                        "scoped application: ships", _applied,
+                        "chain(s),", _dropped, "dropped"
+                    )
+                    corrected_polygons = _scoped
+                else:
+                    _ctrace(
+                        "scoped application: final sanity "
+                        "failed; the whole-tiling rebuild stands"
+                    )
+            elif _dropped:
+                _ctrace(
+                    "scoped application: every moved chain "
+                    "dropped; the whole-tiling rebuild stands "
+                    "for the guard"
+                )
+        except Exception as exc:  # noqa: BLE001 — scoping must never break the corrector
+            _ctrace("scoped application stood down", repr(exc))
     # Stage R (item 1): the no-worse guard. The arbitration above
     # judges the rebuild structurally (coverage, ownership, area
     # band, ring-point cap) — but a rebuild can pass every
