@@ -17645,7 +17645,19 @@ def _strip_ring_excursions(polygon: Polygon) -> Polygon:
     the conditioned rings had drawn exactly on the planes' line.
     A sub-ring enclosing real area is a genuine point-connected
     lobe, not an excursion: it is kept, and downstream repair
-    keeps owning it as it always has."""
+    keeps owning it as it always has.
+
+    Stage V (fix41): the rebuild below must carry the polygon's
+    INTERIOR rings. A holed facet — an island facet inside it,
+    or ground the surgery left explicitly unassigned — whose
+    exterior carries an excursion otherwise comes back as its
+    bare exterior and swallows its holes whole: measured at
+    NW60, where facet 1's conditioned polygon (75.74 m2, two
+    interior rings) returned from this pass at 81.06 m2 with no
+    interiors, covering facet 2 entirely and failing the
+    certifier's partition check (rings overlapping 3.99 m2).
+    The excursion lives on the exterior ring; the holes are not
+    its to drop."""
     ring = _ring_coords(polygon)
     if len(ring) < 4:
         return polygon
@@ -17686,7 +17698,12 @@ def _strip_ring_excursions(polygon: Polygon) -> Polygon:
             break
     if not changed or len(ring) < 3:
         return polygon
-    candidate = Polygon(ring)
+    candidate = Polygon(
+        ring,
+        holes=[
+            list(interior.coords) for interior in polygon.interiors
+        ],
+    )
     if candidate.is_empty or not candidate.is_valid:
         return polygon
     return candidate
