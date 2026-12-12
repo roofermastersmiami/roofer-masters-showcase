@@ -4513,7 +4513,7 @@ def _reseat_junction_vertices(
     sits further than the seam gate from an incident pair's line
     (the cheap geometric pre-filter), and a move is only ACCEPTED
     cumulatively: polygons stay valid, no polygon's area leaves
-    [0.5x, 1.10x] of its pre-move area, total pairwise overlap does
+    [0.90x, 1.10x] of its pre-move area, total pairwise overlap does
     not grow, the materiality no-worse guard on the certifier's ruler
     is empty, and at least one incident pair improves materially or
     crosses the gate downward. Deterministic: junctions are visited
@@ -4713,8 +4713,16 @@ def _reseat_junction_vertices(
             if moved_poly.is_empty or not moved_poly.is_valid:
                 intact = False
                 break
+            # The area band is TIGHT (0.90x), not the surgery
+            # band: a re-seat is a vertex slide, not a territory
+            # re-deal. Measured (Stage W): Ave148's legitimate
+            # (0,6) seat changed facet areas by -0.2% and -5.2%;
+            # SYN-001's perimeter slide halved a facet (0.503x)
+            # while improving its seam — a different drawing, not
+            # a corrected seat, and the corpus verifier scored the
+            # facet displaced.
             if (
-                moved_poly.area < 0.5 * original.area - 1e-9
+                moved_poly.area < 0.90 * original.area - 1e-9
                 or moved_poly.area > 1.10 * original.area + 1e-9
             ):
                 intact = False
@@ -28249,6 +28257,8 @@ def _facets_from_local_points(
     # the seam guard uses. The island pass may drop facets, so it
     # runs before facet_surfaces is captured and the caller-visible
     # step boundary is adjusted for dropped fitted facets.
+    # ROOF_NO_RESEAT=1 is the bisection kill-switch for item 1
+    # (diagnosability precedent, Stage P).
     _guard_planes = [
         tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
         for facet in raw_facets
@@ -28259,14 +28269,15 @@ def _facets_from_local_points(
         for index, facet in enumerate(raw_facets)
         if facet.get("_surface") is not None
     } or None
-    boundary_polygons = _reseat_junction_vertices(
-        boundary_polygons,
-        _guard_planes,
-        _guard_pitches,
-        unique_points,
-        step_from_index=n_fitted_facets,
-        curved=_guard_curved,
-    )
+    if not os.getenv("ROOF_NO_RESEAT"):
+        boundary_polygons = _reseat_junction_vertices(
+            boundary_polygons,
+            _guard_planes,
+            _guard_pitches,
+            unique_points,
+            step_from_index=n_fitted_facets,
+            curved=_guard_curved,
+        )
     (
         boundary_polygons,
         raw_facets,
