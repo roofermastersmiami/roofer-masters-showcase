@@ -4138,6 +4138,7 @@ def _tidy_ring(polygon: Polygon) -> Polygon:
 def _condition_polygons_for_emission(
     polygons: list[Polygon],
     exact_tiling: bool = False,
+    seam_guard: dict[str, Any] | None = None,
 ) -> list[Polygon]:
     """Rework fitted facet polygons into geometry the CRM drawing path
     accepts as-is (see the EMISSION_* constants): valid disjoint rings
@@ -4172,7 +4173,64 @@ def _condition_polygons_for_emission(
         # for every house — rather than ship no drawing at all.
         tiling = _condition_tiling_for_emission(polygons)
         if tiling is not None:
-            return tiling
+            if seam_guard is not None and len(
+                seam_guard["planes"]
+            ) == len(polygons):
+                # Stage R (item 1): the no-worse guard, emission
+                # site. The tiling conditioner rebuilds rings on
+                # the polygonize graph; its own arbitration is
+                # structural, and at Francisco (Stage Q) it
+                # accepted a rebuild whose (1,3) border shipped as
+                # a corner-cutting segment 1.835 m off its plane
+                # line — the last pass of the composition that
+                # cost the house its certification. Judge the
+                # conditioned rings on the certifier's ruler
+                # (_tiling_seam_pair_scores) against the rings
+                # that entered conditioning: a rebuild that leaves
+                # any pair's worst chain worse, or births a scored
+                # pair already over the gate, is refused and the
+                # legacy passes below take over — the same
+                # fallback a conditioner refusal has always had.
+                try:
+                    _before = _tiling_seam_pair_scores(
+                        polygons, seam_guard["planes"],
+                        seam_guard["pitches"], seam_guard["points"],
+                        step_from_index=seam_guard.get(
+                            "step_from_index"
+                        ),
+                        curved=seam_guard.get("curved"),
+                    )
+                    _after = _tiling_seam_pair_scores(
+                        tiling, seam_guard["planes"],
+                        seam_guard["pitches"], seam_guard["points"],
+                        step_from_index=seam_guard.get(
+                            "step_from_index"
+                        ),
+                        curved=seam_guard.get("curved"),
+                    )
+                    _worse = [
+                        pair
+                        for pair in sorted(_after)
+                        if _after[pair]
+                        > _before.get(
+                            pair, _DRAWING_QUALITY_SEAM_GATE_M
+                        )
+                        + _SEAM_GUARD_TOL_M
+                    ]
+                    if not _worse:
+                        return tiling
+                    _attempt_trace(
+                        "emission conditioning refused by the "
+                        f"no-worse guard (pairs worsened: "
+                        f"{[(p, _before.get(p), _after[p]) for p in _worse]})"
+                    )
+                except Exception as exc:  # noqa: BLE001 — guard never breaks emission
+                    _attempt_trace(
+                        f"emission no-worse guard stood down ({exc!r})"
+                    )
+                    return tiling
+            else:
+                return tiling
     originals = list(polygons)
     # A single pass, in a fixed order — deliberately NOT a loop.
     # Sparsify and conflate first (they only move or drop vertices),
@@ -18545,6 +18603,55 @@ def _crease_correct_seam_tiling_inner(
                     round(0.10 * original.area + 0.25, 2))
             return polygons
         corrected_polygons.append(candidate)
+    # Stage R (item 1): the no-worse guard. The arbitration above
+    # judges the rebuild structurally (coverage, ownership, area
+    # band, ring-point cap) — but a rebuild can pass every
+    # structural test while re-drawing one pair's border as a
+    # corner-cutting chord the certifier then fails (Francisco,
+    # Stage Q: the (1,3) valley shipped 0.747 m off its line after
+    # a three-pass composition in which no pass was wrong by its
+    # own ruler). The whole-tiling rebuild is therefore judged on
+    # the CERTIFIER's ruler before acceptance — the dual-ruler
+    # discipline the per-chain moves above already follow: score
+    # both tilings with _drawing_quality_measured (via
+    # _tiling_seam_pair_scores) and refuse the rebuild when it
+    # leaves any pair's worst chain worse than it found it
+    # (beyond a 5 mm rebuild-noise tolerance), or births a scored
+    # pair already over the gate. Refusal returns the input
+    # tiling, exactly as a structural refusal does.
+    try:
+        if any(
+            not corrected_polygons[k].equals(polygons[k])
+            for k in range(len(polygons))
+        ):
+            _before = _tiling_seam_pair_scores(
+                polygons, planes, pitches, points,
+                step_from_index=step_from_index, curved=curved,
+            )
+            _after = _tiling_seam_pair_scores(
+                corrected_polygons, planes, pitches, points,
+                step_from_index=step_from_index, curved=curved,
+            )
+            _worse = [
+                (pair, _before.get(pair), _after[pair])
+                for pair in sorted(_after)
+                if _after[pair]
+                > _before.get(pair, _DRAWING_QUALITY_SEAM_GATE_M)
+                + _SEAM_GUARD_TOL_M
+            ]
+            if _worse:
+                _ctrace(
+                    "arbitration refused by the no-worse guard",
+                    [(p, None if b is None else round(b, 3),
+                      round(a, 3)) for p, b, a in _worse],
+                )
+                _attempt_trace(
+                    "corrector: no-worse guard refused the rebuild "
+                    f"(pairs worsened: {_worse})"
+                )
+                return polygons
+    except Exception as exc:  # noqa: BLE001 — the guard must never break the corrector
+        _ctrace("no-worse guard stood down", repr(exc))
     _ctrace("arbitration OK: corrected tiling ships")
     return corrected_polygons
 
@@ -23546,6 +23653,9 @@ def _labelled_drawing_attempt(
 # eave offsets from the point-supported surface extent. Scoring only —
 # nothing here changes a facet, a total, or a line.
 _DRAWING_QUALITY_SEAM_GATE_M = 0.30  # Fredy's seam gate (Phase 5i audits)
+_SEAM_GUARD_TOL_M = 0.005  # Stage R: rebuild noise the no-worse
+# guard tolerates before calling a chain worse (5 mm — two orders
+# below the gate; Francisco's Stage Q worsening was ~0.45 m)
 _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M = 0.30  # a plane missing its own
 # polygon's points by more than this at the median does not explain them
 _DRAWING_QUALITY_FACET_EROSION_M = 0.30
@@ -24294,6 +24404,7 @@ def _drawing_quality_measured(
     points: np.ndarray | None,
     facets_fitted: int,
     step_from_index: int | None = None,
+    pair_scores_out: dict | None = None,
 ) -> dict[str, Any] | None:
     from collections import Counter
 
@@ -24737,6 +24848,15 @@ def _drawing_quality_measured(
                 max_dev = seg_worst_max
                 segment_rescued_chains += 1
         seam_chains += 1
+        if pair_scores_out is not None:
+            # Stage R (item 1): the no-worse guard's side channel —
+            # the worst scored mean deviation per facet pair, on
+            # this function's own ruler, for callers arbitrating a
+            # rebuild. Recording only; the returned block is
+            # unchanged.
+            _pair_key = (i, j)
+            if mean_dev > pair_scores_out.get(_pair_key, -1.0):
+                pair_scores_out[_pair_key] = mean_dev
         _ctrace("dq chain", (i, j), pair_class,
                 "mean", round(mean_dev, 3), "max", round(max_dev, 3),
                 "over" if mean_dev > _DRAWING_QUALITY_SEAM_GATE_M
@@ -24838,6 +24958,60 @@ def _drawing_quality_measured(
         "label_disagreement_share": label_disagreement,
         "label_other_share": label_other,
     }
+class _IdentityTransform:
+    """Stands in for a lat/lon -> local Transformer when the
+    geometry already lives in the fitted local frame (the guard
+    scorer below): transform(x, y) is the identity."""
+
+    def transform(self, x, y):  # noqa: D102
+        return (x, y)
+
+
+def _tiling_seam_pair_scores(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    step_from_index: int | None = None,
+    curved: dict[int, Any] | None = None,
+) -> dict[tuple[int, int], float]:
+    """Per-pair worst seam-chain mean deviation of a local-frame
+    tiling, measured on the certifier's own ruler
+    (_drawing_quality_measured, reached through an identity
+    transform — a tiling already lives in the fitted local frame
+    the certifier judges, and its rings become the payload's
+    boundary_latlon verbatim). Stage R (item 1): the no-worse
+    guard's measuring stick — one ruler, two consumers."""
+    facets: list[dict[str, Any]] = []
+    for idx, (poly, plane, pitch) in enumerate(
+        zip(polygons, plane_models, pitches)
+    ):
+        if poly is None or poly.is_empty or poly.geom_type != "Polygon":
+            ring: list[tuple[float, float]] = []
+        else:
+            ring = [
+                (float(x), float(y)) for x, y in poly.exterior.coords
+            ]
+        facet: dict[str, Any] = {
+            "boundary_latlon": [[y, x, 0.0] for x, y in ring],
+            "plane_model": {
+                "z_equals_ax_plus_by_plus_c": [
+                    float(plane[0]), float(plane[1]), float(plane[2]),
+                ],
+            },
+            "pitch_degrees": float(pitch),
+        }
+        if curved and idx in curved:
+            facet["curved"] = True
+        facets.append(facet)
+    scores: dict[tuple[int, int], float] = {}
+    _drawing_quality_measured(
+        facets, _IdentityTransform(), points, len(polygons),
+        step_from_index=step_from_index, pair_scores_out=scores,
+    )
+    return scores
+
+
 # Drawing registration: placing the emitted drawing on the aerial imagery.
 #
 # Diagnosis (2026-12-07, results-registration/ in the validation folder):
@@ -26023,8 +26197,32 @@ def _facets_from_local_points(
                 - shipped_eave,
                 1,
             )
+    # Stage R (item 1): the emission site's no-worse guard context
+    # — the drawing's own planes/pitches/points, in the facet
+    # order the boundary polygons carry. Only a drawing-ready
+    # (exact tiling) emission is guarded; the fitted fallback's
+    # legacy conditioning is today's behaviour, unjudged.
+    _seam_guard: dict[str, Any] | None = None
+    if drawing_ready and len(raw_facets) == len(drawing_polygons):
+        _seam_guard = {
+            "planes": [
+                tuple(f["plane_model"]["z_equals_ax_plus_by_plus_c"])
+                for f in raw_facets
+            ],
+            "pitches": [
+                float(f["pitch_degrees"]) for f in raw_facets
+            ],
+            "points": unique_points,
+            "step_from_index": n_fitted_facets,
+            "curved": {
+                k: True
+                for k, f in enumerate(raw_facets)
+                if f.get("_surface") is not None
+            } or None,
+        }
     boundary_polygons = _condition_polygons_for_emission(
-        drawing_polygons, exact_tiling=drawing_ready
+        drawing_polygons, exact_tiling=drawing_ready,
+        seam_guard=_seam_guard,
     )
     if os.getenv("ROOF_STAGE_TRACE"):
         for _bi, _bp in enumerate(boundary_polygons):
