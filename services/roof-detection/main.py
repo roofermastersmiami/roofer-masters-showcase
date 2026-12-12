@@ -4208,15 +4208,7 @@ def _condition_polygons_for_emission(
                         ),
                         curved=seam_guard.get("curved"),
                     )
-                    _worse = [
-                        pair
-                        for pair in sorted(_after)
-                        if _after[pair]
-                        > _before.get(
-                            pair, _DRAWING_QUALITY_SEAM_GATE_M
-                        )
-                        + _SEAM_GUARD_TOL_M
-                    ]
+                    _worse = _seam_pair_worsenings(_before, _after)
                     if not _worse:
                         return tiling
                     _attempt_trace(
@@ -4224,6 +4216,13 @@ def _condition_polygons_for_emission(
                         f"no-worse guard (pairs worsened: "
                         f"{[(p, _before.get(p), _after[p]) for p in _worse]})"
                     )
+                    _attempt_trace(
+                        "emission guard pair map: "
+                        f"before={ {p: round(s, 3) for p, s in sorted(_before.items())} } "
+                        f"after={ {p: round(s, 3) for p, s in sorted(_after.items())} }"
+                    )
+                    if os.getenv("ROOF_GUARD_TRACE_ONLY"):
+                        return tiling
                 except Exception as exc:  # noqa: BLE001 — guard never breaks emission
                     _attempt_trace(
                         f"emission no-worse guard stood down ({exc!r})"
@@ -17165,6 +17164,81 @@ def _tiling_components(polys: list[Polygon]) -> list[list[int]]:
     return sorted(groups.values(), key=lambda g: g[0])
 
 
+_EXCURSION_REPEAT_TOL_M = 0.02  # a ring vertex revisited within
+# 2 cm closes a sub-ring; the converter frame's own micro-cluster
+# scale is 0.25 ft, and the tiling's load-bearing junction pinches
+# are tens of micrometres — 2 cm separates the assembler's needle
+# excursions (metres long, ~0 m2) from both.
+_EXCURSION_MAX_AREA_M2 = 0.02  # an excursion encloses at most
+# this much territory — two orders below the smallest facet the
+# pipeline ships; a sub-ring with real area is a lobe, not a needle
+
+
+def _strip_ring_excursions(polygon: Polygon) -> Polygon:
+    """Remove out-and-back needle excursions from a ring: a place
+    where the ring revisits a vertex (within
+    _EXCURSION_REPEAT_TOL_M) with the sub-ring between the visits
+    enclosing at most _EXCURSION_MAX_AREA_M2 is not territory —
+    it is the chain assembly walking a dead-end border out and
+    back (Stage R, Francisco: the assembler's rings carried a
+    2.0 m needle on facet 3 and a 1.3 m one on facet 1, ~0 m2
+    each). The excursion carries no area, so removing it changes
+    no facet's territory; leaving it is what costs: in the
+    converter's frame the needle's sides collapse onto each other
+    under the 7 dp quantization, the ring reads as folded, and
+    the converter repair's make_valid healing redraws the facet's
+    borders along the split — at Francisco it manufactured the
+    (1,3) seam chain the certifier failed at 0.747 m, on a border
+    the conditioned rings had drawn exactly on the planes' line.
+    A sub-ring enclosing real area is a genuine point-connected
+    lobe, not an excursion: it is kept, and downstream repair
+    keeps owning it as it always has."""
+    ring = _ring_coords(polygon)
+    if len(ring) < 4:
+        return polygon
+    changed = False
+    while True:
+        n = len(ring)
+        stripped = False
+        for i in range(n):
+            for j in range(i + 2, n):
+                if i == 0 and j == n - 1:
+                    continue
+                if math.hypot(
+                    ring[i][0] - ring[j][0], ring[i][1] - ring[j][1]
+                ) > _EXCURSION_REPEAT_TOL_M:
+                    continue
+                forward = ring[i : j + 1]
+                backward = ring[j:] + ring[: i + 1]
+                for sub, drop in ((forward, False), (backward, True)):
+                    if len(sub) < 3:
+                        continue
+                    if abs(Polygon(sub).area) > _EXCURSION_MAX_AREA_M2:
+                        continue
+                    if drop:
+                        # The excursion wraps the ring's end: keep
+                        # the forward body, drop the backward
+                        # sub-ring's interior vertices.
+                        ring = ring[i : j + 1]
+                    else:
+                        ring = ring[: i + 1] + ring[j + 1 :]
+                    stripped = True
+                    changed = True
+                    break
+                if stripped:
+                    break
+            if stripped:
+                break
+        if not stripped or len(ring) < 3:
+            break
+    if not changed or len(ring) < 3:
+        return polygon
+    candidate = Polygon(ring)
+    if candidate.is_empty or not candidate.is_valid:
+        return polygon
+    return candidate
+
+
 def _condition_tiling_for_emission(
     polygons: list[Polygon],
 ) -> list[Polygon] | None:
@@ -17247,9 +17321,16 @@ def _condition_tiling_for_emission(
     repaired = _snap_moat_borders(repaired)
     components = _tiling_components(repaired)
     if len(components) == 1:
-        return _condition_tiling_component(
+        conditioned = _condition_tiling_component(
             repaired, originals, within_limits
         )
+        if conditioned is None:
+            return None
+        # Stage R: strip needle excursions from the conditioned
+        # rings (see _strip_ring_excursions) — the assembler's
+        # out-and-back traces are not territory, and downstream
+        # they fold in the converter's frame.
+        return [_strip_ring_excursions(p) for p in conditioned]
     result: list[Polygon | None] = [None] * len(repaired)
     for comp in components:
         conditioned = _condition_tiling_component(
@@ -17260,7 +17341,7 @@ def _condition_tiling_for_emission(
         if conditioned is None:
             return None
         for i, polygon in zip(comp, conditioned):
-            result[i] = polygon
+            result[i] = _strip_ring_excursions(polygon)
     return [polygon for polygon in result if polygon is not None]
 
 
@@ -18615,9 +18696,9 @@ def _crease_correct_seam_tiling_inner(
     # discipline the per-chain moves above already follow: score
     # both tilings with _drawing_quality_measured (via
     # _tiling_seam_pair_scores) and refuse the rebuild when it
-    # leaves any pair's worst chain worse than it found it
-    # (beyond a 5 mm rebuild-noise tolerance), or births a scored
-    # pair already over the gate. Refusal returns the input
+    # leaves a pair worse in the guard's materiality sense
+    # (_seam_pair_worsenings: a gate crossing, a pair born over
+    # the gate, or a > 5 cm worsening). Refusal returns the input
     # tiling, exactly as a structural refusal does.
     try:
         if any(
@@ -18632,12 +18713,10 @@ def _crease_correct_seam_tiling_inner(
                 corrected_polygons, planes, pitches, points,
                 step_from_index=step_from_index, curved=curved,
             )
+            _worse_pairs = _seam_pair_worsenings(_before, _after)
             _worse = [
                 (pair, _before.get(pair), _after[pair])
-                for pair in sorted(_after)
-                if _after[pair]
-                > _before.get(pair, _DRAWING_QUALITY_SEAM_GATE_M)
-                + _SEAM_GUARD_TOL_M
+                for pair in _worse_pairs
             ]
             if _worse:
                 _ctrace(
@@ -18649,7 +18728,13 @@ def _crease_correct_seam_tiling_inner(
                     "corrector: no-worse guard refused the rebuild "
                     f"(pairs worsened: {_worse})"
                 )
-                return polygons
+                _attempt_trace(
+                    "corrector guard pair map: "
+                    f"before={ {p: round(s, 3) for p, s in sorted(_before.items())} } "
+                    f"after={ {p: round(s, 3) for p, s in sorted(_after.items())} }"
+                )
+                if not os.getenv("ROOF_GUARD_TRACE_ONLY"):
+                    return polygons
     except Exception as exc:  # noqa: BLE001 — the guard must never break the corrector
         _ctrace("no-worse guard stood down", repr(exc))
     _ctrace("arbitration OK: corrected tiling ships")
@@ -23654,8 +23739,13 @@ def _labelled_drawing_attempt(
 # nothing here changes a facet, a total, or a line.
 _DRAWING_QUALITY_SEAM_GATE_M = 0.30  # Fredy's seam gate (Phase 5i audits)
 _SEAM_GUARD_TOL_M = 0.005  # Stage R: rebuild noise the no-worse
-# guard tolerates before calling a chain worse (5 mm — two orders
-# below the gate; Francisco's Stage Q worsening was ~0.45 m)
+# guard tolerates on a gate crossing before calling a chain worse
+# (5 mm — two orders below the gate; Francisco's Stage Q
+# worsening was ~0.45 m)
+_SEAM_GUARD_MATERIAL_M = 0.05  # Stage R: a per-pair worsening
+# beyond 5 cm is a border genuinely re-drawn (the polygonize
+# rebuild's re-noding noise measures <= ~0.035 m across the
+# validation rebuilds); below it, only a gate crossing refuses
 _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M = 0.30  # a plane missing its own
 # polygon's points by more than this at the median does not explain them
 _DRAWING_QUALITY_FACET_EROSION_M = 0.30
@@ -25010,6 +25100,40 @@ def _tiling_seam_pair_scores(
         step_from_index=step_from_index, pair_scores_out=scores,
     )
     return scores
+
+
+def _seam_pair_worsenings(
+    before: dict[tuple[int, int], float],
+    after: dict[tuple[int, int], float],
+) -> list[tuple[int, int]]:
+    """The pairs a rebuild leaves worse on the certifier's ruler,
+    in the no-worse guard's materiality sense (Stage R, item 1):
+    a pair whose worst chain CROSSES the 0.30 m gate (at-or-below
+    before, above after — or born already over it), or any pair
+    worsened by more than _SEAM_GUARD_MATERIAL_M. Sub-material
+    worsenings are the polygonize rebuild's re-noding noise: the
+    rebuild re-derives every ring from the chain graph, so chains
+    it never aimed at still move (measured <= ~0.035 m across the
+    validation set's rebuilds — Miramar's evidenced (5,14) rebuild
+    worsens three untouched pairs by 0.019–0.023 m); refusing for
+    them would refuse every evidenced rebuild, including the ones
+    certification depends on. What the guard exists to stop is a
+    rebuild that costs a chain its gate or re-draws a border —
+    Francisco's Stage Q composition moved its (1,3) chain from
+    the planes' line to a 0.747 m failure."""
+    worse: list[tuple[int, int]] = []
+    for pair in sorted(after):
+        a = after[pair]
+        b = before.get(pair)
+        if b is None:
+            if a > _DRAWING_QUALITY_SEAM_GATE_M:
+                worse.append(pair)
+        elif (
+            a > _DRAWING_QUALITY_SEAM_GATE_M
+            and b <= _DRAWING_QUALITY_SEAM_GATE_M
+        ) or a - b > _SEAM_GUARD_MATERIAL_M:
+            worse.append(pair)
+    return worse
 
 
 # Drawing registration: placing the emitted drawing on the aerial imagery.
