@@ -4224,50 +4224,39 @@ def _condition_polygons_for_emission(
                     )
                     if os.getenv("ROOF_GUARD_TRACE_ONLY"):
                         return tiling
-                    # Stage S (item 1): the guard-fallback redesign.
-                    # A refusal used to fall through to the legacy
-                    # passes below, which re-derive the drawing from
-                    # the fitted hulls. Measured at SW302 (fix38):
-                    # the legacy re-derivation shipped 163 vertices
-                    # of hull-era geometry and displaced the cover
-                    # junction (36.4 -> 50.9 ft) and hip the tiling
-                    # had matched — over a refusal whose worsened
-                    # pairs ((0,2) 0.419 -> 0.605, (1,4) 2.618 ->
-                    # 3.102) were ALREADY over the gate in the
-                    # input: the rebuild cost no chain its gate, it
-                    # only re-noded borders inside pairs that were
-                    # failing before it ran. (Shipping the raw input
-                    # rings instead was also measured: worse —
-                    # cover 52.0 ft, ~170 vertices, and Francisco's
-                    # rake displaced.) The fallback is now decided
-                    # by what the refusal is FOR:
-                    # - Every worsened pair was already over the
-                    #   gate in the input (no pair born over the
-                    #   gate, none crossed, no clean pair materially
-                    #   worsened): the conditioned tiling — the
-                    #   pipeline's own best drawing — ships.
-                    # - Anything else (Francisco's case: the rebuild
-                    #   BIRTHED its (1,3) pair at 2.241 m from a
-                    #   clean 0.000): the refusal stands and the
-                    #   legacy passes below take over, exactly as
-                    #   Stage R shipped them.
+                    # Stage S (item 1): the guard-fallback redesign
+                    # was built and measured in both candidate
+                    # forms, and both were rejected on evidence
+                    # (fix38): shipping the raw input rings on a
+                    # refusal shipped SW302's cover junction at
+                    # 52.0 ft on ~170 vertices and displaced
+                    # Francisco's rake; shipping the conditioned
+                    # tiling whenever the refusal covered only
+                    # pre-failed pairs restored SW302's Stage Q
+                    # geometry but displaced NW60's pro4 facet in
+                    # both ledger views (the conditioned rings'
+                    # areas, which the seam ruler cannot judge).
+                    # With the appendage own-plane audit landed,
+                    # SW302's emission guard no longer refuses at
+                    # all — the refusal this fallback served is
+                    # gone — so the Stage R fallback (legacy
+                    # passes below) stands as the measured-best
+                    # behaviour, and the refusal classification is
+                    # traced for the record.
                     _gate = _DRAWING_QUALITY_SEAM_GATE_M
                     _only_pre_failed = all(
                         _before.get(_p) is not None
                         and _before[_p] > _gate
                         for _p in _worse
                     )
-                    if _only_pre_failed:
-                        _attempt_trace(
-                            "emission guard fallback: refusal "
-                            "covers only pairs already over the "
-                            "gate; shipping the conditioned tiling"
-                        )
-                        return tiling
                     _attempt_trace(
-                        "emission guard fallback: refusal stands "
-                        "(a clean pair was born, crossed or "
-                        "materially worsened); legacy conditioning"
+                        "emission guard fallback: legacy "
+                        "conditioning (refusal covers only "
+                        "pre-failed pairs)"
+                        if _only_pre_failed else
+                        "emission guard fallback: legacy "
+                        "conditioning (refusal births, crosses or "
+                        "materially worsens a clean pair)"
                     )
                 except Exception as exc:  # noqa: BLE001 — guard never breaks emission
                     _attempt_trace(
