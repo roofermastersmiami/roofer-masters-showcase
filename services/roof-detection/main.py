@@ -24622,6 +24622,15 @@ _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M = 0.30  # a plane missing its own
 # polygon's points by more than this at the median does not explain them
 _DRAWING_QUALITY_FACET_EROSION_M = 0.30
 _DRAWING_QUALITY_MIN_FACET_POINTS = 10
+# Stage U (fix40): facet-pool banding — see the residual block in
+# _drawing_quality_measured. A vertical column inside a facet's
+# polygon (a taller section's wall returns dealt into a lower
+# section's ring) splits the pool's signed residuals into bands
+# at a gap of this size; the upper band must carry at least this
+# share of the pool (and at least the min-points bar) to count
+# as a second population rather than outliers.
+_FACET_POOL_BAND_GAP_M = 0.75
+_FACET_POOL_BAND_MIN_SHARE = 0.2
 _DRAWING_QUALITY_EAVE_PLANE_TOL_M = 0.35
 _DRAWING_QUALITY_PAIR_MAJORITY_MIN = 0.8  # a chain is re-paired to
 # its length-majority adjacency pair only when that pair separates
@@ -25965,11 +25974,58 @@ def _drawing_quality_measured(
             inside = contains_xy(core, points[:, 0], points[:, 1])
             if int(inside.sum()) >= _DRAWING_QUALITY_MIN_FACET_POINTS:
                 a, b, c = planes[k]
-                res = np.abs(
+                signed = (
                     points[inside, 2]
                     - (a * points[inside, 0] + b * points[inside, 1] + c)
                 )
+                res = np.abs(signed)
                 residual = float(np.median(res))
+                # Stage U (fix40): pool hygiene — a facet's
+                # evidence is its LOWEST COHERENT HEIGHT BAND.
+                # A drawn polygon can contain a vertical column
+                # no surface explains (a taller section's wall
+                # and eave returns dealt into a lower section's
+                # ring): the column's points sit metres above
+                # the facet's plane in a second population, and
+                # the pooled median convicts a plane that
+                # explains its own surface exactly. Measured at
+                # NW60's facet 2: 85 pool points — 32 on the
+                # surface (median |resid| 0.097 m) and 53 in a
+                # column spread over z 11.0-16.5 m (median
+                # |resid| 3.58 m) — read 2.976 m pooled. When
+                # the signed residuals split at a gap over
+                # _FACET_POOL_BAND_GAP_M, with a real population
+                # on BOTH sides (the min-points bar below; the
+                # band-share bar above) and the low band's own
+                # median within the residual gate (the coherence
+                # test — a split between two foreign populations
+                # adopts nothing), the facet's residual is the
+                # low band's median. A plane genuinely missing
+                # its surface has no coherent low band and keeps
+                # its pooled conviction.
+                ordered = np.sort(signed)
+                if len(ordered) > _DRAWING_QUALITY_MIN_FACET_POINTS:
+                    gaps = np.diff(ordered)
+                    split = int(np.argmax(gaps))
+                    low_n = split + 1
+                    high_n = len(ordered) - low_n
+                    if (
+                        gaps[split] > _FACET_POOL_BAND_GAP_M
+                        and low_n >= _DRAWING_QUALITY_MIN_FACET_POINTS
+                        and high_n
+                        >= max(
+                            _DRAWING_QUALITY_MIN_FACET_POINTS,
+                            _FACET_POOL_BAND_MIN_SHARE * len(ordered),
+                        )
+                    ):
+                        low_median = float(
+                            np.median(np.abs(ordered[:low_n]))
+                        )
+                        if (
+                            low_median
+                            <= _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
+                        ):
+                            residual = low_median
         facet_residuals.append(
             round(residual, 3) if residual is not None else None
         )
