@@ -19861,12 +19861,53 @@ def _fit_plane_lsq(
     )
 
 
+def _dsm_cell_height(sorted_zs: np.ndarray) -> tuple[float, bool]:
+    """One DSM cell's height, and whether the banded reading
+    fired. Stage V (fix41): the pooled median is the reading
+    UNLESS the cell's own points split into height populations —
+    the adjudication-level form of Stage U's facet-pool banding.
+    A cell straddling a roof surface and a vertical column (a
+    taller section's wall returns, a neighbouring structure)
+    holds two populations metres apart: the pooled median lands
+    between them, at a height NO plane explains, and the label
+    competition (residuals against that median) coin-flips the
+    cell between the surfaces — at NW60, 25 of the 27 populated
+    cells along the shipped (1,2) border were multi-band, the
+    pooled median sat 3–7 m from BOTH planes, and the dealt
+    border staircased 54 vertices up to 2.2 m off the planes'
+    intersection line while the low band in the same cells fit
+    facet 1's plane at 0.00–0.07 m. When the heights split at a
+    gap over _FACET_POOL_BAND_GAP_M with a real population on
+    BOTH sides and the lowest band is itself tight (its own
+    spread within the facet residual gate — one surface's
+    reading, not a slope slice or a stray pair), the cell reads
+    its lowest band's median: the surface the ground there
+    actually forms. A cell with no such split keeps the pooled
+    median exactly as before."""
+    pooled = float(np.median(sorted_zs))
+    if len(sorted_zs) < 4:
+        return pooled, False
+    gaps = np.diff(sorted_zs)
+    split = int(np.argmax(gaps))
+    low = sorted_zs[: split + 1]
+    if (
+        gaps[split] > _FACET_POOL_BAND_GAP_M
+        and len(low) >= 2
+        and len(sorted_zs) - len(low) >= 2
+        and float(low[-1] - low[0])
+        <= _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
+    ):
+        return float(np.median(low)), True
+    return pooled, False
+
+
 class _DsmGrid:
     """Raster over the outline bbox: DSM height = median fit-pool
-    height per cell; participating cells with no points are filled
-    from the nearest measured cell within _LAB_DSM_FILL_RADIUS_M
-    (flagged interpolated). Cell size follows point density
-    (0.30–0.50 m), as in the Phase 3 prototype."""
+    height per cell (banded per _dsm_cell_height); participating
+    cells with no points are filled from the nearest measured
+    cell within _LAB_DSM_FILL_RADIUS_M (flagged interpolated).
+    Cell size follows point density (0.30–0.50 m), as in the
+    Phase 3 prototype."""
 
     def __init__(self, points: np.ndarray, outline: Polygon):
         area = max(outline.area, 1.0)
@@ -19887,11 +19928,14 @@ class _DsmGrid:
         keys = flat[order]
         zs = points[ok][:, 2][order]
         bounds = np.searchsorted(keys, np.arange(self.nx * self.ny + 1))
+        banded = 0
         for k in range(self.nx * self.ny):
             lo, hi = bounds[k], bounds[k + 1]
             if hi > lo:
-                z.flat[k] = float(np.median(zs[lo:hi]))
+                z.flat[k], fired = _dsm_cell_height(zs[lo:hi])
+                banded += int(fired)
                 counts.flat[k] = hi - lo
+        self.banded_cells = banded
         self.z_measured = z
         self.counts = counts
         # Participating cells: the cell square intersects the outline.
