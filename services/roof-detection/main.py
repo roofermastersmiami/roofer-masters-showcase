@@ -6356,21 +6356,27 @@ def _fit_facets(
     # _split_fitted_candidate). Proposals then judge orphanhood
     # against the refined incumbents.
     #
-    # Stage X (fix43): ON BY DEFAULT. Stage W stood the split down
-    # because the adjudication re-dealt Miramar to 13 facets and
-    # certification was lost; the trace (fix43) showed the siblings
-    # never reached the adjudication as siblings at all — the
-    # fragment merge re-pooled them into a perturbed parent and
-    # the perturbation cascaded. The sibling-handling repair (the
-    # _split_group tag: merge exemption + one incumbent slot per
-    # family in resolution) is what this default stands on.
-    # ROOF_NO_SPLIT=1 remains the bisection kill-switch
-    # (diagnosability precedent, Stage P); ROOF_FAN_SPLIT=0 also
-    # disables.
-    if (
-        os.getenv("ROOF_FAN_SPLIT", "1") != "0"
-        and not os.getenv("ROOF_NO_SPLIT")
-    ):
+    # Stage X (fix43): the sibling-handling repair is BUILT (the
+    # _split_group tag: fragment-merge exemption, one incumbent
+    # slot per family in resolution, family rank, and the
+    # own-planes partition of the family's territory before
+    # claiming — see _split_fitted_candidate and
+    # _partition_split_sibling). With it, Miramar's siblings
+    # resolve and survive adjudication as two facets holding the
+    # parent's ground partitioned by their own planes. The split
+    # nevertheless stays OPT-IN (ROOF_FAN_SPLIT=1): one level
+    # deeper, the frozen tiling's labelled rendering is refused by
+    # the attempt's divergent acceptance — a single 0.126 m
+    # segment of a grafted proposal's border sits 0.051 m from its
+    # neighbour's boundary (1 mm over the ruler's 0.05 m
+    # coincidence tolerance; the snapshot hull baseline scores
+    # 0.0), so the attempt stands down, the standard flow ships,
+    # and Miramar's certification is lost. That micro-sliver is
+    # the new blocker level, documented in pro-comparison-fix43;
+    # the default flips when the labelled rendering's border
+    # coincidence is repaired. ROOF_NO_SPLIT=1 remains the
+    # bisection kill-switch (diagnosability precedent, Stage P).
+    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
         candidates = [
             refined
             for candidate in candidates
@@ -10648,6 +10654,12 @@ def _divergent_seam_ft(
     boundaries = [p.boundary if not p.is_empty else None for p in polys]
     outline_boundary = outline.boundary
     divergent_m = 0.0
+    if os.environ.get("ROOF_TRACE_DIVERGENT"):
+        _divergent_seam_ft._call = getattr(_divergent_seam_ft, "_call", 0) + 1
+        print(
+            "[divtrace] CALL", _divergent_seam_ft._call,
+            "n_polys", len(polys), flush=True,
+        )
     for i in range(len(polys)):
         if polys[i].is_empty:
             continue
@@ -10697,6 +10709,22 @@ def _divergent_seam_ft(
                             # across it; `theirs` merely passes
                             # nearby (Phase 5e, see docstring).
                             continue
+                        if os.environ.get("ROOF_TRACE_DIVERGENT"):
+                            print(
+                                "[divtrace] pair", (mine, theirs),
+                                "seg", (round(x0, 2), round(y0, 2)),
+                                (round(x1, 2), round(y1, 2)),
+                                "len_m", round(
+                                    math.hypot(x1 - x0, y1 - y0), 3
+                                ),
+                                "dist_to_theirs_boundary",
+                                round(
+                                    boundaries[theirs].distance(mid), 3
+                                ) if boundaries[theirs] is not None
+                                else None,
+                                "across", across,
+                                flush=True,
+                            )
                         divergent_m += math.hypot(x1 - x0, y1 - y0)
     return round(divergent_m * _FT_PER_M, 1)
 
