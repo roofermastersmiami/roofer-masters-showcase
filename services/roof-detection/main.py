@@ -19230,6 +19230,163 @@ def _crease_correct_seam_tiling_inner(
         cum = [0.0]
         for a, b in zip(verts, verts[1:]):
             cum.append(cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+        def staircase_rebuild():
+            """Stage X (fix43): rebuild a raster-staircase chain
+            against the fused reference, for the chains the
+            evidence paths cannot move.
+
+            The classic move and the segment surgery both read the
+            seam's position from corridor point evidence. A chain
+            can be a genuine seam of its pair and still starve
+            both: where a third plane runs near-parallel to one
+            side (NW60's (0,4): facet 3 at 0.83 deg), the corridor
+            points are explained by the third plane as readily as
+            by the pair, the bins never separate, and the drawn
+            border keeps the labelling raster's staircase — an
+            11-vertex zigzag sitting a mean 0.385 m off the pair's
+            own intersection line, over the gate, with no local
+            junction seat for the reseat pass (the triple point is
+            degenerate). What such a chain has instead of point
+            evidence is TOPOLOGY plus GEOMETRY: the tiling itself
+            says these two facets share this border, the border's
+            own shape is a staircase around a single straight
+            trend (its Douglas-Peucker simplification at the
+            surgery's tolerance is one segment), and the pair's
+            planes make exactly one line for the border to sit on.
+            The rebuild is the segment surgery's discipline
+            applied to the chain as a whole: the chain is redrawn
+            on the fused reference (the planes' intersection line,
+            endpoints anchored, their projections joined on the
+            line), the territory transfer is measured as the
+            signed strip between the drawn and rebuilt chains
+            exactly as the surgery measures it (a strip part owned
+            by a third facet refuses the move), and the shared
+            arbitration + the Stage R no-worse guard judge the
+            result on the certifier's ruler like any other move.
+            A chain whose endpoints sit far off the line keeps
+            most of its deviation in the anchored connectors and
+            the sampled-deviation test refuses it here — that is a
+            junction problem (the reseat's jurisdiction), not a
+            staircase. Returns (new_verts, signed_transfer_for_i)
+            or None."""
+            if len(verts) < 6:
+                _ctrace("chain", (i, j), "staircase refused: verts",
+                        len(verts))
+                return None
+            simp = line_str.simplify(_CREASE_SEGMENT_SIMPLIFY_M)
+            if len(simp.coords) != 2:
+                _ctrace("chain", (i, j),
+                        "staircase refused: simplified",
+                        len(simp.coords), "segments")
+                return None
+            ref = None
+            inter = _plane_intersection_line(planes[i], planes[j])
+            if inter is not None:
+                _la, _lb, _lc = inter
+                _ln = math.hypot(_la, _lb)
+                # Conditioning: the line's position moves with
+                # the planes' intercept noise divided by the
+                # gradient difference; below ~0.05 the trace is
+                # too ill-conditioned to rebuild on (the near-
+                # parallel case the divergent ruler also skips).
+                if _ln >= 0.05:
+                    ref = (_la / _ln, _lb / _ln, _lc / _ln)
+            if ref is None:
+                tls = _tls_line(verts)
+                if tls is None:
+                    return None
+                _la, _lb, _lc = tls
+                _ln = math.hypot(_la, _lb)
+                if _ln < 1e-9:
+                    return None
+                ref = (_la / _ln, _lb / _ln, _lc / _ln)
+            la, lb, lc = ref
+
+            def _dev(px: float, py: float) -> float:
+                return abs(la * px + lb * py + lc)
+
+            old_dev = (
+                sum(_dev(x, y) for x, y in verts) / len(verts)
+            )
+            if old_dev <= _DRAWING_QUALITY_SEAM_GATE_M:
+                _ctrace("chain", (i, j), "staircase refused: dev",
+                        round(old_dev, 3), "under gate")
+                return None
+
+            def _proj(px: float, py: float) -> tuple[float, float]:
+                d = la * px + lb * py + lc
+                return (px - d * la, py - d * lb)
+
+            cand: list[tuple[float, float]] = [verts[0]]
+            for pt in (
+                _proj(*verts[0]),
+                _proj(*verts[-1]),
+                verts[-1],
+            ):
+                if math.hypot(
+                    pt[0] - cand[-1][0], pt[1] - cand[-1][1]
+                ) > 0.05:
+                    cand.append(pt)
+            if len(cand) < 2:
+                return None
+            new_line = LineString(cand)
+            if not new_line.is_simple:
+                return None
+
+            def _sampled_dev(target: LineString) -> float:
+                n = max(2, int(target.length / 0.1) + 1)
+                tot = 0.0
+                for s in range(n):
+                    x, y = target.interpolate(
+                        s / (n - 1), normalized=True
+                    ).coords[0]
+                    tot += _dev(x, y)
+                return tot / n
+
+            if (
+                _sampled_dev(new_line)
+                > _sampled_dev(line_str) - 0.02
+            ):
+                _ctrace("chain", (i, j),
+                        "staircase refused: sampled dev",
+                        round(_sampled_dev(line_str), 3), "->",
+                        round(_sampled_dev(new_line), 3))
+                return None
+            try:
+                loop = Polygon(list(verts) + list(cand)[::-1])
+            except Exception:  # noqa: BLE001
+                return None
+            if loop.is_empty or loop.area <= 1e-9:
+                return None
+            transfer_i = 0.0
+            for part in _polygon_parts(unary_union([loop])):
+                if part.area <= 1e-9:
+                    continue
+                owner = _tiling_side_label(
+                    part.representative_point(), polygons
+                )
+                if owner == j:
+                    transfer_i += part.area
+                elif owner == i:
+                    transfer_i -= part.area
+                else:
+                    return None
+            _ctrace("chain", (i, j), "STAIRCASE accepted",
+                    "verts", len(verts), "dev", round(old_dev, 3),
+                    "transfer_i", round(transfer_i, 2))
+            return cand, transfer_i
+
+        def apply_staircase() -> bool:
+            nonlocal changed
+            st = staircase_rebuild()
+            if st is None:
+                return False
+            expected_delta[i] += st[1]
+            expected_delta[j] -= st[1]
+            chain["verts"] = st[0]
+            changed = True
+            return True
+
         # Corridor evidence: points near the chain, labelled by the
         # plane that best explains them (over ALL planes — a bin
         # owned by a third plane is territory evidence, and it
@@ -19238,6 +19395,7 @@ def _crease_correct_seam_tiling_inner(
             line_str.buffer(_CREASE_CORRIDOR_M), predicate="contains"
         )
         if len(idx) == 0:
+            apply_staircase()
             continue
         near = points[np.unique(idx)]
         residuals = np.column_stack([
@@ -19252,6 +19410,7 @@ def _crease_correct_seam_tiling_inner(
         explained = best_resid <= _CREASE_POINT_RESID_M
         votes = explained & ((best == i) | (best == j))
         if int(explained.sum()) == 0 or int(votes.sum()) == 0:
+            apply_staircase()
             continue
         # The pair must own the corridor's explained points: when a
         # third plane explains most of them, the border between
@@ -19259,6 +19418,7 @@ def _crease_correct_seam_tiling_inner(
         if int(votes.sum()) < 0.5 * int(explained.sum()):
             _ctrace("chain", (i, j), "skip: pair owns",
                     int(votes.sum()), "of", int(explained.sum()))
+            apply_staircase()
             continue
         ev = near[votes]
         ev_best = best[votes]
@@ -19331,10 +19491,12 @@ def _crease_correct_seam_tiling_inner(
             evidence[bidx] = best_t
         if not evidence:
             _ctrace("chain", (i, j), "skip: no bin evidence")
+            apply_staircase()
             continue
         if len(evidence) / n_bins < _CREASE_MIN_EVIDENCE_SHARE:
             _ctrace("chain", (i, j), "skip: evidence share",
                     len(evidence), "/", n_bins)
+            apply_staircase()
             continue
         if max(abs(t) for t in evidence.values()) < _CREASE_MIN_MOVE_M:
             _ctrace("chain", (i, j), "skip: below min move")
@@ -19909,7 +20071,8 @@ def _crease_correct_seam_tiling_inner(
         if not (_sep_new > _sep_old):
             _ctrace("chain", (i, j), "classic refused: separation",
                     round(_sep_old, 4), "->", round(_sep_new, 4))
-            apply_surgery()
+            if not apply_surgery():
+                apply_staircase()
             continue
         _ctrace("chain", (i, j), "separation ok",
                 round(_sep_old, 4), "->", round(_sep_new, 4))
@@ -19974,7 +20137,8 @@ def _crease_correct_seam_tiling_inner(
                     "len", round(length, 2), "->",
                     round(corrected_str.length, 2),
                     "allow", round(length_allowance, 2))
-            apply_surgery()
+            if not apply_surgery():
+                apply_staircase()
             continue
         _ctrace("chain", (i, j), "ACCEPTED classic move",
                 "dev", round(_dev_old, 3), "->", round(_dev_new, 3),
