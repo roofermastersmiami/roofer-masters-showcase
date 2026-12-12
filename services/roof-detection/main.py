@@ -25206,6 +25206,32 @@ def _line_deviation(
     return float(np.mean(devs)), float(np.max(devs))
 
 
+def _min_line_distance(
+    line: tuple[float, float, float],
+    verts: list[tuple[float, float]],
+) -> float:
+    """Closest approach of a vertex chain to a plane-pair line,
+    sampled every ~0.05 m. Stage U (fix40): the geometric half of
+    the seam-identity test — the Dz verdict's own premise
+    (_DZ_STEP_LINE_MIN_DIST_M) is that a border whose planes'
+    intersection line never comes within 1.0 m of it is a border
+    the two planes never meet along, whatever the chord classifier
+    calls it."""
+    la, lb, lc = line
+    norm = math.hypot(la, lb)
+    if norm <= 1e-12:
+        return float("inf")
+    line_str = LineString(verts)
+    n_samples = max(2, int(line_str.length / 0.05) + 1)
+    best = float("inf")
+    for s in range(n_samples):
+        x, y = line_str.interpolate(
+            s / (n_samples - 1), normalized=True
+        ).coords[0]
+        best = min(best, abs(la * x + lb * y + lc) / norm)
+    return best
+
+
 def _drawing_quality_measured(
     facets: list[dict[str, Any]],
     to_local: Transformer,
@@ -25643,6 +25669,40 @@ def _drawing_quality_measured(
                                 s_mean, s_max = sup_mean, sup_max
                                 _ctrace("dq seg sup-only", (i, j),
                                         round(s_mean, 3))
+                    elif (
+                        _min_line_distance(line, seg_verts)
+                        >= _DZ_STEP_LINE_MIN_DIST_M
+                    ):
+                        # Stage U (fix40): a JUNCTION STRETCH is
+                        # not a seam segment of this pair. The
+                        # segment sits at least
+                        # _DZ_STEP_LINE_MIN_DIST_M from the pair's
+                        # intersection line at EVERY sample — the
+                        # Dz verdict's own premise that the two
+                        # planes never meet along it — and no
+                        # support line can be fit to it (the
+                        # points mark no crease there). It entered
+                        # the chain only because a ring rebuild
+                        # re-derived this facet's border through
+                        # the junction vertex, absorbing a stretch
+                        # the tiling's own graph keeps as a
+                        # separate singleton chain. Measured at
+                        # SW302's (0,2): the closing segment
+                        # (6.94,-1.05)->(6.19,-1.26) sits
+                        # 1.127-1.523 m from the line with no
+                        # support line, while the genuine seam
+                        # segment beside it comes within 0.589 m
+                        # AND carries a support line — both tests
+                        # separate them. The stretch is excluded
+                        # from the chain's seam score (it neither
+                        # acquits nor vetoes); the gate, the
+                        # rulers and every other segment's scoring
+                        # are untouched.
+                        _ctrace("dq seg junction", (i, j), seg_verts,
+                                "min-dist",
+                                round(_min_line_distance(
+                                    line, seg_verts), 3))
+                        continue
                 _ctrace("dq seg", (i, j), seg_verts,
                         "mean", round(s_mean, 3))
                 if s_mean > _DRAWING_QUALITY_SEAM_GATE_M:
@@ -25655,6 +25715,49 @@ def _drawing_quality_measured(
                 mean_dev = seg_worst_mean
                 max_dev = seg_worst_max
                 segment_rescued_chains += 1
+        if (
+            mean_dev > _DRAWING_QUALITY_SEAM_GATE_M
+            and points is not None
+            and len(points)
+            and _min_line_distance(line, verts)
+            >= _DZ_STEP_LINE_MIN_DIST_M
+            and _support_boundary_line(
+                points, polygons, planes, i, j, verts
+            )
+            is None
+        ):
+            # Stage U (fix40): the chain-level form of the segment
+            # rule above. A chain the two planes never meet along —
+            # their intersection line stays at least
+            # _DZ_STEP_LINE_MIN_DIST_M away at EVERY sample — with
+            # no support line fittable anywhere along it (the
+            # points mark no crease for this pair here) is not a
+            # seam of the pair at all: it is a junction/tiling
+            # stretch the chord classifier happened to name, and
+            # scoring it against a line drawn metres away is a
+            # category error of the same species the step/Dz
+            # exemptions above already refuse — those two need a
+            # slope family or point corroboration, and a pair
+            # failing both can still be a non-seam (SW302's (0,4):
+            # perpendicular slopes, Dz verdict abstains, yet the
+            # west strip's traces sit 1.466-1.723 m from the
+            # planes' line with |dz| 0.64-0.75 m and no support
+            # line; the classifier's "hip" came from a phantom
+            # span projected onto that distant line). The chain
+            # joins the unscored bucket: the facet-residual and
+            # totals signals remain its check. A genuine seam
+            # keeps failing — its line passes through the shared
+            # border's neighbourhood (min distance < 1.0 m) or the
+            # points fit a support line to it; both tests must
+            # fail before this exemption can fire, and it can only
+            # fire on a chain every rescue above already failed
+            # to place.
+            unscored_chains += 1
+            _ctrace("dq junction chain", (i, j), pair_class,
+                    "mean", round(mean_dev, 3),
+                    "min-dist",
+                    round(_min_line_distance(line, verts), 3))
+            continue
         seam_chains += 1
         if pair_scores_out is not None:
             # Stage R (item 1): the no-worse guard's side channel —
