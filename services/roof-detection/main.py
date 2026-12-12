@@ -4140,6 +4140,7 @@ def _condition_polygons_for_emission(
     polygons: list[Polygon],
     exact_tiling: bool = False,
     seam_guard: dict[str, Any] | None = None,
+    island_form_limit: int | None = None,
 ) -> list[Polygon]:
     """Rework fitted facet polygons into geometry the CRM drawing path
     accepts as-is (see the EMISSION_* constants): valid disjoint rings
@@ -4314,6 +4315,28 @@ def _condition_polygons_for_emission(
             # the same union). A clip that destroys the facet
             # falls back to the conditioned candidate, which is
             # disjoint-safe by the same construction.
+            #
+            # The clip applies only to a BORDER overlap — the
+            # original mostly on its own ground. An original that
+            # a single larger conditioned ring (nearly) wholly
+            # covers is an island facet whose fate the island
+            # representation downstream owns (Stage W: NW60's
+            # island facet is restored verbatim precisely so the
+            # island pass can drop it to unassigned ground on its
+            # covered-form test; clipping it shipped a 33.9 sq ft
+            # fragment whose borders failed the seam ruler at
+            # 1.485 m). The exception is scoped to the island
+            # pass's own covered-form domain — a consumed tiling,
+            # an index inside the tiling's own facet count —
+            # because outside that domain the pass never drops
+            # the facet and the verbatim restore would ship the
+            # overlap (split-on Miramar's sibling: index 13 of a
+            # 13-facet tiling, 100% covered by its neighbour's
+            # conditioned ring, restored verbatim and shipped
+            # overlapping — the certifier's veto returning). The
+            # two sites then agree by construction: what the
+            # guard restores verbatim, the island pass drops;
+            # what it clips, ships disjoint.
             others = [
                 conditioned[j] for j in range(len(conditioned))
                 if j != index and not conditioned[j].is_empty
@@ -4322,11 +4345,24 @@ def _condition_polygons_for_emission(
             if others:
                 from shapely.ops import unary_union as _uu
 
-                clipped = _largest_polygon_part(
-                    original.difference(_uu(others))
+                island_form = (
+                    island_form_limit is not None
+                    and index < island_form_limit
+                    and any(
+                        other.area > original.area
+                        and original.intersection(other).area
+                        >= 0.995 * original.area
+                        for other in others
+                    )
                 )
-                if clipped is not None:
-                    restored = _repaired_polygon(clipped)
+                if island_form:
+                    restored = original
+                else:
+                    clipped = _largest_polygon_part(
+                        original.difference(_uu(others))
+                    )
+                    if clipped is not None:
+                        restored = _repaired_polygon(clipped)
             elif not original.is_empty:
                 restored = original
             if (
@@ -28711,6 +28747,12 @@ def _facets_from_local_points(
     boundary_polygons = _condition_polygons_for_emission(
         drawing_polygons, exact_tiling=drawing_ready,
         seam_guard=_seam_guard,
+        island_form_limit=(
+            int(tiling_block["facet_count"])
+            if tiling_block.get("consumed_by_drawing")
+            and tiling_block.get("facet_count")
+            else None
+        ),
     )
     # Stage W (items 1 + 2): junction re-seating, then the
     # island/moat representation — both operate on the conditioned
