@@ -19861,49 +19861,55 @@ def _fit_plane_lsq(
     )
 
 
-def _dsm_cell_height(sorted_zs: np.ndarray) -> tuple[float, bool]:
-    """One DSM cell's height, and whether the banded reading
-    fired. Stage V (fix41): the pooled median is the reading
-    UNLESS the cell's own points split into height populations —
-    the adjudication-level form of Stage U's facet-pool banding.
-    A cell straddling a roof surface and a vertical column (a
-    taller section's wall returns, a neighbouring structure)
-    holds two populations metres apart: the pooled median lands
-    between them, at a height NO plane explains, and the label
-    competition (residuals against that median) coin-flips the
-    cell between the surfaces — at NW60, 25 of the 27 populated
-    cells along the shipped (1,2) border were multi-band, the
-    pooled median sat 3–7 m from BOTH planes, and the dealt
-    border staircased 54 vertices up to 2.2 m off the planes'
-    intersection line while the low band in the same cells fit
-    facet 1's plane at 0.00–0.07 m. When the heights split at a
-    gap over _FACET_POOL_BAND_GAP_M with a real population on
-    BOTH sides and the lowest band is itself tight (its own
-    spread within the facet residual gate — one surface's
-    reading, not a slope slice or a stray pair), the cell reads
-    its lowest band's median: the surface the ground there
-    actually forms. A cell with no such split keeps the pooled
-    median exactly as before."""
-    pooled = float(np.median(sorted_zs))
+def _dsm_cell_bands(
+    sorted_zs: np.ndarray,
+) -> tuple[float, float] | None:
+    """A DSM cell's height BANDS, when its points split into two
+    populations: (low band median, high band median), else None.
+    Stage V (fix41): the adjudication-level form of Stage U's
+    facet-pool banding. A cell straddling a roof surface and a
+    vertical column (a taller section's wall returns, a
+    neighbouring structure) holds two populations metres apart:
+    the pooled median lands between them, at a height NO plane
+    explains, and the label competition (residuals against that
+    median) coin-flips the cell between the surfaces — at NW60,
+    25 of the 27 populated cells along the shipped (1,2) border
+    were multi-band, the pooled median sat 3–7 m from BOTH
+    planes, and the dealt border staircased up to 2.2 m off the
+    planes' intersection line while the low band in the same
+    cells fit facet 1's plane at 0.00–0.07 m. A split counts
+    when the heights part at a gap over _FACET_POOL_BAND_GAP_M
+    with a real population on BOTH sides and the lowest band is
+    itself tight (its own spread within the facet residual
+    gate — one surface's reading, not a slope slice or a stray
+    pair). The bands do not replace the pooled height: each
+    plane in the label competition is judged against the band
+    IT explains (see _lab_resid_stack) — reading every cell by
+    its lowest band alone was measured first at NW60 and stole
+    a lower neighbour facet's border ground wholesale (the
+    (1,3) chain went to 3.071 m), because the lowest band in a
+    border cell can belong to a third plane entirely."""
     if len(sorted_zs) < 4:
-        return pooled, False
+        return None
     gaps = np.diff(sorted_zs)
     split = int(np.argmax(gaps))
     low = sorted_zs[: split + 1]
+    high = sorted_zs[split + 1:]
     if (
         gaps[split] > _FACET_POOL_BAND_GAP_M
         and len(low) >= 2
-        and len(sorted_zs) - len(low) >= 2
+        and len(high) >= 2
         and float(low[-1] - low[0])
         <= _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
     ):
-        return float(np.median(low)), True
-    return pooled, False
+        return float(np.median(low)), float(np.median(high))
+    return None
 
 
 class _DsmGrid:
     """Raster over the outline bbox: DSM height = median fit-pool
-    height per cell (banded per _dsm_cell_height); participating
+    height per cell, plus per-cell height bands where the points
+    split into two populations (_dsm_cell_bands); participating
     cells with no points are filled from the nearest measured
     cell within _LAB_DSM_FILL_RADIUS_M (flagged interpolated).
     Cell size follows point density (0.30–0.50 m), as in the
@@ -19928,14 +19934,18 @@ class _DsmGrid:
         keys = flat[order]
         zs = points[ok][:, 2][order]
         bounds = np.searchsorted(keys, np.arange(self.nx * self.ny + 1))
-        banded = 0
+        z_band_lo = np.full((self.ny, self.nx), np.nan)
+        z_band_hi = np.full((self.ny, self.nx), np.nan)
         for k in range(self.nx * self.ny):
             lo, hi = bounds[k], bounds[k + 1]
             if hi > lo:
-                z.flat[k], fired = _dsm_cell_height(zs[lo:hi])
-                banded += int(fired)
+                z.flat[k] = float(np.median(zs[lo:hi]))
                 counts.flat[k] = hi - lo
-        self.banded_cells = banded
+                bands = _dsm_cell_bands(zs[lo:hi])
+                if bands is not None:
+                    z_band_lo.flat[k], z_band_hi.flat[k] = bands
+        self.z_band_lo = z_band_lo
+        self.z_band_hi = z_band_hi
         self.z_measured = z
         self.counts = counts
         # Participating cells: the cell square intersects the outline.
@@ -20004,7 +20014,47 @@ def _lab_resid_stack(
         if masks is not None and masks[i] is not None:
             layer = np.where(masks[i], layer, np.inf)
         layers.append(layer)
-    return np.stack(layers)
+    stack = np.stack(layers)
+    # Stage V (fix41): banded residuals for cells the pooled
+    # reading leaves unexplained. Where a cell's points split
+    # into height bands (_dsm_cell_bands) and NO plane explains
+    # the pooled median within the facet residual gate, each
+    # plane is instead judged against the band it explains —
+    # the smaller of its residuals to the two band medians. The
+    # pooled-unexplained guard is the discipline: a cell some
+    # plane already explains keeps its pooled residuals for
+    # every plane, so a stray low band can never reopen a
+    # settled cell, and a genuine two-surface cell (both planes
+    # near a band) is decided by the bands the surfaces
+    # actually form rather than a median between them.
+    band_lo = getattr(grid, "z_band_lo", None)
+    if band_lo is not None and layers:
+        split_cells = np.isfinite(band_lo)
+        if split_cells.any():
+            pooled_best = np.min(stack, axis=0)
+            reopen = split_cells & (
+                pooled_best
+                > _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
+            )
+            if reopen.any():
+                for i, (a, b, c) in enumerate(planes):
+                    if curved is not None and i in curved:
+                        surf = _curved_surface_z(curved[i], xs, ys)
+                        banded = np.minimum(
+                            np.abs(surf - band_lo),
+                            np.abs(surf - grid.z_band_hi),
+                        )
+                    else:
+                        pred = a * xs + b * ys + c
+                        banded = np.minimum(
+                            np.abs(pred - band_lo),
+                            np.abs(pred - grid.z_band_hi),
+                        )
+                    if masks is not None and masks[i] is not None:
+                        banded = np.where(
+                            masks[i], banded, np.inf)
+                    stack[i] = np.where(reopen, banded, stack[i])
+    return stack
 
 
 def _lab_label_grid(
