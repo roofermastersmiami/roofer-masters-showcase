@@ -5813,6 +5813,85 @@ def _split_fitted_candidate(
     return out
 
 
+def _partition_split_sibling(
+    candidate: dict[str, Any],
+    candidates: list[dict[str, Any]],
+    polygon: Polygon,
+) -> Polygon:
+    """Stage X (fix43): partition a split family's territory among
+    the siblings by their own planes, before any sibling claims
+    against the rest of the roof.
+
+    The siblings' convex hulls overlap heavily (each spans most of
+    the parent's blob), so the resolution's largest-first claiming
+    starves the later sibling: at Miramar sibling A claimed 51.6 of
+    the family's ~64 sq ft and sibling B's remainder fell under the
+    facet floor and was dropped as a duplicate — the family entered
+    the deal as two independent claimants and the partition
+    fragmented around them, exactly the failure the joint claim
+    exists to prevent. Here each sibling's claim is first clipped
+    to its own side of every sibling pair's plane-intersection
+    line (the side its own centroid sits on — its own points' side
+    of the crease), so the family's internal border is settled by
+    the siblings' own planes and the pair then competes with the
+    rest of the roof holding, jointly, the parent's footprint. A
+    clip that would erase the sibling (ill-conditioned line) is
+    refused and the ordinary claiming decides instead."""
+    group = candidate.get("_split_group")
+    model = candidate.get("model")
+    if group is None or model is None or polygon.is_empty:
+        return polygon
+    a0, b0 = float(candidate["a"]), float(candidate["b"])
+    c0 = float(model.intercept_)
+    centroid = polygon.centroid
+    result = polygon
+    for other in candidates:
+        if other is candidate or other.get("_split_group") != group:
+            continue
+        omodel = other.get("model")
+        if omodel is None:
+            continue
+        da = a0 - float(other["a"])
+        db = b0 - float(other["b"])
+        dc = c0 - float(omodel.intercept_)
+        grad = math.hypot(da, db)
+        if grad < 1e-6:
+            continue
+        fc = da * centroid.x + db * centroid.y + dc
+        if abs(fc) < 1e-9:
+            cluster = np.asarray(candidate["cluster"], dtype=float)
+            if len(cluster):
+                fc = (
+                    da * float(cluster[:, 0].mean())
+                    + db * float(cluster[:, 1].mean())
+                    + dc
+                )
+            if abs(fc) < 1e-9:
+                continue
+        t = fc / (grad * grad)
+        px, py = centroid.x - t * da, centroid.y - t * db
+        ux, uy = -db / grad, da / grad
+        nx, ny = da / grad, db / grad
+        if fc < 0:
+            nx, ny = -nx, -ny
+        diag = float(result.length) + 20.0
+        opposite = Polygon([
+            (px + diag * ux, py + diag * uy),
+            (px - diag * ux, py - diag * uy),
+            (px - diag * ux - diag * nx, py - diag * uy - diag * ny),
+            (px + diag * ux - diag * nx, py + diag * uy - diag * ny),
+        ])
+        clipped = result.difference(opposite)
+        parts = _polygon_parts(clipped)
+        if not parts:
+            continue
+        clipped = max(parts, key=lambda p: p.area)
+        if float(clipped.area) < 0.10 * float(polygon.area):
+            continue
+        result = clipped
+    return result
+
+
 def _local_proposal_candidates(
     points: np.ndarray,
     incumbents: list[dict[str, Any]],
@@ -6382,6 +6461,24 @@ def _fit_facets(
     # not fall back to assembly order (which upstream pool order can
     # vary), so the key is a total order over the candidates' own
     # measured properties.
+    # Stage X (fix43): a split family ranks by its TOTAL point
+    # count — the parent's pool — so the family resolves at the
+    # parent's rank, as one unit, instead of each sibling queueing
+    # behind unrelated mid-size candidates on its own halved count.
+    _family_points: dict[Any, int] = {}
+    for _c in candidates:
+        _g = _c.get("_split_group")
+        if _g is not None:
+            _family_points[_g] = (
+                _family_points.get(_g, 0) + int(_c["point_count"])
+            )
+
+    def _rank_points(item: dict[str, Any]) -> int:
+        _g = item.get("_split_group")
+        if _g is not None and _g in _family_points:
+            return _family_points[_g]
+        return int(item["point_count"])
+
     for candidate in sorted(
         candidates,
         key=lambda item: (
@@ -6398,7 +6495,7 @@ def _fit_facets(
             # first, in the established total order; proposals then
             # claim only what is left.
             1 if item.get("_proposal") else 0,
-            -item["point_count"],
+            -_rank_points(item),
             -float(item["polygon"].area),
             round(float(item["a"]), 6),
             round(float(item["b"]), 6),
@@ -6437,6 +6534,16 @@ def _fit_facets(
             if _units >= MAX_PLANES and _cand_group not in _seen_groups:
                 continue
         polygon: Polygon = candidate["polygon"]
+        if candidate.get("_split_group") is not None:
+            # Stage X (fix43): the family's internal border is
+            # settled by the siblings' own planes BEFORE this
+            # sibling claims against the rest of the roof (see
+            # _partition_split_sibling); the facet-floor arithmetic
+            # below then measures the sibling against its own
+            # partitioned territory, not the parent's whole hull.
+            polygon = _partition_split_sibling(
+                candidate, candidates, polygon
+            )
         pitch = float(candidate["pitch"])
         cos_pitch = max(math.cos(math.radians(pitch)), 1e-6)
 
