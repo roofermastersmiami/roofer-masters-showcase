@@ -20041,12 +20041,17 @@ def _lab_resid_stack(
     # the pooled median within the facet residual gate, each
     # plane is instead judged against the band it explains —
     # the smaller of its residuals to the two band medians. The
-    # pooled-unexplained guard is the discipline: a cell some
-    # plane already explains keeps its pooled residuals for
-    # every plane, so a stray low band can never reopen a
-    # settled cell, and a genuine two-surface cell (both planes
-    # near a band) is decided by the bands the surfaces
-    # actually form rather than a median between them. This
+    # guards are the discipline: a cell some plane already
+    # explains keeps its pooled residuals for every plane (a
+    # stray low band can never reopen a settled cell), and a
+    # cell no plane explains under EITHER reading keeps them
+    # too (no evidence either way is not a reason to move a
+    # border); only a cell the pooled reading leaves
+    # unexplained while a band reading explains a surface
+    # within the gate is re-judged — and a genuine two-surface
+    # cell (both planes near a band) is then decided by the
+    # bands the surfaces actually form rather than a median
+    # between them. This
     # stack is the label competition's currency (label choice,
     # smoothing, cleanup); the best-residual FIELD the
     # discovery stages seed from stays pooled (see
@@ -20057,28 +20062,40 @@ def _lab_resid_stack(
         split_cells = np.isfinite(band_lo)
         if split_cells.any():
             pooled_best = np.min(stack, axis=0)
+            banded_layers = []
+            for i, (a, b, c) in enumerate(planes):
+                if curved is not None and i in curved:
+                    surf = _curved_surface_z(curved[i], xs, ys)
+                    banded = np.minimum(
+                        np.abs(surf - band_lo),
+                        np.abs(surf - grid.z_band_hi),
+                    )
+                else:
+                    pred = a * xs + b * ys + c
+                    banded = np.minimum(
+                        np.abs(pred - band_lo),
+                        np.abs(pred - grid.z_band_hi),
+                    )
+                if masks is not None and masks[i] is not None:
+                    banded = np.where(masks[i], banded, np.inf)
+                banded_layers.append(banded)
+            banded_stack = np.stack(banded_layers)
+            banded_best = np.min(banded_stack, axis=0)
+            # A cell reopens only when the pooled reading
+            # explains NOTHING there and a band reading explains
+            # something: some plane must explain a band within
+            # the gate. A cell unexplained under both readings
+            # keeps its pooled residuals — no evidence either
+            # way is not a reason to move a border.
             reopen = split_cells & (
                 pooled_best
                 > _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
+            ) & (
+                banded_best
+                <= _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
             )
             if reopen.any():
-                for i, (a, b, c) in enumerate(planes):
-                    if curved is not None and i in curved:
-                        surf = _curved_surface_z(curved[i], xs, ys)
-                        banded = np.minimum(
-                            np.abs(surf - band_lo),
-                            np.abs(surf - grid.z_band_hi),
-                        )
-                    else:
-                        pred = a * xs + b * ys + c
-                        banded = np.minimum(
-                            np.abs(pred - band_lo),
-                            np.abs(pred - grid.z_band_hi),
-                        )
-                    if masks is not None and masks[i] is not None:
-                        banded = np.where(
-                            masks[i], banded, np.inf)
-                    stack[i] = np.where(reopen, banded, stack[i])
+                stack = np.where(reopen, banded_stack, stack)
     return stack
 
 
