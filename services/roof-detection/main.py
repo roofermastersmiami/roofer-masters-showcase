@@ -22125,19 +22125,55 @@ def _tiling_attempt_on_domain(
         # the tiling's 2,021.9 — a phantom 7.4% breach that
         # refused the tiling attempt and shipped the standard
         # flow's worse-seamed drawing instead.
-        _dropped_surface = float(
-            (
-                (lab_extension.get("stats") or {})
-                if isinstance(lab_extension, dict)
-                else {}
-            ).get("multipart_dropped_surface_sqft")
-            or 0.0
+        # Stage R (accounting corrected geometrically): the Stage
+        # Q credit read the multipart deal-out STAT — a surface
+        # total over the FITTED domain, which includes ground
+        # outside this snapshot domain (NW60: the stat credited
+        # 129.7 sq ft while the fitted domain extends 131.0 sq ft
+        # beyond the tiling) — while the winner's own in-domain
+        # unassigned ground went uncounted (NW60: 69.2 sq ft at
+        # owner pitches). The two errors nearly cancelled into a
+        # phantom +2.5% breach and refused an attempt whose
+        # regions all sit inside the domain (measured: every
+        # winner region's outside-outline area is 0.000 m2 — the
+        # discovered facet does NOT reach past the snapshot
+        # domain). The credit is now computed from the geometry
+        # itself: every point of the domain outline is either in
+        # a winner region (counted above at the winner's pitch)
+        # or unassigned, and unassigned ground converts at its
+        # ADJUDICATED OWNER's pitch — the adjudicated facets tile
+        # the outline, so each unassigned part has exactly one
+        # owner. Heron's in-domain deal-out is credited by the
+        # same geometry; out-of-domain fitted ground is not this
+        # attempt's to claim.
+        from shapely.ops import unary_union as _unary_union
+
+        _winner_union = _unary_union(
+            [
+                region
+                for region in lab_result
+                if region is not None and not region.is_empty
+            ]
         )
-        accounted_total = winner_total + _dropped_surface
+        _unassigned_surface = 0.0
+        for _owner_poly, _owner_pitch in zip(adj_polys, domain_pitches):
+            _leftover = _owner_poly.intersection(outline).difference(
+                _winner_union
+            )
+            if not _leftover.is_empty:
+                _unassigned_surface += (
+                    float(_leftover.area)
+                    / max(
+                        math.cos(math.radians(float(_owner_pitch))),
+                        1e-6,
+                    )
+                    * _SQFT_PER_SQM
+                )
+        accounted_total = winner_total + _unassigned_surface
         if abs(accounted_total - domain_total) > 0.02 * domain_total:
             _attempt_trace(
                 f"refuse: conservation breach winner {winner_total:.1f} "
-                f"+ unassigned {_dropped_surface:.1f} "
+                f"+ unassigned {_unassigned_surface:.1f} "
                 f"vs tiling {domain_total:.1f} "
                 f"(domain facets={len(adj_polys)}, "
                 f"winner regions={len(lab_result)}, "
