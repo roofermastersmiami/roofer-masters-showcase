@@ -4329,8 +4329,10 @@ def _triple_plane_common_point(
     """Least-squares common point of >= 3 planes: the point minimising
     the summed squared distances to every pairwise intersection line
     through the first plane. None when the lines do not concur within
-    the seam gate (0.30 m) or the direction fan is near-degenerate —
-    the planes do not meet at a point the drawing can use."""
+    the seam gate (0.30 m). Near-parallel line pairs put the point
+    far away by construction; the caller's move cap and home check
+    judge that case (a step junction's planes may not concur near
+    the house at all — see the fallback in _reseat_junction_vertices)."""
     rows: list[tuple[float, float, float]] = []
     for other in planes[1:]:
         line = _plane_intersection_line(planes[0], other)
@@ -4344,11 +4346,8 @@ def _triple_plane_common_point(
     mat = np.array([[r[0], r[1]] for r in rows], dtype=float)
     rhs = np.array([-r[2] for r in rows], dtype=float)
     try:
-        singular = np.linalg.svd(mat, compute_uv=False)
         solution, *_ = np.linalg.lstsq(mat, rhs, rcond=None)
     except np.linalg.LinAlgError:
-        return None
-    if singular.size < 2 or singular[0] <= 0 or singular[1] / singular[0] < 0.05:
         return None
     residual = mat @ solution - rhs
     if float(np.max(np.abs(residual))) > _DRAWING_QUALITY_SEAM_GATE_M:
@@ -4356,25 +4355,31 @@ def _triple_plane_common_point(
     return float(solution[0]), float(solution[1])
 
 
-def _pair_line_outline_crossing(
+def _pair_line_perimeter_crossing(
     plane_i: tuple[float, float, float],
     plane_j: tuple[float, float, float],
-    outline: Any,
+    facet_i: int,
+    facet_j: int,
+    chains: list[dict[str, Any]],
     vertex: tuple[float, float],
 ) -> tuple[float, float] | None:
-    """Where the pair's plane-intersection line crosses the outline
-    boundary, nearest the current junction vertex — the seat a
-    two-facet (facet + outline) junction belongs at: the seam ends
-    where its own line meets the perimeter, not where a hull corner
-    happened to land."""
+    """Where the pair's plane-intersection line crosses the pair's
+    OWN perimeter — the chains whose pair is (-1, facet_i) or
+    (-1, facet_j) — nearest the current junction vertex. The seam
+    ends where its own line meets its own roof edge, not where a
+    hull corner happened to land; crossings on other facets'
+    perimeter are not this seam's end (an unrestricted search
+    seats perimeter vertices metres away across the roof)."""
     line = _plane_intersection_line(plane_i, plane_j)
     if line is None:
         return None
     la, lb, lc = line
     best: tuple[float, tuple[float, float]] | None = None
-    for component in _line_components(outline.boundary):
-        coords = list(component.coords)
-        for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
+    for chain in chains:
+        if tuple(sorted(chain["pair"])) not in ((-1, facet_i), (-1, facet_j)):
+            continue
+        verts = [tuple(v) for v in chain["verts"]]
+        for (x0, y0), (x1, y1) in zip(verts, verts[1:]):
             ex, ey = x1 - x0, y1 - y0
             f0 = la * x0 + lb * y0 + lc
             f1 = la * x1 + lb * y1 + lc
@@ -4395,33 +4400,89 @@ def _pair_line_outline_crossing(
     return best[1] if best is not None else None
 
 
-def _move_polygon_vertex(
+def _line_segment_crossing(
+    line: tuple[float, float, float],
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+) -> tuple[float, float] | None:
+    """The crossing of a plane-intersection line with one segment,
+    parameter within the segment; None when parallel or outside."""
+    la, lb, lc = line
+    ex, ey = p1[0] - p0[0], p1[1] - p0[1]
+    f0 = la * p0[0] + lb * p0[1] + lc
+    f1 = la * p1[0] + lb * p1[1] + lc
+    if f0 == 0.0 and f1 == 0.0:
+        return None
+    if f0 * f1 > 0:
+        return None
+    denom = f0 - f1
+    if denom == 0.0:
+        return None
+    t = f0 / denom
+    if t < -1e-9 or t > 1.0 + 1e-9:
+        return None
+    return p0[0] + t * ex, p0[1] + t * ey
+
+
+def _apply_vertex_move(
     polygon: Any, vertex: tuple[float, float], candidate: tuple[float, float]
 ) -> Any:
-    """The polygon with every occurrence of `vertex` (matched at
-    graph precision, exterior and interior rings alike) replaced by
-    `candidate`; None when the polygon does not carry the vertex."""
+    """The polygon with `vertex` moved to `candidate`.
+
+    Graph vertices come from the noded union of all rings: a
+    junction may be an exact vertex of one incident ring yet sit
+    ~0.02 m off another's border (noding snap), present only as a
+    point ON that ring's segment. The move therefore replaces an
+    exact vertex where one exists and otherwise INSERTS the
+    candidate into the segment passing within 0.05 m of the
+    vertex — every incident polygon must move coherently or the
+    shared border tears. None when the polygon neither carries
+    the vertex nor passes near it."""
     if polygon is None or polygon.is_empty or polygon.geom_type != "Polygon":
         return None
     vx, vy = vertex
 
-    def _swap(coords: list[Any]) -> tuple[list[tuple[float, float]], bool]:
-        out: list[tuple[float, float]] = []
-        hit = False
-        for x, y in coords:
-            if round(float(x), 7) == vx and round(float(y), 7) == vy:
-                out.append(candidate)
-                hit = True
-            else:
-                out.append((float(x), float(y)))
-        return out, hit
+    def _move_ring(
+        coords: list[Any],
+    ) -> tuple[list[tuple[float, float]], bool]:
+        pts = [(float(x), float(y)) for x, y in coords]
+        closed = len(pts) > 1 and pts[0] == pts[-1]
+        body = pts[:-1] if closed else pts
+        for index, (x, y) in enumerate(body):
+            if round(x, 7) == vx and round(y, 7) == vy:
+                body[index] = candidate
+                return (body + [body[0]]) if closed else body, True
+        # insertion: the segment passing nearest the vertex
+        best: tuple[float, int, float] | None = None
+        ring_pts = body + [body[0]] if not closed else pts
+        for index in range(len(ring_pts) - 1):
+            x0, y0 = ring_pts[index]
+            x1, y1 = ring_pts[index + 1]
+            ex, ey = x1 - x0, y1 - y0
+            seg_len2 = ex * ex + ey * ey
+            if seg_len2 <= 0:
+                continue
+            t = ((vx - x0) * ex + (vy - y0) * ey) / seg_len2
+            t = max(0.0, min(1.0, t))
+            px, py = x0 + t * ex, y0 + t * ey
+            dist = math.hypot(px - vx, py - vy)
+            if best is None or dist < best[0]:
+                best = (dist, index, t)
+        if best is None or best[0] > 0.05:
+            return pts, False
+        _dist, index, t = best
+        if t <= 1e-9 or t >= 1.0 - 1e-9:
+            return pts, False
+        insert_at = index + 1 if not closed else index + 1
+        new_body = body[:insert_at] + [candidate] + body[insert_at:]
+        return (new_body + [new_body[0]]) if closed else new_body, True
 
-    exterior, hit_ext = _swap(list(polygon.exterior.coords))
+    exterior, hit_ext = _move_ring(list(polygon.exterior.coords))
     interiors = []
     hit_any = hit_ext
     for ring in polygon.interiors:
-        swapped, hit = _swap(list(ring.coords))
-        interiors.append(swapped)
+        moved, hit = _move_ring(list(ring.coords))
+        interiors.append(moved)
         hit_any = hit_any or hit
     if not hit_any:
         return None
@@ -4531,11 +4592,72 @@ def _reseat_junction_vertices(
             candidate = _triple_plane_common_point(
                 [plane_models[i] for i in facets_here]
             )
+            if candidate is not None:
+                move0 = math.hypot(
+                    candidate[0] - vertex[0], candidate[1] - vertex[1]
+                )
+                if move0 > _JUNCTION_RESEAT_MAX_MOVE_M:
+                    candidate = None
+            if candidate is None:
+                # Step-junction fallback: a near-parallel pair among
+                # the incident facets (a step, not a seam) means the
+                # planes do not concur near the house — Ave148's
+                # (0,1,6): the (1,6) line sits 145 m away and the
+                # common point 790 m. The junction then belongs
+                # where a LOCAL pair line (one passing within 2 m
+                # of the vertex) crosses the incident segment of
+                # another pair's chain — the step edge is surveyed
+                # geometry, and the seam ends on it.
+                incident_segments: list[
+                    tuple[tuple[int, int], tuple[float, float]]
+                ] = []
+                for chain in graph["chains"]:
+                    chain_pair = tuple(sorted(chain["pair"]))
+                    if vertex not in (
+                        tuple(chain["verts"][0]),
+                        tuple(chain["verts"][-1]),
+                    ):
+                        continue
+                    verts = [tuple(v) for v in chain["verts"]]
+                    if len(verts) < 2:
+                        continue
+                    nxt = verts[1] if verts[0] == vertex else verts[-2]
+                    incident_segments.append((chain_pair, nxt))
+                best: tuple[float, tuple[float, float]] | None = None
+                for i, j in combinations(facets_here, 2):
+                    line = _plane_intersection_line(
+                        plane_models[i], plane_models[j]
+                    )
+                    if line is None:
+                        continue
+                    la, lb, lc = line
+                    dist = abs(
+                        la * vertex[0] + lb * vertex[1] + lc
+                    ) / math.hypot(la, lb)
+                    if dist > 2.0:
+                        continue
+                    for chain_pair, nxt in incident_segments:
+                        if chain_pair == (min(i, j), max(i, j)):
+                            continue
+                        crossing = _line_segment_crossing(
+                            line, vertex, nxt
+                        )
+                        if crossing is None:
+                            continue
+                        move_c = math.hypot(
+                            crossing[0] - vertex[0],
+                            crossing[1] - vertex[1],
+                        )
+                        if best is None or move_c < best[0]:
+                            best = (move_c, crossing)
+                candidate = best[1] if best is not None else None
         else:
-            candidate = _pair_line_outline_crossing(
+            candidate = _pair_line_perimeter_crossing(
                 plane_models[facets_here[0]],
                 plane_models[facets_here[1]],
-                outline,
+                facets_here[0],
+                facets_here[1],
+                graph["chains"],
                 vertex,
             )
         if candidate is None:
@@ -4555,7 +4677,7 @@ def _reseat_junction_vertices(
         trial: list[Any] = []
         moved_any = False
         for poly in work:
-            moved = _move_polygon_vertex(poly, vertex, candidate)
+            moved = _apply_vertex_move(poly, vertex, candidate)
             if moved is None:
                 trial.append(poly)
             else:
