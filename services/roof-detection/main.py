@@ -6376,7 +6376,19 @@ def _fit_facets(
     # the default flips when the labelled rendering's border
     # coincidence is repaired. ROOF_NO_SPLIT=1 remains the
     # bisection kill-switch (diagnosability precedent, Stage P).
-    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
+    #
+    # Stage Y (fix44): the micro-sliver was read from the points.
+    # The counted segment is a border the surgery partition cut
+    # along the 11/12 crease line, shared 100% by both facets'
+    # rings; the label grid tiles the triple point completely (no
+    # unassigned cells) and the union of the shipped facets covers
+    # the segment's neighbourhood — there is no gap in the ground
+    # or the labels. The refusal was the divergent ruler's
+    # across-probe going blind at the triple point (see
+    # _facet_across_segment's shared-border fallback). With that
+    # repaired, the split runs BY DEFAULT; ROOF_NO_SPLIT=1 is the
+    # kill-switch.
+    if not os.getenv("ROOF_NO_SPLIT"):
         candidates = [
             refined
             for candidate in candidates
@@ -10566,8 +10578,33 @@ def _facet_across_segment(
         for k, poly in enumerate(polys):
             if k != mine and not poly.is_empty and poly.covers(probe):
                 return k
-        return None
-    return None
+        break
+    # Stage Y (fix44): the probe is blind at triple points where
+    # the facet across a segment holds only a sliver of territory
+    # beside it — the segment cuts the corner of ``mine``'s own
+    # polygon, so both 3 cm probes land back inside ``mine`` while
+    # the neighbour's wedge across the segment is thinner than the
+    # probe reach. Measured on Miramar's fan triple point: the
+    # counted 0.126 m segment is shared 100% by the facet across
+    # it (both rings carry it exactly), a third facet's boundary
+    # passes 0.051 m from its midpoint, and the probe returned
+    # None, so the Phase 5e excuse never fired. Fall back to the
+    # direct evidence: the facet across a segment is the one whose
+    # boundary carries the segment. Require a majority of the
+    # segment's length to be shared, so a border that merely
+    # touches or crosses another facet's boundary at a point (or
+    # agrees for a minority of its length before peeling away)
+    # still counts as divergent exactly as before.
+    seg_line = LineString([(x0, y0), (x1, y1)])
+    best_k: int | None = None
+    best_shared = 0.5 * seg
+    for k, poly in enumerate(polys):
+        if k == mine or poly.is_empty:
+            continue
+        shared = seg_line.intersection(poly.boundary).length
+        if shared > best_shared:
+            best_k, best_shared = k, shared
+    return best_k
 
 
 def _seam_line_deviation_m(
