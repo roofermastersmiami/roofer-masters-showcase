@@ -9,6 +9,7 @@ import re
 import threading
 import uuid
 from contextlib import asynccontextmanager
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Callable
 from time import monotonic, time as epoch_seconds
@@ -4301,6 +4302,385 @@ def _condition_polygons_for_emission(
         else:
             result.append(candidate)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Stage W (fix42) — junction re-seating + island representation.
+#
+# Item 1 evidence (fix41 census): Ave148's two over-gate ridge chains
+# (0,6) 1.058 m and (0,1) 0.852 m are 3-vertex chains whose single
+# JUNCTION vertex sits 3.37-3.38 m off the pair's own plane-intersection
+# line while the chain interiors sit within ~1 m; NW60's (0,4) ridge
+# 0.385 m is the same family (first vertex 1.62 m off, rest within
+# +/-0.55 m). The junction vertex is placed by hull-corner inheritance,
+# not by the planes. The planes DO meet: their common point (or, for a
+# two-facet junction, the pair line's crossing of the outline) is where
+# the vertex belongs. Charter: regularization may move vertices within
+# their evidence envelope; it may never change ownership or adjacency —
+# a re-seat only relocates a vertex every incident polygon already
+# carries.
+_JUNCTION_RESEAT_MAX_MOVE_M = 6.0  # the junction-first solve's own cap
+_JUNCTION_RESEAT_MIN_MOVE_M = 0.05
+
+
+def _triple_plane_common_point(
+    planes: list[tuple[float, float, float]],
+) -> tuple[float, float] | None:
+    """Least-squares common point of >= 3 planes: the point minimising
+    the summed squared distances to every pairwise intersection line
+    through the first plane. None when the lines do not concur within
+    the seam gate (0.30 m) or the direction fan is near-degenerate —
+    the planes do not meet at a point the drawing can use."""
+    rows: list[tuple[float, float, float]] = []
+    for other in planes[1:]:
+        line = _plane_intersection_line(planes[0], other)
+        if line is None:
+            return None
+        la, lb, lc = line
+        norm = math.hypot(la, lb)
+        rows.append((la / norm, lb / norm, lc / norm))
+    if len(rows) < 2:
+        return None
+    mat = np.array([[r[0], r[1]] for r in rows], dtype=float)
+    rhs = np.array([-r[2] for r in rows], dtype=float)
+    try:
+        singular = np.linalg.svd(mat, compute_uv=False)
+        solution, *_ = np.linalg.lstsq(mat, rhs, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    if singular.size < 2 or singular[0] <= 0 or singular[1] / singular[0] < 0.05:
+        return None
+    residual = mat @ solution - rhs
+    if float(np.max(np.abs(residual))) > _DRAWING_QUALITY_SEAM_GATE_M:
+        return None
+    return float(solution[0]), float(solution[1])
+
+
+def _pair_line_outline_crossing(
+    plane_i: tuple[float, float, float],
+    plane_j: tuple[float, float, float],
+    outline: Any,
+    vertex: tuple[float, float],
+) -> tuple[float, float] | None:
+    """Where the pair's plane-intersection line crosses the outline
+    boundary, nearest the current junction vertex — the seat a
+    two-facet (facet + outline) junction belongs at: the seam ends
+    where its own line meets the perimeter, not where a hull corner
+    happened to land."""
+    line = _plane_intersection_line(plane_i, plane_j)
+    if line is None:
+        return None
+    la, lb, lc = line
+    best: tuple[float, tuple[float, float]] | None = None
+    for component in _line_components(outline.boundary):
+        coords = list(component.coords)
+        for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
+            ex, ey = x1 - x0, y1 - y0
+            f0 = la * x0 + lb * y0 + lc
+            f1 = la * x1 + lb * y1 + lc
+            if f0 == 0.0 and f1 == 0.0:
+                continue
+            if f0 * f1 > 0:
+                continue
+            denom = f0 - f1
+            if denom == 0.0:
+                continue
+            t = f0 / denom
+            if t < -1e-9 or t > 1.0 + 1e-9:
+                continue
+            px, py = x0 + t * ex, y0 + t * ey
+            dist = math.hypot(px - vertex[0], py - vertex[1])
+            if best is None or dist < best[0]:
+                best = (dist, (px, py))
+    return best[1] if best is not None else None
+
+
+def _move_polygon_vertex(
+    polygon: Any, vertex: tuple[float, float], candidate: tuple[float, float]
+) -> Any:
+    """The polygon with every occurrence of `vertex` (matched at
+    graph precision, exterior and interior rings alike) replaced by
+    `candidate`; None when the polygon does not carry the vertex."""
+    if polygon is None or polygon.is_empty or polygon.geom_type != "Polygon":
+        return None
+    vx, vy = vertex
+
+    def _swap(coords: list[Any]) -> tuple[list[tuple[float, float]], bool]:
+        out: list[tuple[float, float]] = []
+        hit = False
+        for x, y in coords:
+            if round(float(x), 7) == vx and round(float(y), 7) == vy:
+                out.append(candidate)
+                hit = True
+            else:
+                out.append((float(x), float(y)))
+        return out, hit
+
+    exterior, hit_ext = _swap(list(polygon.exterior.coords))
+    interiors = []
+    hit_any = hit_ext
+    for ring in polygon.interiors:
+        swapped, hit = _swap(list(ring.coords))
+        interiors.append(swapped)
+        hit_any = hit_any or hit
+    if not hit_any:
+        return None
+    try:
+        return Polygon(exterior, interiors)
+    except Exception:
+        return None
+
+
+def _reseat_junction_vertices(
+    polygons: list[Any],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray,
+    step_from_index: int | None = None,
+    curved: dict[int, bool] | None = None,
+) -> list[Any]:
+    """Stage W item 1: re-seat junction vertices at the planes' own
+    meeting point.
+
+    A junction vertex (a vertex where the segments meeting do not all
+    separate the same pair of facets) is currently placed by
+    hull-corner inheritance and can sit metres off every incident
+    pair's line while each seam segment between junctions is fine.
+    For >= 3 incident facets the seat is the planes' least-squares
+    common point; for 2 facets it is the pair line's crossing of the
+    outline. A junction is only ATTEMPTED when one of its vertices
+    sits further than the seam gate from an incident pair's line
+    (the cheap geometric pre-filter), and a move is only ACCEPTED
+    cumulatively: polygons stay valid, no polygon's area leaves
+    [0.5x, 1.10x] of its pre-move area, total pairwise overlap does
+    not grow, the materiality no-worse guard on the certifier's ruler
+    is empty, and at least one incident pair improves materially or
+    crosses the gate downward. Deterministic: junctions are visited
+    in sorted order and every solve is closed-form."""
+    from shapely.ops import unary_union
+
+    if len(polygons) < 2 or len(plane_models) != len(polygons):
+        return polygons
+    if any(
+        poly is None or poly.is_empty or poly.geom_type != "Polygon"
+        for poly in polygons
+    ):
+        return polygons
+
+    def _scores(polys: list[Any]) -> dict[tuple[int, int], float] | None:
+        try:
+            return _tiling_seam_pair_scores(
+                polys,
+                plane_models,
+                pitches,
+                points,
+                step_from_index=step_from_index,
+                curved=curved,
+            )
+        except Exception:
+            return None
+
+    def _overlap_total(polys: list[Any]) -> float:
+        total = 0.0
+        for i in range(len(polys)):
+            for j in range(i + 1, len(polys)):
+                total += polys[i].intersection(polys[j]).area
+        return total
+
+    work = list(polygons)
+    before = _scores(work)
+    if before is None:
+        return polygons
+    base_overlap = _overlap_total(work)
+    outline = _largest_polygon_part(unary_union(work))
+    if outline is None:
+        return polygons
+    try:
+        graph = _boundary_chains(work, outline)
+    except Exception:
+        return polygons
+    seg_pair = graph["seg_pair"]
+    at_vertex = graph["at_vertex"]
+    for vertex in sorted(graph["junctions"]):
+        facets_here = sorted(
+            {
+                label
+                for seg_index in at_vertex.get(vertex, [])
+                for label in seg_pair[seg_index]
+                if label >= 0
+            }
+        )
+        if len(facets_here) < 2:
+            continue
+        # Cheap pre-filter: attempt only when this vertex is itself
+        # off an incident pair's line by more than the seam gate —
+        # the measured Ave148/NW60 signature (3.38 m / 1.62 m).
+        off_line = False
+        for i, j in combinations(facets_here, 2):
+            line = _plane_intersection_line(plane_models[i], plane_models[j])
+            if line is None:
+                continue
+            la, lb, lc = line
+            dist = abs(la * vertex[0] + lb * vertex[1] + lc) / math.hypot(la, lb)
+            if dist > _DRAWING_QUALITY_SEAM_GATE_M:
+                off_line = True
+                break
+        if not off_line:
+            continue
+        if len(facets_here) >= 3:
+            candidate = _triple_plane_common_point(
+                [plane_models[i] for i in facets_here]
+            )
+        else:
+            candidate = _pair_line_outline_crossing(
+                plane_models[facets_here[0]],
+                plane_models[facets_here[1]],
+                outline,
+                vertex,
+            )
+        if candidate is None:
+            continue
+        move = math.hypot(candidate[0] - vertex[0], candidate[1] - vertex[1])
+        if move < _JUNCTION_RESEAT_MIN_MOVE_M or move > _JUNCTION_RESEAT_MAX_MOVE_M:
+            continue
+        # The seat must stay on the incident facets' own ground
+        # (with a 1 m tolerance): a common point outside the facets
+        # it joins is a solve artefact, not a junction.
+        try:
+            home = unary_union([work[i] for i in facets_here])
+        except Exception:
+            continue
+        if not home.buffer(1.0).covers(Point(candidate)):
+            continue
+        trial: list[Any] = []
+        moved_any = False
+        for poly in work:
+            moved = _move_polygon_vertex(poly, vertex, candidate)
+            if moved is None:
+                trial.append(poly)
+            else:
+                trial.append(moved)
+                moved_any = True
+        if not moved_any:
+            continue
+        intact = True
+        for original, moved_poly in zip(work, trial):
+            if moved_poly.is_empty or not moved_poly.is_valid:
+                intact = False
+                break
+            if (
+                moved_poly.area < 0.5 * original.area - 1e-9
+                or moved_poly.area > 1.10 * original.area + 1e-9
+            ):
+                intact = False
+                break
+        if not intact:
+            continue
+        if _overlap_total(trial) > base_overlap + 1e-9:
+            continue
+        after = _scores(trial)
+        if after is None:
+            continue
+        if _seam_pair_worsenings(before, after):
+            continue
+        incident = {
+            (min(i, j), max(i, j)) for i, j in combinations(facets_here, 2)
+        }
+        improved = False
+        for pair in incident:
+            score_before = before.get(pair)
+            score_after = after.get(pair)
+            if score_before is None or score_after is None:
+                continue
+            if score_before - score_after > _SEAM_GUARD_MATERIAL_M or (
+                score_before > _DRAWING_QUALITY_SEAM_GATE_M
+                and score_after <= _DRAWING_QUALITY_SEAM_GATE_M
+            ):
+                improved = True
+                break
+        if not improved:
+            continue
+        _attempt_trace(
+            "junction re-seat "
+            f"{vertex} -> ({candidate[0]:.2f}, {candidate[1]:.2f}) "
+            f"facets {facets_here} move {move:.2f} m"
+        )
+        work = trial
+        before = after
+        base_overlap = _overlap_total(work)
+    return work
+
+
+def _represent_island_facets(
+    polygons: list[Any], raw_facets: list[dict[str, Any]]
+) -> tuple[list[Any], list[dict[str, Any]], float, int]:
+    """Stage W item 2: the island/moat representation.
+
+    Evidence (checked against the actual consumer, Dec 12 2026):
+    the app schema (`src/lib/roof-detection.ts` facetSchema) types
+    `boundary_latlon` as ONE flat ring (min 4, max 200 points) with
+    no interior-ring field; `detectedFacetsToDrawing` maps that one
+    ring to one point list per facet and rejects duplicate boundary
+    points; `src/lib/roof-geometry.ts` planeSchema likewise holds a
+    single `points` array per plane, and `measureDrawing` throws
+    when any two planes overlap by more than 0.1 sq ft in plan; the
+    app's own consolidation treats a holed union as not a legal
+    fold. So a host ring WITH a hole (option a) cannot cross the
+    wire without a schema change on both sides — out of scope here.
+
+    Option (b), the honest fallback: an island facet — a facet
+    whose conditioned polygon lies strictly inside a host facet's
+    hole, disjoint from the host and not touching it — is NOT
+    emitted as a facet; its ground stays explicitly UNASSIGNED in
+    the tiling accounting (the caller adds its area to
+    unassigned_area_sqft). The island is never merged into the
+    host's area and the serializer never manufactures the overlap
+    the certifier refuses. Separately, every facet whose
+    conditioned polygon carries interior rings gets its true
+    holed-polygon area pinned on the facet (`_polygon_area_sqft`),
+    because the area rebase measures the SERIALIZED ring — the
+    exterior only — and would otherwise hand the host its hole's
+    area. Returns (polygons, facets, island_area_sqft,
+    dropped_indices)."""
+    dropped: dict[int, int] = {}
+    for i, poly in enumerate(polygons):
+        if poly is None or poly.is_empty or poly.geom_type != "Polygon":
+            continue
+        for j, host in enumerate(polygons):
+            if i == j or host is None or host.is_empty:
+                continue
+            if host.geom_type != "Polygon" or not host.interiors:
+                continue
+            if poly.intersection(host).area > 1e-9:
+                continue
+            if poly.distance(host) <= 0.01:
+                continue
+            if Polygon(host.exterior.coords).covers(poly):
+                dropped[i] = j
+                break
+    island_area_sqft = 0.0
+    for i in sorted(dropped):
+        pitch = math.radians(float(raw_facets[i].get("pitch_degrees") or 0.0))
+        island_area_sqft += (
+            polygons[i].area / max(math.cos(pitch), 1e-6) * _SQFT_PER_SQM
+        )
+        _attempt_trace(
+            f"island facet {i} (host {dropped[i]}) not emitted; "
+            f"{polygons[i].area * _SQFT_PER_SQM:.1f} sq ft plan stays unassigned"
+        )
+    keep_polygons: list[Any] = []
+    keep_facets: list[dict[str, Any]] = []
+    for index, (poly, facet) in enumerate(zip(polygons, raw_facets)):
+        if index in dropped:
+            continue
+        if poly is not None and not poly.is_empty and poly.geom_type == "Polygon" and poly.interiors:
+            pitch = math.radians(float(facet.get("pitch_degrees") or 0.0))
+            facet["_polygon_area_sqft"] = round(
+                poly.area / max(math.cos(pitch), 1e-6) * _SQFT_PER_SQM, 1
+            )
+        keep_polygons.append(poly)
+        keep_facets.append(facet)
+    return keep_polygons, keep_facets, island_area_sqft, sorted(dropped)
 
 
 def _plane_normal(a: float, b: float) -> np.ndarray:
@@ -27506,6 +27886,49 @@ def _facets_from_local_points(
         drawing_polygons, exact_tiling=drawing_ready,
         seam_guard=_seam_guard,
     )
+    # Stage W (items 1 + 2): junction re-seating, then the
+    # island/moat representation — both operate on the conditioned
+    # polygons before serialization, under the same planes/pitches
+    # the seam guard uses. The island pass may drop facets, so it
+    # runs before facet_surfaces is captured and the caller-visible
+    # step boundary is adjusted for dropped fitted facets.
+    _guard_planes = [
+        tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
+        for facet in raw_facets
+    ]
+    _guard_pitches = [float(facet["pitch_degrees"]) for facet in raw_facets]
+    _guard_curved = {
+        index: True
+        for index, facet in enumerate(raw_facets)
+        if facet.get("_surface") is not None
+    } or None
+    boundary_polygons = _reseat_junction_vertices(
+        boundary_polygons,
+        _guard_planes,
+        _guard_pitches,
+        unique_points,
+        step_from_index=n_fitted_facets,
+        curved=_guard_curved,
+    )
+    (
+        boundary_polygons,
+        raw_facets,
+        _island_area_sqft,
+        _dropped_indices,
+    ) = _represent_island_facets(boundary_polygons, raw_facets)
+    if _dropped_indices:
+        n_fitted_facets -= sum(
+            1 for index in _dropped_indices if index < n_fitted_facets
+        )
+        if tiling_block.get("consumed_by_drawing"):
+            tiling_block["unassigned_area_sqft"] = round(
+                float(tiling_block.get("unassigned_area_sqft") or 0.0)
+                + _island_area_sqft,
+                1,
+            )
+            tiling_block["emission_island_unassigned_sqft"] = round(
+                _island_area_sqft, 1
+            )
     if os.getenv("ROOF_STAGE_TRACE"):
         for _bi, _bp in enumerate(boundary_polygons):
             _attempt_trace(
@@ -27725,12 +28148,21 @@ def _facets_from_local_points(
     ):
         facet["area_sqft_fitted"] = facet["area_sqft"]
         facet["area_source"] = "fitted_geometry"
+        # Stage W (item 2): the holed-polygon area pin stashed by
+        # _represent_island_facets — popped here for every facet
+        # (curved ones included) so it never leaks into the payload.
+        _polygon_area = facet.pop("_polygon_area_sqft", None)
         if surface is not None:
             facet["area_source"] = "curved_surface"
             continue
         ring_area = _emitted_ring_area_sqft(facet, to_local)
         if ring_area is None:
             continue
+        if _polygon_area is not None:
+            # The serialized ring is the exterior only; the pin is
+            # the conditioned polygon's true (holed) area — the
+            # host must never be handed its hole's area.
+            ring_area = float(_polygon_area)
         # Stage H (stated-area integrity): when the shipped drawing
         # IS the frozen adjudicated tiling (consumed_by_drawing),
         # the hull discipline must not re-measure its facets against
@@ -27773,7 +28205,9 @@ def _facets_from_local_points(
                 continue
         facet["area_sqft"] = round(ring_area, 1)
         facet["squares"] = round(ring_area / 100.0, 3)
-        facet["area_source"] = "emitted_ring"
+        facet["area_source"] = (
+            "conditioned_polygon" if _polygon_area is not None else "emitted_ring"
+        )
     # Phase 5j (benchmark P2/P3): the totals above were measured
     # on the tiling BEFORE conditioning and the converter-frame
     # repair reshaped the rings — re-measure them on the exact
