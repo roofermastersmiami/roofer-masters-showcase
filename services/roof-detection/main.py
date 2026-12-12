@@ -310,6 +310,18 @@ PROPOSAL_ORPHAN_RESID_M = float(os.getenv("PROPOSAL_ORPHAN_RESID_M", "0.05"))
 PROPOSAL_MIN_INLIER_SHARE = float(os.getenv("PROPOSAL_MIN_INLIER_SHARE", "0.6"))
 PROPOSAL_LABEL_COST_POINTS = float(os.getenv("PROPOSAL_LABEL_COST_POINTS", "25"))
 PROPOSAL_CLUSTER_EPS_M = float(os.getenv("PROPOSAL_CLUSTER_EPS_M", "0.9"))
+# Stage Q (item 4): the orphan lane's last-resort retry floor. When
+# BOTH orphan lanes (the floored normal-split proposer and the
+# region grower) yield nothing for a cluster, the split proposer is
+# retried once at this lower per-side fit floor — orphan lane only,
+# never the mainline proposer, and the MDL admission bar
+# (PROPOSAL_LABEL_COST_POINTS) is untouched: a loose candidate the
+# retry forms still has to earn its label against the incumbents.
+# Stage P's GLOBAL widening of these floors regressed NW60 and
+# Maria through the shared fit; scoping the retry to clusters both
+# lanes already failed keeps every currently-proposing cluster on
+# exactly the floored path it uses today.
+PROPOSAL_RETRY_FLOOR = int(os.getenv("PROPOSAL_RETRY_FLOOR", "12"))
 PROPOSAL_COST_TAU_M = float(os.getenv("PROPOSAL_COST_TAU_M", "0.10"))
 # The resolution loop's facet ceiling once proposals exist. The greedy
 # loop keeps MAX_PLANES as its own budget; resolution must be able to
@@ -4706,6 +4718,7 @@ def _local_normals(
 
 def _proposal_plane_fit(
     pts: np.ndarray,
+    floor: int = PROPOSAL_MIN_POINTS,
 ) -> tuple[Any, np.ndarray] | None:
     """One tight plane hypothesis over a local cluster: least-squares
     z = f(x, y) with inlier refits at the consultations' ~2.5 sigma
@@ -4714,7 +4727,7 @@ def _proposal_plane_fit(
     corpus's noise runs 0.015-0.057 m, so a fixed band is 2.5 sigma
     only for the quietest tiles. Returns (model, inlier mask) or None
     when the tight inliers fall below the floor."""
-    if len(pts) < PROPOSAL_MIN_POINTS:
+    if len(pts) < floor:
         return None
     try:
         model = LinearRegression().fit(pts[:, :2], pts[:, 2])
@@ -4726,7 +4739,7 @@ def _proposal_plane_fit(
         sigma = 1.4826 * float(np.median(resid))
         band = min(0.15, max(PROPOSAL_TIGHT_RESID_M, 2.5 * sigma))
         mask = resid <= band
-        if int(mask.sum()) < PROPOSAL_MIN_POINTS:
+        if int(mask.sum()) < floor:
             return None
         try:
             model = LinearRegression().fit(pts[mask][:, :2], pts[mask][:, 2])
@@ -4736,12 +4749,14 @@ def _proposal_plane_fit(
     sigma = 1.4826 * float(np.median(resid))
     band = min(0.15, max(PROPOSAL_TIGHT_RESID_M, 2.5 * sigma))
     mask = resid <= band
-    if int(mask.sum()) < PROPOSAL_MIN_POINTS:
+    if int(mask.sum()) < floor:
         return None
     return model, mask
 
 
-def _split_by_normals(normals: np.ndarray) -> np.ndarray | None:
+def _split_by_normals(
+    normals: np.ndarray, floor: int = PROPOSAL_MIN_POINTS
+) -> np.ndarray | None:
     """Deterministic spherical 2-means over local normals: seeded by
     the most-opposed pair, iterated to convergence. Returns a boolean
     mask for one side, or None when either side falls below the
@@ -4772,8 +4787,8 @@ def _split_by_normals(normals: np.ndarray) -> np.ndarray | None:
             centres[side] = mean / norm
     left = assign == 0
     if (
-        int(left.sum()) < PROPOSAL_MIN_POINTS
-        or int((~left).sum()) < PROPOSAL_MIN_POINTS
+        int(left.sum()) < floor
+        or int((~left).sum()) < floor
     ):
         return None
     return left
@@ -4784,6 +4799,7 @@ def _propose_from_cluster(
     normals: np.ndarray,
     depth: int,
     out: list[tuple[Any, np.ndarray]],
+    floor: int = PROPOSAL_MIN_POINTS,
 ) -> None:
     """One spatial cluster's plane proposals. A cluster that one tight
     plane explains coherently proposes that plane; a cluster it cannot
@@ -4791,7 +4807,7 @@ def _propose_from_cluster(
     along its local-normal principal axis at the median and retried,
     so adjacent fan triangles separate by the quantity that actually
     distinguishes them: their normals."""
-    fitted = _proposal_plane_fit(pts)
+    fitted = _proposal_plane_fit(pts, floor=floor)
     if fitted is not None:
         model, mask = fitted
         if float(mask.mean()) >= PROPOSAL_MIN_INLIER_SHARE:
@@ -4803,9 +4819,9 @@ def _propose_from_cluster(
             f"{'none' if fitted is None else f'share {float(fitted[1].mean()):.2f}'}",
             flush=True,
         )
-    if depth >= 3 or len(pts) < 2 * PROPOSAL_MIN_POINTS:
+    if depth >= 3 or len(pts) < 2 * floor:
         return
-    left = _split_by_normals(normals)
+    left = _split_by_normals(normals, floor=floor)
     if left is None:
         if os.getenv("ROOF_STAGE_TRACE"):
             print(
@@ -4814,8 +4830,8 @@ def _propose_from_cluster(
                 flush=True,
             )
         return
-    _propose_from_cluster(pts[left], normals[left], depth + 1, out)
-    _propose_from_cluster(pts[~left], normals[~left], depth + 1, out)
+    _propose_from_cluster(pts[left], normals[left], depth + 1, out, floor=floor)
+    _propose_from_cluster(pts[~left], normals[~left], depth + 1, out, floor=floor)
 
 
 def _region_grow_proposals(
@@ -5012,6 +5028,31 @@ def _local_proposal_candidates(
             _region_grow_proposals(orphans[sel], proposals)
             for _gm, _gi in proposals[_before:]:
                 grown_proposal_ids.add(id(_gm))
+        if len(proposals) == _before:
+            # Stage Q (item 4): both orphan lanes failed this
+            # cluster — the split proposer floored out (a side
+            # below 30, or a tight fit collapsing below 30 in the
+            # refit rounds) and the region grower found no region
+            # either. Retry the split proposer ONCE at the retry
+            # floor, this lane only. Heron's two dead clusters are
+            # the measured case (119 pts: whole-fit share 0.34,
+            # floored split refused; 47 pts: 47 < 2x30 blocks any
+            # split, tight fit returns none). Whatever the retry
+            # forms faces the same MDL admission as every other
+            # proposal below — the retry widens formation, never
+            # admission.
+            _propose_from_cluster(
+                orphans[sel], normals[sel], 0, proposals,
+                floor=PROPOSAL_RETRY_FLOOR,
+            )
+            if os.getenv("ROOF_STAGE_TRACE") and len(proposals) > _before:
+                print(
+                    f"TRACE proposals-diag: cluster {label} retry at "
+                    f"floor {PROPOSAL_RETRY_FLOOR} -> "
+                    f"{len(proposals) - _before} plane(s) "
+                    f"{[len(p[1]) for p in proposals[_before:]]}",
+                    flush=True,
+                )
         if os.getenv("ROOF_STAGE_TRACE"):
             print(
                 f"TRACE proposals-diag: cluster {label} size "
