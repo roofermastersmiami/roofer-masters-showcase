@@ -20011,7 +20011,6 @@ def _lab_resid_stack(
     grid: _DsmGrid,
     masks: list[np.ndarray | None] | None = None,
     curved: dict[int, dict[str, Any]] | None = None,
-    pooled_only: bool = False,
 ) -> np.ndarray:
     """Per-index absolute-residual layers over the DSM grid — the
     shared currency of the labelling competition (label grid,
@@ -20033,74 +20032,45 @@ def _lab_resid_stack(
             layer = np.where(masks[i], layer, np.inf)
         layers.append(layer)
     stack = np.stack(layers)
-    if pooled_only or not layers:
-        return stack
     # Stage V (fix41): banded residuals for cells the pooled
     # reading leaves unexplained. Where a cell's points split
     # into height bands (_dsm_cell_bands) and NO plane explains
     # the pooled median within the facet residual gate, each
     # plane is instead judged against the band it explains —
     # the smaller of its residuals to the two band medians. The
-    # guards are the discipline: a cell some plane already
-    # explains keeps its pooled residuals for every plane (a
-    # stray low band can never reopen a settled cell), and a
-    # cell no plane explains under EITHER reading keeps them
-    # too (no evidence either way is not a reason to move a
-    # border); only a cell the pooled reading leaves
-    # unexplained while a band reading explains a surface
-    # within the gate is re-judged — and a genuine two-surface
-    # cell (both planes near a band) is then decided by the
-    # bands the surfaces actually form rather than a median
-    # between them. This
-    # stack is the label competition's currency (label choice,
-    # smoothing, cleanup); the best-residual FIELD the
-    # discovery stages seed from stays pooled (see
-    # _lab_label_grid), because seeding must keep reading the
-    # unexplained map it always read.
+    # pooled-unexplained guard is the discipline: a cell some
+    # plane already explains keeps its pooled residuals for
+    # every plane, so a stray low band can never reopen a
+    # settled cell, and a genuine two-surface cell (both planes
+    # near a band) is decided by the bands the surfaces
+    # actually form rather than a median between them.
     band_lo = getattr(grid, "z_band_lo", None)
-    if band_lo is not None:
+    if band_lo is not None and layers:
         split_cells = np.isfinite(band_lo)
         if split_cells.any():
             pooled_best = np.min(stack, axis=0)
-            banded_layers = []
-            for i, (a, b, c) in enumerate(planes):
-                if curved is not None and i in curved:
-                    surf = _curved_surface_z(curved[i], xs, ys)
-                    banded = np.minimum(
-                        np.abs(surf - band_lo),
-                        np.abs(surf - grid.z_band_hi),
-                    )
-                else:
-                    pred = a * xs + b * ys + c
-                    banded = np.minimum(
-                        np.abs(pred - band_lo),
-                        np.abs(pred - grid.z_band_hi),
-                    )
-                if masks is not None and masks[i] is not None:
-                    banded = np.where(masks[i], banded, np.inf)
-                banded_layers.append(banded)
-            banded_stack = np.stack(banded_layers)
-            banded_best = np.min(banded_stack, axis=0)
-            # A cell reopens only when the pooled reading
-            # explains NOTHING there (best pooled residual over
-            # the gate) and a band reading explains a surface
-            # (some plane within the gate). A cell unexplained
-            # under both readings keeps its pooled residuals:
-            # no evidence either way is not a reason to move a
-            # border. (A higher pooled bar was measured and
-            # rejected: at 1.0 m the thinner reopen set let the
-            # smoothing equilibrium shift NW60's (1,3) border
-            # 3.04 m off its line — the corridor's anchoring
-            # cells sit between the two bars.)
             reopen = split_cells & (
                 pooled_best
                 > _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
-            ) & (
-                banded_best
-                <= _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
             )
             if reopen.any():
-                stack = np.where(reopen, banded_stack, stack)
+                for i, (a, b, c) in enumerate(planes):
+                    if curved is not None and i in curved:
+                        surf = _curved_surface_z(curved[i], xs, ys)
+                        banded = np.minimum(
+                            np.abs(surf - band_lo),
+                            np.abs(surf - grid.z_band_hi),
+                        )
+                    else:
+                        pred = a * xs + b * ys + c
+                        banded = np.minimum(
+                            np.abs(pred - band_lo),
+                            np.abs(pred - grid.z_band_hi),
+                        )
+                    if masks is not None and masks[i] is not None:
+                        banded = np.where(
+                            masks[i], banded, np.inf)
+                    stack[i] = np.where(reopen, banded, stack[i])
     return stack
 
 
@@ -20123,19 +20093,7 @@ def _lab_label_grid(
         return labels, best
     resid = _lab_resid_stack(planes, grid, masks, curved)
     choice = np.argmin(resid, axis=0)
-    # Stage V (fix41): the returned best residual is the POOLED
-    # field even though the label choice above reads the banded
-    # stack — the discovery and split stages seed their
-    # candidates from this field's unexplained map (cells over
-    # the seed tolerance), and that map is the baseline's
-    # contract: banding it shrank the very territory the split
-    # stage exists to reach (the phase5f wing face stopped being
-    # discovered on the Miramar capture). Labels follow the
-    # surfaces the points form; seeding follows the pooled
-    # unexplained map, exactly as before.
-    pooled = _lab_resid_stack(
-        planes, grid, masks, curved, pooled_only=True)
-    best_vals = np.min(pooled, axis=0)
+    best_vals = np.min(resid, axis=0)
     labels[valid] = choice[valid]
     best[valid] = best_vals[valid]
     return labels, best
