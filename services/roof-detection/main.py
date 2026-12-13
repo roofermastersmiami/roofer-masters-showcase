@@ -5859,10 +5859,11 @@ def _choose_chain_curves_inner(
     }
     input_totals, _input_classes = _site_stamp_totals(polygons, seam_guard)
 
-    def scores_of(rings):
+    def scores_of(rings, abort=None):
         return _tiling_seam_pair_scores(
             rings, planes, pitches, points,
             step_from_index=step_from_index, curved=curved,
+            pair_abort_check=abort,
         )
 
     current = base
@@ -5883,13 +5884,90 @@ def _choose_chain_curves_inner(
         )
         return cand is not None and now is not None and cand < now
 
+    # Stage AL (item 2): verdict memo for _judge_fresh. Within
+    # one generation of `current` (the memo is cleared at every
+    # acceptance, in both phases), a candidate's verdict is a
+    # pure function of (phase, the candidate's rings): every
+    # input the fresh judge reads — current_scores,
+    # current_excess, current_v, current_neighbours, before,
+    # gate — is fixed for the generation. Phase S tries the
+    # same span from up to four (source, side) combinations
+    # whose traces often coincide, and Phase T re-tries spans
+    # across its rounds' bookkeeping; identical candidates
+    # re-judge identically. The wrapper consumes the budget
+    # exactly as a fresh call would (a memo hit decrements,
+    # and a negative budget still refuses), so the budget's
+    # behavioural footprint is unchanged.
+    judge_memo: dict = {}
+
+    def _cand_memo_key(cand):
+        import hashlib
+
+        h = hashlib.sha256()
+        for poly in cand:
+            h.update(poly.wkb if poly is not None else b"")
+        return h.hexdigest()
+
     def judge(cand, pair, src_name, phase):
+        key = (phase, _cand_memo_key(cand))
         budget[0] -= 1
         if budget[0] < 0:
             return None
+        if key in judge_memo:
+            return judge_memo[key]
+        verdict = _judge_fresh(cand, pair, src_name, phase)
+        judge_memo[key] = verdict
+        return verdict
+
+    def _judge_fresh(cand, pair, src_name, phase):
         if _shared_edge_extract(cand) is None:
             return None
-        cand_scores = scores_of(cand)
+        # Stage AL (item 2): early-abort predicate for the score
+        # measurement. Pair scores accumulate by max inside
+        # _drawing_quality_measured, so a partial value that
+        # already trips one of this judge's refusal legs below
+        # (the worsenings test, the Phase T over-gate test, the
+        # no-worse test with its support rescue, the born-over
+        # test) trips it on the completed scores too — every
+        # leg is monotone in the pair's score, and the support
+        # rescue only weakens as the score grows. Aborting the
+        # measurement there returns the same refusal, sooner.
+        support_val: list = []
+
+        def _support_val():
+            if not support_val:
+                support_val.append(supported_better(pair, src_name))
+            return support_val[0]
+
+        def _hopeless(p, s):
+            b = before.get(p)
+            if b is None:
+                if s > gate:
+                    return True
+            elif (s > gate and b <= gate) or (
+                s - b > _SEAM_GUARD_MATERIAL_M
+            ):
+                return True
+            if (
+                phase == "T" and s > gate
+                and s > current_scores.get(p, 0.0)
+            ):
+                return True
+            ref = current_scores.get(p, before.get(p, 0.0))
+            if s > ref + 1e-9 and not (
+                _support_val() and s <= gate and s <= before.get(p, 0.0)
+            ):
+                return True
+            if (
+                s > gate and p not in current_scores
+                and s > before.get(p, 0.0)
+            ):
+                return True
+            return False
+
+        cand_scores = scores_of(cand, abort=_hopeless)
+        if cand_scores is None:
+            return None
         if _seam_pair_worsenings(before, cand_scores):
             return None
         support: list = []
@@ -5976,6 +6054,7 @@ def _choose_chain_curves_inner(
                     cand_scores, cand_totals, cand_excess, cand_v = judged
                     if cand_scores[pair] <= gate:
                         current = cand
+                        judge_memo.clear()
                         current_scores = cand_scores
                         current_totals = cand_totals
                         current_excess = cand_excess
@@ -5994,10 +6073,22 @@ def _choose_chain_curves_inner(
                 break
     # Phase T: the totals greedy — most-violated class first,
     # then the largest excess reduction; one choice per span.
+    # Stage AL (item 2): the round's units are judged in
+    # pair_excess-descending order (stable: units() order is
+    # kept inside an excess tie), and once an incumbent exists,
+    # a unit whose pair_excess is strictly below the incumbent's
+    # can never take the round — its key's first element already
+    # loses — so its candidates are constructed (and the budget
+    # debited, exactly as judging them would have debited it)
+    # but not judged. The round's winner is unchanged: the max
+    # key is attained within the top excess group, ties inside
+    # a group resolve in units() order as before, and skipped
+    # units' keys are strictly dominated by the incumbent's.
     for _round in range(14):
         if budget[0] <= 0:
             break
         best = None
+        work = []
         for pair, verts in units():
             i, j = pair
             if i >= len(current) or j >= len(current):
@@ -6005,12 +6096,19 @@ def _choose_chain_curves_inner(
             if span_key(pair, verts) in locked:
                 continue
             pair_excess = current_excess.get(current_classes.get(pair), 0.0)
+            work.append((pair_excess, pair, verts))
+        work.sort(key=lambda item: -item[0])
+        for pair_excess, pair, verts in work:
+            dominated = best is not None and pair_excess < best[0][0]
             for src_name in ("input", "legacy"):
                 cand = _swap_border_span(
                     polygons, current, pair, verts,
                     sources[src_name], "i",
                 )
                 if cand is None:
+                    continue
+                if dominated:
+                    budget[0] -= 1
                     continue
                 judged = judge(cand, pair, src_name, "T")
                 if judged is None:
@@ -6029,6 +6127,7 @@ def _choose_chain_curves_inner(
             _key, current, current_scores, current_totals,
             current_excess, current_v, pair, verts, src_name,
         ) = best
+        judge_memo.clear()
         current_neighbours = _segment_neighbours(current)
         _unused, current_classes = _site_stamp_totals(current, seam_guard)
         chosen.append((pair, src_name, "i"))
@@ -30339,6 +30438,7 @@ def _drawing_quality_measured(
     facets_fitted: int,
     step_from_index: int | None = None,
     pair_scores_out: dict | None = None,
+    pair_abort_check=None,
 ) -> dict[str, Any] | None:
     from collections import Counter
 
@@ -30929,6 +31029,15 @@ def _drawing_quality_measured(
             _pair_key = (i, j)
             if mean_dev > pair_scores_out.get(_pair_key, -1.0):
                 pair_scores_out[_pair_key] = mean_dev
+                # Stage AL (item 2): pair scores accumulate by
+                # max, so a predicate that fires on a partial
+                # value fires on the completed one too — the
+                # caller may abort the rest of this measurement
+                # when its refusal is already certain.
+                if pair_abort_check is not None and pair_abort_check(
+                    _pair_key, mean_dev
+                ):
+                    raise _PairScoreAbort
         _ctrace("dq chain", (i, j), pair_class,
                 "mean", round(mean_dev, 3), "max", round(max_dev, 3),
                 "over" if mean_dev > _DRAWING_QUALITY_SEAM_GATE_M
@@ -31113,6 +31222,15 @@ class _IdentityTransform:
         return (x, y)
 
 
+class _PairScoreAbort(Exception):
+    """Stage AL (item 2): raised inside _drawing_quality_measured
+    when a caller-supplied predicate proves, from a partial
+    (max-accumulated) pair score, that the caller's refusal legs
+    must fire on the completed scores. The caller treats the
+    aborted computation as that refusal. Never raised unless a
+    predicate was supplied."""
+
+
 def _tiling_seam_pair_scores(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -31120,6 +31238,7 @@ def _tiling_seam_pair_scores(
     points: np.ndarray | None,
     step_from_index: int | None = None,
     curved: dict[int, Any] | None = None,
+    pair_abort_check=None,
 ) -> dict[tuple[int, int], float]:
     """Per-pair worst seam-chain mean deviation of a local-frame
     tiling, measured on the certifier's own ruler
@@ -31151,10 +31270,14 @@ def _tiling_seam_pair_scores(
             facet["curved"] = True
         facets.append(facet)
     scores: dict[tuple[int, int], float] = {}
-    _drawing_quality_measured(
-        facets, _IdentityTransform(), points, len(polygons),
-        step_from_index=step_from_index, pair_scores_out=scores,
-    )
+    try:
+        _drawing_quality_measured(
+            facets, _IdentityTransform(), points, len(polygons),
+            step_from_index=step_from_index, pair_scores_out=scores,
+            pair_abort_check=pair_abort_check,
+        )
+    except _PairScoreAbort:
+        return None
     return scores
 
 
