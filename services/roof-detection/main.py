@@ -26206,6 +26206,9 @@ def _redeal_split_borders_on_plane_lines(
                 if abs(side) < 1e-9:
                     return None
                 sign = 1.0 if side > 0 else -1.0
+                return _half_plane_polygon(sign)
+
+            def _half_plane_polygon(sign: float) -> Polygon:
                 p0 = (-lc * la, -lc * lb)
                 reach = union.bounds
                 span = math.hypot(
@@ -26221,8 +26224,29 @@ def _redeal_split_borders_on_plane_lines(
                      p0[1] - dy * span + sign * lb * span),
                 ])
 
-            hp_i = half_plane(poly_i.representative_point())
-            hp_j = half_plane(poly_j.representative_point())
+            hint_i = poly_i.representative_point()
+            hint_j = poly_j.representative_point()
+            side_i = la * hint_i.x + lb * hint_i.y + lc
+            side_j = la * hint_j.x + lb * hint_j.y + lc
+            if (
+                abs(side_i) < 1e-9 or abs(side_j) < 1e-9
+                or (side_i > 0) == (side_j > 0)
+            ):
+                # The pair's intersection line does not separate
+                # the two labelled territories — one side's plane
+                # does not describe a surface that meets the other
+                # along this border (the compromise-facet case:
+                # Miramar's facet 9, whose averaged plane puts its
+                # line with facet 10 outside the shared frontage).
+                # There is no line deal for such a pair; the defect
+                # is the facet, not the border.
+                _attempt_trace(
+                    f"fan-border line deal: pair ({i}, {j}) line "
+                    "does not separate the territories — skipped"
+                )
+                continue
+            hp_i = half_plane(hint_i)
+            hp_j = half_plane(hint_j)
             if hp_i is None or hp_j is None:
                 continue
             new_i = union.intersection(hp_i)
@@ -26250,6 +26274,15 @@ def _redeal_split_borders_on_plane_lines(
                 and after[key] < before[key] - 0.05
             )
             if worse or not improved:
+                if key not in after:
+                    _attempt_trace(
+                        "fan-border line deal: pair vanished from "
+                        f"scoring (pair {key}: shared border after "
+                        f"deal "
+                        f"{new_i.boundary.intersection(new_j.boundary).length:.2f} m, "
+                        f"areas {poly_i.area:.2f}->{new_i.area:.2f} / "
+                        f"{poly_j.area:.2f}->{new_j.area:.2f})"
+                    )
                 work[i], work[j] = saved_i, saved_j
                 _attempt_trace(
                     "fan-border line deal refused by the no-worse "
