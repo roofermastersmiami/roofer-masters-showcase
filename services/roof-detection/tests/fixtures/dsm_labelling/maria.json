@@ -1626,9 +1626,9 @@
   "expected_extension": { "areas_sqft": [650.0, 712.2, 242.1, 132.2, 64.5], "n_discovered": 0 },
   "expected_totals": {
     "ridge": 53.6,
-    "hip": 74.8,
+    "hip": 77.5,
     "valley": 17.5,
-    "eave": 190.5,
+    "eave": 190.4,
     "rake": 1.1,
     "pitch_change": 0.0
   }

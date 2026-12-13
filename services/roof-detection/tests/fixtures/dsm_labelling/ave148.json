@@ -1765,15 +1765,15 @@
   "reported_area_sqft": 1836.4,
   "drawing_ready": true,
   "expected_extension": {
-    "areas_sqft": [1177.8, 308.5, 107.6, 111.3, 131.2],
-    "n_discovered": 0
+    "areas_sqft": [1043.142401538294, 308.5, 107.6, 111.3, 131.2, 134.65759846170593],
+    "n_discovered": 1
   },
   "expected_totals": {
-    "ridge": 79.9,
+    "ridge": 97.4,
     "hip": 0.0,
-    "valley": 45.7,
-    "eave": 73.6,
-    "rake": 107.1,
-    "pitch_change": 0.0
+    "valley": 58.4,
+    "eave": 47.9,
+    "rake": 126.8,
+    "pitch_change": 8.4
   }
 }

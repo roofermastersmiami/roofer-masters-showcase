@@ -2,11 +2,12 @@
 pairs (signature, classification, invented-adjacency excuse),
 the survival of a thin hip facet wedged between
 near-parallel slope sections through the surgery's veto ladder,
-and the step-facet hold (a step facet is discovered but not
-admitted into the shipped drawing). The mechanism tests are
-synthetic; the hold test replays the Ave148 golden fixture —
-the one validation house whose arbitrated admission is a step
-facet."""
+and the step-facet admission (a step facet is discovered and —
+since the owner lifted the Phase 5e hold on 2026-12-12 — is
+admitted into the shipped drawing through the unchanged
+MDL/evidence bars). The mechanism tests are synthetic; the
+admission test replays the Ave148 golden fixture — the one
+validation house whose arbitrated admission is a step facet."""
 
 import json
 import sys
@@ -166,16 +167,17 @@ def test_thin_hip_facet_between_near_parallel_sections_survives_rebuild():
     assert abs(union.area - outline.area) < 1e-6
 
 
-def test_step_facet_is_discovered_but_not_admitted_into_the_shipped_drawing():
-    # The hold (owner decision, 2026-11-28): Ave148's tiling
-    # discovers a step facet — the split pass finds a face whose
-    # border with its host slope is a step pair — but the shipped
-    # drawing must NOT admit it: admitting it reshuffles multipart
-    # resolution of the fragmented crossing facet and moves the
-    # drawing's eave/rake totals away from the pro report. The
-    # shipped drawing is the Phase 4 facet set, exactly as
-    # Phase 5b shipped (Phase 5h later grew its outline; the
-    # totals pinned below are the 5h ones, the hold is not).
+def test_step_facet_is_discovered_and_admitted_since_the_hold_lift():
+    # History: the hold (owner decision, 2026-11-28) barred
+    # Ave148's discovered step facet from the shipped drawing —
+    # this test pinned that bar for a year of stages. The owner
+    # LIFTED the hold on 2026-12-12 (21:14 EST; Stage AB,
+    # commit 64519369): step facets may now be admitted through
+    # the unchanged MDL/evidence bars. This test pins the
+    # lifted contract (re-pinned at Stage AL, 2026-12-13;
+    # attribution in pro-comparison-fix57): the tiling still
+    # discovers exactly the one step facet, and the shipped
+    # drawing now ADMITS it.
     fixture = json.loads(
         (
             Path(__file__).resolve().parent
@@ -213,11 +215,8 @@ def test_step_facet_is_discovered_but_not_admitted_into_the_shipped_drawing():
         if j != k and not regions[j].is_empty
     )
 
-    # Admission does not: the shipped drawing carries no
-    # discovered facet. The totals are the Phase 5h ones — the
-    # drawing now tiles the point-cloud-grown outline — while
-    # the facet set (and the hold) is exactly as Phase 5b
-    # shipped.
+    # Admission happens: the shipped drawing carries the
+    # discovered step facet, flagged as such in the stats.
     totals: dict = {}
     extension: dict = {}
     _result, fully = _drawing_partition(
@@ -233,26 +232,25 @@ def test_step_facet_is_discovered_but_not_admitted_into_the_shipped_drawing():
     )
     assert fully is True
     assert extension != {}
-    assert len(extension["discovered"]) == 0
-    assert extension["stats"].get("admits_step_facet") is False
-    # Totals re-pinned 2026-12-06 for the junction-repair change
-    # (_repair_inversions): the hold itself is unchanged (no
-    # discovered facet admitted, facet set untouched), but one
-    # inverted junction pair is now jointly re-solved instead of
-    # folding, shortening the eave trace 73.9 -> 73.7 and moving
-    # the valley total 45.6 -> 45.7.
-    # Re-pinned again 2026-12-09 for crease-verified seam
-    # placement (D6 correction half): two of the shipped drawing's
-    # chains are corrected onto the point-cloud crease under the
-    # dual-ruler acceptance, moving ridge 80.3 -> 79.9, eave
-    # 73.7 -> 73.6 and rake 108.4 -> 107.1. The hold itself is
-    # unchanged: still no discovered facet admitted, facet set
-    # untouched (asserted above).
+    assert len(extension["discovered"]) == 1
+    assert extension["stats"].get("admits_step_facet") is True
+    # Totals history: pinned 2026-12-06 for the junction-repair
+    # change (_repair_inversions) and 2026-12-09 for crease-
+    # verified seam placement (D6 correction half) at ridge
+    # 79.9 / valley 45.7 / eave 73.6 / rake 107.1 under the
+    # hold. Stage Q's hole-aware surgery then moved the lab
+    # totals base (ridge 82.0 / valley 25.1 / eave 69.4 / rake
+    # 102.5 — Stage Q's report records the movement), and the
+    # Stage AB hold lift re-dealt the drawing around the
+    # admitted facet: its borders take eave share into
+    # pitch_change (the step class) and the host facet's
+    # chains re-place. The pins below are the lifted drawing's
+    # measured totals (Stage AL re-pin, 2026-12-13).
     assert totals == {
-        "ridge": 79.9,
+        "ridge": 97.4,
         "hip": 0.0,
-        "valley": 45.7,
-        "eave": 73.6,
-        "rake": 107.1,
-        "pitch_change": 0.0,
+        "valley": 58.4,
+        "eave": 47.9,
+        "rake": 126.8,
+        "pitch_change": 8.4,
     }

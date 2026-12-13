@@ -9,10 +9,17 @@ wing's step-parallel slope, whose points fit plane 0's gradient
 offset by ~3.4 m at rmse 0.02 — was never judged, even though it
 passes every acceptance gate when reached. Phase 5f raises the
 budget to 4. The budget only widens the CANDIDATE tiling; the
-Phase 5c/5e arbitration still decides what ships, and on Miramar
-it still ships the Phase 4 drawing (the wing face is a step facet,
-held by the Phase 5e eligibility rule). Both halves of that
-contract are pinned here against the golden fixture.
+Phase 5c/5e arbitration still decides what ships. Two later
+rulings moved the ground under this file (both pinned below):
+Stage V item 2's banded cell reading reshaped the unexplained
+components, so the wing's face is judged one acceptance earlier
+than the 5f-era order (the starvation threshold is now a budget
+of 2, not 3); and the owner lifted the Phase 5e hold on
+2026-12-12, so the wing — a step facet — is no longer barred
+from shipping: it ships through the Stage AB territory dealing,
+with its border to facet 0 re-drawn by the deal (it does not
+ship AS a step pair against facet 0's shipped polygon, which
+is the re-deal vector the wider test still guards).
 """
 
 import json
@@ -100,8 +107,16 @@ def test_split_budget_reaches_the_wing_face(monkeypatch):
         tiling["regions"][0], planes[0],
         tiling["regions"][wing], tiling["planes"][wing],
     )
-    # At the pre-5f budget the same face is never reached.
-    monkeypatch.setattr(svc, "_LAB_SPLIT_MAX_ACCEPTED", 3)
+    # At a tighter budget the same face is never reached. The
+    # starvation threshold was 3 in the 5f era; Stage V item 2
+    # (1bc1eb9e, DSM cells read their lowest coherent band)
+    # reshaped Miramar's unexplained components so the wing's
+    # face is judged one acceptance earlier — it is now reached
+    # at budget 3 and starved only at 2 (measured at Stage AL,
+    # 2026-12-13; bisection puts the move on V item 2's first
+    # commit). The contract — the budget binds, and the wing
+    # sits late in the acceptance order — is unchanged.
+    monkeypatch.setattr(svc, "_LAB_SPLIT_MAX_ACCEPTED", 2)
     starved = _full_tiling(cap, fitted, planes, outline, partition)
     assert _wing_index(starved, len(fitted), planes[0]) is None
 
@@ -121,13 +136,15 @@ def test_wider_candidate_set_changes_drawing_only_through_adjudicated_routes():
     This fixture replay exercises the drawing half of the amended
     contract, the half this level can honestly judge: the shipped
     drawing's facet SET is the fitted set plus the tiling's
-    non-held discoveries, and the Phase 5e hold still bars the
-    wing step facet from shipping even though the wider tiling
-    discovers it. The totals are pinned by the golden fixtures
-    (re-pinned for Stage G's segment-aware seam surgery: ridge
-    62.3 -> 61.2, hip unchanged at 287.9) — a drawing-mechanism
-    change moves totals through those goldens, never through
-    this test's facet set."""
+    discoveries that pass arbitration. The discovered count was
+    2 in the hold era; Stage AB's Phase 5e HOLD LIFT (64519369;
+    owner ruling, Fredy, 2026-12-12 21:14 EST) admits the step
+    facets the hold barred, and the shipped set on this fixture
+    is 7 discoveries (re-pinned at Stage AL, 2026-12-13 —
+    bisection shows the count moves in the lift commit itself
+    and in no later stage). The totals are pinned by the golden
+    fixtures — a drawing-mechanism change moves totals through
+    those goldens, never through this test's facet set."""
     cap, fitted, footprint, planes, outline, partition = _miramar()
     totals: dict = {}
     extension: dict = {}
@@ -142,17 +159,21 @@ def test_wider_candidate_set_changes_drawing_only_through_adjudicated_routes():
         extension_out=extension,
     )
     assert fully
-    assert len(extension["discovered"]) == 2
+    assert len(extension["discovered"]) == 7
     # The wing IS discovered by the wider tiling (the sibling
     # test proves the discovery) ...
     tiling = _full_tiling(cap, fitted, planes, outline, partition)
     wing = _wing_index(tiling, len(fitted), planes[0])
     assert wing is not None
-    # ... but no shipped discovery is the held wing: a shipped
-    # facet parallel to facet 0 at a step offset that borders
-    # facet 0's shipped polygon with the step signature is the
-    # hold's exact target, and the wider set must not smuggle it
-    # in — that re-deal vector stays closed.
+    # ... and since the lift it may ship — but only through the
+    # adjudicated dealing, never as a step pair against facet
+    # 0's shipped polygon: a shipped facet parallel to facet 0
+    # at a step offset that borders facet 0's shipped polygon
+    # WITH the step signature would mean the wing's step border
+    # itself shipped undealt — that re-deal vector stays closed.
+    # (Measured at Stage AL: the wing ships as a 141.5 sq ft
+    # discovery whose border with the shipped facet 0 no longer
+    # carries the step signature — the dealing owns the border.)
     for desc in extension["discovered"]:
         plane = tuple(desc["plane"])
         if _lab_plane_angle_deg(plane, planes[0]) >= 2.0:

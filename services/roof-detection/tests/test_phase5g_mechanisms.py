@@ -160,7 +160,17 @@ def _replay(slug: str):
         # rounding). Maria's chains offer no acceptable move
         # and her pins are unchanged.
         ("maria", 17.5, 190.5, 1.1),
-        ("ave148", 45.7, 73.6, 107.1),
+        # Ave148 re-pinned 2026-12-13 (Stage AL): the values
+        # above were the HOLD-era drawing's. Stage Q's
+        # hole-aware surgery moved the lab totals base, and
+        # Stage AB's Phase 5e HOLD LIFT (owner ruling
+        # 2026-12-12) admitted Ave148's step facet, re-dealing
+        # the drawing — valley 45.7 -> 58.4, eave 73.6 ->
+        # 47.9, rake 107.1 -> 126.8. The phantom-seam
+        # mechanism this file pins is unchanged (the synthetic
+        # test above and Maria's params carry it); only the
+        # Ave148 drawing the totals are read from moved.
+        ("ave148", 58.4, 47.9, 126.8),
     ],
 )
 def test_phantom_seam_removed_on_validation_houses(

@@ -93,9 +93,18 @@ GOLDEN = {
     # follows the eave (plan/3d 77.0 -> 81.1), runs 3 -> 4,
     # downspouts 7 -> 9. Facet set and areas are unchanged
     # (5 facets summing exactly to the 2758.9 pin).
+    # annel pins re-measured 2026-12-13 (Stage AL landing
+    # re-pins; attribution in pro-comparison-fix57): the seam
+    # placement under the gutter moved twice after Stage O —
+    # Stage Q items 1+3 (hole-aware surgery/corrector/
+    # conditioner) and Stage R item 1 (the no-worse guard on
+    # the certifier's ruler) — settling on the Stage K-era
+    # trace: eave 81.1 -> 77.0, rake 143.9 -> 150.1, gutter
+    # plan/3d 81.1 -> 77.0, runs 4 -> 3, downspouts 9 -> 7.
+    # Facet areas, mouths and unmatched mouths are unchanged.
     "annel": (
-        {"ridge": 97.6, "hip": 0.0, "valley": 103.0, "eave": 81.1, "rake": 143.9, "pitch_change": 0.0},
-        81.1, 81.1, 0.0, 0.0, 4, 9, 1, 2,
+        {"ridge": 97.6, "hip": 0.0, "valley": 103.0, "eave": 77.0, "rake": 150.1, "pitch_change": 0.0},
+        77.0, 77.0, 0.0, 0.0, 3, 7, 1, 2,
     ),
     # miramar + ave148 totals re-pinned 2026-12-09 for crease-
     # verified seam placement (D6 correction half): the labelled
@@ -116,13 +125,30 @@ GOLDEN = {
     # set, areas, the Phase 5e hold and every gutter number are
     # unchanged; the pin moves with the named mechanism, per the
     # header convention.
+    # miramar pins re-measured 2026-12-13 (Stage AL): Stage
+    # AB's Phase 5e HOLD LIFT (64519369; owner ruling
+    # 2026-12-12) admits the step facets and the shipped set
+    # grows to 15 facets / 7 discovered; the drawing the
+    # gutter reads is the lifted one — totals ridge 61.2 ->
+    # 119.0, hip 287.9 -> 310.0, valley 0.0 -> 75.9, eave
+    # 248.5 -> 241.0, rake 36.4 -> 41.6, pitch_change 12.5
+    # -> 13.0; gutter plan 244.5 -> 239.8, 3d 248.5 ->
+    # 241.0, runs 6 -> 8, downspouts 12 -> 14.
     "miramar": (
-        {"ridge": 61.2, "hip": 287.9, "valley": 0.0, "eave": 248.5, "rake": 36.4, "pitch_change": 12.5},
-        244.5, 248.5, 0.0, 0.0, 6, 12, 0, 0,
+        {"ridge": 119.0, "hip": 310.0, "valley": 75.9, "eave": 241.0, "rake": 41.6, "pitch_change": 13.0},
+        239.8, 241.0, 0.0, 0.0, 8, 14, 0, 0,
     ),
+    # maria pins re-measured 2026-12-13 (Stage AL): Stage Q
+    # items 1+3 (hole-aware surgery — her facet 0 is an
+    # annulus) re-place the hip chain: hip 74.8 -> 77.5, eave
+    # 190.5 -> 190.4, and the eave's head share the old
+    # drawing carried (52.8 lf) classes as plain eave on the
+    # re-placed trace: gutter plan 137.5 -> 190.2, 3d 137.7
+    # -> 190.4, head 52.8 -> 0.0, runs 4 -> 5, downspouts
+    # 8 -> 9. Facet areas and mouths are unchanged.
     "maria": (
-        {"ridge": 53.6, "hip": 74.8, "valley": 17.5, "eave": 190.5, "rake": 1.1, "pitch_change": 0.0},
-        137.5, 137.7, 0.0, 52.8, 4, 8, 1, 0,
+        {"ridge": 53.6, "hip": 77.5, "valley": 17.5, "eave": 190.4, "rake": 1.1, "pitch_change": 0.0},
+        190.2, 190.4, 0.0, 0.0, 5, 9, 1, 0,
     ),
     # francisco totals re-pinned 2026-12-11 (Stage H golden
     # reconciliation, per the contest ruling): Stage G's
@@ -143,9 +169,18 @@ GOLDEN = {
     # valley total by 0.1. Area, facet count, runs, downspouts and
     # mouths are unchanged. The pins move with the geometry change,
     # per the convention in the header above.
+    # ave148 pins re-measured 2026-12-13 (Stage AL): Stage
+    # AB's Phase 5e HOLD LIFT admits Ave148's step facet
+    # (134.7 sq ft) — the shipped drawing is the 6-facet
+    # lifted one: totals ridge 79.9 -> 97.4, valley 45.7 ->
+    # 58.4, eave 73.6 -> 47.9, rake 107.1 -> 126.8,
+    # pitch_change 0.0 -> 8.4; gutter plan/3d 73.7 -> 47.9
+    # (the admitted facet's borders take eave share into
+    # pitch_change), runs 5 -> 4, downspouts 9 -> 6. Mouths
+    # unchanged.
     "ave148": (
-        {"ridge": 79.9, "hip": 0.0, "valley": 45.7, "eave": 73.6, "rake": 107.1, "pitch_change": 0.0},
-        73.7, 73.7, 0.0, 0.0, 5, 9, 3, 0,
+        {"ridge": 97.4, "hip": 0.0, "valley": 58.4, "eave": 47.9, "rake": 126.8, "pitch_change": 8.4},
+        47.9, 47.9, 0.0, 0.0, 4, 6, 3, 0,
     ),
     # West Park has no drawing: the hull fallback path, measured
     # on the fitted hulls with the facet mirror (see

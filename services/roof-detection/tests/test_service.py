@@ -1809,17 +1809,31 @@ def test_emission_conditioning_makes_facets_drawing_ready():
     assert polygons[3].area == pytest.approx(1600.0, rel=0.01)
 
 
-def test_emission_conditioning_keeps_fitted_polygon_when_it_would_gut_it():
+def test_emission_conditioning_drops_gutted_sliver_outside_island_domain():
     from main import _condition_polygons_for_emission
 
-    # A sliver facet entirely inside a larger neighbour: conditioning
-    # would erase it, so the facet must keep its fitted polygon rather
-    # than emit an empty ring.
+    # A sliver facet entirely inside a larger neighbour, called
+    # with NO island domain. This test once pinned the
+    # verbatim-restore semantics (the facet keeps its fitted
+    # polygon rather than emit an empty ring). Stage Z (fix45,
+    # eabb072b) retired that semantics: its fallback-restore
+    # clip re-arbitrated exactly this configuration — in
+    # production the wholly-inside facet is the ISLAND case,
+    # preserved verbatim inside the island pass's own domain;
+    # outside that domain the drawing must stay a partition,
+    # so the gutted sliver emits NO ring (an empty polygon)
+    # instead of an overlapping fitted ring. Re-pinned at
+    # Stage AL (2026-12-13) to the landed Stage Z behaviour,
+    # per Stage Z's own report, which recorded this failure
+    # and deferred the re-pin to the landing stage.
     big = Polygon([(0, 0), (30, 0), (30, 30), (0, 30)])
     sliver = Polygon([(10, 10), (12, 10), (12, 12), (10, 12)])
     polygons = _condition_polygons_for_emission([big, sliver])
-    assert polygons[1].area == pytest.approx(sliver.area)
+    assert polygons[1].is_empty
     assert polygons[0].is_valid
+    assert polygons[0].area == pytest.approx(big.area)
+    # The emission stays a partition: no overlap anywhere.
+    assert polygons[0].intersection(polygons[1]).area == 0.0
 
 
 def test_emission_conditioning_preserves_jagged_ring_area():

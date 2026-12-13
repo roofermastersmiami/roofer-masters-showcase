@@ -58,6 +58,35 @@ acceptable):
   test_gutters.py move with the same mechanism. The same
   change clears Miramar's (5,14) certification seam failure
   in the live pipeline (pro-comparison-fix34).
+- 2026-12-13 (Stage AL, landing-stage re-pins; attribution by
+  bisection over the stage lineage, pro-comparison-fix57):
+  annel expected_totals re-measured (eave 81.1 -> 77.0, rake
+  143.9 -> 150.1; facet areas and discovered count unchanged).
+  The seam the Stage O rebuild placed is re-placed again by
+  Stage Q items 1+3 (hole-aware surgery/corrector/conditioner,
+  77a16b5e/a7ae42cf — an intermediate 89.5/136.5) and settled
+  by Stage R item 1 (232ab177, the no-worse guard on the
+  certifier's ruler). Maria expected_totals re-measured (hip
+  74.8 -> 77.5, eave 190.5 -> 190.4; areas unchanged): Stage Q
+  items 1+3 alone — her annulus facet is the hole-aware
+  surgery's home ground. Ave148 and Miramar extensions and
+  totals re-measured wholesale for Stage AB's Phase 5e
+  HOLD LIFT (64519369; owner ruling, Fredy, 2026-12-12 21:14
+  EST): Ave148's discovered step facet (134.7 sq ft) is now
+  ADMITTED — 6 areas, 1 discovered, totals ridge 79.9 ->
+  97.4, valley 45.7 -> 58.4, eave 73.6 -> 47.9, rake 107.1 ->
+  126.8, pitch_change 0.0 -> 8.4 (its totals base had already
+  moved at Stage Q, per Stage Q's own report); Miramar's
+  shipped set grows to 15 areas / 7 discovered under the same
+  lift (the step-parallel wing ships through the territory
+  dealing) — totals ridge 61.2 -> 119.0, hip 287.9 -> 310.0,
+  valley 0.0 -> 75.9, eave 248.5 -> 241.0, rake 36.4 -> 41.6,
+  pitch_change 12.5 -> 13.0. Bisection shows both houses reach
+  exactly these values in the single lift commit and no later
+  stage (AC fission, AF-AH composition/chain choice, AI fan
+  flip, AJ reach, AK chain classifier) moves the lab replay
+  again. The gutter pins in test_gutters.py move with the
+  same mechanisms.
 """
 
 import json
