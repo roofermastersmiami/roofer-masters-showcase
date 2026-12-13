@@ -3071,11 +3071,53 @@ def _contest_proposals_against_claims(
     n_records = len(records)
     won: dict[int, Any] = {}
     new_polygons: list[Any] = [record["polygon"] for record in records]
-    for cand_index, _candidate in enumerate(eligible):
-        pidx = n_records + cand_index
-        region = _support_region_polygon(labels, origin, pidx)
-        if region.is_empty:
+    # Stage AC: split-family proposals contest as ONE voter.
+    # A fission family's members are one two-surface (or
+    # three-surface) reading of a single parent candidate: the
+    # MDL was paid on the family's pooled support, and the
+    # family's planes partition that support among themselves,
+    # so no member alone can carry the transfer vote floor —
+    # Miramar's fan leaves hold 41/36/26 points against a
+    # 50-vote floor their 120-point parent cleared as one
+    # candidate. The transfer test (dominance + votes) therefore
+    # runs on the family's union support region with votes for
+    # ANY member's plane; the won ground is then handed back
+    # per member, delimited by the member's own support region,
+    # and each member still grafts under its own tests.
+    # Singleton groups (every non-family proposal) run the
+    # original per-candidate path unchanged.
+    groups: list[list[int]] = []
+    group_by_key: dict[Any, list[int]] = {}
+    for cand_index, candidate in enumerate(eligible):
+        key = candidate.get("_split_group")
+        if key is None:
+            groups.append([cand_index])
             continue
+        group = group_by_key.get(key)
+        if group is None:
+            group = []
+            group_by_key[key] = group
+            groups.append(group)
+        group.append(cand_index)
+    member_regions: dict[int, Any] = {}
+    for group in groups:
+        regions = []
+        for cand_index in group:
+            region = _support_region_polygon(
+                labels, origin, n_records + cand_index
+            )
+            member_regions[cand_index] = region
+            if not region.is_empty:
+                regions.append(region)
+        if not regions:
+            continue
+        region = unary_union(regions)
+        member_pidx = [n_records + i for i in group]
+        label = (
+            f"proposal {group[0]}"
+            if len(group) == 1
+            else f"family of proposals {group}"
+        )
         for donor_index in range(n_records):
             piece = new_polygons[donor_index].intersection(region)
             if piece.is_empty or piece.area <= 1e-6:
@@ -3090,7 +3132,7 @@ def _contest_proposals_against_claims(
             ):
                 if os.getenv("ROOF_STAGE_TRACE"):
                     print(
-                        f"TRACE contest: proposal {cand_index} piece "
+                        f"TRACE contest: {label} piece "
                         f"from donor {donor_index} fails dominance "
                         f"({largest_part.area * _SQFT_PER_SQM:.1f} of "
                         f"{piece.area * _SQFT_PER_SQM:.1f} plan sq ft)",
@@ -3098,11 +3140,13 @@ def _contest_proposals_against_claims(
                     )
                 continue
             inside = contains_xy(piece, xs[voting], ys[voting])
-            votes = int((owner[voting][inside] == pidx).sum())
+            votes = int(
+                np.isin(owner[voting][inside], member_pidx).sum()
+            )
             if votes < _SUPPORT_TRANSFER_MIN_VOTES:
                 if os.getenv("ROOF_STAGE_TRACE"):
                     print(
-                        f"TRACE contest: proposal {cand_index} piece "
+                        f"TRACE contest: {label} piece "
                         f"from donor {donor_index} fails votes "
                         f"({votes} < {_SUPPORT_TRANSFER_MIN_VOTES}, "
                         f"{piece.area * _SQFT_PER_SQM:.1f} plan sq ft)",
@@ -3111,7 +3155,7 @@ def _contest_proposals_against_claims(
                 continue
             if os.getenv("ROOF_STAGE_TRACE"):
                 print(
-                    f"TRACE contest: proposal {cand_index} wins "
+                    f"TRACE contest: {label} wins "
                     f"{piece.area * _SQFT_PER_SQM:.1f} plan sq ft from "
                     f"donor {donor_index} ({votes} votes)",
                     flush=True,
@@ -3119,8 +3163,18 @@ def _contest_proposals_against_claims(
             new_polygons[donor_index] = new_polygons[donor_index].difference(
                 piece
             )
-            key = id(eligible[cand_index])
-            won[key] = piece if key not in won else won[key].union(piece)
+            for cand_index in group:
+                member_piece = piece.intersection(
+                    member_regions[cand_index]
+                )
+                if member_piece.is_empty:
+                    continue
+                key = id(eligible[cand_index])
+                won[key] = (
+                    member_piece
+                    if key not in won
+                    else won[key].union(member_piece)
+                )
     if all(
         new_polygons[i] is records[i]["polygon"] for i in range(n_records)
     ):
