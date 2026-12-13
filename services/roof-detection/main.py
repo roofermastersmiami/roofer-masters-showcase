@@ -6559,9 +6559,15 @@ def _fission_compromise_candidate(
     the facet must be fissioned at fit level, where its points
     still are.
 
-    The fission is applied to PROPOSAL candidates only (in
-    _fit_facets, under the fan-split flag): the greedy path's
-    12 m^2 cap stays exactly as it was — the measured greedy
+    The fission is applied to snapshot facets in the tiling
+    attempt (see _fission_snapshot_facets, under the fan-split
+    flag): the fit itself is untouched — fissioning the
+    compromise while it was still a proposal starved its
+    leaves in the graft (each leaf partitions the parent's
+    support, so none could carry the contest's per-candidate
+    vote floor) and split the neighbouring proposals' contest
+    votes below the same floor. The greedy path's 12 m^2 cap
+    also stays exactly as it was — the measured greedy
     population contains a sparse Francisco pool whose partition
     passes every leg below (87 pts over 35.3 m^2, azimuths
     107 deg apart), and fissioning greedy candidates is a
@@ -6811,6 +6817,178 @@ def _fission_compromise_candidate(
         f"{len(out)} leaf candidate(s) at depth {depth}"
     )
     return out
+
+
+class _TuplePlaneModel:
+    """A plane-model view over an (a, b, c) tuple, exposing the
+    coef_ / intercept_ / predict surface the candidate machinery
+    reads from fitted sklearn models. Lets a fitted facet's
+    plane be handed to _fission_compromise_candidate, which
+    works on candidate dicts."""
+
+    def __init__(self, a: float, b: float, c: float) -> None:
+        self.coef_ = np.array([float(a), float(b)])
+        self.intercept_ = float(c)
+
+    def predict(self, xy: np.ndarray) -> np.ndarray:
+        xy = np.asarray(xy, dtype=float)
+        return (
+            self.coef_[0] * xy[:, 0]
+            + self.coef_[1] * xy[:, 1]
+            + self.intercept_
+        )
+
+
+def _fission_snapshot_facets(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    areas_sqft: list[float],
+    points: np.ndarray,
+    outline: Polygon,
+    split_groups: list | None,
+) -> tuple[
+    list[Polygon],
+    list[tuple[float, float, float]],
+    list[float],
+    list[float],
+    list | None,
+] | None:
+    """Stage AC (item 1): fission compromise facets inside the
+    tiling attempt's snapshot facet set. Returns the transformed
+    (polygons, plane_models, pitches, areas_sqft, split_groups)
+    when at least one facet fissioned, else None.
+
+    Why here and not in the fit: the measured compromise
+    (Miramar's fan facet) is a PROPOSAL in the fit, and
+    fissioning it there starved in the graft — its leaves
+    partition the parent's support among themselves, so no
+    leaf could carry the graft contest's per-candidate vote
+    floor, and their planes joining the voter set split the
+    neighbouring proposals' votes below the same floor (the
+    fan-front proposal that wins 63.6 sq ft in the unfissioned
+    fit won nothing once a near-coincident leaf plane voted
+    too). The fit is therefore left exactly as Stage AB built
+    it; the fission runs on the snapshot facet the compromise
+    became, where its territory is already adjudicated and the
+    labelled attempt re-derives regions from the points. The
+    leaves inherit the parent's snapshot polygon, partitioned
+    among the siblings by their own plane lines
+    (_partition_split_sibling), so the snapshot union — the
+    attempt's domain — is unchanged to the last vertex.
+
+    The fission test itself is _fission_compromise_candidate
+    over a pseudo-candidate built from the facet's own support:
+    the points inside its snapshot polygon that its plane
+    explains within the proposal tight band. Every leg (misfit,
+    corner/pitch signature, null-inclusive MDL, leaf evidence
+    floors) runs unchanged on that support. Only facets above
+    the fan split's parent cap are tested — under it a fitted
+    facet is fan-triangle scale already, the split's own
+    territory.
+
+    The caller runs the attempt on the fissioned set first and
+    falls back to the fitted set when the fissioned attempt
+    refuses, so a fission that the labelled machinery cannot
+    seat changes nothing that ships.
+    """
+    if points is None or len(points) == 0:
+        return None
+    out_polygons: list[Polygon] = []
+    out_planes: list[tuple[float, float, float]] = []
+    out_pitches: list[float] = []
+    out_areas: list[float] = []
+    out_groups: list | None = [] if split_groups is not None else None
+    fissioned_any = False
+    for index, polygon in enumerate(polygons):
+        a, b, c = plane_models[index]
+        group_in = (
+            split_groups[index]
+            if split_groups is not None and index < len(split_groups)
+            else None
+        )
+        leaves: list[dict[str, Any]] = []
+        if polygon is not None and polygon.area > _SPLIT_MAX_PARENT_AREA_M2:
+            buffered = polygon.buffer(0.02)
+            cluster = np.array(
+                [
+                    point
+                    for point in points
+                    if buffered.covers(
+                        Point(float(point[0]), float(point[1]))
+                    )
+                    and abs(
+                        float(point[2])
+                        - (a * float(point[0]) + b * float(point[1]) + c)
+                    )
+                    <= 0.15
+                ]
+            )
+            if len(cluster) >= 2 * _LAB_SMALL_MIN_POINTS:
+                candidate = {
+                    "polygon": polygon,
+                    "cluster": cluster,
+                    "model": _TuplePlaneModel(a, b, c),
+                    "a": a,
+                    "b": b,
+                    "point_count": int(len(cluster)),
+                }
+                result = _fission_compromise_candidate(
+                    candidate, outline, 0.75
+                )
+                if len(result) != 1 or result[0] is not candidate:
+                    leaves = result
+        if not leaves:
+            out_polygons.append(polygon)
+            out_planes.append(plane_models[index])
+            out_pitches.append(pitches[index])
+            out_areas.append(areas_sqft[index])
+            if out_groups is not None:
+                out_groups.append(group_in)
+            continue
+        parts_found = False
+        for leaf in leaves:
+            part = _partition_split_sibling(leaf, leaves, polygon)
+            if part is None or part.is_empty:
+                continue
+            for piece in _polygon_parts(part):
+                if piece.is_empty:
+                    continue
+                leaf_model = leaf["model"]
+                leaf_pitch = float(leaf["pitch"])
+                cos_pitch = max(
+                    math.cos(math.radians(leaf_pitch)), 1e-6
+                )
+                out_polygons.append(piece)
+                out_planes.append(
+                    (
+                        float(leaf["a"]),
+                        float(leaf["b"]),
+                        float(leaf_model.intercept_),
+                    )
+                )
+                out_pitches.append(leaf_pitch)
+                out_areas.append(
+                    float(piece.area) / cos_pitch * _SQFT_PER_SQM
+                )
+                if out_groups is not None:
+                    out_groups.append(leaf.get("_split_group"))
+                parts_found = True
+        if parts_found:
+            fissioned_any = True
+        else:
+            # The fission fired but no leaf's partitioned piece
+            # survived — keep the parent facet rather than lose
+            # its territory from the attempt's domain.
+            out_polygons.append(polygon)
+            out_planes.append(plane_models[index])
+            out_pitches.append(pitches[index])
+            out_areas.append(areas_sqft[index])
+            if out_groups is not None:
+                out_groups.append(group_in)
+    if not fissioned_any:
+        return None
+    return out_polygons, out_planes, out_pitches, out_areas, out_groups
 
 
 def _partition_split_sibling(
@@ -7453,31 +7631,6 @@ def _fit_facets(
         {**c, "_proposal": True}
         for c in _merge_fragmented_candidates(_proposals, footprint, fit_clip_m)
     ]
-
-    # Stage AC (item 1): the compromise fission for PROPOSAL
-    # candidates. The fan split above runs on greedy candidates
-    # only, but the measured compromise (Miramar's fan assembly,
-    # Stage AB) is a proposal: the orphan-point generator earned
-    # one label over two fan surfaces. An over-cap proposal
-    # candidate is therefore fission-tested by its own evidence
-    # (see _fission_compromise_candidate); under-cap proposals
-    # and refused fissions pass through unchanged. The children
-    # are born after the proposal merge, so the merge never
-    # re-pools them (their split-family tag would exempt them
-    # anyway), and they keep the proposal tag: a fission child
-    # may still only claim ground the incumbents left
-    # unassigned, exactly as its parent could.
-    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
-        proposal_candidates = [
-            refined
-            for cand in proposal_candidates
-            for refined in (
-                _fission_compromise_candidate(cand, footprint, fit_clip_m)
-                if cand["polygon"] is not None
-                and cand["polygon"].area > _SPLIT_MAX_PARENT_AREA_M2
-                else [cand]
-            )
-        ]
 
     if os.getenv("ROOF_STAGE_TRACE"):
         print(
@@ -25059,6 +25212,41 @@ def _adjudicated_drawing_attempt(
                     return None
                 filled_parts.append(Polygon(part.exterior))
             parts = filled_parts
+        # Stage AC (item 1): when the fan-split flag is on, the
+        # attempt first runs on the fissioned snapshot facet set
+        # (see _fission_snapshot_facets) — a compromise facet the
+        # fit shipped is replaced by the surfaces its own points
+        # evidence. The domain (snapshot union, hence parts) is
+        # unchanged. If the fissioned attempt refuses, the fitted
+        # facet set runs exactly as before: a fission the
+        # labelled machinery cannot seat changes nothing.
+        fissioned = None
+        if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
+            fissioned = _fission_snapshot_facets(
+                adjudicated_polygons, plane_models, pitches,
+                adjudicated_areas_sqft, points, snap_union,
+                split_groups,
+            )
+        if fissioned is not None:
+            f_polys, f_planes, f_pitches, f_areas, f_groups = fissioned
+            if len(parts) == 1:
+                result = _tiling_attempt_on_domain(
+                    f_polys, f_planes, f_pitches,
+                    f_areas, points, parts[0],
+                    split_groups=f_groups,
+                )
+            else:
+                result = _tiling_attempt_multi_part(
+                    f_polys, f_planes, f_pitches,
+                    f_areas, points, parts,
+                    split_groups=f_groups,
+                )
+            if result is not None:
+                return result
+            _attempt_trace(
+                "fissioned tiling attempt refused; falling back "
+                "to the fitted facet set"
+            )
         if len(parts) == 1:
             return _tiling_attempt_on_domain(
                 adjudicated_polygons, plane_models, pitches,
