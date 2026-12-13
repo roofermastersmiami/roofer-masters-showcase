@@ -6872,10 +6872,12 @@ def _fission_snapshot_facets(
     it; the fission runs on the snapshot facet the compromise
     became, where its territory is already adjudicated and the
     labelled attempt re-derives regions from the points. The
-    leaves inherit the parent's snapshot polygon, partitioned
-    among the siblings by their own plane lines
-    (_partition_split_sibling), so the snapshot union — the
-    attempt's domain — is unchanged to the last vertex.
+    leaves inherit the parent's snapshot polygon, tessellated
+    among the siblings by their own plane lines (each leaf's
+    cell clipped to its cluster centroid's side of every
+    sibling line), so the snapshot union — the attempt's
+    domain — is unchanged to the last vertex, and the parent's
+    stated area is distributed pro-rata over the cells.
 
     The fission test itself is _fission_compromise_candidate
     over a pseudo-candidate built from the facet's own support:
@@ -6946,43 +6948,88 @@ def _fission_snapshot_facets(
             if out_groups is not None:
                 out_groups.append(group_in)
             continue
-        parts_found = False
+        # The family inherits the parent's snapshot polygon,
+        # tessellated by the siblings' own plane lines: each
+        # leaf's cell is the parent clipped to the leaf's side
+        # of every sibling line, the side taken from the leaf's
+        # own cluster centroid (its points sit on its surface,
+        # so the centroid is on its side of every crease it
+        # shares). Hull-clipped pieces would leave the parent's
+        # edges unclaimed and understate the family's area
+        # against the attempt's conservation accounting; the
+        # pairwise cells cover the parent to the lines
+        # themselves. The parent's stated adjudicated area is
+        # distributed pro-rata to the cells' plan shares — the
+        # family's total stays the adjudication's total, which
+        # is the conservation reference the attempt is judged
+        # against.
+        cells: list[tuple[dict[str, Any], Polygon]] = []
         for leaf in leaves:
-            # The sibling partition clips the LEAF'S OWN polygon
-            # (its centroid sits on its own side of each sibling
-            # line — passing the parent polygon would clip every
-            # leaf to the parent's side); the parent's snapshot
-            # polygon then bounds the result to the adjudicated
-            # territory the family inherits.
-            part = _partition_split_sibling(leaf, leaves, leaf["polygon"])
-            if part is None or part.is_empty:
+            leaf_cluster = np.asarray(leaf["cluster"], dtype=float)
+            if len(leaf_cluster) == 0:
                 continue
-            part = part.intersection(polygon)
-            if part is None or part.is_empty:
-                continue
-            for piece in _polygon_parts(part):
-                if piece.is_empty:
+            cx = float(leaf_cluster[:, 0].mean())
+            cy = float(leaf_cluster[:, 1].mean())
+            la, lb = float(leaf["a"]), float(leaf["b"])
+            lc = float(leaf["model"].intercept_)
+            cell = polygon
+            for other in leaves:
+                if other is leaf:
                     continue
-                leaf_model = leaf["model"]
-                leaf_pitch = float(leaf["pitch"])
-                cos_pitch = max(
-                    math.cos(math.radians(leaf_pitch)), 1e-6
-                )
-                out_polygons.append(piece)
-                out_planes.append(
-                    (
-                        float(leaf["a"]),
-                        float(leaf["b"]),
-                        float(leaf_model.intercept_),
+                da = la - float(other["a"])
+                db = lb - float(other["b"])
+                dc = lc - float(other["model"].intercept_)
+                grad = math.hypot(da, db)
+                if grad < 1e-6:
+                    continue
+                fc = da * cx + db * cy + dc
+                if abs(fc) < 1e-9:
+                    continue
+                t = fc / (grad * grad)
+                px, py = cx - t * da, cy - t * db
+                ux, uy = -db / grad, da / grad
+                nx, ny = da / grad, db / grad
+                if fc < 0:
+                    nx, ny = -nx, -ny
+                diag = float(cell.length) + 20.0
+                opposite = Polygon([
+                    (px + diag * ux, py + diag * uy),
+                    (px - diag * ux, py - diag * uy),
+                    (px - diag * ux - diag * nx,
+                     py - diag * uy - diag * ny),
+                    (px + diag * ux - diag * nx,
+                     py + diag * uy - diag * ny),
+                ])
+                cell = cell.difference(opposite)
+                if cell.is_empty:
+                    break
+            if not cell.is_empty:
+                cells.append((leaf, cell))
+        total_cell_area = sum(cell.area for _leaf, cell in cells)
+        parts_found = False
+        if total_cell_area > 1e-9:
+            for leaf, cell in cells:
+                share = cell.area / total_cell_area
+                for piece in _polygon_parts(cell):
+                    if piece.is_empty:
+                        continue
+                    leaf_model = leaf["model"]
+                    out_polygons.append(piece)
+                    out_planes.append(
+                        (
+                            float(leaf["a"]),
+                            float(leaf["b"]),
+                            float(leaf_model.intercept_),
+                        )
                     )
-                )
-                out_pitches.append(leaf_pitch)
-                out_areas.append(
-                    float(piece.area) / cos_pitch * _SQFT_PER_SQM
-                )
-                if out_groups is not None:
-                    out_groups.append(leaf.get("_split_group"))
-                parts_found = True
+                    out_pitches.append(float(leaf["pitch"]))
+                    out_areas.append(
+                        float(areas_sqft[index]) * share
+                        * (piece.area / cell.area)
+                    )
+                    if out_groups is not None:
+                        out_groups.append(leaf.get("_split_group"))
+                    parts_found = True
         if parts_found:
             fissioned_any = True
         else:
