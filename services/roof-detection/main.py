@@ -9235,7 +9235,18 @@ def _fit_facets(
     # new blocker level is the shipped sibling rings' overlap in
     # the hull rendering, documented in pro-comparison-fix44.
     # The split therefore STAYS OPT-IN (ROOF_FAN_SPLIT=1).
-    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
+    #
+    # Stage AI (fix54): the flip. Stages Z–AH removed the
+    # blockers in order (fallback-restore clip, shared-edge
+    # verifier, territory composition, vertex splice, three-way
+    # chain choice): at Stage AH the split-on configuration
+    # certifies 7/10 — Miramar with the fan for the first time
+    # (no seam chain over gate, hip error 4.2 ft) and Maria —
+    # with the ledger at 46/46 and every other house's roof
+    # subtree byte-identical across configurations. The split is
+    # therefore DEFAULT-ON from this stage: it runs unless
+    # ROOF_FAN_SPLIT=0 or the ROOF_NO_SPLIT=1 kill-switch is set.
+    if os.getenv("ROOF_FAN_SPLIT") != "0" and not os.getenv("ROOF_NO_SPLIT"):
         candidates = [
             refined
             for candidate in candidates
@@ -31808,7 +31819,12 @@ def _facets_from_local_points(
     # aligned here, and everything downstream (edge totals, the
     # drawing partition, the payload) consumes the spliced
     # lists exactly as it consumed the fit's own.
-    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
+    #
+    # Stage AI (fix54): same flip as the candidate split above —
+    # the fission is part of the fan-split configuration and is
+    # default-on with it (opt out: ROOF_FAN_SPLIT=0 or
+    # ROOF_NO_SPLIT=1).
+    if os.getenv("ROOF_FAN_SPLIT") != "0" and not os.getenv("ROOF_NO_SPLIT"):
         _fission_fitted_facets(
             raw_facets, adjudicated, split_groups, pair_classes,
             unique_points, footprint_local,
