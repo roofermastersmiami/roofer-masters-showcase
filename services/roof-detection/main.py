@@ -26934,6 +26934,15 @@ def _redeal_split_borders_on_plane_lines(
     non-adjacent) are left exactly as labelled. Any failure
     leaves the input regions untouched — the attempt's other
     machinery is the fallback, as everywhere in this path.
+
+    Stage AE (item 1) extends eligibility to FITTED–FITTED pairs
+    (both facets fitted, neither split-born) that are over the
+    seam gate in this frame, under the same triple guard plus a
+    strip-support leg: every material strip the deal transfers
+    must be explained by its gaining plane no worse than by its
+    losing plane. The leg is what refuses Heron's (0,2) on
+    evidence rather than by the AB containment's say-so — see
+    the eligibility comment in the pair loop.
     """
     if points is None:
         return regions
@@ -26972,7 +26981,26 @@ def _redeal_split_borders_on_plane_lines(
         )
         return float(np.median(res))
 
+    def _strip_median_residual(idx: int, strip: Any) -> float | None:
+        """Median |residual| of the points inside a transferred
+        strip against facet idx's plane; None when the strip
+        holds too few points to judge. No erosion: a strip IS
+        border territory, and erosion would erase the evidence
+        the Stage AE strip-support leg judges."""
+        if strip is None or strip.is_empty:
+            return None
+        inside = contains_xy(strip, points[:, 0], points[:, 1])
+        if int(inside.sum()) < _DRAWING_QUALITY_MIN_FACET_POINTS:
+            return None
+        a, b, c = planes[idx]
+        res = np.abs(
+            points[inside, 2]
+            - (a * points[inside, 0] + b * points[inside, 1] + c)
+        )
+        return float(np.median(res))
+
     pairs: list[tuple[int, int]] = []
+    fitted_fitted_pairs: set[tuple[int, int]] = set()
     for key, score in sorted(before.items()):
         i, j = key
         if i in curved or j in curved:
@@ -26991,12 +27019,33 @@ def _redeal_split_borders_on_plane_lines(
             or i in split_born or j in split_born
         )
         if not incident_discovery:
-            continue
+            # Stage AE (item 1): fitted–fitted pairs — both facets
+            # fitted, neither split-born — become eligible ONLY
+            # when the pair itself is over the seam gate in this
+            # frame, and they carry an extra evidence leg the
+            # discovery deals do not need (the strip-support
+            # check in the acceptance block below): a fitted
+            # facet's territory was adjudicated by the fit itself,
+            # so moving it across the pair's plane line requires
+            # the moved points to support the move. Heron's (0,2)
+            # is the containment case the leg exists for: the
+            # triple guard alone ADMITS that deal (own pair
+            # 0.488 -> 0.044, no worsenings, region medians
+            # 0.023 -> 0.025 / 0.015 -> 0.015), yet the 6.53 m2
+            # strip facet 0 would gain holds 37 points that fit
+            # the LOSING plane at median 0.020 m against 0.051 m
+            # on the gaining plane — the points refute the
+            # transfer, and the strip leg refuses on exactly that
+            # evidence (Stage AE diag, deal_loop_sim).
+            if score <= 0.30:
+                continue
+            fitted_fitted_pairs.add(key)
         if score > 0.30 or i in split_born or j in split_born:
             pairs.append(key)
     _attempt_trace(
         f"fan-border line deal: split-born {sorted(split_born)}, "
-        f"eligible pairs {pairs}, n_fitted {n_fitted}, "
+        f"eligible pairs {pairs}, fitted–fitted pairs "
+        f"{sorted(fitted_fitted_pairs)}, n_fitted {n_fitted}, "
         f"n_regions {len(work)}"
     )
     for i, j in sorted(pairs):
@@ -27131,6 +27180,52 @@ def _redeal_split_borders_on_plane_lines(
                         f"{key}: median residuals "
                         f"{med_before_i}->{med_after_i} / "
                         f"{med_before_j}->{med_after_j})"
+                    )
+            if not worse and improved and key in fitted_fitted_pairs:
+                # Stage AE (item 1): strip-support leg for
+                # fitted–fitted deals. For each MATERIAL strip the
+                # deal transfers (at least 1 m2 holding at least
+                # the facet-evidence minimum point count), the
+                # gaining plane must explain the strip's points
+                # no worse than the losing plane (0.01 m noise
+                # allowance): a fitted facet's territory is the
+                # fit's own adjudication, and a transfer its
+                # points refute is a re-deal against the evidence
+                # however clean the border ruler reads. Crease
+                # slivers below the materiality floor are unjudged
+                # — at Miramar the landed discovery deals move
+                # sub-m2 slivers whose handful of points sit on
+                # the crease itself and support neither side.
+                strip_fail = None
+                for gainer, loser, new_g, old_g in (
+                    (i, j, new_i, saved_i),
+                    (j, i, new_j, saved_j),
+                ):
+                    strip = new_g.difference(old_g)
+                    if strip.is_empty or strip.area < 1.0:
+                        continue
+                    med_gain = _strip_median_residual(gainer, strip)
+                    med_lose = _strip_median_residual(loser, strip)
+                    if med_gain is None or med_lose is None:
+                        continue
+                    if med_gain > med_lose + 0.01:
+                        strip_fail = (
+                            gainer, loser, strip.area,
+                            med_gain, med_lose,
+                        )
+                        break
+                if strip_fail is not None:
+                    worse = [key]
+                    _attempt_trace(
+                        "fan-border line deal refused by the "
+                        "strip-support check (pair "
+                        f"{key}: facet {strip_fail[0]} would gain "
+                        f"{strip_fail[2]:.2f} m2 from facet "
+                        f"{strip_fail[1]} whose points fit the "
+                        f"gaining plane at median "
+                        f"{strip_fail[3]:.3f} m against "
+                        f"{strip_fail[4]:.3f} m on the losing "
+                        "plane)"
                     )
             if worse or not improved:
                 if key not in after:
