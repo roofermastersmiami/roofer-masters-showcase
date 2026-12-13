@@ -6559,14 +6559,17 @@ def _fission_compromise_candidate(
     the facet must be fissioned at fit level, where its points
     still are.
 
-    The fission is applied to snapshot facets in the tiling
-    attempt (see _fission_snapshot_facets, under the fan-split
-    flag): the fit itself is untouched — fissioning the
-    compromise while it was still a proposal starved its
-    leaves in the graft (each leaf partitions the parent's
-    support, so none could carry the contest's per-candidate
-    vote floor) and split the neighbouring proposals' contest
-    votes below the same floor. The greedy path's 12 m^2 cap
+    The fission is applied to the finished fit's facets (see
+    _fission_fitted_facets, under the fan-split flag), where
+    the facet records and the adjudicated snapshot can be
+    spliced together: fissioning the compromise while it was
+    still a proposal starved its leaves in the graft (each
+    leaf partitions the parent's support, so none could carry
+    the contest's per-candidate vote floor) and split the
+    neighbouring proposals' contest votes below the same
+    floor; fissioning inside the drawing attempt misaligned
+    the region/record pairing the payload is built from. The
+    greedy path's 12 m^2 cap
     also stays exactly as it was — the measured greedy
     population contains a sparse Francisco pool whose partition
     passes every leg below (87 pts over 35.3 m^2, azimuths
@@ -6839,79 +6842,137 @@ class _TuplePlaneModel:
         )
 
 
-def _fission_snapshot_facets(
-    polygons: list[Polygon],
-    plane_models: list[tuple[float, float, float]],
-    pitches: list[float],
-    areas_sqft: list[float],
-    points: np.ndarray,
-    outline: Polygon,
+def _leaf_cells(
+    parent: Polygon, leaves: list[dict[str, Any]]
+) -> dict[int, Polygon]:
+    """Tessellate a parent polygon among fission leaves by the
+    siblings' own plane lines: each leaf's cell is the parent
+    clipped to the leaf's side of every sibling line, the side
+    taken from the leaf's own cluster centroid (its points sit
+    on its surface, so the centroid is on its side of every
+    crease it shares). The cells cover the parent to the lines
+    themselves. Returns {id(leaf): cell} for leaves whose cell
+    is non-empty."""
+    cells: dict[int, Polygon] = {}
+    for leaf in leaves:
+        leaf_cluster = np.asarray(leaf["cluster"], dtype=float)
+        if len(leaf_cluster) == 0:
+            continue
+        cx = float(leaf_cluster[:, 0].mean())
+        cy = float(leaf_cluster[:, 1].mean())
+        la, lb = float(leaf["a"]), float(leaf["b"])
+        lc = float(leaf["model"].intercept_)
+        cell = parent
+        for other in leaves:
+            if other is leaf:
+                continue
+            da = la - float(other["a"])
+            db = lb - float(other["b"])
+            dc = lc - float(other["model"].intercept_)
+            grad = math.hypot(da, db)
+            if grad < 1e-6:
+                continue
+            fc = da * cx + db * cy + dc
+            if abs(fc) < 1e-9:
+                continue
+            t = fc / (grad * grad)
+            px, py = cx - t * da, cy - t * db
+            ux, uy = -db / grad, da / grad
+            nx, ny = da / grad, db / grad
+            if fc < 0:
+                nx, ny = -nx, -ny
+            diag = float(cell.length) + 20.0
+            opposite = Polygon([
+                (px + diag * ux, py + diag * uy),
+                (px - diag * ux, py - diag * uy),
+                (px - diag * ux - diag * nx, py - diag * uy - diag * ny),
+                (px + diag * ux - diag * nx, py + diag * uy - diag * ny),
+            ])
+            cell = cell.difference(opposite)
+            if cell.is_empty:
+                break
+        if not cell.is_empty:
+            cells[id(leaf)] = cell
+    return cells
+
+
+def _fission_fitted_facets(
+    raw_facets: list[dict[str, Any]],
+    adjudicated: dict[str, Any],
     split_groups: list | None,
-) -> tuple[
-    list[Polygon],
-    list[tuple[float, float, float]],
-    list[float],
-    list[float],
-    list | None,
-] | None:
-    """Stage AC (item 1): fission compromise facets inside the
-    tiling attempt's snapshot facet set. Returns the transformed
-    (polygons, plane_models, pitches, areas_sqft, split_groups)
-    when at least one facet fissioned, else None.
+    pair_classes: dict | None,
+    points: np.ndarray,
+    footprint: Polygon | None,
+) -> None:
+    """Stage AC (item 1): fission compromise facets in a
+    completed fit, in place, before the drawing partition runs.
 
-    Why here and not in the fit: the measured compromise
-    (Miramar's fan facet) is a PROPOSAL in the fit, and
-    fissioning it there starved in the graft — its leaves
-    partition the parent's support among themselves, so no
-    leaf could carry the graft contest's per-candidate vote
-    floor, and their planes joining the voter set split the
-    neighbouring proposals' votes below the same floor (the
-    fan-front proposal that wins 63.6 sq ft in the unfissioned
-    fit won nothing once a near-coincident leaf plane voted
-    too). The fit is therefore left exactly as Stage AB built
-    it; the fission runs on the snapshot facet the compromise
-    became, where its territory is already adjudicated and the
-    labelled attempt re-derives regions from the points. The
-    leaves inherit the parent's snapshot polygon, tessellated
-    among the siblings by their own plane lines (each leaf's
-    cell clipped to its cluster centroid's side of every
-    sibling line), so the snapshot union — the attempt's
-    domain — is unchanged to the last vertex, and the parent's
-    stated area is distributed pro-rata over the cells.
+    Why here: the drawing path pairs the tiling attempt's
+    regions with the fitted facet records BY INDEX, so a facet
+    set can only change where the records, the adjudicated
+    snapshot, the pure areas, the split groups and the frozen
+    pair classes can all be spliced together — here, on the
+    finished fit, with every list still aligned. (Fissioning
+    the compromise while it was a fit proposal starved its
+    leaves in the graft contest; fissioning inside the drawing
+    attempt misaligned the region/record pairing.)
 
-    The fission test itself is _fission_compromise_candidate
-    over a pseudo-candidate built from the facet's own support:
-    the points inside its snapshot polygon that its plane
-    explains within the proposal tight band. Every leg (misfit,
-    corner/pitch signature, null-inclusive MDL, leaf evidence
-    floors) runs unchanged on that support. Only facets above
-    the fan split's parent cap are tested — under it a fitted
-    facet is fan-triangle scale already, the split's own
-    territory.
-
-    The caller runs the attempt on the fissioned set first and
-    falls back to the fitted set when the fissioned attempt
-    refuses, so a fission that the labelled machinery cannot
-    seat changes nothing that ships.
+    A facet is tested on its own support — the points inside
+    its adjudicated snapshot polygon that its plane explains
+    within the proposal tight band — through the unchanged
+    fission legs (see _fission_compromise_candidate). Only
+    facets whose snapshot polygon exceeds the fan split's
+    parent cap are tested. A fissioned facet's records are
+    replaced by leaf records in the fitter's own schema; the
+    snapshot polygon and the fitted boundary are each
+    tessellated among the leaves by their plane lines
+    (_leaf_cells), the parent's fitted area and pure area are
+    distributed pro-rata to the cells' plan shares, and the
+    frozen pair classes are re-keyed (a neighbour's verdict
+    against the parent becomes its verdict against each leaf;
+    pairs among the leaves are the classifier's to make at
+    emission). The tiling meta's count, hash and totals are
+    recomputed over the spliced snapshot with the fitter's own
+    formulas; its claim-space aggregates (unassigned,
+    unadjudicated) are untouched — an intra-facet partition
+    moves no ground into or out of the claim space.
     """
-    if points is None or len(points) == 0:
-        return None
-    out_polygons: list[Polygon] = []
-    out_planes: list[tuple[float, float, float]] = []
-    out_pitches: list[float] = []
-    out_areas: list[float] = []
-    out_groups: list | None = [] if split_groups is not None else None
-    fissioned_any = False
-    for index, polygon in enumerate(polygons):
-        a, b, c = plane_models[index]
+    polygons = adjudicated.get("polygons") if adjudicated else None
+    if (
+        not polygons
+        or len(polygons) != len(raw_facets)
+        or points is None
+        or len(points) == 0
+    ):
+        return
+    pure = adjudicated.get("pure_areas_sqft")
+    if pure is not None and len(pure) != len(raw_facets):
+        pure = None
+    new_facets: list[dict[str, Any]] = []
+    new_polys: list[Polygon] = []
+    new_pure: list[float] = []
+    new_groups: list = []
+    index_map: dict[int, list[int]] = {}
+    for index, facet in enumerate(raw_facets):
+        snap = polygons[index]
         group_in = (
             split_groups[index]
             if split_groups is not None and index < len(split_groups)
             else None
         )
         leaves: list[dict[str, Any]] = []
-        if polygon is not None and polygon.area > _SPLIT_MAX_PARENT_AREA_M2:
-            buffered = polygon.buffer(0.02)
+        cells_snap: dict[int, Polygon] = {}
+        cells_fit: dict[int, Polygon] = {}
+        if snap is not None and not snap.is_empty and (
+            snap.area > _SPLIT_MAX_PARENT_AREA_M2
+        ):
+            a, b, c = (
+                float(v)
+                for v in facet["plane_model"][
+                    "z_equals_ax_plus_by_plus_c"
+                ]
+            )
+            buffered = snap.buffer(0.02)
             cluster = np.array(
                 [
                     point
@@ -6928,7 +6989,7 @@ def _fission_snapshot_facets(
             )
             if len(cluster) >= 2 * _LAB_SMALL_MIN_POINTS:
                 candidate = {
-                    "polygon": polygon,
+                    "polygon": snap,
                     "cluster": cluster,
                     "model": _TuplePlaneModel(a, b, c),
                     "a": a,
@@ -6936,119 +6997,138 @@ def _fission_snapshot_facets(
                     "point_count": int(len(cluster)),
                 }
                 result = _fission_compromise_candidate(
-                    candidate, outline, 0.75
+                    candidate, footprint, 0.75
                 )
                 if len(result) != 1 or result[0] is not candidate:
-                    leaves = result
+                    fitted_poly = Polygon(facet["boundary_xy"])
+                    cells_snap = _leaf_cells(snap, result)
+                    cells_fit = _leaf_cells(fitted_poly, result)
+                    leaves = [
+                        leaf
+                        for leaf in result
+                        if id(leaf) in cells_snap
+                        and id(leaf) in cells_fit
+                    ]
+                    if len(leaves) < 2:
+                        leaves = []
         if not leaves:
-            out_polygons.append(polygon)
-            out_planes.append(plane_models[index])
-            out_pitches.append(pitches[index])
-            out_areas.append(areas_sqft[index])
-            if out_groups is not None:
-                out_groups.append(group_in)
+            index_map[index] = [len(new_facets)]
+            new_facets.append(facet)
+            new_polys.append(snap)
+            if pure is not None:
+                new_pure.append(pure[index])
+            new_groups.append(group_in)
             continue
-        # The family inherits the parent's snapshot polygon,
-        # tessellated by the siblings' own plane lines: each
-        # leaf's cell is the parent clipped to the leaf's side
-        # of every sibling line, the side taken from the leaf's
-        # own cluster centroid (its points sit on its surface,
-        # so the centroid is on its side of every crease it
-        # shares). Hull-clipped pieces would leave the parent's
-        # edges unclaimed and understate the family's area
-        # against the attempt's conservation accounting; the
-        # pairwise cells cover the parent to the lines
-        # themselves. The parent's stated adjudicated area is
-        # distributed pro-rata to the cells' plan shares — the
-        # family's total stays the adjudication's total, which
-        # is the conservation reference the attempt is judged
-        # against.
-        cells: list[tuple[dict[str, Any], Polygon]] = []
+        total_snap = sum(cells_snap[id(leaf)].area for leaf in leaves)
+        total_fit = sum(cells_fit[id(leaf)].area for leaf in leaves)
+        if total_snap <= 1e-9 or total_fit <= 1e-9:
+            index_map[index] = [len(new_facets)]
+            new_facets.append(facet)
+            new_polys.append(snap)
+            if pure is not None:
+                new_pure.append(pure[index])
+            new_groups.append(group_in)
+            continue
+        index_map[index] = []
         for leaf in leaves:
-            leaf_cluster = np.asarray(leaf["cluster"], dtype=float)
-            if len(leaf_cluster) == 0:
-                continue
-            cx = float(leaf_cluster[:, 0].mean())
-            cy = float(leaf_cluster[:, 1].mean())
+            cell_snap = cells_snap[id(leaf)]
+            cell_fit = cells_fit[id(leaf)]
+            snap_part = max(
+                _polygon_parts(cell_snap), key=lambda p: p.area
+            )
+            fit_part = max(
+                _polygon_parts(cell_fit), key=lambda p: p.area
+            )
             la, lb = float(leaf["a"]), float(leaf["b"])
             lc = float(leaf["model"].intercept_)
-            cell = polygon
-            for other in leaves:
-                if other is leaf:
-                    continue
-                da = la - float(other["a"])
-                db = lb - float(other["b"])
-                dc = lc - float(other["model"].intercept_)
-                grad = math.hypot(da, db)
-                if grad < 1e-6:
-                    continue
-                fc = da * cx + db * cy + dc
-                if abs(fc) < 1e-9:
-                    continue
-                t = fc / (grad * grad)
-                px, py = cx - t * da, cy - t * db
-                ux, uy = -db / grad, da / grad
-                nx, ny = da / grad, db / grad
-                if fc < 0:
-                    nx, ny = -nx, -ny
-                diag = float(cell.length) + 20.0
-                opposite = Polygon([
-                    (px + diag * ux, py + diag * uy),
-                    (px - diag * ux, py - diag * uy),
-                    (px - diag * ux - diag * nx,
-                     py - diag * uy - diag * ny),
-                    (px + diag * ux - diag * nx,
-                     py + diag * uy - diag * ny),
-                ])
-                cell = cell.difference(opposite)
-                if cell.is_empty:
-                    break
-            if not cell.is_empty:
-                cells.append((leaf, cell))
-        total_cell_area = sum(cell.area for _leaf, cell in cells)
-        parts_found = False
-        if total_cell_area > 1e-9:
-            for leaf, cell in cells:
-                share = cell.area / total_cell_area
-                # One facet entry per leaf, seeded by its largest
-                # cell piece: a cell can fragment into slivers
-                # (the parent polygon is not convex), and a sliver
-                # entry whose labelled region comes back empty
-                # voids the attempt ("region erased/fragmented").
-                # The labelling grows the leaf's region from the
-                # seed over every cell its plane wins, so the
-                # dropped slivers stay the leaf's to win; the
-                # area accounting still uses the full cell share.
-                piece = max(_polygon_parts(cell), key=lambda p: p.area)
-                leaf_model = leaf["model"]
-                out_polygons.append(piece)
-                out_planes.append(
-                    (
-                        float(leaf["a"]),
-                        float(leaf["b"]),
-                        float(leaf_model.intercept_),
-                    )
+            leaf_cluster = np.asarray(leaf["cluster"], dtype=float)
+            leaf_resid = np.abs(
+                leaf_cluster[:, 2]
+                - (la * leaf_cluster[:, 0] + lb * leaf_cluster[:, 1] + lc)
+            )
+            leaf_rmse = (
+                float(np.sqrt(np.mean(leaf_resid**2)))
+                if len(leaf_resid)
+                else 0.0
+            )
+            area_sqft = round(
+                float(facet["area_sqft"]) * cell_fit.area / total_fit, 1
+            )
+            index_map[index].append(len(new_facets))
+            new_facets.append({
+                "id": facet["id"],
+                "point_count": int(leaf["point_count"]),
+                "fit_rmse_m": round(leaf_rmse, 4),
+                "pitch_degrees": round(float(leaf["pitch"]), 2),
+                "pitch_rise_per_12": round(float(leaf["pitch_rise"]), 2),
+                "azimuth_degrees": round(float(leaf["azimuth"]), 1),
+                "area_sqft": area_sqft,
+                "squares": round(area_sqft / 100.0, 3),
+                "plane_model": {
+                    "z_equals_ax_plus_by_plus_c": [la, lb, lc]
+                },
+                "boundary_xy": [
+                    [round(float(x), 3), round(float(y), 3)]
+                    for x, y in fit_part.exterior.coords
+                ],
+            })
+            new_polys.append(snap_part)
+            if pure is not None:
+                new_pure.append(
+                    float(pure[index]) * cell_snap.area / total_snap
                 )
-                out_pitches.append(float(leaf["pitch"]))
-                out_areas.append(float(areas_sqft[index]) * share)
-                if out_groups is not None:
-                    out_groups.append(leaf.get("_split_group"))
-                parts_found = True
-        if parts_found:
-            fissioned_any = True
-        else:
-            # The fission fired but no leaf's partitioned piece
-            # survived — keep the parent facet rather than lose
-            # its territory from the attempt's domain.
-            out_polygons.append(polygon)
-            out_planes.append(plane_models[index])
-            out_pitches.append(pitches[index])
-            out_areas.append(areas_sqft[index])
-            if out_groups is not None:
-                out_groups.append(group_in)
-    if not fissioned_any:
-        return None
-    return out_polygons, out_planes, out_pitches, out_areas, out_groups
+            new_groups.append(leaf.get("_split_group"))
+    if len(new_facets) == len(raw_facets):
+        return
+    for position, facet in enumerate(new_facets):
+        facet["id"] = f"facet-{position + 1}"
+    raw_facets[:] = new_facets
+    adjudicated["polygons"] = new_polys
+    if pure is not None:
+        adjudicated["pure_areas_sqft"] = new_pure
+    if split_groups is not None:
+        split_groups[:] = new_groups
+    if pair_classes:
+        remapped: dict[tuple[int, int], str] = {}
+        for (i, j), classification in pair_classes.items():
+            for ni in index_map.get(i, [i]):
+                for nj in index_map.get(j, [j]):
+                    if ni != nj:
+                        remapped[
+                            (min(ni, nj), max(ni, nj))
+                        ] = classification
+        pair_classes.clear()
+        pair_classes.update(remapped)
+    meta = adjudicated.get("tiling")
+    if meta is not None:
+        tiling_parts: list[str] = []
+        tiling_total_sqft = 0.0
+        for snap, facet in zip(new_polys, new_facets):
+            if snap is None or snap.is_empty:
+                continue
+            cos_pitch = max(
+                math.cos(math.radians(float(facet["pitch_degrees"]))),
+                1e-6,
+            )
+            tiling_total_sqft += float(snap.area) / cos_pitch * _SQFT_PER_SQM
+            ring = ",".join(
+                f"{float(x):.3f}:{float(y):.3f}"
+                for x, y in snap.exterior.coords
+            )
+            la, lb, lc = facet["plane_model"][
+                "z_equals_ax_plus_by_plus_c"
+            ]
+            tiling_parts.append(
+                f"{ring}|{float(la):.6f},{float(lb):.6f},"
+                f"{float(lc):.6f}|{len(snap.interiors)}"
+            )
+        meta["hash"] = hashlib.sha256(
+            ";".join(tiling_parts).encode("utf-8")
+        ).hexdigest()
+        meta["facet_count"] = len(new_polys)
+        meta["total_area_sqft"] = round(tiling_total_sqft, 1)
+        if pure is not None:
+            meta["adjudicated_area_sqft"] = round(sum(new_pure), 1)
 
 
 def _partition_split_sibling(
@@ -25272,41 +25352,6 @@ def _adjudicated_drawing_attempt(
                     return None
                 filled_parts.append(Polygon(part.exterior))
             parts = filled_parts
-        # Stage AC (item 1): when the fan-split flag is on, the
-        # attempt first runs on the fissioned snapshot facet set
-        # (see _fission_snapshot_facets) — a compromise facet the
-        # fit shipped is replaced by the surfaces its own points
-        # evidence. The domain (snapshot union, hence parts) is
-        # unchanged. If the fissioned attempt refuses, the fitted
-        # facet set runs exactly as before: a fission the
-        # labelled machinery cannot seat changes nothing.
-        fissioned = None
-        if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
-            fissioned = _fission_snapshot_facets(
-                adjudicated_polygons, plane_models, pitches,
-                adjudicated_areas_sqft, points, snap_union,
-                split_groups,
-            )
-        if fissioned is not None:
-            f_polys, f_planes, f_pitches, f_areas, f_groups = fissioned
-            if len(parts) == 1:
-                result = _tiling_attempt_on_domain(
-                    f_polys, f_planes, f_pitches,
-                    f_areas, points, parts[0],
-                    split_groups=f_groups,
-                )
-            else:
-                result = _tiling_attempt_multi_part(
-                    f_polys, f_planes, f_pitches,
-                    f_areas, points, parts,
-                    split_groups=f_groups,
-                )
-            if result is not None:
-                return result
-            _attempt_trace(
-                "fissioned tiling attempt refused; falling back "
-                "to the fitted facet set"
-            )
         if len(parts) == 1:
             return _tiling_attempt_on_domain(
                 adjudicated_polygons, plane_models, pitches,
@@ -30115,6 +30160,18 @@ def _facets_from_local_points(
                         adjudicated_out=adjudicated,
                         split_groups_out=split_groups,
                     )
+    # Stage AC (item 1): fission any compromise facet on the
+    # finished fit (see _fission_fitted_facets) — the facet
+    # records, the adjudicated snapshot, the pure areas, the
+    # split groups and the frozen pair classes are all still
+    # aligned here, and everything downstream (edge totals, the
+    # drawing partition, the payload) consumes the spliced
+    # lists exactly as it consumed the fit's own.
+    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
+        _fission_fitted_facets(
+            raw_facets, adjudicated, split_groups, pair_classes,
+            unique_points, footprint_local,
+        )
     # Phase 5j: the emitted-totals engine's step gate indexes the
     # final facet list exactly as the drawing attempts indexed
     # theirs — fitted facets first, discovered facets appended —
