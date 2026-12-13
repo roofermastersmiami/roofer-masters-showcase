@@ -6183,6 +6183,41 @@ _DISCOVERY_MIN_SUB_GRADIENT = 0.10
 # (their partitions yield a near-flat child, 0.0095 / 0.0063),
 # so no single leg carries the scope decision alone.
 _FISSION_PARENT_RESID_MED_M = 0.05
+# The misfit leg's second statistic: a majority/minority mixture
+# dilutes the median (the least-squares plane tilts toward the
+# majority surface), so a pool also reads as a compromise when
+# its residual RMSE reaches this — measured: Miramar's depth-2
+# mixture (26 steep points + 10 foreign fringe under one plane)
+# runs rmse 0.0587 m at median 0.036 m, while every clean
+# over-cap pool in the population runs rmse <= ~0.043 m
+# (medians <= 0.028 m). Pools the RMSE clause newly admits to
+# the test (Maria's FIT-2 proposal, Ballantrae's warped pan,
+# Ave148's big main) are each refused by the signature or gain
+# leg, so the conjunction's verdicts on the measured population
+# are unchanged; the clause exists for the recursion, where a
+# fission child can itself be a majority/minority mixture.
+_FISSION_PARENT_RESID_RMSE_M = 0.055
+# Inside an admitted compromise (recursion depth >= 1) the
+# normals partition and the tight fits run at this floor, so a
+# minority surface of 8-15 points can separate and be judged:
+# a built child under the small-facet point floor is fringe
+# (the neighbouring facet's points caught in the parent's
+# hull — the proposal generator discards sub-floor clusters
+# the same way), never a facet and never a refusal ground.
+# The depth-0 test keeps the standard floor throughout.
+_FISSION_DEEP_PARTITION_FLOOR = 8
+# The signature's pitch-separation leg: two sub-planes facing
+# the SAME direction (azimuths under the corner floor) are
+# still two surfaces when their gradients differ by this —
+# a pitch break, the pitch_change junction. Measured on the
+# whole over-cap population: every azimuth-refused pool's
+# gradient separation is <= 0.163 (and that pool is refused
+# by misfit first, and is greedy besides); the one measured
+# pitch mixture — inside Miramar's compromise, a 10.3 deg
+# panel against the 25.4 deg fan surface over one footprint —
+# separates by 0.294. The leg therefore fires on nothing in
+# the depth-0 population and on exactly that mixture.
+_FISSION_MIN_GRAD_SEPARATION = 0.20
 
 
 def _sub_candidate_acceptable(
@@ -6485,13 +6520,23 @@ def _fission_compromise_candidate(
     houses):
 
     * MISFIT: the parent plane fails its own pool — median
-      |residual| >= _FISSION_PARENT_RESID_MED_M. Clean pools
-      median <= 0.049 m; the compromise 0.068 m.
+      |residual| >= _FISSION_PARENT_RESID_MED_M or residual
+      RMSE >= _FISSION_PARENT_RESID_RMSE_M. Clean pools
+      median <= 0.049 m and run rmse <= ~0.043 m; the
+      compromise medians 0.068 m. The RMSE clause reads
+      majority/minority mixtures, whose median the majority
+      surface dilutes (Miramar's depth-2 mixture: median
+      0.036 m, rmse 0.0587 m).
     * CORNER SIGNATURE (Stage AB's discovery discipline): the
       normals partition's two tight refits diverge by
-      >= _DISCOVERY_MIN_AZIMUTH_DIFF_DEG, both sub-gradients
-      >= _DISCOVERY_MIN_SUB_GRADIENT, and the parent gradient
-      >= the same floor. The legs were validated against the
+      >= _DISCOVERY_MIN_AZIMUTH_DIFF_DEG — or, facing the same
+      direction, separate in gradient by
+      >= _FISSION_MIN_GRAD_SEPARATION (a pitch break: Miramar's
+      fan carries a 10.3 deg panel against its 25.4 deg
+      surface; every other azimuth-refused pool in the
+      population separates by <= 0.163) — with both
+      sub-gradients >= _DISCOVERY_MIN_SUB_GRADIENT and the
+      parent gradient >= the same floor. The legs were validated against the
       whole over-cap population, greedy pools included: NW60's
       contaminated pools pass the misfit leg (0.082 / 0.091 m)
       and are refused HERE (each partition yields one near-flat
@@ -6499,18 +6544,28 @@ def _fission_compromise_candidate(
       artefact sheet, not two slopes); Hialeah's flat-parent
       contamination (parent gradient 0.021) is refused by the
       parent leg; the clean main slopes by azimuth (<= 14 deg)
-      or misfit (<= 0.049 m). On the proposal population the
-      conjunction fires on exactly one candidate in ten
-      houses: Miramar's compromise.
+      or misfit. On the proposal population the conjunction
+      fires on exactly one candidate in ten houses: Miramar's
+      compromise.
     * MDL: the split's unchanged currency must pay for the
-      extra label (gain > _SPLIT_LABEL_COST_POINTS).
-    * CHILDREN: each built child must clear the split's own
+      extra label (gain > _SPLIT_LABEL_COST_POINTS), scored
+      null-inclusively — each point's child cost is its best
+      explanation among the children and the parent plane, so
+      fringe points no child explains manufacture no gain.
+    * CHILDREN: judged by their LEAVES (the recursion runs
+      before acceptance), each leaf must clear the split's own
       evidence floors (_sub_candidate_acceptable) — with NO
       area cap. A fission child's size is bounded by the
       parent's territory and its own point support, which is
       the scope rule the NW60 lesson actually teaches: the
       disaster was never the parent's size, it was admitting
-      children the evidence could not carry.
+      children the evidence could not carry. A leaf under the
+      small-facet point floor is fringe — a neighbour's points
+      caught in the parent's hull; it is not admitted and does
+      not refuse the fission (the proposal generator discards
+      sub-floor clusters the same way). A leaf at or above the
+      floor that is neither fissionable nor acceptable refuses
+      the whole fission, and a fission must leave >= 2 facets.
 
     Children carry the split-family tag (and the proposal tag
     when the parent carries it), so the sibling partition, the
@@ -6518,8 +6573,10 @@ def _fission_compromise_candidate(
     as for a fan split; against the rest of the roof the family
     holds the ground the parent's points support. Recursion
     depth <= 2, as the split's: a child that is itself still a
-    compromise (Miramar's second fan surface keeps a mixed
-    partition at depth 0) is re-tested by the same legs."""
+    compromise (Miramar's fan surfaces nest two levels deep)
+    is re-tested by the same legs, with the partition at the
+    deep floor so a minority surface can separate before it
+    is judged."""
     if depth > 2:
         return [candidate]
     polygon = candidate["polygon"]
@@ -6540,20 +6597,39 @@ def _fission_compromise_candidate(
     pa, pb = (float(parent_model.coef_[0]), float(parent_model.coef_[1]))
     pc = float(parent_model.intercept_)
     parent_resid = np.abs(pool[:, 2] - (pa * pool[:, 0] + pb * pool[:, 1] + pc))
-    if float(np.median(parent_resid)) < _FISSION_PARENT_RESID_MED_M:
+    parent_med = float(np.median(parent_resid))
+    parent_rmse = float(np.sqrt(np.mean(parent_resid**2)))
+    if (
+        parent_med < _FISSION_PARENT_RESID_MED_M
+        and parent_rmse < _FISSION_PARENT_RESID_RMSE_M
+    ):
         return [candidate]
+    # Inside an admitted compromise the partition runs at the
+    # deep floor (see _FISSION_DEEP_PARTITION_FLOOR): a minority
+    # surface of 8-15 points must be able to separate before it
+    # can be judged fringe or facet. Depth 0 keeps the standard
+    # floor — the population validation ran at that floor.
+    part_floor = (
+        _LAB_SMALL_MIN_POINTS if depth == 0 else _FISSION_DEEP_PARTITION_FLOOR
+    )
     normals = _local_normals(pool, np.arange(len(pool)))
-    left = _split_by_normals(normals, floor=_LAB_SMALL_MIN_POINTS)
+    left = _split_by_normals(normals, floor=part_floor)
     if left is None:
         return [candidate]
     sides: list[tuple[Any, np.ndarray]] = []
     for mask in (left, ~left):
-        fitted = _proposal_plane_fit(pool[mask], floor=_LAB_SMALL_MIN_POINTS)
+        fitted = _proposal_plane_fit(pool[mask], floor=part_floor)
         if fitted is None:
             return [candidate]
         model, inlier_mask = fitted
         sides.append((model, pool[mask][inlier_mask]))
-    own_resid = np.full(len(pool), np.inf)
+    # Null-inclusive gain accounting: a point's child cost is
+    # its best explanation among the children AND the parent
+    # plane (the null the fission must beat). Fringe points no
+    # child explains therefore contribute ~0 instead of
+    # manufacturing gain, and a split whose children merely
+    # re-tilt the parent's plane earns nothing.
+    own_resid = parent_resid.copy()
     for model, _inliers in sides:
         resid = np.abs(pool[:, 2] - model.predict(pool[:, :2]))
         own_resid = np.minimum(own_resid, resid)
@@ -6587,30 +6663,33 @@ def _fission_compromise_candidate(
     az_diff = math.degrees(
         math.acos(max(-1.0, min(1.0, cos_az)))
     )
-    if az_diff < _DISCOVERY_MIN_AZIMUTH_DIFF_DEG:
+    grad_sep = abs(n1 - n2)
+    if (
+        az_diff < _DISCOVERY_MIN_AZIMUTH_DIFF_DEG
+        and grad_sep < _FISSION_MIN_GRAD_SEPARATION
+    ):
         _attempt_trace(
             "compromise fission refused: sub-plane azimuths "
-            f"{az_diff:.1f} deg apart — one surface, not two"
+            f"{az_diff:.1f} deg apart and gradients only "
+            f"{grad_sep:.3f} apart — one surface, not two"
         )
         return [candidate]
     built_all: list[tuple[dict[str, Any], np.ndarray, Any]] = []
     for model, inliers in sides:
-        for built in _candidate_from_points(inliers, model, footprint, fit_clip_m):
+        built_side = _candidate_from_points(inliers, model, footprint, fit_clip_m)
+        if not built_side:
+            # A side that builds no polygon at all: fringe when
+            # its support is under the small-facet floor (its
+            # points stay unclaimed by the family), a refusal
+            # otherwise — a real surface the builder dropped is
+            # not fringe.
+            if len(inliers) >= _LAB_SMALL_MIN_POINTS:
+                return [candidate]
+            continue
+        for built in built_side:
             built_all.append((built, inliers, model))
     if len(built_all) < 2:
         return [candidate]
-    if any(
-        not _sub_candidate_acceptable(built, inliers, model)
-        for built, inliers, model in built_all
-    ):
-        return [candidate]
-    _attempt_trace(
-        f"compromise fission accepted: pool {len(pool)} pts, "
-        f"parent median resid {float(np.median(parent_resid)):.3f} m, "
-        f"MDL gain {gain:.1f} > {_SPLIT_LABEL_COST_POINTS}, "
-        f"azimuths {az_diff:.1f} deg apart, "
-        f"{len(built_all)} sub-candidates at depth {depth}"
-    )
     group = _group
     if group is None:
         _model = candidate.get("model")
@@ -6625,16 +6704,58 @@ def _fission_compromise_candidate(
             round(_intercept, 4),
             int(candidate["point_count"]),
         )
+    # Recursion BEFORE acceptance: a child is judged by its
+    # leaves, not by its own intermediate fit — a child that is
+    # itself still a mixture (Miramar's second fan surface keeps
+    # a mixed partition, and its mixed child keeps another)
+    # would otherwise veto the fission for failing floors its
+    # own children pass. A child the recursion returns whole
+    # must then pass the evidence floors itself — unless it is
+    # fringe: under the small-facet point floor it is not a
+    # facet at all (a neighbour's points caught in the parent's
+    # hull), its ground stays unclaimed by the family, and it
+    # is neither admitted nor a refusal ground. A child at or
+    # above the floor that is neither fissionable nor
+    # acceptable refuses the whole fission: the two-surface
+    # story did not complete.
     out: list[dict[str, Any]] = []
-    for built, _inliers, _model in built_all:
+    for built, inliers, model in built_all:
         built["_split_group"] = group
         if candidate.get("_proposal"):
             built["_proposal"] = True
-        out.extend(
-            _fission_compromise_candidate(
-                built, footprint, fit_clip_m, depth + 1, _group=group
-            )
+        leaves = _fission_compromise_candidate(
+            built, footprint, fit_clip_m, depth + 1, _group=group
         )
+        if len(leaves) != 1 or leaves[0] is not built:
+            out.extend(leaves)
+            continue
+        if _sub_candidate_acceptable(built, inliers, model):
+            out.append(built)
+            continue
+        if int(built["point_count"]) < _LAB_SMALL_MIN_POINTS:
+            _attempt_trace(
+                "compromise fission: sub-floor child is fringe, "
+                f"not a facet ({int(built['point_count'])} pts at "
+                f"depth {depth})"
+            )
+            continue
+        return [candidate]
+    if not out or (depth == 0 and len(out) < 2):
+        # A fission of an ADMITTED candidate (depth 0) must
+        # leave at least two facets; one facet plus fringe is
+        # a shrink, not a two-surface reading. Deeper down the
+        # node being fissioned is an intermediate mixture, not
+        # an admitted facet — completing it as one evidenced
+        # leaf plus fringe is the fission finishing, and the
+        # family's leaf count is judged at depth 0.
+        return [candidate]
+    _attempt_trace(
+        f"compromise fission accepted: pool {len(pool)} pts, "
+        f"parent median resid {parent_med:.3f} m, "
+        f"MDL gain {gain:.1f} > {_SPLIT_LABEL_COST_POINTS}, "
+        f"azimuths {az_diff:.1f} deg apart, "
+        f"{len(out)} leaf candidate(s) at depth {depth}"
+    )
     return out
 
 
@@ -7840,6 +7961,14 @@ def _fit_facets(
                 "b": float(candidate["b"]),
                 "c": float(model.intercept_),
                 "_proposal": True,
+                # Stage AC: a split-born proposal (the compromise
+                # fission's children) keeps its family tag through
+                # the graft, exactly as the greedy record path
+                # carries it (see the resolved.append in the
+                # incumbent resolution) — without it the labelled
+                # attempt's split-born dealing cannot see the
+                # family it must seat jointly.
+                "_split_group": candidate.get("_split_group"),
             })
             free = free.difference(part)
 
