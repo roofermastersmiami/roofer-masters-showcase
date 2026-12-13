@@ -27347,6 +27347,14 @@ def _drawing_quality_measured(
     fused_chains = 0
     segment_rescued_chains = 0
     seam_chains = 0
+    # Stage AA (item 1): Claude's point-side checks, recorded
+    # alongside the border-side scores (see the chain loop and
+    # the facet-residual loop): the share of roof points sitting
+    # over tau from their containing facet's plane, and the
+    # weakest scored seam's corridor explanation share.
+    seam_corridor_min: float | None = None
+    points_in_facets = 0
+    points_over_tau = 0
     seam_over_gate = 0
     step_chains = 0
     unscored_chains = 0
@@ -27777,6 +27785,46 @@ def _drawing_quality_measured(
                     round(_min_line_distance(line, verts), 3))
             continue
         seam_chains += 1
+        # Stage AA (item 1, Claude's point-side check b): the
+        # corridor evidence for this scored seam — the share of
+        # points within the seam's corridor that EITHER adjacent
+        # plane explains within the point-residual bar. Recorded
+        # (see the return block), not gated: the certifier keeps
+        # data-side teeth independent of the producer's borders
+        # only once the certified houses' margins are measured.
+        if points is not None and len(points) and len(verts) >= 2:
+            _corridor = LineString(verts).buffer(_CREASE_CORRIDOR_M)
+            _inside = contains_xy(
+                _corridor, points[:, 0], points[:, 1]
+            )
+            if int(_inside.sum()) >= 8:
+                _sel = points[_inside]
+                _ri = np.abs(
+                    _sel[:, 2]
+                    - (
+                        planes[i][0] * _sel[:, 0]
+                        + planes[i][1] * _sel[:, 1]
+                        + planes[i][2]
+                    )
+                )
+                _rj = np.abs(
+                    _sel[:, 2]
+                    - (
+                        planes[j][0] * _sel[:, 0]
+                        + planes[j][1] * _sel[:, 1]
+                        + planes[j][2]
+                    )
+                )
+                _frac = float(
+                    (
+                        np.minimum(_ri, _rj) <= _CREASE_POINT_RESID_M
+                    ).mean()
+                )
+                if (
+                    seam_corridor_min is None
+                    or _frac < seam_corridor_min
+                ):
+                    seam_corridor_min = _frac
         if pair_scores_out is not None:
             # Stage R (item 1): the no-worse guard's side channel —
             # the worst scored mean deviation per facet pair, on
@@ -27834,6 +27882,17 @@ def _drawing_quality_measured(
                     - (a * points[inside, 0] + b * points[inside, 1] + c)
                 )
                 res = np.abs(signed)
+                # Stage AA (item 1, Claude's point-side check a):
+                # the raw over-tau share, accumulated over every
+                # facet's eroded core BEFORE the banding verdict
+                # below — the data-side measure, independent of
+                # the producer's banding rules.
+                points_in_facets += int(len(res))
+                points_over_tau += int(
+                    (
+                        res > _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
+                    ).sum()
+                )
                 residual = float(np.median(res))
                 # Stage U (fix40): pool hygiene — a facet's
                 # evidence is its LOWEST COHERENT HEIGHT BAND.
@@ -27906,6 +27965,22 @@ def _drawing_quality_measured(
             round(seam_max_worst, 3) if seam_max_worst is not None else None
         ),
         "seam_chains_over_gate": int(seam_over_gate),
+        # Stage AA (item 1): Claude's point-side checks, recorded
+        # for the certifier's evidence base. NOT wired into the
+        # veto this stage: the certified houses' values are
+        # reported in pro-comparison-fix46/FIX-REPORT.md, and a
+        # future stage wires them as failures only against those
+        # measured margins.
+        "points_over_tau_frac": (
+            round(points_over_tau / points_in_facets, 4)
+            if points_in_facets
+            else None
+        ),
+        "seam_corridor_explained_min": (
+            round(seam_corridor_min, 3)
+            if seam_corridor_min is not None
+            else None
+        ),
         "seam_worst_pair": seam_worst_pair,
         "seam_worst_pair_0based": seam_worst_pair_0based,
         "seam_fused_chains": int(fused_chains),
