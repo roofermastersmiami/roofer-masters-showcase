@@ -6834,6 +6834,7 @@ def _fit_facets(
     fit_clip_m: float = 0.75,
     adjudicated_out: dict | None = None,
     proposal_flags_out: list | None = None,
+    split_groups_out: list | None = None,
 ) -> list[dict[str, Any]]:
     from shapely.ops import unary_union
 
@@ -7982,6 +7983,13 @@ def _fit_facets(
         })
         if proposal_flags_out is not None:
             proposal_flags_out.append(bool(record.get("_proposal")))
+        if split_groups_out is not None:
+            # Stage AB (item 1): the split-family key of each
+            # emitted facet (None for non-split facets), aligned
+            # with the returned facets exactly as proposal_flags
+            # is — the labelled attempt's fan-region dealing
+            # judges borders incident to split-born facets.
+            split_groups_out.append(record.get("_split_group"))
     if adjudicated_out is not None:
         # Aligned with the returned facets (same loop, same skips):
         # the post-adjudication polygon of each emitted facet's
@@ -24389,6 +24397,7 @@ def _adjudicated_drawing_attempt(
     points: np.ndarray,
     adjudicated_pure_areas_sqft: list[float] | None = None,
     jurisdiction: Any = None,
+    split_groups: list | None = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], dict[str, Any]] | None:
     """Round 20 (drawing-inherits): the labelled drawing attempt
     re-pointed at the post-adjudication tiling.
@@ -24592,10 +24601,12 @@ def _adjudicated_drawing_attempt(
             return _tiling_attempt_on_domain(
                 adjudicated_polygons, plane_models, pitches,
                 adjudicated_areas_sqft, points, parts[0],
+                split_groups=split_groups,
             )
         return _tiling_attempt_multi_part(
             adjudicated_polygons, plane_models, pitches,
             adjudicated_areas_sqft, points, parts,
+            split_groups=split_groups,
         )
     except Exception as exc:  # noqa: BLE001 — the attempt must never break a drawing
         _attempt_trace(f"refuse: exception {type(exc).__name__}: {exc}")
@@ -24665,6 +24676,7 @@ def _tiling_attempt_on_domain(
     adj_areas: list[float],
     points: np.ndarray,
     outline: Polygon,
+    split_groups: list | None = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], dict[str, Any]] | None:
     """Render ONE connected component of the adjudicated tiling.
 
@@ -24743,6 +24755,7 @@ def _tiling_attempt_on_domain(
             # adjudication's split.
             area_ratio_band=(0.90, 1.111),
             fuse_seam_lines=True,
+            split_groups=split_groups,
         )
         if labelled is None:
             _attempt_trace("refuse: labelled machinery refused the tiling")
@@ -24985,6 +24998,7 @@ def _tiling_attempt_multi_part(
     adjudicated_areas_sqft: list[float],
     points: np.ndarray,
     parts: list[Polygon],
+    split_groups: list | None = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], dict[str, Any]] | None:
     """Stage L: run the tiling attempt per connected component of
     the snapshot union and assemble the winners.
@@ -25043,6 +25057,12 @@ def _tiling_attempt_multi_part(
                 [adjudicated_areas_sqft[i] for i in idxs],
                 points,
                 part,
+                split_groups=(
+                    [split_groups[i] for i in idxs]
+                    if split_groups is not None
+                    and len(split_groups) == len(adjudicated_polygons)
+                    else None
+                ),
             )
             if sub is None:
                 _attempt_trace(
@@ -25220,6 +25240,7 @@ def _drawing_partition(
     adjudicated_jurisdiction: Any = None,
     tiling_out: dict[str, Any] | None = None,
     tiling_meta: dict[str, Any] | None = None,
+    split_groups: list | None = None,
 ) -> tuple[list[Polygon], bool]:
     """The drawing partition: the adjudicated tiling's attempt
     first, the standard flow as the fallback.
@@ -25254,6 +25275,7 @@ def _drawing_partition(
             facet_areas_sqft=facet_areas_sqft, extension_out=extension_out,
             gutters_out=gutters_out, edge_review_out=edge_review_out,
             exact_boundary=exact_boundary,
+            split_groups=split_groups,
         )
     if pitches is None:
         pitches = [
@@ -25265,6 +25287,7 @@ def _drawing_partition(
         adjudicated_polygons, adjudicated_areas_sqft, points,
         adjudicated_pure_areas_sqft=adjudicated_pure_areas_sqft,
         jurisdiction=adjudicated_jurisdiction,
+        split_groups=split_groups,
     )
     if attempt is not None:
         adj_result, adj_totals, adj_extension, adj_gutters = attempt
@@ -25291,6 +25314,7 @@ def _drawing_partition(
         facet_areas_sqft=facet_areas_sqft, extension_out=std_extension,
         gutters_out=std_gutters, edge_review_out=std_review,
         exact_boundary=exact_boundary,
+        split_groups=split_groups,
     )
     if totals_out is not None:
         totals_out.update(std_totals)
@@ -25321,6 +25345,7 @@ def _drawing_partition_standard(
     gutters_out: dict[str, Any] | None = None,
     edge_review_out: dict[str, Any] | None = None,
     exact_boundary: bool = False,
+    split_groups: list | None = None,
 ) -> tuple[list[Polygon], bool]:
     """The drawing's facet geometry: the fitted facets re-rendered as
     an exact partition of the roof outline whose shared seams are the
@@ -25503,6 +25528,7 @@ def _drawing_partition_standard(
                         partition,
                         hull_divergent=veto_hull_divergent,
                         strip=Polygon(),
+                        split_groups=split_groups,
                     )
                     if veto_labelled is not None:
                         (
@@ -25643,6 +25669,7 @@ def _drawing_partition_standard(
                 partition,
                 hull_divergent=hull_divergent,
                 strip=strip,
+                split_groups=split_groups,
             )
             if labelled is not None:
                 lab_result, lab_totals, extension, lab_divergent, lab_gutters = labelled
@@ -26073,6 +26100,165 @@ def _excise_outline_slivers(
     return result
 
 
+def _redeal_split_borders_on_plane_lines(
+    regions: list[Any],
+    planes: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    split_groups: list | None,
+    n_fitted: int,
+    curved: dict[int, Any] | None = None,
+) -> list[Any]:
+    """Stage AB (item 1): fan-region territory dealing in the
+    labelled attempt.
+
+    The DSM labelling deals territory cell by cell (residual
+    argmin + Potts smoothing), so a border between a split-born
+    fan facet and its neighbour follows the raster front wherever
+    a third plane nearly ties — at Miramar the (9,10) border grows
+    from 4.5 m of near-line border in the fitted partition to
+    11.8 m of raster border at mean 0.917 m off the pair's line in
+    the labelled tiling, and the surgery's correctors refuse the
+    bent staircase it leaves (Stage AA item 2). The consultation's
+    labelling discipline — labels propose, plane lines bound —
+    applied where the defect is born: for every pair of regions
+    sharing a border where at least one side is a split-born
+    (fan) fitted facet, the pair's union is re-dealt by the two
+    planes' intersection line, each side keeping the half-plane
+    its own centroid sits on (Stage AA's re-cut construction,
+    moved from the adjudicated partition — where Stage AA proved
+    it cannot fire, the siblings holding 2.85/2.41 m2 there with
+    no scored chain — to the labelled regions, where the chains
+    the certifier scores actually live).
+
+    Every accepted deal is judged by the materiality no-worse
+    guard (_seam_pair_worsenings, the certifier's ruler through
+    _tiling_seam_pair_scores) over ALL pairs of the tiling: a
+    deal that worsens any pair materially, births an over-gate
+    pair, guts a side (under 40% of its area or under 0.5 m2),
+    or does not materially improve its own pair's score does not
+    stand. Pairs the ruler does not score (step-signed, curved,
+    non-adjacent) are left exactly as labelled. Any failure
+    leaves the input regions untouched — the attempt's other
+    machinery is the fallback, as everywhere in this path.
+    """
+    if not split_groups or points is None:
+        return regions
+    split_born = {
+        i
+        for i, group in enumerate(split_groups[:n_fitted])
+        if group is not None
+    }
+    if not split_born:
+        return regions
+    curved = curved or {}
+    work = list(regions)
+    try:
+        before = _tiling_seam_pair_scores(
+            work, planes, pitches, points,
+            step_from_index=n_fitted, curved=curved or None,
+        )
+    except Exception:  # noqa: BLE001 — the deal never breaks the attempt
+        return regions
+    pairs: list[tuple[int, int]] = []
+    for i in sorted(split_born):
+        if i >= len(work):
+            continue
+        for j in range(len(work)):
+            if j == i or i in curved or j in curved:
+                continue
+            key = (min(i, j), max(i, j))
+            if key in before and key not in pairs:
+                pairs.append(key)
+    for i, j in sorted(pairs):
+        try:
+            poly_i, poly_j = work[i], work[j]
+            if (
+                poly_i is None or poly_j is None
+                or poly_i.is_empty or poly_j.is_empty
+                or poly_i.geom_type != "Polygon"
+                or poly_j.geom_type != "Polygon"
+                or poly_i.boundary.intersection(poly_j.boundary).length
+                <= 1e-9
+            ):
+                continue
+            line = _plane_intersection_line(planes[i], planes[j])
+            if line is None:
+                continue
+            la, lb, lc = line
+            norm = math.hypot(la, lb)
+            la, lb, lc = la / norm, lb / norm, lc / norm
+            union = poly_i.union(poly_j)
+            if union.is_empty or union.geom_type != "Polygon":
+                continue
+
+            def half_plane(hint: Any) -> Polygon | None:
+                side = la * hint.x + lb * hint.y + lc
+                if abs(side) < 1e-9:
+                    return None
+                sign = 1.0 if side > 0 else -1.0
+                p0 = (-lc * la, -lc * lb)
+                reach = union.bounds
+                span = math.hypot(
+                    reach[2] - reach[0], reach[3] - reach[1]
+                ) + 2.0
+                dx, dy = -lb, la
+                return Polygon([
+                    (p0[0] - dx * span, p0[1] - dy * span),
+                    (p0[0] + dx * span, p0[1] + dy * span),
+                    (p0[0] + dx * span + sign * la * span,
+                     p0[1] + dy * span + sign * lb * span),
+                    (p0[0] - dx * span + sign * la * span,
+                     p0[1] - dy * span + sign * lb * span),
+                ])
+
+            hp_i = half_plane(poly_i.representative_point())
+            hp_j = half_plane(poly_j.representative_point())
+            if hp_i is None or hp_j is None:
+                continue
+            new_i = union.intersection(hp_i)
+            new_j = union.intersection(hp_j)
+            if (
+                new_i.is_empty or new_j.is_empty
+                or new_i.geom_type != "Polygon"
+                or new_j.geom_type != "Polygon"
+                or not new_i.is_valid or not new_j.is_valid
+                or new_i.area < 0.4 * poly_i.area
+                or new_j.area < 0.4 * poly_j.area
+                or new_i.area < 0.5 or new_j.area < 0.5
+            ):
+                continue
+            saved_i, saved_j = work[i], work[j]
+            work[i], work[j] = new_i, new_j
+            after = _tiling_seam_pair_scores(
+                work, planes, pitches, points,
+                step_from_index=n_fitted, curved=curved or None,
+            )
+            worse = _seam_pair_worsenings(before, after)
+            key = (min(i, j), max(i, j))
+            improved = (
+                key in after
+                and after[key] < before[key] - 0.05
+            )
+            if worse or not improved:
+                work[i], work[j] = saved_i, saved_j
+                _attempt_trace(
+                    "fan-border line deal refused by the no-worse "
+                    f"guard (pair {key}: {before.get(key)} -> "
+                    f"{after.get(key)}, worsened {worse})"
+                )
+                continue
+            _attempt_trace(
+                "fan-border line deal on the pair's plane line "
+                f"(pair {key}: {before[key]:.3f} -> "
+                f"{after[key]:.3f})"
+            )
+            before = after
+        except Exception:  # noqa: BLE001 — a pair's failure is its own
+            continue
+    return work
+
+
 def _labelled_attempt_once(
     fitted_polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -26085,6 +26271,7 @@ def _labelled_attempt_once(
     strip: Polygon | None = None,
     area_ratio_band: tuple[float, float] | None = None,
     fuse_seam_lines: bool = False,
+    split_groups: list | None = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float, dict[str, Any]] | None:
     """One labelled-drawing attempt at a given discovered-facet
     budget: label the outline from the point cloud, run the
@@ -26130,6 +26317,19 @@ def _labelled_attempt_once(
         dropped_surface_sqft,
     ) = _resolve_multipart_regions(
         labelled["regions"], plane_models=ext_planes, points=points
+    )
+    # Stage AB (item 1): fan-region territory dealing — borders
+    # incident to a split-born facet are re-dealt onto the pair's
+    # plane-intersection line before the surgery builds its graph
+    # on these regions (see _redeal_split_borders_on_plane_lines).
+    resolved_regions = _redeal_split_borders_on_plane_lines(
+        resolved_regions,
+        ext_planes,
+        ext_pitches,
+        points,
+        split_groups,
+        n_fitted=len(fitted_polygons),
+        curved=curved_map or None,
     )
     # Phase 5e step-facet signature (the hold itself was LIFTED
     # by the owner 2026-12-12 — see _labelled_drawing_attempt):
@@ -26332,6 +26532,7 @@ def _labelled_drawing_attempt(
     strip: Polygon | None = None,
     area_ratio_band: tuple[float, float] | None = None,
     fuse_seam_lines: bool = False,
+    split_groups: list | None = None,
 ) -> tuple[list[Polygon], dict[str, float], dict[str, Any], float, dict[str, Any]] | None:
     """The Phase 4 attempt, with Phase 5c facet-admission
     arbitration. Returns (polygons, graph totals, extension,
@@ -26368,6 +26569,7 @@ def _labelled_drawing_attempt(
             points, outline, partition, strip=strip,
             area_ratio_band=area_ratio_band,
             fuse_seam_lines=fuse_seam_lines,
+            split_groups=split_groups,
         )
         if full is None:
             return None
@@ -26425,6 +26627,7 @@ def _labelled_drawing_attempt(
                 points, outline, partition, max_discovered=keep,
                 strip=strip, area_ratio_band=area_ratio_band,
                 fuse_seam_lines=fuse_seam_lines,
+                split_groups=split_groups,
             )
             if candidate is None or not eligible(candidate):
                 continue
@@ -28874,6 +29077,7 @@ def _facets_from_local_points(
     pair_classes: dict[tuple[int, int], str] = {}
     adjudicated: dict[str, Any] = {}
     first_fit_proposal_flags: list = []
+    split_groups: list = []
     raw_facets = _fit_facets(
         unique_points, footprint_local, ring_points=ring_points,
         footprint_provider=footprint_provider,
@@ -28881,6 +29085,7 @@ def _facets_from_local_points(
         fit_clip_m=fit_clip_m,
         adjudicated_out=adjudicated,
         proposal_flags_out=first_fit_proposal_flags,
+        split_groups_out=split_groups,
     )
     # Scout extension (NW60): the first fit's planes are the
     # evidence standard for the scout pool (see
@@ -29059,12 +29264,14 @@ def _facets_from_local_points(
                     ring_points = combined[ring_mask]
                     pair_classes = {}
                     adjudicated = {}
+                    split_groups = []
                     raw_facets = _fit_facets(
                         unique_points, footprint_local, ring_points=ring_points,
                         footprint_provider=footprint_provider,
                         pair_classes_out=pair_classes,
                         fit_clip_m=fit_clip_m,
                         adjudicated_out=adjudicated,
+                        split_groups_out=split_groups,
                     )
     # Phase 5j: the emitted-totals engine's step gate indexes the
     # final facet list exactly as the drawing attempts indexed
@@ -29156,6 +29363,11 @@ def _facets_from_local_points(
         adjudicated_jurisdiction=adjudicated.get("jurisdiction"),
         tiling_out=tiling_block,
         tiling_meta=adjudicated.get("tiling"),
+        split_groups=(
+            split_groups
+            if len(split_groups) == len(raw_facets)
+            else None
+        ),
     )
     if drawing_ready and drawing_totals:
         edge_lengths = drawing_totals
