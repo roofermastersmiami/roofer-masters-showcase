@@ -17135,7 +17135,248 @@ def _emitted_edge_classes(
                     cls = step_cls
             facet_classes.append(cls)
         classes.append(facet_classes)
+    # Stage AK: chain-level perimeter verdicts — a direction-run
+    # of outline segments whose aggregate evidence is decisively
+    # eave can release isolated rake fragments the segment-level
+    # gradient test cannot separate from a gable end (see
+    # _chain_perimeter_verdicts). Best-effort: any failure keeps
+    # the segment verdicts untouched.
+    try:
+        classes = _chain_perimeter_verdicts(
+            polygons, classes, plane_models, outline,
+            outline_geom, outline_parts,
+        )
+    except Exception:  # noqa: BLE001 — chain verdicts must never void a measurement
+        pass
     return classes
+
+
+# Stage AK chain-verdict bars, measured on the validation batch
+# (pro-comparison-fix56, diag/chain_census2.py + diag/r1_check.py).
+# A direction-run verdicts as a chain only when its facets
+# disagree about the slope (coherence below the bar — a single
+# plane's run, coherence identically 1, can never verdict against
+# itself) AND the run drains outward in aggregate (the bar sits
+# between Miramar's fan-arc runs at +0.62..+0.73 and every other
+# multi-facet run in the batch: NW60's lock run at −0.61,
+# Hialeah's at +0.43). A rake piece is released only when it is
+# an isolated fragment — no rake neighbour along the run or
+# along its own facet's ring, since ring-adjacent rake segments
+# are one physical gable edge (SW302's s0+s1, Ave148's s9+s0) —
+# at fragment scale (the bar sits between the released 1.31 m
+# and Maria's genuine 2.83 m gable segment), and only when EVERY
+# rake piece of the run is such a fragment: a run that also
+# carries a genuine rake piece has mixed evidence and the
+# segment verdicts stand (SW302's run holds both kinds).
+_CHAIN_MEMBER_MIN_CLEAR_M = 0.12
+_CHAIN_WALK_REACH_M = 0.35
+_CHAIN_WALK_GAP_M = 0.5
+_CHAIN_TURN_MAX_DEG = 30.0
+_CHAIN_MIN_AGG_FLOW = 0.50
+_CHAIN_MAX_COHERENCE = 0.85
+_CHAIN_MAX_RAKE_SHARE = 1.0 / 3.0
+_CHAIN_MAX_FRAGMENT_M = 2.5
+
+
+def _chain_perimeter_verdicts(
+    polygons: list[Polygon],
+    classes: list[list[str]],
+    plane_models: list[tuple[float, float, float]],
+    outline: Polygon,
+    outline_geom: Any,
+    outline_parts: list[Polygon],
+) -> list[list[str]]:
+    """Stage AK: verdict outline segments as CHAINS, not one by
+    one. AJ proved the segment level exhausted on Miramar's eave
+    residual: seven arc chords whose per-segment gradient
+    signatures are indistinguishable from NW60's genuine rake
+    (flow −0.30 @ align 0.95 vs the lock's −0.31 @ 0.95). Three
+    of the chords, though, sit inside direction-runs — maximal
+    runs of outline segments continuing within 30° of each other
+    along the outline walk — whose LENGTH-WEIGHTED aggregate
+    drainage is decisively outward (+0.62..+0.73) across facets
+    that disagree about the slope (coherence 0.76..0.80): the
+    physical rim is one curve, the majority of the run drains
+    across it, and the rake stamp is a short fragment whose own
+    facet happens to run along the rim. No ridge seam terminates
+    inside such a run — there is no gable end for the fragment
+    to be the side of.
+
+    The same rule, unmodified, verdicts NW60's rake chains as
+    rake (its staircase runs are single-facet, coherence 1.00;
+    the lock segment's multi-facet run aggregates −0.61) and
+    fires nowhere else in the batch: Maria's one qualifying run
+    holds a single 2.83 m gable segment past the fragment bar,
+    SW302's qualifying run mixes a fragment with a genuine
+    ring-adjacent gable piece and fails the all-or-nothing
+    condition, Hialeah's runs aggregate at most +0.43 and carry
+    rake in adjacent series. The four Miramar chords the rule
+    does NOT release (12.7 ft) sit in single-facet chains whose
+    aggregates reproduce their own facet's verdict — the lock
+    is documented at chain level in pro-comparison-fix56.
+
+    Members are the perimeter population: segments hugging no
+    neighbour's boundary (clear by more than
+    _CHAIN_MEMBER_MIN_CLEAR_M) and lying within the Stage G
+    reach of an outline walk, whatever their stamp — the chain
+    aggregates run over the whole run, as the physical rim is
+    one curve. Returns the classes with the released fragments
+    re-stamped "eave"; the caller's reconcile pass and the
+    stamp re-measurement see the final stamps, so the shipped
+    totals remain the classified drawing's own sums."""
+    from shapely.geometry import LineString
+
+    if len(polygons) < 2:
+        return classes
+
+    def _key(x: float, y: float) -> tuple[float, float]:
+        return (round(float(x), 3), round(float(y), 3))
+
+    walks: list[Any] = []
+    for part in outline_parts:
+        geoms = part.geoms if part.geom_type == "MultiPolygon" else [part]
+        for geom in geoms:
+            walks.append(LineString(list(geom.exterior.coords)))
+    if not walks:
+        return classes
+
+    def _on_outline(kk: tuple[float, float]) -> bool:
+        return (
+            outline_geom.boundary.distance(Point(*kk))
+            <= _EMITTED_OUTLINE_TOL_M
+        )
+
+    ridge_feet: set[tuple[float, float]] = set()
+    members: list[dict[str, Any]] = []
+    for i, polygon in enumerate(polygons):
+        ring = list(polygon.exterior.coords)[:-1]
+        a, b, _c = plane_models[i]
+        grad = math.hypot(a, b)
+        if grad > 1e-6:
+            dsx, dsy = -a / grad, -b / grad
+        else:
+            dsx, dsy = 0.0, 0.0
+        for k, (x0, y0) in enumerate(ring):
+            x1, y1 = ring[(k + 1) % len(ring)]
+            span = math.hypot(x1 - x0, y1 - y0)
+            if span <= 1e-9:
+                continue
+            mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            mid = Point(mx, my)
+            d_other = min(
+                polygons[j].boundary.distance(mid)
+                for j in range(len(polygons))
+                if j != i
+            )
+            if d_other <= _CHAIN_MEMBER_MIN_CLEAR_M:
+                if classes[i][k] == "ridge":
+                    for kk in (_key(x0, y0), _key(x1, y1)):
+                        if _on_outline(kk):
+                            ridge_feet.add(kk)
+                continue
+            best: tuple[float, int, Any] | None = None
+            for wi, walk in enumerate(walks):
+                d = walk.distance(mid)
+                if best is None or d < best[0]:
+                    best = (d, wi, walk)
+            if best is None:
+                continue
+            d_walk, wi, walk = best
+            if d_walk > _CHAIN_WALK_REACH_M:
+                continue
+            pos = walk.project(mid)
+            ux, uy = (x1 - x0) / span, (y1 - y0) / span
+            nx, ny = _outward_normal(
+                _outline_part_for(outline_parts, outline, mx, my),
+                mx, my, ux, uy,
+            )
+            p0 = walk.project(Point(x0, y0))
+            p1 = walk.project(Point(x1, y1))
+            sgn = 1.0 if p1 >= p0 else -1.0
+            members.append({
+                "facet": i, "seg": k, "cls": classes[i][k],
+                "len": span, "walk": wi,
+                "lo": pos - span / 2.0, "hi": pos + span / 2.0,
+                "dir": math.degrees(math.atan2(uy * sgn, ux * sgn)),
+                "flow": (dsx * nx + dsy * ny) if grad > 1e-6 else 0.0,
+                "ds": (dsx, dsy),
+                "ends": (_key(x0, y0), _key(x1, y1)),
+            })
+    members.sort(key=lambda s: (s["walk"], s["lo"]))
+
+    def _turn(d1: float, d2: float) -> float:
+        d = d2 - d1
+        while d > 180:
+            d -= 360
+        while d < -180:
+            d += 360
+        return d
+
+    chains: list[list[dict[str, Any]]] = []
+    for s in members:
+        if chains:
+            prev = chains[-1][-1]
+            if (
+                prev["walk"] == s["walk"]
+                and s["lo"] - prev["hi"] <= _CHAIN_WALK_GAP_M
+                and abs(_turn(prev["dir"], s["dir"])) <= _CHAIN_TURN_MAX_DEG
+            ):
+                chains[-1].append(s)
+                continue
+        chains.append([s])
+
+    flips: list[tuple[int, int]] = []
+    for ch in chains:
+        total = sum(s["len"] for s in ch)
+        if total <= 0:
+            continue
+        rake_members = [
+            (idx, s) for idx, s in enumerate(ch) if s["cls"] == "rake"
+        ]
+        if not rake_members:
+            continue
+        if len({s["facet"] for s in ch}) < 2:
+            continue
+        vx = sum(s["len"] * s["ds"][0] for s in ch)
+        vy = sum(s["len"] * s["ds"][1] for s in ch)
+        if math.hypot(vx, vy) / total > _CHAIN_MAX_COHERENCE:
+            continue
+        agg_flow = sum(s["len"] * s["flow"] for s in ch) / total
+        if agg_flow < _CHAIN_MIN_AGG_FLOW:
+            continue
+        rake_len = sum(s["len"] for _idx, s in rake_members)
+        if rake_len / total > _CHAIN_MAX_RAKE_SHARE:
+            continue
+        verts: list[tuple[float, float]] = []
+        for s in ch:
+            verts.extend(s["ends"])
+        interior = verts[1:-1] if len(verts) > 2 else []
+        if any(v in ridge_feet for v in interior):
+            continue
+
+        def _is_fragment(idx: int, s: dict[str, Any]) -> bool:
+            if s["len"] > _CHAIN_MAX_FRAGMENT_M:
+                return False
+            if idx > 0 and ch[idx - 1]["cls"] == "rake":
+                return False
+            if idx < len(ch) - 1 and ch[idx + 1]["cls"] == "rake":
+                return False
+            n = len(classes[s["facet"]])
+            if classes[s["facet"]][(s["seg"] - 1) % n] == "rake":
+                return False
+            if classes[s["facet"]][(s["seg"] + 1) % n] == "rake":
+                return False
+            return True
+
+        if not all(_is_fragment(idx, s) for idx, s in rake_members):
+            continue
+        flips.extend((s["facet"], s["seg"]) for _idx, s in rake_members)
+    if not flips:
+        return classes
+    out = [list(facet_classes) for facet_classes in classes]
+    for i, k in flips:
+        out[i][k] = "eave"
+    return out
 
 
 def _emitted_totals_and_classes(
