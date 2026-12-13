@@ -4581,6 +4581,207 @@ def _shared_edge_extract_verified(
     return None
 
 
+def _compose_conditioned_tiling(
+    polygons: list[Polygon],
+    tiling: list[Polygon],
+    before: dict[tuple[int, int], float],
+    after: dict[tuple[int, int], float],
+    seam_guard: dict[str, Any],
+) -> list[Polygon] | None:
+    """Stage AF (item 1): per-pair emission composition.
+
+    Stage AE's frame trace (fix50) found Miramar split-on's
+    (0,7) staircase is BORN in the legacy emission fallback:
+    the conditioned tiling itself reads 0.244 on that pair, but
+    the tiling conditioner births (0,4) at 0.775 and worsens
+    (7,8) 0.200 -> 0.481, the no-worse guard refuses the
+    rebuild WHOLESALE, and the legacy per-facet passes then
+    ship (0,7) at 0.954 before junction reseating (0.503
+    shipped). The all-or-nothing guard is the defect: one
+    worsening pair vetoes every improving pair's conditioned
+    geometry, and the fallback that replaces it is the weakest
+    geometry in the pipeline.
+
+    Composition instead of veto. The input tiling and the
+    conditioned tiling are two partitions of (nearly) the same
+    domain; their overlay cells are each owned by exactly one
+    input facet and one conditioned facet, so every contested
+    cell belongs to exactly one pair. For each pair the guard
+    condemns, the composition reverts that pair's contested
+    strips to the INPUT assignment; every other pair keeps the
+    conditioned assignment. Because the choice is a function on
+    overlay cells of a partition, the composed set is a
+    partition by construction — neighbours share the composed
+    border because both sides' territories are complements of
+    the same cell assignment (the shared-edge discipline: one
+    border, two owners). The composed candidate is then judged
+    exactly as the guard judges any rebuild — rescored on the
+    certifier's ruler, no pair worsened — and must pass the
+    shared-edge verifier's full assertion set
+    (_shared_edge_extract) plus the same per-facet destruction
+    bounds and ring limits the conditioner enforces. If a
+    composition round leaves some OTHER pair worsened (the
+    known hazard is the triple junction, where reverted and
+    kept borders meet), those pairs join the revert set and
+    the composition retries; the loop is bounded, and any
+    failure at any step refuses the composition wholesale —
+    the caller keeps today's behaviour (the legacy fallback)
+    for that attempt. Nothing here lowers a bar: the composed
+    tiling ships only when it is strictly a guard-ACCEPTED
+    tiling, which the wholesale path failed to produce."""
+    from shapely.ops import unary_union
+
+    n = len(polygons)
+    if n == 0 or len(tiling) != n:
+        return None
+    if len(seam_guard["planes"]) != n:
+        return None
+    for geom in (*polygons, *tiling):
+        if (
+            geom is None
+            or geom.is_empty
+            or geom.geom_type != "Polygon"
+            or not geom.is_valid
+        ):
+            return None
+    # Both sets must be partitions (the premise the overlay
+    # assignment is a function on).
+    for rings in (polygons, tiling):
+        for i in range(n):
+            for j in range(i + 1, n):
+                if rings[i].intersection(rings[j]).area > 1e-6:
+                    return None
+    # Contested cells: inter[(j, k)] is the ground input facet
+    # j owns that the conditioned tiling assigns to facet k.
+    inter: dict[tuple[int, int], Any] = {}
+    for j in range(n):
+        for k in range(n):
+            if j == k:
+                continue
+            overlap = polygons[j].intersection(tiling[k])
+            if not overlap.is_empty and overlap.area > 1e-9:
+                inter[(j, k)] = overlap
+    # Ground the conditioned tiling dropped entirely (outside
+    # its union): it stays with its input owner when the union
+    # keeps the facet a single polygon; it is never dealt to a
+    # neighbour.
+    union_conditioned = unary_union(list(tiling))
+    input_only = [
+        polygons[k].difference(union_conditioned) for k in range(n)
+    ]
+
+    def build(reverted: set[tuple[int, int]]) -> list[Polygon] | None:
+        composed: list[Polygon] = []
+        for k in range(n):
+            geom: Any = tiling[k]
+            for j in range(n):
+                if j == k:
+                    continue
+                pair = (j, k) if j < k else (k, j)
+                if pair not in reverted:
+                    continue
+                if (j, k) in inter:
+                    geom = geom.difference(inter[(j, k)])
+                if (k, j) in inter:
+                    geom = geom.union(inter[(k, j)])
+            if not input_only[k].is_empty:
+                joined = geom.union(input_only[k])
+                if joined.geom_type == "Polygon" and joined.is_valid:
+                    geom = joined
+            if geom.geom_type != "Polygon":
+                # A strip swap that disconnects a facet (or
+                # leaves it a multipolygon) is not a tiling the
+                # emission may ship; refuse the composition
+                # wholesale rather than drop the lost lobe.
+                return None
+            geom = _strip_ring_excursions(
+                _dedupe_ring_points(_repaired_polygon(geom))
+            )
+            if (
+                geom.is_empty
+                or not geom.is_valid
+                or geom.geom_type != "Polygon"
+                or geom.area
+                < MIN_FACET_REMAINING_FRACTION * polygons[k].area - 1e-9
+                or geom.area > 1.10 * polygons[k].area + 1e-9
+            ):
+                return None
+            # The conditioned tiling's own ring limits (the
+            # within_limits discipline of
+            # _condition_tiling_for_emission): the converter
+            # contract the emission must satisfy.
+            ring = _ring_coords(geom)
+            if len(ring) > EMISSION_MAX_RING_POINTS:
+                return None
+            for a, b in zip(ring, ring[1:] + ring[:1]):
+                if math.hypot(a[0] - b[0], a[1] - b[1]) == 0.0:
+                    return None
+            composed.append(geom)
+        # The composed set must itself be a partition.
+        for i in range(n):
+            for j in range(i + 1, n):
+                if composed[i].intersection(composed[j]).area > 1e-6:
+                    return None
+        return composed
+
+    reverted: set[tuple[int, int]] = set()
+    current_scores = after
+    for _round in range(6):
+        new_pairs = {
+            pair
+            for pair in _seam_pair_worsenings(before, current_scores)
+            if pair not in reverted
+        }
+        if not new_pairs:
+            # Either the conditioned tiling was already clean
+            # (the caller never composes then) or a composed
+            # round left only pairs already reverted worsened —
+            # reverting them again changes nothing (the
+            # junction-interaction refusal).
+            _attempt_trace(
+                "emission composition refused: pairs "
+                f"{sorted(_seam_pair_worsenings(before, current_scores))} "
+                "stay worsened with their own strips reverted"
+            )
+            return None
+        reverted |= new_pairs
+        composed = build(reverted)
+        if composed is None:
+            _attempt_trace(
+                "emission composition refused: composed tiling "
+                "failed construction (partition, area or ring "
+                f"limits) with reverted pairs {sorted(reverted)}"
+            )
+            return None
+        current_scores = _tiling_seam_pair_scores(
+            composed, seam_guard["planes"], seam_guard["pitches"],
+            seam_guard["points"],
+            step_from_index=seam_guard.get("step_from_index"),
+            curved=seam_guard.get("curved"),
+        )
+        if not _seam_pair_worsenings(before, current_scores):
+            if _shared_edge_extract(composed) is None:
+                _attempt_trace(
+                    "emission composition refused: composed "
+                    "tiling failed the shared-edge verifier "
+                    f"(reverted pairs {sorted(reverted)})"
+                )
+                return None
+            _attempt_trace(
+                "emission composition accepted: reverted pairs "
+                f"{sorted(reverted)} to the input geometry; "
+                "composed tiling is guard-clean and shared-edge "
+                "verified"
+            )
+            return composed
+    _attempt_trace(
+        "emission composition refused: revert set did not "
+        f"converge (reverted {sorted(reverted)}, pairs still "
+        f"worsened {sorted(_seam_pair_worsenings(before, current_scores))})"
+    )
+    return None
+
+
 def _condition_polygons_for_emission(
     polygons: list[Polygon],
     exact_tiling: bool = False,
@@ -4703,6 +4904,25 @@ def _condition_polygons_for_emission(
                     )
                     if os.getenv("ROOF_GUARD_TRACE_ONLY"):
                         return tiling
+                    # Stage AF (item 1): before the legacy
+                    # fallback, try the per-pair composition —
+                    # revert only the condemned pairs' contested
+                    # strips to the input geometry and keep the
+                    # conditioned geometry everywhere else (see
+                    # _compose_conditioned_tiling). A composed
+                    # tiling that is guard-clean and shared-edge
+                    # verified ships; any refusal falls through
+                    # to the legacy fallback below, today's
+                    # behaviour for that attempt.
+                    _composed = _compose_conditioned_tiling(
+                        polygons, tiling, _before, _after,
+                        seam_guard,
+                    )
+                    if _composed is not None:
+                        return (
+                            _shared_edge_extract_verified(_composed)
+                            or _composed
+                        )
                     # Stage S (item 1): the guard-fallback redesign
                     # was built and measured in both candidate
                     # forms, and both were rejected on evidence
