@@ -16083,6 +16083,73 @@ def _on_outline(outline: Polygon, mx: float, my: float) -> bool:
     return outline.boundary.distance(Point(mx, my)) <= _EMITTED_OUTLINE_TOL_M
 
 
+def _emitted_outline_complex(
+    polygons: list[Polygon], outline: Polygon
+) -> tuple[Any, list[Polygon]]:
+    """Stage AJ: the outline complex a perimeter segment is
+    judged against. The callers pass the LARGEST union part as
+    ``outline``, but a section the tiling touches along a seam
+    can sit in its own union part — the union keeps two polygons
+    that touch at a point or along a hairline crack as separate
+    parts — and that part's outer edges are this roof's
+    perimeter, not interior traces (Miramar's flat section: its
+    polygon touches the main body, the union keeps it apart, and
+    its 28.8 ft of outer perimeter read "other" against the main
+    part's outline 1.26-1.37 m away). The complex is the main
+    part plus every part touching it or lying within
+    _EMITTED_OUTLINE_TOL_M of it — the 5 cm scale the hugging and
+    on-outline tests already use: rings that close are one
+    physical edge complex. A part floating farther off is a
+    separate structure in the drawing (Maria's displaced facet-5
+    floats 1.08 m from the main tiling); its segments are not
+    this roof's perimeter and keep the interior verdict.
+    Returns the membership geometry (the kept parts unioned)
+    and the kept parts, main first. When nothing joins, the
+    passed outline is returned untouched, so single-part
+    drawings behave exactly as before; any doubt does the same.
+    """
+    try:
+        from shapely.ops import unary_union
+
+        union = unary_union([p for p in polygons if not p.is_empty])
+        if union is None or union.is_empty:
+            return outline, [outline]
+        if union.geom_type == "Polygon":
+            parts = [union]
+        elif union.geom_type == "MultiPolygon":
+            parts = list(union.geoms)
+        else:
+            return outline, [outline]
+        main = max(parts, key=lambda part: part.area)
+        kept = [main] + [
+            part
+            for part in parts
+            if part is not main
+            and part.distance(main) <= _EMITTED_OUTLINE_TOL_M
+        ]
+        if len(kept) == 1:
+            return outline, [outline]
+        return unary_union(kept), kept
+    except Exception:  # noqa: BLE001 — membership must never void a measurement
+        return outline, [outline]
+
+
+def _outline_part_for(
+    parts: list[Polygon], outline: Polygon, mx: float, my: float
+) -> Polygon:
+    """The outline part a perimeter segment's outward normal is
+    read from: the passed outline (the main part) unless the
+    segment sits on a joined island part — the main outline's
+    interior lies metres from an island segment, and
+    _outward_normal's representative-point fallback would read
+    the normal from the wrong body there."""
+    if len(parts) <= 1:
+        return outline
+    probe = Point(mx, my)
+    nearest = min(parts, key=lambda part: part.boundary.distance(probe))
+    return outline if nearest is parts[0] else nearest
+
+
 def _on_pair_seam_line(
     plane_i: tuple[float, float, float],
     plane_j: tuple[float, float, float],
@@ -16874,6 +16941,12 @@ def _emitted_edge_classes(
     test is the same one the CRM converter uses, so the two sides
     of a seam agree on its class."""
     neighbours = _segment_neighbours(polygons)
+    # Stage AJ: perimeter membership is judged against the whole
+    # outline complex (see _emitted_outline_complex) — a section
+    # the tiling touches but the union keeps as its own part has
+    # perimeter edges too, and they take the gradient verdict
+    # below like any other outline segment.
+    outline_geom, outline_parts = _emitted_outline_complex(polygons, outline)
     classes: list[list[str]] = []
     for i, polygon in enumerate(polygons):
         ring = list(polygon.exterior.coords)[:-1]
@@ -16892,7 +16965,7 @@ def _emitted_edge_classes(
             )
             if cls is not None:
                 mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-                if not _on_outline(outline, mx, my) or _on_pair_seam_line(
+                if not _on_outline(outline_geom, mx, my) or _on_pair_seam_line(
                     plane_models[i], plane_models[best_j], mx, my
                 ):
                     # Stage H: a per-segment override from
@@ -16940,8 +17013,26 @@ def _emitted_edge_classes(
                 # boundary (Ave 148th's ridge). Fall through to
                 # the perimeter verdict below.
             elif attributed:
-                facet_classes.append("other")
-                continue
+                # Stage AJ (the D1 reading, extended to the
+                # classless pair): a hugged segment whose pair
+                # takes NO class, lying on the outline and off the
+                # pair's intersection line, is a perimeter edge,
+                # not an abstained seam — on that stretch there is
+                # no seam for the pair classifier to abstain on;
+                # the neighbour's ring over-claims along the
+                # outline exactly as in D1 (Miramar's facet-1 /
+                # facet-6 stretch: hugged at fraction 1.00, the
+                # pair classless, on the outline, off the planes'
+                # line). On the pair's line, or off the outline,
+                # the abstention stands and the segment is
+                # "other", as before.
+                mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                if not _on_outline(outline_geom, mx, my) or _on_pair_seam_line(
+                    plane_models[i], plane_models[best_j], mx, my
+                ):
+                    facet_classes.append("other")
+                    continue
+                # else: fall through to the perimeter verdict.
             # Stage G: the perimeter verdict below is only for a
             # segment that actually lies on the roof's outline. A
             # segment hugging no neighbour and sitting metres
@@ -16959,7 +17050,7 @@ def _emitted_edge_classes(
             # union outline up to ring rounding, far inside the
             # tolerance used here.
             mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-            if outline.boundary.distance(Point(mx, my)) > 0.35:
+            if outline_geom.boundary.distance(Point(mx, my)) > 0.35:
                 facet_classes.append("other")
                 continue
             # Spur test (Stage G): the doubled trace can lie ON
@@ -16981,7 +17072,8 @@ def _emitted_edge_classes(
                 facet_classes.append("other")
                 continue
             nx, ny = _outward_normal(
-                outline, (x0 + x1) / 2.0, (y0 + y1) / 2.0, ux, uy
+                _outline_part_for(outline_parts, outline, mx, my),
+                (x0 + x1) / 2.0, (y0 + y1) / 2.0, ux, uy,
             )
             # Stage I: a perimeter edge has open air on its
             # outward side — that is part of what the verdict
