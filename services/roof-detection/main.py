@@ -6164,6 +6164,13 @@ _SPLIT_LABEL_COST_POINTS = 5.0
 # signature.
 _SPLIT_MIN_AZIMUTH_DIFF_DEG = 120.0
 _SPLIT_MIN_SUB_GRADIENT = 0.004
+# Stage AB (item 3): the scoped residual-discovery channel's
+# signature — a non-fan split must diverge by at least this much
+# azimuth AND both sub-planes must carry at least this gradient
+# (Maria's corner: 69.7 deg, 0.208/0.141; Ballantrae's warped pan:
+# 80.7 deg, 0.037/0.025 — refused on the gradient leg).
+_DISCOVERY_MIN_AZIMUTH_DIFF_DEG = 30.0
+_DISCOVERY_MIN_SUB_GRADIENT = 0.10
 
 
 def _sub_candidate_acceptable(
@@ -6321,12 +6328,45 @@ def _split_fitted_candidate(
             math.acos(max(-1.0, min(1.0, cos_az)))
         )
         if az_diff < _SPLIT_MIN_AZIMUTH_DIFF_DEG:
-            _attempt_trace(
-                "fitted-facet split refused: sub-plane gradient "
-                f"azimuths {az_diff:.1f} deg apart — one warped "
-                "surface, not the fan signature"
-            )
-            return [candidate]
+            # Stage AB (item 3): the scoped residual-discovery
+            # channel. The fan signature is not the only shape a
+            # genuine two-surface facet takes: two real slopes
+            # meeting at a corner (a hip/valley junction inside one
+            # greedy candidate) diverge by a middling azimuth but
+            # BOTH carry a real roof gradient. Measured (Stage AB
+            # costing, diag/maria_split_cost.py + the Ballantrae
+            # bypass run): Maria's 9.71 m2 candidate splits at
+            # 69.7 deg with sub-gradients 0.208/0.141 and MDL gain
+            # 14.6 — with the split she certifies at the Stage Z
+            # numbers (2,134.2 sq ft); Ballantrae's warped shallow
+            # facet splits at 80.7 deg with sub-gradients
+            # 0.037/0.025 and gain 10.1 — splitting it costs its
+            # certification. Azimuth cannot separate them; the
+            # sub-gradients can, with a 2.7x margin on both sides:
+            # a warped pan's halves are shallower than the pan,
+            # while a corner's halves are real slopes. The channel
+            # therefore admits a non-fan split only when the two
+            # sub-planes diverge by >= 30 deg AND both gradients
+            # are >= _DISCOVERY_MIN_SUB_GRADIENT — the MDL bar, the
+            # support floors and every other split discipline are
+            # unchanged, and the fan signature above is untouched.
+            if (
+                az_diff >= _DISCOVERY_MIN_AZIMUTH_DIFF_DEG
+                and min(n1, n2) >= _DISCOVERY_MIN_SUB_GRADIENT
+            ):
+                _attempt_trace(
+                    "fitted-facet split admitted by the discovery "
+                    f"channel: azimuths {az_diff:.1f} deg apart, "
+                    f"sub-gradients {n1:.3f}/{n2:.3f} — two real "
+                    "slopes at a corner, not the fan signature"
+                )
+            else:
+                _attempt_trace(
+                    "fitted-facet split refused: sub-plane gradient "
+                    f"azimuths {az_diff:.1f} deg apart — one warped "
+                    "surface, not the fan signature"
+                )
+                return [candidate]
     built_all: list[tuple[dict[str, Any], np.ndarray, Any]] = []
     for model, inliers in sides:
         for built in _candidate_from_points(inliers, model, footprint, fit_clip_m):
@@ -26296,7 +26336,11 @@ def _redeal_split_borders_on_plane_lines(
                 f"{after[key]:.3f})"
             )
             before = after
-        except Exception:  # noqa: BLE001 — a pair's failure is its own
+        except Exception as exc:  # noqa: BLE001 — a pair's failure is its own
+            _attempt_trace(
+                f"fan-border line deal: pair ({i}, {j}) failed "
+                f"({type(exc).__name__}: {exc}) — skipped"
+            )
             continue
     return work
 
