@@ -11666,6 +11666,347 @@ def _phantom_adjacency_pairs(
     return pairs
 
 
+def _relocate_corner_seam_feet(
+    labels: list[Polygon],
+    planes: list[tuple[float, float, float]],
+    outline: Polygon,
+    curved_positions: set[int],
+) -> int:
+    """Stage AA (item 5): relocate a seam foot that a true outline
+    corner has captured, inside the surgery, before the graph is
+    built.
+
+    The measured defect (Hialeah (0,2), fix45's capture): a seam's
+    drawn foot sits at an outline CORNER 1.124 m from the pair's
+    plane-intersection line, while the line itself crosses the
+    outline a short walk away; the partition's gap dealing gave
+    the outline strip between the corner and the crossing to the
+    other facet, and no downstream solve can repair it — the
+    junction-first concurrence test pins a corner junction to
+    the corner (both outline edges must pass within the
+    concurrence tolerance of the solved point), so the seam keeps
+    a foot where the planes never put it and the chain fails the
+    gate (0.512 m) however well its interior is drawn.
+
+    The relocation is a territory move, scoped to exactly that
+    configuration:
+      * a pair of facets (never step-signed, never curved, the
+        pair's line conditioned like the staircase rebuild's,
+        |gradient difference| >= 0.05) whose shared border ends
+        at a TRUE outline corner E (two outline edges through E
+        at a real angle) sitting more than the junction-first
+        concurrence tolerance off the pair's line;
+      * the line crosses the outline at a point X reachable from
+        E along the outline within the junction-first reach,
+        walking only outline vertices the pair itself borders
+        (the strip between E and X is the pair's own ground);
+      * the strip's owner is the facet on the FAR side of the
+        line from E — the configuration where the seam's foot
+        belongs to the other facet's outline.
+    The transfer region is the connected component of the
+    OWNER's ground on E's side of the line that carries the
+    outline path E->X: the strip (and any of the owner's ground
+    continuous with it on that side) re-deals to the E-side
+    facet, the pair's border inside the component becomes the
+    line itself, and the corner stays as a pure perimeter
+    vertex of the E-side facet. Everything else is untouched: the move is
+    capped (the transferred ground beyond the receiver's own is
+    at most _RELOCATE_MAX_TRANSFER_M2), both facets must survive
+    as single valid polygons holding at least 40% of their
+    ground, and the surgery's own arbitration (area band,
+    partition validity, the divergent ruler, the fallback) still
+    judges the rebuilt drawing exactly as before. Any doubt
+    skips the pair silently — the surgery degrades to today's
+    drawing, never below it."""
+    from shapely.ops import unary_union
+
+    if outline is None or outline.is_empty or len(labels) < 2:
+        return 0
+    outline_coords = list(outline.exterior.coords)
+    outline_edges = [
+        (outline_coords[k], outline_coords[k + 1])
+        for k in range(len(outline_coords) - 1)
+    ]
+
+    def outline_lines_at(vertex):
+        vx, vy = vertex
+        lines = []
+        for (x1, y1), (x2, y2) in outline_edges:
+            dx, dy = x2 - x1, y2 - y1
+            seg = dx * dx + dy * dy
+            if seg < 1e-12:
+                continue
+            t = ((vx - x1) * dx + (vy - y1) * dy) / seg
+            t = max(0.0, min(1.0, t))
+            if math.hypot(vx - (x1 + t * dx), vy - (y1 + t * dy)) <= 0.05:
+                lines.append((x1, y1, x2, y2))
+        corner = False
+        for m in range(len(lines)):
+            for n in range(m + 1, len(lines)):
+                la1, lb1 = lines[m][1] - lines[m][3], lines[m][2] - lines[m][0]
+                la2, lb2 = lines[n][1] - lines[n][3], lines[n][2] - lines[n][0]
+                cross = abs(la1 * lb2 - la2 * lb1) / (
+                    math.hypot(la1, lb1) * math.hypot(la2, lb2)
+                )
+                if cross > 0.25:
+                    corner = True
+        return corner
+
+    moved = 0
+    count = len(labels)
+    for i in range(count):
+        for j in range(i + 1, count):
+            if i in curved_positions or j in curved_positions:
+                continue
+            poly_i, poly_j = labels[i], labels[j]
+            if (
+                poly_i is None or poly_j is None
+                or poly_i.is_empty or poly_j.is_empty
+                or poly_i.geom_type != "Polygon"
+                or poly_j.geom_type != "Polygon"
+            ):
+                continue
+            line = _plane_intersection_line(planes[i], planes[j])
+            if line is None:
+                continue
+            la, lb, lc = line
+            norm = math.hypot(la, lb)
+            if norm < 0.05:
+                continue
+            la, lb, lc = la / norm, lb / norm, lc / norm
+            if _pair_step_signature(
+                labels[i], planes[i], labels[j], planes[j]
+            ):
+                continue
+
+            def dist_line(pt) -> float:
+                return la * pt[0] + lb * pt[1] + lc
+
+            shared = poly_i.boundary.intersection(poly_j.boundary)
+            components = (
+                list(shared.geoms)
+                if shared.geom_type.startswith("Multi")
+                else [shared]
+            )
+            for comp in components:
+                if comp.geom_type != "LineString" or len(comp.coords) < 2:
+                    continue
+                _moved_before = moved
+                ends = [comp.coords[0], comp.coords[-1]]
+                for e_idx, e_pt in enumerate(ends):
+                    e = (float(e_pt[0]), float(e_pt[1]))
+                    if outline.boundary.distance(Point(*e)) > 0.02:
+                        continue
+                    d_e = dist_line(e)
+                    if abs(d_e) <= _SURGERY_JF_RESID_MAX_M:
+                        continue
+                    # E's outline edge (E may sit mid-edge — in
+                    # the fitted frame Hialeah's foot sits 0.22 m
+                    # west of the corner vertex, on the corner's
+                    # edge; the capture is by the corner either
+                    # way, because the seam's territory was dealt
+                    # around it).
+                    e_edge = None
+                    for k, ((x1, y1), (x2, y2)) in enumerate(
+                        outline_edges
+                    ):
+                        dx, dy = x2 - x1, y2 - y1
+                        seg = dx * dx + dy * dy
+                        if seg < 1e-12:
+                            continue
+                        t = ((e[0] - x1) * dx + (e[1] - y1) * dy) / seg
+                        t = max(0.0, min(1.0, t))
+                        if math.hypot(
+                            e[0] - (x1 + t * dx), e[1] - (y1 + t * dy)
+                        ) <= 0.02:
+                            e_edge = (k, t)
+                            break
+                    if e_edge is None:
+                        continue
+                    ke, te = e_edge
+                    # The line's crossings of the outline, on any
+                    # edge OTHER than E's own — a crossing on E's
+                    # edge is the junction-first's home case (a
+                    # mid-edge slide it can already solve).
+                    crossings: dict[int, tuple[float, float]] = {}
+                    for k, ((x1, y1), (x2, y2)) in enumerate(
+                        outline_edges
+                    ):
+                        if k == ke:
+                            continue
+                        d1 = dist_line((x1, y1))
+                        d2 = dist_line((x2, y2))
+                        if d1 == 0.0 or d1 * d2 >= 0:
+                            continue
+                        t = d1 / (d1 - d2)
+                        crossings[k] = (
+                            x1 + t * (x2 - x1), y1 + t * (y2 - y1)
+                        )
+                    if not crossings:
+                        continue
+                    # Walk the outline both ways from E. A
+                    # crossing is reachable when the walk stays
+                    # within the junction-first reach, every
+                    # outline vertex on the way borders the pair,
+                    # and the path passes a true outline corner
+                    # (the capture configuration — a foot the
+                    # corner's dealing pinned).
+                    n_v = len(outline_coords) - 1  # ring closes
+                    edge_len = [
+                        math.hypot(x2 - x1, y2 - y1)
+                        for (x1, y1), (x2, y2) in outline_edges
+                    ]
+                    target = None
+                    for direction in (1, -1):
+                        pts: list[tuple[float, float]] = [e]
+                        if direction == 1:
+                            walked = (1.0 - te) * edge_len[ke]
+                            v = (ke + 1) % n_v
+                            ek = (ke + 1) % n_v
+                        else:
+                            walked = te * edge_len[ke]
+                            v = ke % n_v
+                            ek = (ke - 1) % n_v
+                        passed_corner = False
+                        found = None
+                        for _step in range(n_v):
+                            vx, vy = outline_coords[v]
+                            if (
+                                poly_i.boundary.distance(Point(vx, vy))
+                                > 0.02
+                                and poly_j.boundary.distance(Point(vx, vy))
+                                > 0.02
+                            ):
+                                break
+                            pts.append((vx, vy))
+                            if outline_lines_at((vx, vy)):
+                                passed_corner = True
+                            if ek in crossings:
+                                x_pt = crossings[ek]
+                                total = walked + math.hypot(
+                                    x_pt[0] - vx, x_pt[1] - vy
+                                )
+                                if total <= _SURGERY_JF_MAX_MOVE_M:
+                                    found = (x_pt, total, pts + [x_pt])
+                                break
+                            walked += edge_len[ek]
+                            if walked > _SURGERY_JF_MAX_MOVE_M:
+                                break
+                            if direction == 1:
+                                v = (ek + 1) % n_v
+                                ek = (ek + 1) % n_v
+                            else:
+                                v = ek % n_v
+                                ek = (ek - 1) % n_v
+                        if found is not None and passed_corner:
+                            target = found
+                            break
+                    if target is None:
+                        continue
+                    x_pt, _walked, path_points = target
+                    # The strip's owner: the facet whose boundary
+                    # carries the outline path — count hits over
+                    # the path's vertices and segment midpoints.
+                    samples = list(path_points[1:])
+                    samples += [
+                        (
+                            (path_points[k][0] + path_points[k + 1][0])
+                            / 2.0,
+                            (path_points[k][1] + path_points[k + 1][1])
+                            / 2.0,
+                        )
+                        for k in range(len(path_points) - 1)
+                    ]
+                    hits = {i: 0, j: 0}
+                    for s_pt in samples:
+                        for cand_idx, cand in ((i, poly_i), (j, poly_j)):
+                            if cand.boundary.distance(Point(*s_pt)) <= 0.05:
+                                hits[cand_idx] += 1
+                    if hits[i] == hits[j]:
+                        continue
+                    owner = i if hits[i] > hits[j] else j
+                    receiver = j if owner == i else i
+                    # The receiver must be the facet on E's side
+                    # of the line (its centroid decides).
+                    recv_poly = labels[receiver]
+                    if dist_line(
+                        (recv_poly.centroid.x, recv_poly.centroid.y)
+                    ) * d_e < 0:
+                        continue
+                    # The transfer component: the OWNER's ground
+                    # on E's side of the line, in the part that
+                    # carries the outline path. (The pair-union
+                    # form is wrong here: the union's E-side
+                    # component runs through the receiver's own
+                    # territory and down the whole border — at
+                    # Hialeah it measures 16.2 m2 against the
+                    # strip's 2.3 m2. The owner's own E-side
+                    # ground falls into separate parts — the
+                    # corner strip, the owner's far lobes — and
+                    # only the part touching the path is the
+                    # captured foot's territory.)
+                    owner_poly = labels[owner]
+                    minx, miny, maxx, maxy = owner_poly.bounds
+                    span = math.hypot(maxx - minx, maxy - miny) + 2.0
+                    p0 = (-lc * la, -lc * lb)
+                    sign = 1.0 if d_e > 0 else -1.0
+                    dx, dy = -lb, la
+                    half = Polygon([
+                        (p0[0] - dx * span, p0[1] - dy * span),
+                        (p0[0] + dx * span, p0[1] + dy * span),
+                        (p0[0] + dx * span + sign * la * span,
+                         p0[1] + dy * span + sign * lb * span),
+                        (p0[0] - dx * span + sign * la * span,
+                         p0[1] - dy * span + sign * lb * span),
+                    ])
+                    region = owner_poly.intersection(half)
+                    path_line = LineString(path_points)
+                    comp_found = None
+                    for part in _polygon_parts(region):
+                        if part.distance(path_line) <= 0.02:
+                            comp_found = part
+                            break
+                    if comp_found is None:
+                        continue
+                    transfer = comp_found.difference(recv_poly)
+                    if (
+                        transfer.area > _RELOCATE_MAX_TRANSFER_M2
+                        or comp_found.area < 0.05
+                    ):
+                        continue
+                    new_owner = owner_poly.difference(comp_found)
+                    new_recv = recv_poly.union(comp_found)
+                    if (
+                        new_owner.is_empty
+                        or new_recv.is_empty
+                        or len(_polygon_parts(new_owner)) != 1
+                        or len(_polygon_parts(new_recv)) != 1
+                        or not new_owner.is_valid
+                        or not new_recv.is_valid
+                        or new_owner.area < 0.4 * owner_poly.area
+                        or new_owner.area < 0.5
+                    ):
+                        continue
+                    labels[owner] = _polygon_parts(new_owner)[0]
+                    labels[receiver] = _polygon_parts(new_recv)[0]
+                    moved += 1
+                    _attempt_trace(
+                        "surgery: corner seam foot relocated "
+                        f"(pair {i},{j}: corner off line "
+                        f"{abs(d_e):.3f} m, crossing "
+                        f"{_walked:.2f} m along the outline, "
+                        f"transfer {transfer.area:.2f} m2)"
+                    )
+                    poly_i, poly_j = labels[i], labels[j]
+                    break
+                if moved != _moved_before:
+                    break
+    return moved
+
+
+_RELOCATE_MAX_TRANSFER_M2 = 6.0
+
+
 def _surgery_partition_boundaries(
     partition: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -11818,6 +12159,15 @@ def _surgery_partition_boundaries(
     def fallback(reason: str) -> tuple[list[Polygon], dict[str, Any]]:
         stats["fallback_reason"] = reason
         return list(partition), stats
+
+    # Stage AA (item 5): seam feet captured by an outline corner
+    # are relocated to the pair line's outline crossing before
+    # the graph is built (see _relocate_corner_seam_feet).
+    _relocated = _relocate_corner_seam_feet(
+        labels, planes, outline, set(curved_active)
+    )
+    if _relocated:
+        stats["corner_feet_relocated"] = _relocated
 
     graph = _boundary_chains(labels, outline)
     chains = graph["chains"]
