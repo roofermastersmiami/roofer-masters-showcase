@@ -26397,6 +26397,12 @@ def _labelled_drawing_attempt(
             # The step-facet hold: an attempt admitting a step
             # facet is not a shipping candidate (see the hold note
             # in _labelled_attempt_once).
+            # THROWAWAY (Stage AA item 6 experiment — reverted
+            # before the stage's final state): ROOF_LIFT_STEP_HOLD
+            # suspends the hold so the full batch can price
+            # Fredy's decision on the current stack.
+            if os.getenv("ROOF_LIFT_STEP_HOLD"):
+                return True
             return not candidate[2]["stats"].get(
                 "admits_step_facet", False
             )
