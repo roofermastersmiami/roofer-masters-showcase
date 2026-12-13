@@ -4468,19 +4468,29 @@ def _shared_edge_extract_verified(
     tiling: list[Polygon],
 ) -> list[Polygon] | None:
     """Stage AA (item 1): the shared-edge extraction as the tiling
-    path's renderer of record, gated on PROVEN identity with the
-    conditioned tiling it would replace: same facet count, and
-    every facet's extracted ring carrying the same territory
-    (symmetric difference <= 1e-9 m^2) and the same vertex set as
-    the conditioned ring. Where they agree, the extraction ships —
-    one canonical vertex/edge registry behind the drawing, its
-    topology assertions run at emit time. Where any facet
+    path's VERIFIER of record. The extraction runs on every
+    guard-accepted tiling — its emit-time topology assertions
+    (every interior edge exactly two incident faces, sibling
+    overlap zero, unexplained gap zero, facet areas summing to
+    the assigned domain, shared borders equal from both sides)
+    judge the emission, and its rings are compared against the
+    conditioned tiling's: same facet count, same territory
+    (symmetric difference <= 1e-9 m^2), same vertex sets. Where
+    identity is proven, the CONDITIONED rings ship untouched —
+    the extraction's face-union rings carry the same vertices in
+    a different sequence, and the standing invariant is that a
+    verified tiling passes through emission byte-for-byte (the
+    suite's coincidence test pins exactly that). Where any facet
     diverges (the extraction dissolves a zero-area excursion the
     conditioner left in a ring; the face-union normalizes a
-    vertex), the conditioned tiling ships unchanged and the
+    vertex), the conditioned tiling still ships and the
     divergent facets are traced: the migration's takeover list,
-    closed by fixing the conditioner, not by letting the renderer
-    move borders the guard already judged."""
+    closed by fixing the conditioner, not by letting the
+    renderer re-sequence or move borders the guard already
+    judged. Either way this function returns None and the caller
+    ships the tiling; the return contract is kept so a future
+    stage can take the render over by returning the extraction
+    where identity holds."""
     extracted = _shared_edge_extract(tiling)
     if extracted is None:
         return None
@@ -4511,10 +4521,10 @@ def _shared_edge_extract_verified(
         )
         return None
     _attempt_trace(
-        "shared-edge verified render: extraction ships "
+        "shared-edge verified render: tiling verified "
         f"({len(extracted)} facets, rings identical)"
     )
-    return extracted
+    return None
 
 
 def _condition_polygons_for_emission(
@@ -4555,17 +4565,19 @@ def _condition_polygons_for_emission(
         # fall through to the legacy passes below — today's behaviour
         # for every house — rather than ship no drawing at all.
         # Stage AA (item 1): the shared-edge extraction (see
-        # _shared_edge_extract) is this path's renderer of record
-        # wherever the conditioned tiling already IS a faithful
-        # shared-edge render of itself — verified ring by ring by
-        # _shared_edge_extract_verified (same territory, same
-        # vertex sets); its topology assertions run on every
-        # accepted tiling either way. Where the render would
-        # differ (Maria's conditioned rings carry a zero-area
-        # excursion the face-union dissolves, moving the seam
-        # ruler's chain scores), the conditioned tiling ships
-        # unchanged and the divergence is traced by facet — the
-        # takeover list for the conditioner-side fix. On a
+        # _shared_edge_extract) is this path's VERIFIER of record:
+        # _shared_edge_extract_verified runs it on every accepted
+        # tiling — its topology assertions judge the emission and
+        # its rings are compared ring by ring (same territory,
+        # same vertex sets). The conditioned rings ship untouched
+        # either way (a verified tiling passes through emission
+        # byte-for-byte — the suite's coincidence invariant);
+        # where the extraction's rings would differ (Maria's
+        # conditioned rings carry a zero-area excursion the
+        # face-union dissolves, moving the seam ruler's chain
+        # scores), the divergence is traced by facet — the
+        # takeover list for the conditioner-side fix that would
+        # let the extraction become the renderer. On a
         # conditioner or guard REFUSAL the legacy passes below
         # stand: Stage AA measured the extraction of the frozen
         # partition as the refusal's rendering and it regressed
