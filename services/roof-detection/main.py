@@ -21924,18 +21924,10 @@ def _crease_correct_seam_tiling_inner(
                     loop = span_ab[:-1] + list(
                         reversed(line_pts)
                     )[:-1]
-                # Consecutive duplicates are dropped at the
-                # same micrometre tolerance (exact equality was
-                # the old rule; a near-duplicate stub left in
-                # the loop is the same self-intersection risk).
-                deduped = []
-                for p in loop:
-                    if deduped and math.hypot(
-                        p[0] - deduped[-1][0],
-                        p[1] - deduped[-1][1],
-                    ) <= 1e-6:
-                        continue
-                    deduped.append(p)
+                deduped = [
+                    p for k, p in enumerate(loop)
+                    if k == 0 or p != loop[k - 1]
+                ]
                 if len(deduped) < 3:
                     return None
                 origin = tuple(ring_poly.exterior.coords[0])
