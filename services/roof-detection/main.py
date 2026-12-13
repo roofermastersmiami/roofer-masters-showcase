@@ -26404,19 +26404,29 @@ def _labelled_attempt_once(
     ) = _resolve_multipart_regions(
         labelled["regions"], plane_models=ext_planes, points=points
     )
-    # Stage AB (item 1): fan-region territory dealing — borders
-    # incident to a split-born facet are re-dealt onto the pair's
-    # plane-intersection line before the surgery builds its graph
-    # on these regions (see _redeal_split_borders_on_plane_lines).
-    resolved_regions = _redeal_split_borders_on_plane_lines(
-        resolved_regions,
-        ext_planes,
-        ext_pitches,
-        points,
-        split_groups,
-        n_fitted=len(fitted_polygons),
-        curved=curved_map or None,
-    )
+    # Stage AB (item 1): fan-region territory dealing — over-gate
+    # borders are re-dealt onto the pair's plane-intersection line
+    # before the surgery builds its graph on these regions (see
+    # _redeal_split_borders_on_plane_lines). Scoped to the frozen
+    # tiling's rendering (fuse_seam_lines): there the regions ARE
+    # the adjudication's territory decision and a border that
+    # wanders off the planes' line is a rendering defect. In the
+    # standard flow the attempts are exploratory — the ladder
+    # compares facet sets like-for-like — and a mid-exploration
+    # territory move corrupts those comparisons (measured at
+    # Ave148: deals in its standard-flow rungs re-dealt the
+    # winning rung's surgery into a new (3,8) chain at 0.72 m,
+    # worse than the 0.421 m chain the stage set out to fix).
+    if fuse_seam_lines:
+        resolved_regions = _redeal_split_borders_on_plane_lines(
+            resolved_regions,
+            ext_planes,
+            ext_pitches,
+            points,
+            split_groups,
+            n_fitted=len(fitted_polygons),
+            curved=curved_map or None,
+        )
     # Phase 5e step-facet signature (the hold itself was LIFTED
     # by the owner 2026-12-12 — see _labelled_drawing_attempt):
     # a step facet is a split/boundary/curved admission whose
