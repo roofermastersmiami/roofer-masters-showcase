@@ -4734,6 +4734,7 @@ def _compose_conditioned_tiling(
     before: dict[tuple[int, int], float],
     after: dict[tuple[int, int], float],
     seam_guard: dict[str, Any],
+    legacy_supplier=None,
 ) -> list[Polygon] | None:
     """Defensive wrapper: a composition failure is a refusal
     (None — the caller keeps the legacy fallback), never an
@@ -4741,7 +4742,8 @@ def _compose_conditioned_tiling(
     the very conditioned tiling the guard refused."""
     try:
         return _compose_conditioned_tiling_inner(
-            polygons, tiling, before, after, seam_guard
+            polygons, tiling, before, after, seam_guard,
+            legacy_supplier=legacy_supplier,
         )
     except Exception:  # noqa: BLE001 — composition never breaks emission
         return None
@@ -4753,6 +4755,7 @@ def _compose_conditioned_tiling_inner(
     before: dict[tuple[int, int], float],
     after: dict[tuple[int, int], float],
     seam_guard: dict[str, Any],
+    legacy_supplier=None,
 ) -> list[Polygon] | None:
     """Stage AF (item 1): per-pair emission composition.
 
@@ -5170,6 +5173,24 @@ def _compose_conditioned_tiling_inner(
                 f"{sorted(spliced)}; composed tiling is "
                 "guard-clean and shared-edge verified"
             )
+            # Stage AH (item 1): with the legacy fallback's
+            # tiling available, run the three-way chain choice
+            # over the composed tiling — per-chain source
+            # selection under the guard, the shared-edge
+            # verifier and the totals leg (see
+            # _choose_chain_curves). Any refusal keeps the
+            # composed candidate exactly as AF/AG ship it.
+            if legacy_supplier is not None:
+                try:
+                    _legacy = legacy_supplier()
+                except Exception:  # noqa: BLE001 — supplier failure keeps composition
+                    _legacy = None
+                if _legacy is not None:
+                    _chosen = _choose_chain_curves(
+                        polygons, composed, _legacy, seam_guard, before
+                    )
+                    if _chosen is not None:
+                        return _chosen
             return composed
     _attempt_trace(
         "emission composition refused: revert set did not "
@@ -5179,6 +5200,854 @@ def _compose_conditioned_tiling_inner(
         f"{sorted(_seam_pair_worsenings(before, current_scores))})"
     )
     return None
+
+
+# ------------------------------------------------------------------
+# Stage AH (item 1): three-way chain-level choice with a totals
+# leg, at a guard-refusal site where the AF/AG composition
+# accepted. The composition ships the conditioned rebuild's
+# straighter geometry wholesale; measured at Miramar split-on
+# (fix52) it healed the seam map but traded the class totals
+# away (shipped hip 242.2 / eave 298.1 against keys 269.3 /
+# 349.5, facet MATCHED 10 -> 8), and one chain — (0,5), a
+# pre-failed pair neither composition layer aims at — stayed
+# over gate at 0.315 although the legacy fallback's geometry
+# heals it at the same capture (0.251).
+#
+# The choice: decompose the composed tiling's borders into
+# chains (the certifier graph's chains; for a classed pair the
+# graph does not chain — the two facets' traces weave without
+# noding — the facet's longest attributed run stands in) and
+# give each chain a source among THREE measured geometries at
+# the same site: the input tiling's curve, the conditioned
+# (composed) curve already in place, and the legacy fallback's
+# curve. A swap splices the source facet's own ring trace of
+# the span into both rings and re-deals every materially moved
+# junction by the source's corner dealing (the corner's third
+# facet keeps zone ground the source leaves unclaimed — that
+# ownership is what preserves the source's junction split, and
+# with it the healed chain score). Every tentative is judged
+# on the certifier's ruler and refused unless: the shared-edge
+# verifier passes on the whole tiling; no pair worsens against
+# the input tiling (the no-worse guard); in the totals phase
+# no pair is pushed over the seam gate beyond the value the
+# current candidate already carries for it; no pair's score
+# worsens against the current candidate unless the source
+# curve's corridor point support beats the current dealing's
+# and the score stays within gate and guard; and the TOTALS
+# LEG — no line class's total moves away from the INPUT
+# tiling's total beyond the certifier's ~3% band past the
+# excess the current candidate already carries for that class,
+# unless the same point-support test carries the new curve.
+# The support test: LiDAR points in a 0.6 m corridor of the
+# chain whose nearer plane (of the pair) explains them within
+# 0.10 m vote for a side; the cost is the confidence-weighted
+# share of sided points the dealing places on the wrong side.
+# (The case in point, Miramar's (0,7): the input staircase is
+# supported at 0.018 against the composed chord's 0.067, so
+# the input curve ships; the (0,5) legacy curve is a score
+# choice — its support is a wash against the input's — and
+# ships on its measured 0.251 chain score.)
+#
+# Phase S walks the pairs the composed candidate leaves over
+# gate and takes the first judged choice that brings the pair
+# within gate. Phase T then greedily takes the judged choice
+# that most reduces the summed per-class excess (choices for
+# the most-violated class first), one choice per span. Any
+# failure — including the evaluation budget — keeps the
+# AF/AG behaviour: the composed candidate ships unchanged
+# unless a judged, gate-clean chosen tiling exists.
+# ------------------------------------------------------------------
+
+
+def _site_stamp_totals(
+    polygons: list[Polygon],
+    seam_guard: dict[str, Any],
+) -> tuple[dict[str, float], dict[tuple[int, int], str]]:
+    """Per-class edge totals of a local-frame tiling, measured
+    with the shipped totals' own machinery (the local-frame
+    core of _emitted_totals_and_classes: pair attribution,
+    class assignment, shared-segment reconciliation, stamp
+    totals). The totals leg's ruler — the same numbers the
+    payload will report, up to the downstream junction
+    re-seating the emission path applies afterwards."""
+    from shapely.ops import unary_union
+
+    planes = seam_guard["planes"]
+    pitches = seam_guard["pitches"]
+    points = seam_guard.get("points")
+    step_from_index = seam_guard.get("step_from_index")
+    curved = seam_guard.get("curved")
+    outline = _largest_polygon_part(unary_union(list(polygons)))
+    segment_overrides: list = []
+    _totals, pair_classes = _emitted_edge_totals(
+        polygons, planes, pitches, outline, curved=curved,
+        step_from_index=step_from_index, points=points,
+        segment_overrides_out=segment_overrides,
+    )
+    pair_classes_t = {
+        tuple(sorted(pair)): cls for pair, cls in pair_classes.items()
+    }
+    classes = _emitted_edge_classes(
+        polygons, pair_classes, planes, outline,
+        points=points, segment_overrides=segment_overrides,
+    )
+    classes, _confidence = _reconcile_shared_segment_classes(
+        polygons, classes, pair_classes_t
+    )
+    stamp_segments = []
+    for i, polygon in enumerate(polygons):
+        ring = list(polygon.exterior.coords)[:-1]
+        a, b, _c = planes[i]
+        surface = curved.get(i) if curved else None
+        for k, (x0, y0) in enumerate(ring):
+            x1, y1 = ring[(k + 1) % len(ring)]
+            if surface is not None:
+                z0 = float(_curved_surface_z(surface, x0, y0))
+                z1 = float(_curved_surface_z(surface, x1, y1))
+            else:
+                z0 = a * x0 + b * y0
+                z1 = a * x1 + b * y1
+            stamp_segments.append(((x0, y0, z0), (x1, y1, z1), classes[i][k]))
+    totals = _class_totals_from_stamps(stamp_segments)
+    return (
+        {cls: float(value) for cls, value in totals.items()},
+        pair_classes_t,
+    )
+
+
+def _totals_excess_by_class(
+    totals: dict[str, float], reference: dict[str, float]
+) -> dict[str, float]:
+    """Per-class excess beyond the ~3% band around the
+    reference totals (feet). Zero for a class held inside the
+    band."""
+    excess: dict[str, float] = {}
+    for cls in sorted(set(totals) | set(reference)):
+        value = totals.get(cls, 0.0)
+        ref = reference.get(cls, 0.0)
+        over = abs(value - ref) - 0.03 * ref
+        if over > 0:
+            excess[cls] = over
+    return excess
+
+
+def _chain_graph_map(
+    polygons: list[Polygon],
+) -> dict[tuple[int, int], list[list[tuple[float, float]]]]:
+    """The certifier's own chain graph (_boundary_chains):
+    {pair: [chain vertex lists]} for interior pairs."""
+    from shapely.ops import unary_union
+
+    outline = _largest_polygon_part(unary_union(list(polygons)))
+    graph = _boundary_chains(polygons, outline)
+    chains: dict[tuple[int, int], list[list[tuple[float, float]]]] = {}
+    for chain in graph["chains"]:
+        pair = tuple(sorted(chain["pair"]))
+        if len(pair) != 2 or pair[1] < 0:
+            continue
+        chains.setdefault(pair, []).append(
+            [(float(x), float(y)) for x, y in chain["verts"]]
+        )
+    return chains
+
+
+def _attributed_border_runs(
+    neighbours_i: list, ring_len: int, j: int
+) -> list[tuple[int, int]]:
+    """Runs of facet i's segments attributed to facet j (the
+    _segment_neighbours attribution the totals use), as
+    (start, end) segment-index pairs."""
+    flags = [
+        neighbours_i[k][0] == j and neighbours_i[k][1] >= 0.5
+        for k in range(ring_len)
+    ]
+    runs: list[tuple[int, int]] = []
+    if all(flags):
+        return [(0, ring_len)]
+    k = 0
+    while k < ring_len:
+        if flags[k] and not flags[k - 1]:
+            start = k
+            while k < ring_len and flags[k]:
+                k += 1
+            runs.append((start, k))
+        else:
+            k += 1
+    return runs
+
+
+def _border_support_cost(
+    polygons: list[Polygon],
+    neighbours: list,
+    pair: tuple[int, int],
+    planes: list,
+    points: Any,
+) -> float | None:
+    """Corridor point support of a tiling's dealing for one
+    pair (see the Stage AH note): the confidence-weighted
+    share of sided, plane-explained corridor points the
+    dealing places on the wrong side of the pair's border.
+    Lower is better supported; None when the corridor carries
+    too little evidence to judge."""
+    import numpy as np
+    from shapely.geometry import LineString
+
+    if points is None:
+        return None
+    i, j = pair
+    runs = _attributed_border_runs(
+        neighbours[i], len(_ring_coords(polygons[i])), j
+    )
+    if not runs:
+        return None
+    ring = [
+        (float(x), float(y)) for x, y in polygons[i].exterior.coords
+    ][:-1]
+    start, end = max(runs, key=lambda r: r[1] - r[0])
+    n = len(ring)
+    if end - start >= n:
+        verts = list(ring)
+    else:
+        verts = [ring[(start + t) % n] for t in range(end - start + 1)]
+    if len(verts) < 2:
+        return None
+    zone = LineString(verts).buffer(0.6)
+    inside = contains_xy(zone, points[:, 0], points[:, 1])
+    selected = points[inside]
+    if len(selected) < 8:
+        return None
+    ai, bi, ci = planes[i]
+    aj, bj, cj = planes[j]
+    res_i = np.abs(selected[:, 2] - (ai * selected[:, 0] + bi * selected[:, 1] + ci))
+    res_j = np.abs(selected[:, 2] - (aj * selected[:, 0] + bj * selected[:, 1] + cj))
+    explained = np.minimum(res_i, res_j) <= 0.10
+    selected, res_i, res_j = selected[explained], res_i[explained], res_j[explained]
+    if len(selected) < 8:
+        return None
+    vote_i = res_i <= res_j
+    in_i = contains_xy(polygons[i], selected[:, 0], selected[:, 1])
+    in_j = contains_xy(polygons[j], selected[:, 0], selected[:, 1])
+    sided = in_i | in_j
+    if int(sided.sum()) < 8:
+        return None
+    disagree = in_i[sided] != vote_i[sided]
+    weights = np.abs(res_i[sided] - res_j[sided])
+    return float((disagree * weights).sum() / max(weights.sum(), 1e-9))
+
+
+def _arc_along_chain(ring, a, b, chain_line):
+    """The arc of `ring` between the vertices nearest a and b
+    that hugs the chain polyline (the other arc is the rest of
+    the ring). Returns (start_idx, end_idx) walking forward,
+    or None."""
+    from shapely.geometry import Point
+
+    n = len(ring)
+
+    def nearest(p):
+        best, best_dist = None, 0.35
+        for idx, vertex in enumerate(ring):
+            dist = math.hypot(vertex[0] - p[0], vertex[1] - p[1])
+            if dist < best_dist:
+                best, best_dist = idx, dist
+        return best
+
+    ia, ib = nearest(a), nearest(b)
+    if ia is None or ib is None or ia == ib:
+        return None
+
+    def arc_cost(start, end):
+        total = 0.0
+        k = start
+        while True:
+            p, q = ring[k], ring[(k + 1) % n]
+            mid = Point((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+            total += chain_line.distance(mid)
+            if k == end:
+                break
+            k = (k + 1) % n
+        return total
+
+    if arc_cost(ia, (ib - 1) % n) <= arc_cost(ib, (ia - 1) % n):
+        return (ia, ib)
+    return (ib, ia)
+
+
+def _replace_ring_arc(ring, arc, curve):
+    """Replace ring[start..end] (walking forward, inclusive)
+    with `curve`, already oriented start -> end."""
+    start, end = arc
+    n = len(ring)
+    out = list(curve)
+    k = (end + 1) % n
+    while k != start:
+        out.append(ring[k])
+        k = (k + 1) % n
+    return out
+
+
+def _source_ring_arc(ring, a, b, span_line, tol=1.6):
+    """The source ring's own trace of a border span: the arc
+    between the vertices nearest the span's endpoints that
+    hugs the span. The arc's endpoints are the source's
+    junction positions, which may sit well off the span's
+    endpoints when the junction itself moved between
+    dealings."""
+    from shapely.geometry import Point
+
+    n = len(ring)
+
+    def nearest(p):
+        best, best_dist = None, tol
+        for idx, vertex in enumerate(ring):
+            dist = math.hypot(vertex[0] - p[0], vertex[1] - p[1])
+            if dist < best_dist:
+                best, best_dist = idx, dist
+        return best
+
+    ia, ib = nearest(a), nearest(b)
+    if ia is None or ib is None or ia == ib:
+        return None
+
+    def arc_cost(start, end):
+        total = 0.0
+        k = start
+        while True:
+            p, q = ring[k], ring[(k + 1) % n]
+            mid = Point((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+            total += span_line.distance(mid)
+            if k == end:
+                break
+            k = (k + 1) % n
+        return total
+
+    def arc_verts(start, end):
+        out = [ring[start]]
+        k = start
+        while k != end:
+            k = (k + 1) % n
+            out.append(ring[k])
+        return out
+
+    if arc_cost(ia, (ib - 1) % n) <= arc_cost(ib, (ia - 1) % n):
+        return arc_verts(ia, ib)
+    return arc_verts(ib, ia)
+
+
+def _drop_collinear_ring(verts, holes):
+    """A polygon from a vertex list with exactly-collinear
+    interior vertices dropped (a dropped vertex stays on its
+    segment in the neighbouring ring, so the two sides of a
+    shared border still coincide geometrically)."""
+    if len(verts) <= 3:
+        return None
+    kept = list(verts)
+    for _pass in range(4):
+        n = len(kept)
+        if n <= 3:
+            break
+        drop = set()
+        for i in range(n):
+            ax, ay = kept[i - 1]
+            bx, by = kept[i]
+            cx, cy = kept[(i + 1) % n]
+            vx, vy = cx - ax, cy - ay
+            chord = math.hypot(vx, vy)
+            if chord == 0.0:
+                continue
+            if abs(vx * (by - ay) - vy * (bx - ax)) / chord <= 1e-9:
+                drop.add(i)
+        if not drop or len(kept) - len(drop) < 3:
+            break
+        kept = [p for i, p in enumerate(kept) if i not in drop]
+    try:
+        return Polygon(kept, holes=holes)
+    except Exception:  # noqa: BLE001 — a failed ring is a refusal
+        return None
+
+
+def _clean_chosen_facet(
+    cand: Polygon | None,
+    reference: Polygon,
+) -> Polygon | None:
+    """The AF cleaning pipeline plus the conditioner's
+    construction bounds for one facet of a chain-choice
+    candidate; None on any violation."""
+    if cand is None or cand.is_empty:
+        return None
+    cand = _largest_polygon_part(cand) if cand.geom_type != "Polygon" else cand
+    if cand is None or cand.is_empty or not cand.is_valid:
+        return None
+    cand = _strip_ring_excursions(
+        _dedupe_ring_points(_repaired_polygon(cand))
+    )
+    cand = _drop_collinear_ring(
+        [(float(x), float(y)) for x, y in cand.exterior.coords][:-1],
+        [list(hole.coords) for hole in cand.interiors],
+    )
+    if cand is None:
+        return None
+    if cand.geom_type != "Polygon":
+        cand = _largest_polygon_part(cand)
+    if (
+        cand is None
+        or cand.is_empty
+        or not cand.is_valid
+        or cand.geom_type != "Polygon"
+        or cand.area
+        < MIN_FACET_REMAINING_FRACTION * reference.area - 1e-9
+        or cand.area > 1.10 * reference.area + 1e-9
+        or len(_ring_coords(cand)) > EMISSION_MAX_RING_POINTS
+    ):
+        return None
+    return cand
+
+
+def _junction_redeal(
+    base_polys: list[Polygon],
+    source: list[Polygon],
+    old: tuple[float, float],
+    new: tuple[float, float],
+    incident: list[int],
+    zone_radius: float = 0.75,
+) -> list[Polygon] | None:
+    """Re-deal every facet inside a moved junction's zone by
+    the SOURCE tiling: new_k = (base_k - Z) + (source_k & Z),
+    Z the convex hull of the old/new junction positions and
+    every base/source ring vertex near them. Zone ground the
+    source leaves unclaimed goes to the junction's other
+    incident facet (the corner's third owner — measured: that
+    ownership is what preserves the source's junction split,
+    and with it a healed chain's score), falling back to the
+    incumbent owner by largest overlap, then to the source
+    claim with the longest contact."""
+    from shapely.geometry import MultiPoint
+    from shapely.ops import unary_union
+
+    pts = [old, new]
+    for rings in (base_polys, source):
+        for poly in rings:
+            if poly is None or poly.is_empty:
+                continue
+            for x, y in poly.exterior.coords:
+                if (
+                    math.hypot(x - old[0], y - old[1]) <= zone_radius
+                    or math.hypot(x - new[0], y - new[1]) <= zone_radius
+                ):
+                    pts.append((float(x), float(y)))
+    if len(pts) < 3:
+        return None
+    zone = MultiPoint(pts).convex_hull
+    if zone.is_empty or zone.geom_type != "Polygon" or zone.area <= 0:
+        return None
+    claims = []
+    for src in source:
+        if src is not None and not src.is_empty and src.intersects(zone):
+            claims.append(src.intersection(zone))
+    leftover = zone.difference(unary_union(claims)) if claims else zone
+    parts = (
+        [leftover]
+        if leftover.geom_type == "Polygon"
+        else list(leftover.geoms)
+        if not leftover.is_empty
+        else []
+    )
+
+    def largest_owner(part, candidates):
+        best_k, best_area = None, 1e-9
+        for k in candidates:
+            poly = base_polys[k]
+            if poly is None or poly.is_empty:
+                continue
+            area = poly.intersection(part).area
+            if area > best_area:
+                best_k, best_area = k, area
+        return best_k
+
+    owner_of: dict[int, int | None] = {}
+    for pi, part in enumerate(parts):
+        if part.area <= 0:
+            continue
+        owner = largest_owner(part, sorted(incident))
+        if owner is None:
+            owner = largest_owner(part, range(len(base_polys)))
+        if owner is None:
+            best_len = 0.0
+            for k, src in enumerate(source):
+                if src is None or src.is_empty:
+                    continue
+                claim = (
+                    _largest_polygon_part(src.intersection(zone))
+                    if src.intersection(zone).geom_type != "Polygon"
+                    else src.intersection(zone)
+                )
+                if claim is None or claim.area <= 0:
+                    continue
+                shared = claim.boundary.intersection(part.boundary).length
+                if shared > best_len:
+                    owner, best_len = k, shared
+        owner_of[pi] = owner
+    out: list[Polygon] = []
+    for k, poly in enumerate(base_polys):
+        if poly is None or poly.is_empty or not poly.intersects(zone):
+            out.append(poly)
+            continue
+        src = source[k]
+        try:
+            merged = poly.difference(zone)
+            if src is not None and not src.is_empty:
+                merged = merged.union(src.intersection(zone))
+            for pi, part in enumerate(parts):
+                if owner_of.get(pi) == k:
+                    merged = merged.union(part)
+        except Exception:  # noqa: BLE001 — a failed re-deal is a refusal
+            return None
+        merged = (
+            _largest_polygon_part(merged)
+            if merged.geom_type != "Polygon"
+            else merged
+        )
+        if merged is None or merged.is_empty:
+            return None
+        out.append(merged)
+    return out
+
+
+def _swap_border_span(
+    reference: list[Polygon],
+    base: list[Polygon],
+    pair: tuple[int, int],
+    span_verts: list[tuple[float, float]],
+    source: list[Polygon],
+    trace_side: str,
+) -> list[Polygon] | None:
+    """Replace one border span (a chain of the current tiling's
+    graph for `pair`, or a facet's attributed run standing in
+    for one) in both facets' rings with the source facet's own
+    ring trace of the span, then re-deal every materially
+    moved junction by the source's corner dealing. Returns the
+    new tiling, or None when the construction refuses."""
+    from shapely.geometry import LineString
+
+    i, j = pair
+    a, b = span_verts[0], span_verts[-1]
+    span_line = LineString(span_verts)
+    src_poly = source[i] if trace_side == "i" else source[j]
+    src_ring = [
+        (float(x), float(y)) for x, y in src_poly.exterior.coords
+    ][:-1]
+    curve = _source_ring_arc(src_ring, a, b, span_line)
+    if curve is None:
+        return None
+    a_new, b_new = curve[0], curve[-1]
+    out = [
+        [(float(x), float(y)) for x, y in poly.exterior.coords][:-1]
+        for poly in base
+    ]
+    holes = [[list(h.coords) for h in poly.interiors] for poly in base]
+    arc_i = _arc_along_chain(out[i], a, b, span_line)
+    if arc_i is None:
+        return None
+    out[i] = _replace_ring_arc(out[i], arc_i, curve)
+    arc_j = _arc_along_chain(out[j], a, b, span_line)
+    if arc_j is None:
+        return None
+    out[j] = _replace_ring_arc(out[j], arc_j, list(reversed(curve)))
+    # Junction copy snap for rings the re-deal may not reach
+    # (point-touch facets): copies coincide within 0.05 m.
+    for old, new in ((a, a_new), (b, b_new)):
+        if math.hypot(old[0] - new[0], old[1] - new[1]) <= 1e-9:
+            continue
+        for k in range(len(out)):
+            if k in (i, j):
+                continue
+            near = [
+                idx
+                for idx, v in enumerate(out[k])
+                if math.hypot(v[0] - old[0], v[1] - old[1]) <= 0.05
+            ]
+            if len(near) > 1:
+                return None
+            if near:
+                out[k] = list(out[k])
+                out[k][near[0]] = new
+    polys: list[Polygon] = []
+    for k, verts in enumerate(out):
+        deduped = [verts[0]]
+        for v in verts[1:]:
+            if v != deduped[-1]:
+                deduped.append(v)
+        if len(deduped) < 3:
+            return None
+        try:
+            polys.append(_repaired_polygon(Polygon(deduped, holes=holes[k])))
+        except Exception:  # noqa: BLE001 — a failed ring is a refusal
+            return None
+        if polys[-1].is_empty:
+            return None
+    # Junction re-deal for every materially moved junction (a
+    # copy-level move is the snap's job). The corner's other
+    # owners are read off the PRE-surgery tiling: facets beyond
+    # the pair whose rings carry a copy of the old junction.
+    for old, new in ((a, a_new), (b, b_new)):
+        if math.hypot(old[0] - new[0], old[1] - new[1]) <= 0.02:
+            continue
+        incident = [
+            k
+            for k, poly in enumerate(base)
+            if k not in (i, j)
+            and poly is not None
+            and not poly.is_empty
+            and any(
+                math.hypot(x - old[0], y - old[1]) <= 0.05
+                for x, y in poly.exterior.coords
+            )
+        ]
+        redealt = _junction_redeal(polys, source, old, new, incident)
+        if redealt is None:
+            return None
+        polys = redealt
+    result: list[Polygon] = []
+    for k, poly in enumerate(polys):
+        cand = _clean_chosen_facet(poly, reference[k])
+        if cand is None:
+            return None
+        result.append(cand)
+    for x in range(len(result)):
+        for y in range(x + 1, len(result)):
+            if result[x].intersection(result[y]).area > 1e-6:
+                return None
+    return result
+
+
+def _choose_chain_curves(
+    polygons: list[Polygon],
+    base: list[Polygon],
+    legacy: list[Polygon],
+    seam_guard: dict[str, Any],
+    before: dict[tuple[int, int], float],
+) -> list[Polygon] | None:
+    """Stage AH (item 1): the three-way chain choice over the
+    AF/AG composed tiling (see the block note above). Returns
+    the chosen tiling when a judged, gate-clean improvement
+    exists; None keeps the composed candidate unchanged."""
+    try:
+        return _choose_chain_curves_inner(
+            polygons, base, legacy, seam_guard, before
+        )
+    except Exception:  # noqa: BLE001 — the choice never breaks emission
+        return None
+
+
+def _choose_chain_curves_inner(
+    polygons: list[Polygon],
+    base: list[Polygon],
+    legacy: list[Polygon],
+    seam_guard: dict[str, Any],
+    before: dict[tuple[int, int], float],
+) -> list[Polygon] | None:
+    planes = seam_guard["planes"]
+    pitches = seam_guard["pitches"]
+    points = seam_guard.get("points")
+    step_from_index = seam_guard.get("step_from_index")
+    curved = seam_guard.get("curved")
+    gate = _DRAWING_QUALITY_SEAM_GATE_M
+    sources = {"input": polygons, "legacy": legacy}
+    source_neighbours = {
+        name: _segment_neighbours(rings) for name, rings in sources.items()
+    }
+    input_totals, _input_classes = _site_stamp_totals(polygons, seam_guard)
+
+    def scores_of(rings):
+        return _tiling_seam_pair_scores(
+            rings, planes, pitches, points,
+            step_from_index=step_from_index, curved=curved,
+        )
+
+    current = base
+    current_neighbours = _segment_neighbours(current)
+    current_scores = scores_of(current)
+    current_totals, current_classes = _site_stamp_totals(current, seam_guard)
+    current_excess = _totals_excess_by_class(current_totals, input_totals)
+    current_v = sum(current_excess[cls] for cls in sorted(current_excess))
+    budget = [700]
+
+    def supported_better(pair, src_name):
+        cand = _border_support_cost(
+            sources[src_name], source_neighbours[src_name],
+            pair, planes, points,
+        )
+        now = _border_support_cost(
+            current, current_neighbours, pair, planes, points
+        )
+        return cand is not None and now is not None and cand < now
+
+    def judge(cand, pair, src_name, phase):
+        budget[0] -= 1
+        if budget[0] < 0:
+            return None
+        if _shared_edge_extract(cand) is None:
+            return None
+        cand_scores = scores_of(cand)
+        if _seam_pair_worsenings(before, cand_scores):
+            return None
+        support: list = []
+
+        def support_once():
+            if not support:
+                support.append(supported_better(pair, src_name))
+            return support[0]
+
+        for p, s in cand_scores.items():
+            if phase == "T" and s > gate and s > current_scores.get(p, 0.0):
+                return None
+            ref = current_scores.get(p, before.get(p, 0.0))
+            if s > ref + 1e-9 and not (
+                support_once() and s <= gate and s <= before.get(p, 0.0)
+            ):
+                return None
+            if s > gate and p not in current_scores and s > before.get(p, 0.0):
+                return None
+        cand_totals, _cc = _site_stamp_totals(cand, seam_guard)
+        cand_excess = _totals_excess_by_class(cand_totals, input_totals)
+        for cls, over in cand_excess.items():
+            if over > current_excess.get(cls, 0.0) + 1e-9 and not support_once():
+                return None
+        cand_v = sum(cand_excess[cls] for cls in sorted(cand_excess))
+        return (cand_scores, cand_totals, cand_excess, cand_v)
+
+    def units():
+        chains = _chain_graph_map(current)
+        out = []
+        for pair in sorted(chains):
+            for verts in chains[pair]:
+                out.append((pair, verts))
+        for pair in sorted(current_classes):
+            if pair in chains:
+                continue
+            i, j = pair
+            runs = _attributed_border_runs(
+                current_neighbours[i], len(_ring_coords(current[i])), j
+            )
+            if runs:
+                start, end = max(runs, key=lambda r: r[1] - r[0])
+                ring = [
+                    (float(x), float(y))
+                    for x, y in current[i].exterior.coords
+                ][:-1]
+                n = len(ring)
+                if end - start >= n:
+                    verts = list(ring)
+                else:
+                    verts = [
+                        ring[(start + t) % n]
+                        for t in range(end - start + 1)
+                    ]
+                out.append((pair, verts))
+        return out
+
+    def span_key(pair, verts):
+        return (
+            pair,
+            tuple(round(v, 1) for v in verts[0]),
+            tuple(round(v, 1) for v in verts[-1]),
+        )
+
+    chosen: list = []
+    locked: set = set()
+    # Phase S: pairs the composition leaves over gate.
+    for pair in sorted(
+        p for p, s in current_scores.items() if s > gate
+    ):
+        for upair, verts in [u for u in units() if u[0] == pair]:
+            done = False
+            for src_name in ("legacy", "input"):
+                for side in ("i", "j"):
+                    cand = _swap_border_span(
+                        polygons, current, pair, verts,
+                        sources[src_name], side,
+                    )
+                    if cand is None:
+                        continue
+                    judged = judge(cand, pair, src_name, "S")
+                    if judged is None:
+                        continue
+                    cand_scores, cand_totals, cand_excess, cand_v = judged
+                    if cand_scores[pair] <= gate:
+                        current = cand
+                        current_scores = cand_scores
+                        current_totals = cand_totals
+                        current_excess = cand_excess
+                        current_v = cand_v
+                        current_neighbours = _segment_neighbours(current)
+                        _unused, current_classes = _site_stamp_totals(
+                            current, seam_guard
+                        )
+                        chosen.append((pair, src_name, side))
+                        locked.add(span_key(pair, verts))
+                        done = True
+                        break
+                if done:
+                    break
+            if done:
+                break
+    # Phase T: the totals greedy — most-violated class first,
+    # then the largest excess reduction; one choice per span.
+    for _round in range(14):
+        if budget[0] <= 0:
+            break
+        best = None
+        for pair, verts in units():
+            i, j = pair
+            if i >= len(current) or j >= len(current):
+                continue
+            if span_key(pair, verts) in locked:
+                continue
+            pair_excess = current_excess.get(current_classes.get(pair), 0.0)
+            for src_name in ("input", "legacy"):
+                cand = _swap_border_span(
+                    polygons, current, pair, verts,
+                    sources[src_name], "i",
+                )
+                if cand is None:
+                    continue
+                judged = judge(cand, pair, src_name, "T")
+                if judged is None:
+                    continue
+                cand_scores, cand_totals, cand_excess, cand_v = judged
+                if cand_v < current_v - 0.5:
+                    key = (pair_excess, current_v - cand_v)
+                    if best is None or key > best[0]:
+                        best = (
+                            key, cand, cand_scores, cand_totals,
+                            cand_excess, cand_v, pair, verts, src_name,
+                        )
+        if best is None:
+            break
+        (
+            _key, current, current_scores, current_totals,
+            current_excess, current_v, pair, verts, src_name,
+        ) = best
+        current_neighbours = _segment_neighbours(current)
+        _unused, current_classes = _site_stamp_totals(current, seam_guard)
+        chosen.append((pair, src_name, "i"))
+        locked.add(span_key(pair, verts))
+    if not chosen:
+        return None
+    if any(s > gate for s in current_scores.values()):
+        _attempt_trace(
+            "chain choice refused: pairs remain over gate "
+            f"{ {p: round(s, 3) for p, s in current_scores.items() if s > gate} }"
+        )
+        return None
+    _attempt_trace(
+        "chain choice accepted: "
+        f"{[(p, src, side) for p, src, side in chosen]}; "
+        f"totals excess {current_v:.1f} ft; scores "
+        f"{ {p: round(s, 3) for p, s in sorted(current_scores.items())} }"
+    )
+    return current
 
 
 def _condition_polygons_for_emission(
@@ -5313,9 +6182,25 @@ def _condition_polygons_for_emission(
                     # verified ships; any refusal falls through
                     # to the legacy fallback below, today's
                     # behaviour for that attempt.
+                    # Stage AH (item 1): the chain choice reads
+                    # the legacy fallback's tiling as its third
+                    # curve source; compute it at most once and
+                    # share it with the composition.
+                    _legacy_cache: list = []
+
+                    def _legacy_supplier():
+                        if not _legacy_cache:
+                            _legacy_cache.append(
+                                _legacy_condition_polygons(
+                                    polygons, island_form_limit
+                                )
+                            )
+                        return _legacy_cache[0]
+
                     _composed = _compose_conditioned_tiling(
                         polygons, tiling, _before, _after,
                         seam_guard,
+                        legacy_supplier=_legacy_supplier,
                     )
                     if _composed is not None:
                         return (
