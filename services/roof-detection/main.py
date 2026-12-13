@@ -5363,6 +5363,20 @@ def _condition_polygons_for_emission(
                     return tiling
             else:
                 return _shared_edge_extract_verified(tiling) or tiling
+    return _legacy_condition_polygons(polygons, island_form_limit)
+
+
+def _legacy_condition_polygons(
+    polygons: list[Polygon],
+    island_form_limit: int | None = None,
+) -> list[Polygon]:
+    """The legacy per-facet emission passes (sparsify, conflate,
+    largest-first overlap resolution, tidy, per-facet guard with
+    the Stage Z clipped restore), extracted verbatim from
+    _condition_polygons_for_emission's fallthrough (Stage AH:
+    extraction only, no behaviour change) so the emission
+    composition can also read the legacy tiling as a measured
+    chain-curve source at a guard-refusal site."""
     originals = list(polygons)
     # A single pass, in a fixed order — deliberately NOT a loop.
     # Sparsify and conflate first (they only move or drop vertices),
