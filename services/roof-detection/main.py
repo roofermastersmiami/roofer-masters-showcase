@@ -26113,23 +26113,33 @@ def _redeal_split_borders_on_plane_lines(
     labelled attempt.
 
     The DSM labelling deals territory cell by cell (residual
-    argmin + Potts smoothing), so a border between a split-born
-    fan facet and its neighbour follows the raster front wherever
-    a third plane nearly ties — at Miramar the (9,10) border grows
-    from 4.5 m of near-line border in the fitted partition to
-    11.8 m of raster border at mean 0.917 m off the pair's line in
-    the labelled tiling, and the surgery's correctors refuse the
-    bent staircase it leaves (Stage AA item 2). The consultation's
-    labelling discipline — labels propose, plane lines bound —
-    applied where the defect is born: for every pair of regions
-    sharing a border where at least one side is a split-born
-    (fan) fitted facet, the pair's union is re-dealt by the two
-    planes' intersection line, each side keeping the half-plane
-    its own centroid sits on (Stage AA's re-cut construction,
-    moved from the adjudicated partition — where Stage AA proved
-    it cannot fire, the siblings holding 2.85/2.41 m2 there with
-    no scored chain — to the labelled regions, where the chains
-    the certifier scores actually live).
+    argmin + Potts smoothing), so a border follows the raster
+    front wherever a third plane nearly ties — at Miramar the
+    (9,10) border grows from 4.5 m of near-line border in the
+    fitted partition to 11.8 m of raster border at mean 0.917 m
+    off the pair's line in the labelled tiling, and the surgery's
+    correctors refuse the bent staircase it leaves (Stage AA
+    item 2). The consultation's labelling discipline — labels
+    propose, plane lines bound — applied where the defect is
+    born: a scored pair whose border the certifier's ruler itself
+    places over the seam gate (or that touches a split-born fan
+    facet) has its union re-dealt by the two planes' intersection
+    line, each side keeping the half-plane its own centroid sits
+    on (Stage AA's re-cut construction, moved from the
+    adjudicated partition — where Stage AA proved it cannot
+    fire — to the labelled regions, where the chains the
+    certifier scores actually live).
+
+    Ground truth recorded while building this (Stage AB diag,
+    Miramar split-on): the first fit's split fires on the WEST
+    flat section (siblings at (-10.96,-0.21)/(-11.6,0.52),
+    near-flat planes), and NO split-born facet survives the
+    scout refit into the shipped fit — the shipped fan facets
+    are greedy facets, and facet 9 is a compromise plane over
+    two fan surfaces. Split-birth therefore cannot be the
+    trigger in the shipped fit; the certifier's own failure
+    signal (an over-gate pair score) is, with split-born pairs
+    always eligible when they do reach a shipped fit.
 
     Every accepted deal is judged by the materiality no-worse
     guard (_seam_pair_worsenings, the certifier's ruler through
@@ -26142,15 +26152,13 @@ def _redeal_split_borders_on_plane_lines(
     leaves the input regions untouched — the attempt's other
     machinery is the fallback, as everywhere in this path.
     """
-    if not split_groups or points is None:
+    if points is None:
         return regions
     split_born = {
         i
-        for i, group in enumerate(split_groups[:n_fitted])
+        for i, group in enumerate((split_groups or [])[:n_fitted])
         if group is not None
     }
-    if not split_born:
-        return regions
     curved = curved or {}
     work = list(regions)
     try:
@@ -26161,15 +26169,16 @@ def _redeal_split_borders_on_plane_lines(
     except Exception:  # noqa: BLE001 — the deal never breaks the attempt
         return regions
     pairs: list[tuple[int, int]] = []
-    for i in sorted(split_born):
-        if i >= len(work):
+    for key, score in sorted(before.items()):
+        i, j = key
+        if i in curved or j in curved:
             continue
-        for j in range(len(work)):
-            if j == i or i in curved or j in curved:
-                continue
-            key = (min(i, j), max(i, j))
-            if key in before and key not in pairs:
-                pairs.append(key)
+        if score > 0.30 or i in split_born or j in split_born:
+            pairs.append(key)
+    _attempt_trace(
+        f"fan-border line deal: split-born {sorted(split_born)}, "
+        f"eligible pairs {pairs}"
+    )
     for i, j in sorted(pairs):
         try:
             poly_i, poly_j = work[i], work[j]
