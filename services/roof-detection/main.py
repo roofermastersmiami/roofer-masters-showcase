@@ -4588,6 +4588,25 @@ def _compose_conditioned_tiling(
     after: dict[tuple[int, int], float],
     seam_guard: dict[str, Any],
 ) -> list[Polygon] | None:
+    """Defensive wrapper: a composition failure is a refusal
+    (None — the caller keeps the legacy fallback), never an
+    exception into the guard, whose own except path would ship
+    the very conditioned tiling the guard refused."""
+    try:
+        return _compose_conditioned_tiling_inner(
+            polygons, tiling, before, after, seam_guard
+        )
+    except Exception:  # noqa: BLE001 — composition never breaks emission
+        return None
+
+
+def _compose_conditioned_tiling_inner(
+    polygons: list[Polygon],
+    tiling: list[Polygon],
+    before: dict[tuple[int, int], float],
+    after: dict[tuple[int, int], float],
+    seam_guard: dict[str, Any],
+) -> list[Polygon] | None:
     """Stage AF (item 1): per-pair emission composition.
 
     Stage AE's frame trace (fix50) found Miramar split-on's
@@ -4623,12 +4642,15 @@ def _compose_conditioned_tiling(
     composition round leaves some OTHER pair worsened (the
     known hazard is the triple junction, where reverted and
     kept borders meet), those pairs join the revert set and
-    the composition retries; the loop is bounded, and any
-    failure at any step refuses the composition wholesale —
-    the caller keeps today's behaviour (the legacy fallback)
-    for that attempt. Nothing here lowers a bar: the composed
-    tiling ships only when it is strictly a guard-ACCEPTED
-    tiling, which the wholesale path failed to produce."""
+    the composition retries; a pair that stays worsened with
+    its own strips reverted escalates the revert to a whole
+    facet's contested territory (see the ladder at the loop);
+    the loop is bounded, and any failure at any step refuses
+    the composition wholesale — the caller keeps today's
+    behaviour (the legacy fallback) for that attempt. Nothing
+    here lowers a bar: the composed tiling ships only when it
+    is strictly a guard-ACCEPTED tiling, which the wholesale
+    path failed to produce."""
     from shapely.ops import unary_union
 
     n = len(polygons)
@@ -4653,13 +4675,21 @@ def _compose_conditioned_tiling(
                     return None
     # Contested cells: inter[(j, k)] is the ground input facet
     # j owns that the conditioned tiling assigns to facet k.
+    # Strips at or below the partition premise's own tolerance
+    # (1e-6 m2, the overlap bound checked above) are overlay
+    # residue — hairline needles where the two tilings' borders
+    # run a micron apart (measured at Miramar: a 6.3 m needle
+    # of ~1e-6 m2 between facets 5 and 4 whose union split
+    # facet 5's swap into a real polygon plus a zero-area
+    # part) — not territory either tiling assigns; they keep
+    # the conditioned assignment by default.
     inter: dict[tuple[int, int], Any] = {}
     for j in range(n):
         for k in range(n):
             if j == k:
                 continue
             overlap = polygons[j].intersection(tiling[k])
-            if not overlap.is_empty and overlap.area > 1e-9:
+            if not overlap.is_empty and overlap.area > 1e-6:
                 inter[(j, k)] = overlap
     # Ground the conditioned tiling dropped entirely (outside
     # its union): it stays with its input owner when the union
@@ -4670,7 +4700,96 @@ def _compose_conditioned_tiling(
         polygons[k].difference(union_conditioned) for k in range(n)
     ]
 
-    def build(reverted: set[tuple[int, int]]) -> list[Polygon] | None:
+    def polygonal_solid(geom: Any) -> Polygon | None:
+        """The polygonal part of a strip-swap result. The two
+        tilings share long coincident border stretches, so
+        their overlay strips — and the swaps built from them —
+        carry zero-area LineString/Point residue where borders
+        touch (measured at Miramar: facet 0's swap result is
+        its 139.49 m2 polygon plus two line parts of area 0).
+        That residue is not territory and dropping it loses
+        nothing; a second REAL lobe (area over the strip
+        threshold) is a disconnected facet and refuses."""
+        if geom is None or geom.is_empty:
+            return None
+        if geom.geom_type == "Polygon":
+            return geom
+        parts: list[Polygon] = []
+
+        def collect(node: Any) -> None:
+            if node.geom_type == "Polygon":
+                if node.area > 1e-6:
+                    parts.append(node)
+            elif hasattr(node, "geoms"):
+                for child in node.geoms:
+                    collect(child)
+
+        collect(geom)
+        if len(parts) != 1:
+            return None
+        return parts[0]
+
+    def drop_collinear_vertices(polygon: Polygon) -> Polygon:
+        """Drop exterior vertices that lie ON the chord of their
+        neighbours (perpendicular distance at numerical zero).
+        The composed ring inherits both tilings' vertex sets
+        along different stretches — the input's collinear
+        staircase runs alone put Miramar's facet 0 at 99 points
+        against the 96 cap — and a vertex on its neighbours'
+        chord carries no geometry: removing it changes neither
+        the facet's territory nor any border's point set, on
+        either side of a shared border. Anything beyond
+        numerical zero would MOVE a border and is not done
+        here. Holes are carried untouched (the ring cap the
+        conditioner enforces counts the exterior)."""
+        ring = _ring_coords(polygon)
+        if len(ring) <= 4:
+            return polygon
+        kept = ring
+        for _pass in range(4):
+            n = len(kept)
+            if n <= 4:
+                break
+            drop: set[int] = set()
+            for i in range(n):
+                ax, ay = kept[i - 1]
+                bx, by = kept[i]
+                cx, cy = kept[(i + 1) % n]
+                vx, vy = cx - ax, cy - ay
+                chord = math.hypot(vx, vy)
+                if chord == 0.0:
+                    continue
+                deviation = abs(
+                    vx * (by - ay) - vy * (bx - ax)
+                ) / chord
+                if deviation <= 1e-9:
+                    drop.add(i)
+            if not drop or len(kept) - len(drop) < 4:
+                break
+            kept = [
+                point for i, point in enumerate(kept) if i not in drop
+            ]
+        if len(kept) == len(ring):
+            return polygon
+        candidate = Polygon(
+            kept,
+            holes=[
+                list(interior.coords)
+                for interior in polygon.interiors
+            ],
+        )
+        if (
+            candidate.is_empty
+            or not candidate.is_valid
+            or abs(candidate.area - polygon.area) > 1e-6
+        ):
+            return polygon
+        return candidate
+
+    def build(
+        reverted: set[tuple[int, int]],
+        reverted_facets: set[int],
+    ) -> list[Polygon] | None:
         composed: list[Polygon] = []
         for k in range(n):
             geom: Any = tiling[k]
@@ -4678,24 +4797,42 @@ def _compose_conditioned_tiling(
                 if j == k:
                     continue
                 pair = (j, k) if j < k else (k, j)
-                if pair not in reverted:
+                if (
+                    pair not in reverted
+                    and j not in reverted_facets
+                    and k not in reverted_facets
+                ):
                     continue
                 if (j, k) in inter:
                     geom = geom.difference(inter[(j, k)])
                 if (k, j) in inter:
                     geom = geom.union(inter[(k, j)])
-            if not input_only[k].is_empty:
-                joined = geom.union(input_only[k])
-                if joined.geom_type == "Polygon" and joined.is_valid:
-                    geom = joined
-            if geom.geom_type != "Polygon":
+            raw_type = geom.geom_type
+            solid = polygonal_solid(geom)
+            if solid is not None and not input_only[k].is_empty:
+                # Ground the conditioned tiling dropped stays
+                # with its input owner when it joins the facet
+                # as one polygon; a disconnected sliver is left
+                # out (it is outside the conditioned domain the
+                # guard already judged), never dealt elsewhere.
+                joined = polygonal_solid(geom.union(input_only[k]))
+                if joined is not None and joined.is_valid:
+                    solid = joined
+            if solid is None:
                 # A strip swap that disconnects a facet (or
                 # leaves it a multipolygon) is not a tiling the
                 # emission may ship; refuse the composition
                 # wholesale rather than drop the lost lobe.
+                _attempt_trace(
+                    "emission composition build: facet "
+                    f"{k} strip swap leaves a {raw_type} "
+                    "with no single polygonal solid"
+                )
                 return None
-            geom = _strip_ring_excursions(
-                _dedupe_ring_points(_repaired_polygon(geom))
+            geom = drop_collinear_vertices(
+                _strip_ring_excursions(
+                    _dedupe_ring_points(_repaired_polygon(geom))
+                )
             )
             if (
                 geom.is_empty
@@ -4705,6 +4842,13 @@ def _compose_conditioned_tiling(
                 < MIN_FACET_REMAINING_FRACTION * polygons[k].area - 1e-9
                 or geom.area > 1.10 * polygons[k].area + 1e-9
             ):
+                _attempt_trace(
+                    "emission composition build: facet "
+                    f"{k} fails the destruction bounds (area "
+                    f"{geom.area:.3f} vs input "
+                    f"{polygons[k].area:.3f}, valid="
+                    f"{geom.is_valid}, type={geom.geom_type})"
+                )
                 return None
             # The conditioned tiling's own ring limits (the
             # within_limits discipline of
@@ -4712,45 +4856,100 @@ def _compose_conditioned_tiling(
             # contract the emission must satisfy.
             ring = _ring_coords(geom)
             if len(ring) > EMISSION_MAX_RING_POINTS:
+                _attempt_trace(
+                    "emission composition build: facet "
+                    f"{k} ring has {len(ring)} points, over "
+                    f"the {EMISSION_MAX_RING_POINTS} cap"
+                )
                 return None
             for a, b in zip(ring, ring[1:] + ring[:1]):
                 if math.hypot(a[0] - b[0], a[1] - b[1]) == 0.0:
+                    _attempt_trace(
+                        "emission composition build: facet "
+                        f"{k} ring has a zero-length segment"
+                    )
                     return None
             composed.append(geom)
         # The composed set must itself be a partition.
         for i in range(n):
             for j in range(i + 1, n):
                 if composed[i].intersection(composed[j]).area > 1e-6:
+                    _attempt_trace(
+                        "emission composition build: facets "
+                        f"{i}/{j} overlap by "
+                        f"{composed[i].intersection(composed[j]).area:.6f} m2"
+                    )
                     return None
         return composed
 
+    # Escalation ladder (Stage AF, measured at Miramar): a
+    # pair's own strip revert restores its border where the
+    # border is one displaced seam chain ((3,11) 0.303 ->
+    # 0.131, (7,8) 0.481 -> 0.200), but on a multi-stretch
+    # border the swapped slivers' outlines manufacture NEW
+    # scored chains ((0,4) 0.775 conditioned -> 2.418 composed)
+    # and a strip's far edge can extend a border past either
+    # tiling's version of it ((0,8) border 4.525 input /
+    # 3.454 conditioned -> 6.182 composed). The next rung
+    # reverts a whole FACET's contested territory: every cell
+    # touching that facet takes its input owner, so the facet
+    # ships its input territory and its border with the
+    # condemned pair is the input border exactly. Escalation
+    # is one facet at a time (the less-contested side first);
+    # a pair still worsened with BOTH facets reverted is an
+    # honest refusal — its composed border is the input
+    # border, so the worsening lives in the chain graph's
+    # segmentation, not in any territory this composition owns.
+    contested_area = [0.0] * n
+    for (j, k), strip in inter.items():
+        contested_area[j] += strip.area
+        contested_area[k] += strip.area
     reverted: set[tuple[int, int]] = set()
+    reverted_facets: set[int] = set()
     current_scores = after
-    for _round in range(6):
+    for _round in range(10):
+        worse = _seam_pair_worsenings(before, current_scores)
         new_pairs = {
             pair
-            for pair in _seam_pair_worsenings(before, current_scores)
+            for pair in worse
             if pair not in reverted
+            and pair[0] not in reverted_facets
+            and pair[1] not in reverted_facets
         }
-        if not new_pairs:
-            # Either the conditioned tiling was already clean
-            # (the caller never composes then) or a composed
-            # round left only pairs already reverted worsened —
-            # reverting them again changes nothing (the
-            # junction-interaction refusal).
+        if new_pairs:
+            reverted |= new_pairs
+        else:
+            escalated = None
+            for pair in sorted(worse):
+                sides = [
+                    facet for facet in pair
+                    if facet not in reverted_facets
+                ]
+                if sides:
+                    escalated = min(
+                        sides, key=lambda f: contested_area[f]
+                    )
+                    reverted_facets.add(escalated)
+                    break
+            if escalated is None:
+                _attempt_trace(
+                    "emission composition refused: pairs "
+                    f"{sorted(worse)} stay worsened with both "
+                    "facets' territory reverted"
+                )
+                return None
             _attempt_trace(
-                "emission composition refused: pairs "
-                f"{sorted(_seam_pair_worsenings(before, current_scores))} "
-                "stay worsened with their own strips reverted"
+                "emission composition escalates: facet "
+                f"{escalated} territory reverts to the input "
+                f"(pairs still worsened: {sorted(worse)})"
             )
-            return None
-        reverted |= new_pairs
-        composed = build(reverted)
+        composed = build(reverted, reverted_facets)
         if composed is None:
             _attempt_trace(
                 "emission composition refused: composed tiling "
                 "failed construction (partition, area or ring "
                 f"limits) with reverted pairs {sorted(reverted)}"
+                f" and facets {sorted(reverted_facets)}"
             )
             return None
         current_scores = _tiling_seam_pair_scores(
@@ -4759,25 +4958,32 @@ def _compose_conditioned_tiling(
             step_from_index=seam_guard.get("step_from_index"),
             curved=seam_guard.get("curved"),
         )
+        _attempt_trace(
+            "emission composition round scores: "
+            f"{ {p: round(s, 3) for p, s in sorted(current_scores.items())} }"
+        )
         if not _seam_pair_worsenings(before, current_scores):
             if _shared_edge_extract(composed) is None:
                 _attempt_trace(
                     "emission composition refused: composed "
                     "tiling failed the shared-edge verifier "
-                    f"(reverted pairs {sorted(reverted)})"
+                    f"(reverted pairs {sorted(reverted)}, "
+                    f"facets {sorted(reverted_facets)})"
                 )
                 return None
             _attempt_trace(
                 "emission composition accepted: reverted pairs "
-                f"{sorted(reverted)} to the input geometry; "
-                "composed tiling is guard-clean and shared-edge "
-                "verified"
+                f"{sorted(reverted)} and facets "
+                f"{sorted(reverted_facets)} to the input "
+                "geometry; composed tiling is guard-clean and "
+                "shared-edge verified"
             )
             return composed
     _attempt_trace(
         "emission composition refused: revert set did not "
-        f"converge (reverted {sorted(reverted)}, pairs still "
-        f"worsened {sorted(_seam_pair_worsenings(before, current_scores))})"
+        f"converge (reverted {sorted(reverted)}, facets "
+        f"{sorted(reverted_facets)}, pairs still worsened "
+        f"{sorted(_seam_pair_worsenings(before, current_scores))})"
     )
     return None
 
