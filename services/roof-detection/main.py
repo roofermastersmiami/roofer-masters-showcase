@@ -6171,6 +6171,18 @@ _SPLIT_MIN_SUB_GRADIENT = 0.004
 # 80.7 deg, 0.037/0.025 — refused on the gradient leg).
 _DISCOVERY_MIN_AZIMUTH_DIFF_DEG = 30.0
 _DISCOVERY_MIN_SUB_GRADIENT = 0.10
+# Stage AC (item 1): the compromise-fission scope rule's misfit
+# floor — the median |residual| of a candidate's own pool against
+# its own plane must reach this before the fission test reads the
+# pool as two surfaces rather than one noisy one. Measured on the
+# validation population (Stage AC diag): every clean over-cap
+# pool medians at most 0.049 m (the corpus's tile noise), the one
+# measured compromise (Miramar's fan proposal) 0.068 m, and the
+# two contaminated NW60 pools 0.082 / 0.091 m — those two are
+# refused by the corner signature's sub-gradient leg instead
+# (their partitions yield a near-flat child, 0.0095 / 0.0063),
+# so no single leg carries the scope decision alone.
+_FISSION_PARENT_RESID_MED_M = 0.05
 
 
 def _sub_candidate_acceptable(
@@ -6430,6 +6442,196 @@ def _split_fitted_candidate(
         built["_split_group"] = group
         out.extend(
             _split_fitted_candidate(
+                built, footprint, fit_clip_m, depth + 1, _group=group
+            )
+        )
+    return out
+
+
+def _fission_compromise_candidate(
+    candidate: dict[str, Any],
+    footprint: Polygon | None,
+    fit_clip_m: float,
+    depth: int = 0,
+    _group: Any = None,
+) -> list[dict[str, Any]]:
+    """Stage AC (item 1): fission of a COMPROMISE candidate — one
+    plane the fit built over two real surfaces, above the fan
+    split's parent cap.
+
+    The measured case (Miramar, Stage AB): the scout refit's
+    proposal generator earns a single label over the fan's front
+    assembly — plane (-0.117, 0.114), a 28.6 m^2 hull — because
+    the two fan surfaces under it deviate from their average by
+    less than the proposal tight band over most of the cluster.
+    The compromise plane's intersection lines with its neighbours
+    fall outside the shared frontages, so no border deal can seat
+    its seams (the (9,10) chain ships 0.900 m off its crease);
+    the facet must be fissioned at fit level, where its points
+    still are.
+
+    The fission is applied to PROPOSAL candidates only (in
+    _fit_facets, under the fan-split flag): the greedy path's
+    12 m^2 cap stays exactly as it was — the measured greedy
+    population contains a sparse Francisco pool whose partition
+    passes every leg below (87 pts over 35.3 m^2, azimuths
+    107 deg apart), and fissioning greedy candidates is a
+    different stage's question. The fan split's cap binds the
+    FAN path for NW60's lesson (a 17.1 m^2 column-contaminated
+    candidate split and re-dealt its whole house); the
+    fission's scope rule is therefore not a larger cap but the
+    compromise's own evidence, every leg measured on the
+    validation population (Stage AC diag, both fits, all ten
+    houses):
+
+    * MISFIT: the parent plane fails its own pool — median
+      |residual| >= _FISSION_PARENT_RESID_MED_M. Clean pools
+      median <= 0.049 m; the compromise 0.068 m.
+    * CORNER SIGNATURE (Stage AB's discovery discipline): the
+      normals partition's two tight refits diverge by
+      >= _DISCOVERY_MIN_AZIMUTH_DIFF_DEG, both sub-gradients
+      >= _DISCOVERY_MIN_SUB_GRADIENT, and the parent gradient
+      >= the same floor. The legs were validated against the
+      whole over-cap population, greedy pools included: NW60's
+      contaminated pools pass the misfit leg (0.082 / 0.091 m)
+      and are refused HERE (each partition yields one near-flat
+      child, gradients 0.0095 / 0.0063 — a slope plus an
+      artefact sheet, not two slopes); Hialeah's flat-parent
+      contamination (parent gradient 0.021) is refused by the
+      parent leg; the clean main slopes by azimuth (<= 14 deg)
+      or misfit (<= 0.049 m). On the proposal population the
+      conjunction fires on exactly one candidate in ten
+      houses: Miramar's compromise.
+    * MDL: the split's unchanged currency must pay for the
+      extra label (gain > _SPLIT_LABEL_COST_POINTS).
+    * CHILDREN: each built child must clear the split's own
+      evidence floors (_sub_candidate_acceptable) — with NO
+      area cap. A fission child's size is bounded by the
+      parent's territory and its own point support, which is
+      the scope rule the NW60 lesson actually teaches: the
+      disaster was never the parent's size, it was admitting
+      children the evidence could not carry.
+
+    Children carry the split-family tag (and the proposal tag
+    when the parent carries it), so the sibling partition, the
+    fragment-merge exemption and the family rank apply exactly
+    as for a fan split; against the rest of the roof the family
+    holds the ground the parent's points support. Recursion
+    depth <= 2, as the split's: a child that is itself still a
+    compromise (Miramar's second fan surface keeps a mixed
+    partition at depth 0) is re-tested by the same legs."""
+    if depth > 2:
+        return [candidate]
+    polygon = candidate["polygon"]
+    cluster = candidate["cluster"]
+    if polygon is None or polygon.is_empty or len(cluster) < 2 * _LAB_SMALL_MIN_POINTS:
+        return [candidate]
+    buffered = polygon.buffer(0.02)
+    pool = np.array(
+        [
+            point
+            for point in cluster
+            if buffered.covers(Point(float(point[0]), float(point[1])))
+        ]
+    )
+    if len(pool) < 2 * _LAB_SMALL_MIN_POINTS:
+        return [candidate]
+    parent_model = candidate["model"]
+    pa, pb = (float(parent_model.coef_[0]), float(parent_model.coef_[1]))
+    pc = float(parent_model.intercept_)
+    parent_resid = np.abs(pool[:, 2] - (pa * pool[:, 0] + pb * pool[:, 1] + pc))
+    if float(np.median(parent_resid)) < _FISSION_PARENT_RESID_MED_M:
+        return [candidate]
+    normals = _local_normals(pool, np.arange(len(pool)))
+    left = _split_by_normals(normals, floor=_LAB_SMALL_MIN_POINTS)
+    if left is None:
+        return [candidate]
+    sides: list[tuple[Any, np.ndarray]] = []
+    for mask in (left, ~left):
+        fitted = _proposal_plane_fit(pool[mask], floor=_LAB_SMALL_MIN_POINTS)
+        if fitted is None:
+            return [candidate]
+        model, inlier_mask = fitted
+        sides.append((model, pool[mask][inlier_mask]))
+    own_resid = np.full(len(pool), np.inf)
+    for model, _inliers in sides:
+        resid = np.abs(pool[:, 2] - model.predict(pool[:, :2]))
+        own_resid = np.minimum(own_resid, resid)
+    tau = PROPOSAL_COST_TAU_M
+    gain = float(
+        np.sum(
+            np.minimum(1.0, (parent_resid / tau) ** 2)
+            - np.minimum(1.0, (own_resid / tau) ** 2)
+        )
+    )
+    if gain <= _SPLIT_LABEL_COST_POINTS:
+        return [candidate]
+    (m1, _), (m2, _) = sides
+    g1 = (float(m1.coef_[0]), float(m1.coef_[1]))
+    g2 = (float(m2.coef_[0]), float(m2.coef_[1]))
+    n1 = math.hypot(*g1)
+    n2 = math.hypot(*g2)
+    parent_grad = math.hypot(pa, pb)
+    if (
+        min(n1, n2) < _DISCOVERY_MIN_SUB_GRADIENT
+        or parent_grad < _DISCOVERY_MIN_SUB_GRADIENT
+    ):
+        _attempt_trace(
+            "compromise fission refused: a sub-plane or the "
+            "parent is too flat to be one of two real slopes "
+            f"(sub-gradients {n1:.3f}/{n2:.3f}, parent "
+            f"{parent_grad:.3f})"
+        )
+        return [candidate]
+    cos_az = (g1[0] * g2[0] + g1[1] * g2[1]) / (n1 * n2)
+    az_diff = math.degrees(
+        math.acos(max(-1.0, min(1.0, cos_az)))
+    )
+    if az_diff < _DISCOVERY_MIN_AZIMUTH_DIFF_DEG:
+        _attempt_trace(
+            "compromise fission refused: sub-plane azimuths "
+            f"{az_diff:.1f} deg apart — one surface, not two"
+        )
+        return [candidate]
+    built_all: list[tuple[dict[str, Any], np.ndarray, Any]] = []
+    for model, inliers in sides:
+        for built in _candidate_from_points(inliers, model, footprint, fit_clip_m):
+            built_all.append((built, inliers, model))
+    if len(built_all) < 2:
+        return [candidate]
+    if any(
+        not _sub_candidate_acceptable(built, inliers, model)
+        for built, inliers, model in built_all
+    ):
+        return [candidate]
+    _attempt_trace(
+        f"compromise fission accepted: pool {len(pool)} pts, "
+        f"parent median resid {float(np.median(parent_resid)):.3f} m, "
+        f"MDL gain {gain:.1f} > {_SPLIT_LABEL_COST_POINTS}, "
+        f"azimuths {az_diff:.1f} deg apart, "
+        f"{len(built_all)} sub-candidates at depth {depth}"
+    )
+    group = _group
+    if group is None:
+        _model = candidate.get("model")
+        _intercept = (
+            float(_model.intercept_)
+            if _model is not None
+            else float(candidate.get("c", 0.0))
+        )
+        group = (
+            round(float(candidate["a"]), 6),
+            round(float(candidate["b"]), 6),
+            round(_intercept, 4),
+            int(candidate["point_count"]),
+        )
+    out: list[dict[str, Any]] = []
+    for built, _inliers, _model in built_all:
+        built["_split_group"] = group
+        if candidate.get("_proposal"):
+            built["_proposal"] = True
+        out.extend(
+            _fission_compromise_candidate(
                 built, footprint, fit_clip_m, depth + 1, _group=group
             )
         )
@@ -7076,6 +7278,31 @@ def _fit_facets(
         {**c, "_proposal": True}
         for c in _merge_fragmented_candidates(_proposals, footprint, fit_clip_m)
     ]
+
+    # Stage AC (item 1): the compromise fission for PROPOSAL
+    # candidates. The fan split above runs on greedy candidates
+    # only, but the measured compromise (Miramar's fan assembly,
+    # Stage AB) is a proposal: the orphan-point generator earned
+    # one label over two fan surfaces. An over-cap proposal
+    # candidate is therefore fission-tested by its own evidence
+    # (see _fission_compromise_candidate); under-cap proposals
+    # and refused fissions pass through unchanged. The children
+    # are born after the proposal merge, so the merge never
+    # re-pools them (their split-family tag would exempt them
+    # anyway), and they keep the proposal tag: a fission child
+    # may still only claim ground the incumbents left
+    # unassigned, exactly as its parent could.
+    if os.getenv("ROOF_FAN_SPLIT") and not os.getenv("ROOF_NO_SPLIT"):
+        proposal_candidates = [
+            refined
+            for cand in proposal_candidates
+            for refined in (
+                _fission_compromise_candidate(cand, footprint, fit_clip_m)
+                if cand["polygon"] is not None
+                and cand["polygon"].area > _SPLIT_MAX_PARENT_AREA_M2
+                else [cand]
+            )
+        ]
 
     if os.getenv("ROOF_STAGE_TRACE"):
         print(
