@@ -26208,16 +26208,53 @@ def _redeal_split_borders_on_plane_lines(
         )
     except Exception:  # noqa: BLE001 — the deal never breaks the attempt
         return regions
+    def _region_median_residual(idx: int, region: Any) -> float | None:
+        """The certifier's facet-evidence statistic, at guard
+        scale: median |residual| of the points inside the region
+        (eroded by the quality ruler's own erosion) against the
+        facet's plane; None when the region holds too few points
+        to judge."""
+        if region is None or region.is_empty:
+            return None
+        core = region.buffer(-_DRAWING_QUALITY_FACET_EROSION_M)
+        if core.is_empty:
+            core = region
+        inside = contains_xy(core, points[:, 0], points[:, 1])
+        if int(inside.sum()) < _DRAWING_QUALITY_MIN_FACET_POINTS:
+            return None
+        a, b, c = planes[idx]
+        res = np.abs(
+            points[inside, 2]
+            - (a * points[inside, 0] + b * points[inside, 1] + c)
+        )
+        return float(np.median(res))
+
     pairs: list[tuple[int, int]] = []
     for key, score in sorted(before.items()):
         i, j = key
         if i in curved or j in curved:
             continue
+        # Eligibility (Stage AB, contained): the deal exists for
+        # DISCOVERY territory — a border incident to a discovered
+        # or split-born facet, whose raster dealing is this
+        # stage's named defect. A border between two fitted
+        # facets is the surgery correctors' domain, and re-dealing
+        # it wholesale overruns their evidence rulings (measured:
+        # Heron's fitted (0,2) deal reclassified a whole section
+        # out of the headline — a closed, evidence-bounded chain
+        # 'fixed' by moving territory its points do not support).
+        incident_discovery = (
+            i >= n_fitted or j >= n_fitted
+            or i in split_born or j in split_born
+        )
+        if not incident_discovery:
+            continue
         if score > 0.30 or i in split_born or j in split_born:
             pairs.append(key)
     _attempt_trace(
         f"fan-border line deal: split-born {sorted(split_born)}, "
-        f"eligible pairs {pairs}"
+        f"eligible pairs {pairs}, n_fitted {n_fitted}, "
+        f"n_regions {len(work)}"
     )
     for i, j in sorted(pairs):
         try:
@@ -26313,6 +26350,45 @@ def _redeal_split_borders_on_plane_lines(
                 key in after
                 and after[key] < before[key] - 0.05
             )
+            # Point-evidence acceptance (Stage AB, contained):
+            # the border ruler alone approved deals whose dealt
+            # territory the points refute (NW60: the (0,4)/(3,4)
+            # deals grew the discovered facet over the unassigned
+            # island's ground and shipped a facet its own plane
+            # leaves at 0.958 m median residual). A deal stands
+            # only if BOTH sides' points still explain the dealt
+            # territory: neither side's in-region median residual
+            # may cross the certifier's 0.30 m facet gate, nor
+            # worsen materially against its pre-deal value.
+            if not worse and improved:
+                med_before_i = _region_median_residual(i, saved_i)
+                med_before_j = _region_median_residual(j, saved_j)
+                med_after_i = _region_median_residual(i, new_i)
+                med_after_j = _region_median_residual(j, new_j)
+                evidence_fail = any(
+                    med_after is not None
+                    and (
+                        med_after
+                        > _DRAWING_QUALITY_FACET_RESIDUAL_GATE_M
+                        or (
+                            med_before is not None
+                            and med_after > med_before + 0.05
+                        )
+                    )
+                    for med_before, med_after in (
+                        (med_before_i, med_after_i),
+                        (med_before_j, med_after_j),
+                    )
+                )
+                if evidence_fail:
+                    worse = [key]
+                    _attempt_trace(
+                        "fan-border line deal refused by the "
+                        "point-evidence check (pair "
+                        f"{key}: median residuals "
+                        f"{med_before_i}->{med_after_i} / "
+                        f"{med_before_j}->{med_after_j})"
+                    )
             if worse or not improved:
                 if key not in after:
                     _attempt_trace(
