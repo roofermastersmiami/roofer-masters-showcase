@@ -10690,19 +10690,19 @@ _STEP_LINE_MIN_DIST_M = 3.0    # and the intersection line must
                                # border sample (the Phase 3
                                # prototype's invented-adjacency
                                # distance, inverted)
-# STEP FACETS ARE HELD (owner decision, 2026-11-28, after the
-# Phase 5e gate): a discovered facet admitted by the Phase 5c/5d
-# passes whose border is a step pair does not ship yet. The one
-# measured admission (Ave148) reshuffled multipart resolution of
-# its fragmented host facet and moved the drawing's eave/rake
-# totals away from the pro report; the facet stays held until
-# multipart resolution is stable under step-facet admission. The
-# hold lives in the arbitration (_labelled_attempt_once computes
-# `admits_step_facet`; _labelled_drawing_attempt treats such
-# attempts as ineligible). The step CLASSIFICATION above still
-# applies to a discovered facet's border when one ships as part
-# of the baseline (Phase 4) facet set; fitted~fitted pairs keep
-# their chord-test class (see _graph_edge_totals).
+# STEP FACETS WERE HELD (owner decision, 2026-11-28, after the
+# Phase 5e gate) — HOLD LIFTED by the owner 2026-12-12 (Fredy,
+# 21:14 EST), after the Stage AA experiment measured the lift on
+# the rebuild stack as a genuine Ave148 improvement. A discovered
+# facet admitted by the Phase 5c/5d passes whose border is a step
+# pair ships on the same terms as any other admission: the MDL /
+# evidence bars that admitted it are unchanged, and the ladder's
+# ranking alone arbitrates. `_labelled_attempt_once` still
+# computes `admits_step_facet` as a recorded stat. The step
+# CLASSIFICATION above applies to a discovered facet's border
+# when one ships; fitted~fitted pairs keep their chord-test
+# class (see _graph_edge_totals). The 0.05 step gradient cap is
+# a SEPARATE gate and was NOT lifted.
 # Junction clusters — a Phase 5e mechanism that was BUILT,
 # MEASURED, and deliberately NOT shipped; the record lives here
 # so the next phase does not rebuild it blind. Where a junction's
@@ -26131,22 +26131,18 @@ def _labelled_attempt_once(
     ) = _resolve_multipart_regions(
         labelled["regions"], plane_models=ext_planes, points=points
     )
-    # Phase 5e HOLD (owner decision, 2026-11-28): a STEP FACET
-    # admitted by the arbitrated passes does not ship yet. A step
-    # facet is a split/boundary/curved admission whose border with
-    # another facet is a step pair — near-parallel planes offset
-    # along the whole border, the surfaces never meeting (Ave148's
-    # split facet sits +1.19 m over the slope it crosses). The
-    # facet is real, but admitting it redraws its host's territory
-    # through multipart resolution: on Ave148 the fragmented
-    # crossing facet (9 raw parts) resolved 24.3 -> 15.2 m2, the
-    # step facet picked up outline frontage the raw tiling gives
-    # to another facet, and the drawing's eave/rake totals moved
-    # AWAY from the pro report. Until multipart resolution is
-    # stable under a step facet's admission, the arbitration
-    # treats any attempt that admits one as ineligible and ships
-    # the best rung without one. Phase 4 discovery facets are the
-    # baseline facet set — never arbitrated, never held.
+    # Phase 5e step-facet signature (the hold itself was LIFTED
+    # by the owner 2026-12-12 — see _labelled_drawing_attempt):
+    # a step facet is a split/boundary/curved admission whose
+    # border with another facet is a step pair — near-parallel
+    # planes offset along the whole border, the surfaces never
+    # meeting (Ave148's split facet sits +1.19 m over the slope
+    # it crosses). The signature is still computed and recorded
+    # in the attempt's stats (`admits_step_facet`): it names the
+    # admissions whose borders take the step classification, and
+    # it is the audit trail for the owner's decision. Phase 4
+    # discovery facets are the baseline facet set — never
+    # arbitrated.
     tiling_stats = labelled["stats"]
     n_arbitrated = (
         int(tiling_stats.get("split", 0))
@@ -26358,12 +26354,14 @@ def _labelled_drawing_attempt(
     weaken the hull fallback. Houses with no Phase 5c admissions
     never pay for the ladder.
 
-    Phase 5e hold: an attempt that admits a step facet (see
-    _labelled_attempt_once's `admits_step_facet`) is INELIGIBLE,
-    however it scores — step facets do not ship until multipart
-    resolution is stable under their admission. The Phase 4 rung
-    admits no arbitrated facet, so it is always eligible and the
-    ladder always has a candidate when any attempt succeeds."""
+    Phase 5e hold — LIFTED (owner decision, Fredy, 2026-12-12
+    21:14 EST): an attempt that admits a step facet (see
+    _labelled_attempt_once's `admits_step_facet`) competes on
+    the ladder's ranking like any other; the hold that made
+    such attempts ineligible from 2026-11-28 to 2026-12-12 no
+    longer applies. The Phase 4 rung admits no arbitrated
+    facet, so the ladder always has a candidate when any
+    attempt succeeds."""
     try:
         full = _labelled_attempt_once(
             fitted_polygons, plane_models, pitches, facet_areas_sqft,
@@ -26406,12 +26404,18 @@ def _labelled_drawing_attempt(
             )
 
         def eligible(candidate):
-            # The step-facet hold: an attempt admitting a step
-            # facet is not a shipping candidate (see the hold note
-            # in _labelled_attempt_once).
-            return not candidate[2]["stats"].get(
-                "admits_step_facet", False
-            )
+            # Phase 5e hold LIFTED (owner decision, Fredy,
+            # 2026-12-12 21:14 EST: "Lift the hold — Ave148
+            # improves, keep working on the rest"): an attempt
+            # admitting a step facet is a shipping candidate like
+            # any other, judged by the ladder's ranking alone. The
+            # Stage AA hold-lift experiment priced the decision on
+            # this stack (Ave148: the step facet ships, the
+            # unexplained-facet failure clears, worst chain
+            # 0.835 -> 0.421, ledger +3, no other house moves).
+            # The `admits_step_facet` stat is still computed and
+            # recorded — it is evidence, no longer a veto.
+            return True
 
         best = full if eligible(full) else None
         best_key = rung_key(full) if best is not None else None
