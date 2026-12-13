@@ -6350,9 +6350,21 @@ def _split_fitted_candidate(
             # are >= _DISCOVERY_MIN_SUB_GRADIENT — the MDL bar, the
             # support floors and every other split discipline are
             # unchanged, and the fan signature above is untouched.
+            # The PARENT must also be a real slope (same floor):
+            # the average of two slopes is a slope, while a nearly
+            # flat parent whose pool contains steep subs is a flat
+            # surface contaminated by its neighbours' edge points
+            # — measured at Hialeah (parent gradient 0.021, subs
+            # 0.227/0.219, gain 18.7): splitting it carved the
+            # patio section's borders out of the adjacent slopes
+            # and re-dealt the section Fredy's pending ruling owns.
+            # Maria's parent gradient is 0.153; Ballantrae's is
+            # 0.066 (already refused on the sub-gradient leg).
+            parent_grad = math.hypot(pa, pb)
             if (
                 az_diff >= _DISCOVERY_MIN_AZIMUTH_DIFF_DEG
                 and min(n1, n2) >= _DISCOVERY_MIN_SUB_GRADIENT
+                and parent_grad >= _DISCOVERY_MIN_SUB_GRADIENT
             ):
                 _attempt_trace(
                     "fitted-facet split admitted by the discovery "
