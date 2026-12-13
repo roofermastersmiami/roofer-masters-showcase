@@ -5231,8 +5231,10 @@ def _represent_island_facets(
     wire without a schema change on both sides — out of scope here.
 
     Option (b), the honest fallback: an island facet — a facet
-    whose conditioned polygon lies strictly inside a host facet's
-    hole, disjoint from the host and not touching it — is NOT
+    whose conditioned polygon lies inside a host facet's hole,
+    disjoint from the host's territory (floating in a moat of
+    unassigned ground, or filling the hole and touching its
+    ring — Stage AA) — is NOT
     emitted as a facet; its ground stays explicitly UNASSIGNED in
     the tiling accounting (the caller adds its area to
     unassigned_area_sqft). The island is never merged into the
@@ -5255,9 +5257,29 @@ def _represent_island_facets(
                 continue
             if poly.intersection(host).area > 1e-9:
                 continue
-            if poly.distance(host) <= 0.01:
-                continue
-            if Polygon(host.exterior.coords).covers(poly):
+            # Stage AA (item 1): the moat test above originally
+            # also required the island to float clear of the host
+            # (distance > 0.01) — the case it was built on (Maria's
+            # facet 6 across its moat). The hole-FILLING case is
+            # the same representation problem with the moat at
+            # zero width: facets that between them exactly fill a
+            # host's hole, touching its ring on every side
+            # (Ave148 split-on: facets of 2.67 and 6.20 m^2 filling
+            # facet 0's 8.87 m^2 hole exactly). They are just as
+            # unshippable inside the host's exterior-only ring —
+            # the certifier reads the ring as claiming their
+            # ground (8.84 m^2 of overlap) — so the test is the
+            # precise one: disjoint from the host and covered by
+            # ONE of its holes. Disjointness plus hole cover
+            # already excludes every ordinary neighbour (a
+            # neighbour inside the exterior ring but outside the
+            # holes is the host's own territory and intersects
+            # it), so the distance condition decided nothing the
+            # other two tests do not.
+            if any(
+                Polygon(interior.coords).covers(poly)
+                for interior in host.interiors
+            ):
                 dropped[i] = j
                 break
     # Covered form (NW60, measured): the emission conditioner can
