@@ -7010,26 +7010,30 @@ def _fission_snapshot_facets(
         if total_cell_area > 1e-9:
             for leaf, cell in cells:
                 share = cell.area / total_cell_area
-                for piece in _polygon_parts(cell):
-                    if piece.is_empty:
-                        continue
-                    leaf_model = leaf["model"]
-                    out_polygons.append(piece)
-                    out_planes.append(
-                        (
-                            float(leaf["a"]),
-                            float(leaf["b"]),
-                            float(leaf_model.intercept_),
-                        )
+                # One facet entry per leaf, seeded by its largest
+                # cell piece: a cell can fragment into slivers
+                # (the parent polygon is not convex), and a sliver
+                # entry whose labelled region comes back empty
+                # voids the attempt ("region erased/fragmented").
+                # The labelling grows the leaf's region from the
+                # seed over every cell its plane wins, so the
+                # dropped slivers stay the leaf's to win; the
+                # area accounting still uses the full cell share.
+                piece = max(_polygon_parts(cell), key=lambda p: p.area)
+                leaf_model = leaf["model"]
+                out_polygons.append(piece)
+                out_planes.append(
+                    (
+                        float(leaf["a"]),
+                        float(leaf["b"]),
+                        float(leaf_model.intercept_),
                     )
-                    out_pitches.append(float(leaf["pitch"]))
-                    out_areas.append(
-                        float(areas_sqft[index]) * share
-                        * (piece.area / cell.area)
-                    )
-                    if out_groups is not None:
-                        out_groups.append(leaf.get("_split_group"))
-                    parts_found = True
+                )
+                out_pitches.append(float(leaf["pitch"]))
+                out_areas.append(float(areas_sqft[index]) * share)
+                if out_groups is not None:
+                    out_groups.append(leaf.get("_split_group"))
+                parts_found = True
         if parts_found:
             fissioned_any = True
         else:
