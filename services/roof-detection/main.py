@@ -21868,9 +21868,37 @@ def _crease_correct_seam_tiling_inner(
                 # RING'S OWN located vertices; only the line's
                 # interior points are the chain's (identical
                 # floats on both pair members' rings).
+                # Stage AC (item 3): the corrector's chain can
+                # carry its junction endpoint twice (the moved
+                # (7,8) chain at Ave148 ends [..., B, B]), and
+                # new_pts[1:-1] drops only one copy — the other
+                # survives as an "interior" point sitting ~1e-8 m
+                # from the ring's own endpoint vertex, so the
+                # rebuilt loop contains both and GEOS reads the
+                # micrometre stub as a self-intersection at the
+                # junction: the replacement came back invalid and
+                # the deal was dropped as "border arc not
+                # identifiable" even though the arc was identified
+                # exactly. Interior points within a micrometre of
+                # either endpoint ARE the junction — the ring's
+                # own located vertices already represent it — so
+                # they are dropped here; the classic rebuild never
+                # sees the duplicate because it re-nodes the
+                # graph, which is why only the scoped path lost
+                # these deals.
                 line_pts = (
                     [coords[ka]]
-                    + [tuple(p) for p in new_pts[1:-1]]
+                    + [
+                        tuple(p) for p in new_pts[1:-1]
+                        if math.hypot(
+                            p[0] - coords[ka][0],
+                            p[1] - coords[ka][1],
+                        ) > 1e-6
+                        and math.hypot(
+                            p[0] - coords[kb][0],
+                            p[1] - coords[kb][1],
+                        ) > 1e-6
+                    ]
                     + [coords[kb]]
                 )
                 # Build the new loop IN THE RING'S OWN DIRECTION
@@ -21896,10 +21924,18 @@ def _crease_correct_seam_tiling_inner(
                     loop = span_ab[:-1] + list(
                         reversed(line_pts)
                     )[:-1]
-                deduped = [
-                    p for k, p in enumerate(loop)
-                    if k == 0 or p != loop[k - 1]
-                ]
+                # Consecutive duplicates are dropped at the
+                # same micrometre tolerance (exact equality was
+                # the old rule; a near-duplicate stub left in
+                # the loop is the same self-intersection risk).
+                deduped = []
+                for p in loop:
+                    if deduped and math.hypot(
+                        p[0] - deduped[-1][0],
+                        p[1] - deduped[-1][1],
+                    ) <= 1e-6:
+                        continue
+                    deduped.append(p)
                 if len(deduped) < 3:
                     return None
                 origin = tuple(ring_poly.exterior.coords[0])
