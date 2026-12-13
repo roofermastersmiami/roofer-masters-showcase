@@ -6136,6 +6136,22 @@ _SPLIT_MAX_PARENT_AREA_M2 = 12.0
 # pair at the fan's tilt difference 5.5-6.5, the real fan blobs
 # 7.2 and 11.9.
 _SPLIT_LABEL_COST_POINTS = 5.0
+# Stage AA (item 3): the fan signature's azimuth floor. A fan's
+# sectors slope away from a shared centre in divergent
+# directions: any binary grouping of a three-or-more-sector fan
+# puts the two groups' mean gradient azimuths at least ~120
+# degrees apart (an even three-sector fan measures 168-180).
+# Two sub-planes whose gradients sit in the same half-plane
+# (azimuth difference < 120 degrees) are one warped surface
+# unbending, not a fan — Ballantrae's certified shallow facet
+# splits at 80.7 degrees with MDL gain 10.1, squarely in the
+# fan's gain band, so the gain cannot carry the distinction and
+# the signature must. A sub-plane too flat to have an azimuth
+# (gradient under the floor, ~0.23 degrees) cannot confirm the
+# signature either: the split does not fire on an unconfirmable
+# signature.
+_SPLIT_MIN_AZIMUTH_DIFF_DEG = 120.0
+_SPLIT_MIN_SUB_GRADIENT = 0.004
 
 
 def _sub_candidate_acceptable(
@@ -6265,6 +6281,40 @@ def _split_fitted_candidate(
     )
     if gain <= _SPLIT_LABEL_COST_POINTS:
         return [candidate]
+    # Stage AA (item 3): the fan signature — the split exists for
+    # fan blobs, and a bare MDL gain cannot tell a fan from one
+    # warped facet (Ballantrae's shallow facet gains 10.1, inside
+    # the fan blobs' 7.2-11.9 band, and its split re-deals the
+    # house's only seam and costs its certification). The fan's
+    # sectors slope in divergent azimuths from a shared centre;
+    # require the two fitted sides' gradient azimuths to oppose
+    # (>= _SPLIT_MIN_AZIMUTH_DIFF_DEG apart, both gradients large
+    # enough to carry an azimuth). Measured: Miramar's fan split
+    # 168 degrees (fires); Ballantrae 80.7 degrees (refused — the
+    # facet ships whole, exactly as split-off).
+    if len(sides) == 2:
+        (m1, _), (m2, _) = sides
+        g1 = (float(m1.coef_[0]), float(m1.coef_[1]))
+        g2 = (float(m2.coef_[0]), float(m2.coef_[1]))
+        n1 = math.hypot(*g1)
+        n2 = math.hypot(*g2)
+        if min(n1, n2) < _SPLIT_MIN_SUB_GRADIENT:
+            _attempt_trace(
+                "fitted-facet split refused: a sub-plane is too "
+                "flat to carry the fan signature's azimuth"
+            )
+            return [candidate]
+        cos_az = (g1[0] * g2[0] + g1[1] * g2[1]) / (n1 * n2)
+        az_diff = math.degrees(
+            math.acos(max(-1.0, min(1.0, cos_az)))
+        )
+        if az_diff < _SPLIT_MIN_AZIMUTH_DIFF_DEG:
+            _attempt_trace(
+                "fitted-facet split refused: sub-plane gradient "
+                f"azimuths {az_diff:.1f} deg apart — one warped "
+                "surface, not the fan signature"
+            )
+            return [candidate]
     built_all: list[tuple[dict[str, Any], np.ndarray, Any]] = []
     for model, inliers in sides:
         for built in _candidate_from_points(inliers, model, footprint, fit_clip_m):
