@@ -16138,14 +16138,24 @@ def _outline_part_for(
     parts: list[Polygon], outline: Polygon, mx: float, my: float
 ) -> Polygon:
     """The outline part a perimeter segment's outward normal is
-    read from: the passed outline (the main part) unless the
-    segment sits on a joined island part — the main outline's
-    interior lies metres from an island segment, and
-    _outward_normal's representative-point fallback would read
-    the normal from the wrong body there."""
+    read from. A segment within the Stage G reach (0.35 m) of
+    the main outline keeps the main part: that population was
+    already judged with the main normal, and an appended
+    section's house-side trace runs along the house outline —
+    read from the appendage's own body, its normal points INTO
+    the house and the faces-roof guard misreads the house's
+    eave as an interior trace (SW302's cover lost its eave
+    stamps and, through them, its detachable split). Only a
+    segment beyond the main outline's reach — the population
+    that never had a verdict — reads its normal from its own
+    part: the main outline's interior lies metres away there,
+    and _outward_normal's representative-point fallback would
+    read the normal from the wrong body."""
     if len(parts) <= 1:
         return outline
     probe = Point(mx, my)
+    if outline.boundary.distance(probe) <= 0.35:
+        return outline
     nearest = min(parts, key=lambda part: part.boundary.distance(probe))
     return outline if nearest is parts[0] else nearest
 
