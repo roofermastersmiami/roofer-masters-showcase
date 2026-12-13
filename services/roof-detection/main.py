@@ -6948,7 +6948,16 @@ def _fission_snapshot_facets(
             continue
         parts_found = False
         for leaf in leaves:
-            part = _partition_split_sibling(leaf, leaves, polygon)
+            # The sibling partition clips the LEAF'S OWN polygon
+            # (its centroid sits on its own side of each sibling
+            # line — passing the parent polygon would clip every
+            # leaf to the parent's side); the parent's snapshot
+            # polygon then bounds the result to the adjudicated
+            # territory the family inherits.
+            part = _partition_split_sibling(leaf, leaves, leaf["polygon"])
+            if part is None or part.is_empty:
+                continue
+            part = part.intersection(polygon)
             if part is None or part.is_empty:
                 continue
             for piece in _polygon_parts(part):
