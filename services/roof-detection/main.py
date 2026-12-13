@@ -4581,6 +4581,153 @@ def _shared_edge_extract_verified(
     return None
 
 
+def _splice_input_chain_vertices(
+    rings: list[Polygon],
+    input_rings: list[Polygon],
+    pair: tuple[int, int],
+) -> tuple[list[Polygon], int, float] | None:
+    """Stage AG (item 1): chain-level composition — splice the
+    input tiling's border curve into the composed rings for one
+    pair, at chain (vertex) granularity.
+
+    Stage AF's territory composition heals condemned pairs by
+    reverting contested strips, but its one holdout (Miramar
+    split-on (0,8), 0.258 vs input 0.162) is unmoved by territory
+    reversion at pair AND whole-facet granularity, because it is
+    not territory: it is vertex precision on the shared border.
+    The composition's boolean strip swaps rebuild each facet's
+    ring independently, and at the (0,8) border's east junction
+    the two rings come out carrying the SAME junction vertex at
+    two precisions ~5e-8 m apart — facet 0's ring keeps the input
+    tiling's exact vertex (inherited through its swap), facet 8's
+    ring keeps the conditioned rebuild's rounded copy (its spiral
+    leg never passed through a swap). Both tilings agree on the
+    ground on both sides of the border, so no assignment can move
+    the score; but the certifier's chain graph nodes the two
+    copies into a hairline sliver, splits the border's last
+    segment out as its own loop chain, and scores that segment
+    ALONE (0.258) instead of as part of the border chain the
+    input tiling scores (0.162 over the whole staircase).
+
+    The splice restores the input curve's exact vertices: every
+    vertex lying on the pair's shared border (in either facet's
+    composed ring) whose coordinates differ from the input
+    tiling's corresponding vertex — matched by proximity among
+    the two input facets' vertices — is replaced by the input's
+    exact coordinates, in EVERY ring carrying a copy of that
+    point (a junction is shared by all its incident facets;
+    snapping only the pair's two rings would split the junction
+    against a third facet instead). Returns (rings, snap count,
+    max shift), or None when no border vertex needs splicing or
+    the spliced set fails validity / area-drift / partition
+    checks — the caller then proceeds exactly as Stage AF did.
+    The shift a splice may make is bounded by the input-match
+    tolerance below: it restores measured input geometry, it
+    never invents a vertex."""
+    same_tol = 1e-6  # the partition premise's own tolerance:
+    # copies closer than this are the same vertex.
+    input_tol = 1e-4  # a composed border vertex with no input
+    # counterpart this close is not this splice's business.
+    i, j = pair
+    if i == j or i >= len(rings) or j >= len(rings):
+        return None
+    if rings[i].is_empty or rings[j].is_empty:
+        return None
+    borders = (rings[i].boundary, rings[j].boundary)
+    copies: list[tuple[float, float]] = []
+    for ring, other in ((rings[i], borders[1]), (rings[j], borders[0])):
+        for coord in ring.exterior.coords:
+            if other.distance(Point(coord)) <= same_tol:
+                copies.append((float(coord[0]), float(coord[1])))
+    if not copies:
+        return None
+    input_vertices = [
+        (float(x), float(y))
+        for facet in (input_rings[i], input_rings[j])
+        for x, y in facet.exterior.coords
+    ]
+    snaps: list[
+        tuple[tuple[float, float], tuple[float, float], float]
+    ] = []
+    for point in copies:
+        best: tuple[float, float] | None = None
+        best_distance = input_tol
+        for candidate in input_vertices:
+            distance = math.hypot(
+                point[0] - candidate[0], point[1] - candidate[1]
+            )
+            if distance < best_distance:
+                best, best_distance = candidate, distance
+        if best is not None and best_distance > 0.0:
+            snaps.append((point, best, best_distance))
+    if not snaps:
+        return None
+
+    def snapped(coord: tuple[float, float]) -> tuple[float, float]:
+        for point, target, _distance in snaps:
+            if (
+                math.hypot(coord[0] - point[0], coord[1] - point[1])
+                <= same_tol
+            ):
+                return target
+        return coord
+
+    # Two distinct border points mapping one ring vertex to two
+    # different targets would be an ambiguous splice; refuse.
+    for a in range(len(snaps)):
+        for b in range(a + 1, len(snaps)):
+            if (
+                math.hypot(
+                    snaps[a][0][0] - snaps[b][0][0],
+                    snaps[a][0][1] - snaps[b][0][1],
+                )
+                <= same_tol
+                and snaps[a][1] != snaps[b][1]
+            ):
+                return None
+    spliced: list[Polygon] = []
+    for ring in rings:
+        coords = [
+            snapped((float(x), float(y)))
+            for x, y in ring.exterior.coords
+        ]
+        deduped = [coords[0]]
+        for coord in coords[1:]:
+            if coord != deduped[-1]:
+                deduped.append(coord)
+        if deduped[0] != deduped[-1]:
+            deduped.append(deduped[0])
+        if len(deduped) < 4:
+            return None
+        candidate = Polygon(
+            deduped,
+            holes=[
+                [
+                    snapped((float(x), float(y)))
+                    for x, y in interior.coords
+                ]
+                for interior in ring.interiors
+            ],
+        )
+        if (
+            candidate.is_empty
+            or not candidate.is_valid
+            or candidate.geom_type != "Polygon"
+            or abs(candidate.area - ring.area) > 1e-6
+        ):
+            return None
+        spliced.append(candidate)
+    for a in range(len(spliced)):
+        for b in range(a + 1, len(spliced)):
+            if spliced[a].intersection(spliced[b]).area > 1e-6:
+                return None
+    return (
+        spliced,
+        len(snaps),
+        max(distance for _p, _t, distance in snaps),
+    )
+
+
 def _compose_conditioned_tiling(
     polygons: list[Polygon],
     tiling: list[Polygon],
@@ -4906,6 +5053,7 @@ def _compose_conditioned_tiling_inner(
         contested_area[k] += strip.area
     reverted: set[tuple[int, int]] = set()
     reverted_facets: set[int] = set()
+    spliced: set[tuple[int, int]] = set()
     current_scores = after
     for _round in range(10):
         worse = _seam_pair_worsenings(before, current_scores)
@@ -4919,30 +5067,60 @@ def _compose_conditioned_tiling_inner(
         if new_pairs:
             reverted |= new_pairs
         else:
-            escalated = None
-            for pair in sorted(worse):
-                sides = [
-                    facet for facet in pair
-                    if facet not in reverted_facets
-                ]
-                if sides:
-                    escalated = min(
-                        sides, key=lambda f: contested_area[f]
-                    )
-                    reverted_facets.add(escalated)
-                    break
-            if escalated is None:
+            # Stage AG (item 1): before widening a revert to a
+            # whole facet, a condemned pair whose contested
+            # strips are ALREADY reverted and that is still
+            # worsened carries the territory-unmoved signature —
+            # its worsening does not live in any assignment of
+            # ground, so try the chain-level splice on it first
+            # (see _splice_input_chain_vertices): restore the
+            # input tiling's exact border vertices for that pair.
+            # One pair per round, like the escalation below; a
+            # pair that stays worsened spliced falls through to
+            # the facet ladder exactly as Stage AF behaved.
+            spliceable = [
+                pair
+                for pair in sorted(worse)
+                if pair in reverted
+                and pair not in spliced
+                and pair[0] not in reverted_facets
+                and pair[1] not in reverted_facets
+            ]
+            if spliceable:
+                spliced.add(spliceable[0])
                 _attempt_trace(
-                    "emission composition refused: pairs "
-                    f"{sorted(worse)} stay worsened with both "
-                    "facets' territory reverted"
+                    "emission composition chain splice: pair "
+                    f"{spliceable[0]} stays worsened with its "
+                    "contested strips reverted (territory-unmoved "
+                    "signature); its border vertices will be "
+                    "restored to the input tiling"
                 )
-                return None
-            _attempt_trace(
-                "emission composition escalates: facet "
-                f"{escalated} territory reverts to the input "
-                f"(pairs still worsened: {sorted(worse)})"
-            )
+            else:
+                escalated = None
+                for pair in sorted(worse):
+                    sides = [
+                        facet for facet in pair
+                        if facet not in reverted_facets
+                    ]
+                    if sides:
+                        escalated = min(
+                            sides, key=lambda f: contested_area[f]
+                        )
+                        reverted_facets.add(escalated)
+                        break
+                if escalated is None:
+                    _attempt_trace(
+                        "emission composition refused: pairs "
+                        f"{sorted(worse)} stay worsened with both "
+                        "facets' territory reverted (chain "
+                        f"splices attempted: {sorted(spliced)})"
+                    )
+                    return None
+                _attempt_trace(
+                    "emission composition escalates: facet "
+                    f"{escalated} territory reverts to the input "
+                    f"(pairs still worsened: {sorted(worse)})"
+                )
         composed = build(reverted, reverted_facets)
         if composed is None:
             _attempt_trace(
@@ -4952,6 +5130,19 @@ def _compose_conditioned_tiling_inner(
                 f" and facets {sorted(reverted_facets)}"
             )
             return None
+        if spliced:
+            for _pair in sorted(spliced):
+                _splice_result = _splice_input_chain_vertices(
+                    composed, polygons, _pair
+                )
+                if _splice_result is not None:
+                    composed, _n_snaps, _max_shift = _splice_result
+                    _attempt_trace(
+                        "emission composition chain splice "
+                        f"applied: pair {_pair}, {_n_snaps} border "
+                        "vertex copies restored to the input "
+                        f"tiling (max shift {_max_shift:.2e} m)"
+                    )
         current_scores = _tiling_seam_pair_scores(
             composed, seam_guard["planes"], seam_guard["pitches"],
             seam_guard["points"],
@@ -4975,14 +5166,16 @@ def _compose_conditioned_tiling_inner(
                 "emission composition accepted: reverted pairs "
                 f"{sorted(reverted)} and facets "
                 f"{sorted(reverted_facets)} to the input "
-                "geometry; composed tiling is guard-clean and "
-                "shared-edge verified"
+                "geometry, chain splices on pairs "
+                f"{sorted(spliced)}; composed tiling is "
+                "guard-clean and shared-edge verified"
             )
             return composed
     _attempt_trace(
         "emission composition refused: revert set did not "
         f"converge (reverted {sorted(reverted)}, facets "
-        f"{sorted(reverted_facets)}, pairs still worsened "
+        f"{sorted(reverted_facets)}, spliced {sorted(spliced)}, "
+        f"pairs still worsened "
         f"{sorted(_seam_pair_worsenings(before, current_scores))})"
     )
     return None
