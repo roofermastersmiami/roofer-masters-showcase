@@ -4464,6 +4464,59 @@ def _shared_edge_extract_inner(
     return extracted
 
 
+def _shared_edge_extract_verified(
+    tiling: list[Polygon],
+) -> list[Polygon] | None:
+    """Stage AA (item 1): the shared-edge extraction as the tiling
+    path's renderer of record, gated on PROVEN identity with the
+    conditioned tiling it would replace: same facet count, and
+    every facet's extracted ring carrying the same territory
+    (symmetric difference <= 1e-9 m^2) and the same vertex set as
+    the conditioned ring. Where they agree, the extraction ships —
+    one canonical vertex/edge registry behind the drawing, its
+    topology assertions run at emit time. Where any facet
+    diverges (the extraction dissolves a zero-area excursion the
+    conditioner left in a ring; the face-union normalizes a
+    vertex), the conditioned tiling ships unchanged and the
+    divergent facets are traced: the migration's takeover list,
+    closed by fixing the conditioner, not by letting the renderer
+    move borders the guard already judged."""
+    extracted = _shared_edge_extract(tiling)
+    if extracted is None:
+        return None
+    if len(extracted) != len(tiling):
+        _attempt_trace(
+            "shared-edge verified render refused: facet count "
+            f"{len(extracted)} != {len(tiling)}"
+        )
+        return None
+
+    def vertex_keys(poly: Polygon) -> set[tuple[int, int]]:
+        keys = set()
+        for ring in [poly.exterior, *poly.interiors]:
+            for x, y in ring.coords:
+                keys.add((round(x / 1e-9), round(y / 1e-9)))
+        return keys
+
+    divergent = []
+    for index, (mine, theirs) in enumerate(zip(extracted, tiling)):
+        if mine.symmetric_difference(theirs).area > 1e-9:
+            divergent.append(index)
+        elif vertex_keys(mine) != vertex_keys(theirs):
+            divergent.append(index)
+    if divergent:
+        _attempt_trace(
+            "shared-edge verified render: conditioned tiling "
+            f"ships (extracted rings diverge at facets {divergent})"
+        )
+        return None
+    _attempt_trace(
+        "shared-edge verified render: extraction ships "
+        f"({len(extracted)} facets, rings identical)"
+    )
+    return extracted
+
+
 def _condition_polygons_for_emission(
     polygons: list[Polygon],
     exact_tiling: bool = False,
@@ -4501,27 +4554,34 @@ def _condition_polygons_for_emission(
         # _condition_tiling_for_emission). If that cannot be done,
         # fall through to the legacy passes below — today's behaviour
         # for every house — rather than ship no drawing at all.
-        # Stage AA (item 1): whatever this path ships is rendered
-        # from the shared-edge extraction (see _shared_edge_extract)
-        # — the conditioned tiling when the conditioner and the
-        # no-worse guard accept it, the frozen partition itself
-        # when they refuse. The legacy per-facet passes below are
-        # the NON-tiling path's discipline (and this path's last
-        # resort when the extraction itself refuses: input not a
-        # partition, a facet's face lost): a tiling that reaches
-        # them is conditioned facet by facet, and a facet they gut
-        # ships its fitted hull from the serializer — the Ave148
-        # split-on overlap (9.53 m^2) was born exactly there.
+        # Stage AA (item 1): the shared-edge extraction (see
+        # _shared_edge_extract) is this path's renderer of record
+        # wherever the conditioned tiling already IS a faithful
+        # shared-edge render of itself — verified ring by ring by
+        # _shared_edge_extract_verified (same territory, same
+        # vertex sets); its topology assertions run on every
+        # accepted tiling either way. Where the render would
+        # differ (Maria's conditioned rings carry a zero-area
+        # excursion the face-union dissolves, moving the seam
+        # ruler's chain scores), the conditioned tiling ships
+        # unchanged and the divergence is traced by facet — the
+        # takeover list for the conditioner-side fix. On a
+        # conditioner or guard REFUSAL the legacy passes below
+        # stand: Stage AA measured the extraction of the frozen
+        # partition as the refusal's rendering and it regressed
+        # all three houses that take a refusal path (Francisco
+        # +9.9 sq ft and its rake displaced, Miramar's valley
+        # displaced, Ave148 split-off 1 -> 3 chains over gate) —
+        # the same verdict Stage S reached on shipping the raw
+        # input rings (fix38), because the extraction's territory
+        # IS the input's. The legacy passes do real border work
+        # the frozen partition's raster-born borders need; moving
+        # that work inside the partition is item 2's ground, not
+        # the renderer's. The Ave148 split-on overlap (9.53 m^2)
+        # is closed downstream instead: the island representation
+        # now drops hole-FILLING facets as well as moat islands,
+        # on every path (see _represent_island_facets).
         tiling = _condition_tiling_for_emission(polygons)
-        if tiling is None:
-            extracted = _shared_edge_extract(polygons)
-            if extracted is not None:
-                _attempt_trace(
-                    "emission: tiling conditioner refused; the "
-                    "frozen partition ships via shared-edge "
-                    "extraction"
-                )
-                return extracted
         if tiling is not None:
             if seam_guard is not None and len(
                 seam_guard["planes"]
@@ -4561,7 +4621,10 @@ def _condition_polygons_for_emission(
                     )
                     _worse = _seam_pair_worsenings(_before, _after)
                     if not _worse:
-                        return _shared_edge_extract(tiling) or tiling
+                        return (
+                            _shared_edge_extract_verified(tiling)
+                            or tiling
+                        )
                     _attempt_trace(
                         "emission conditioning refused by the "
                         f"no-worse guard (pairs worsened: "
@@ -4608,36 +4671,13 @@ def _condition_polygons_for_emission(
                         "conditioning (refusal births, crosses or "
                         "materially worsens a clean pair)"
                     )
-                    # Stage AA (item 1): the refusal classification
-                    # above is still traced for the record, but the
-                    # tiling path no longer falls through to the
-                    # legacy passes — the frozen partition itself,
-                    # rendered through the shared-edge extraction,
-                    # is the refusal's rendering (the partition's
-                    # own seams are the guard's `_before` scores:
-                    # the rebuild was refused for worsening them,
-                    # so the drawing ships them un-worsened). The
-                    # Stage S measurements that kept the legacy
-                    # fallback were taken against shipping the raw
-                    # per-facet rings; the extraction is a different
-                    # object — one canonical graph, every facet's
-                    # face preserved, partition asserted at emit
-                    # time. Only an extraction refusal (input not
-                    # a partition) reaches the legacy passes now.
-                    extracted = _shared_edge_extract(polygons)
-                    if extracted is not None:
-                        _attempt_trace(
-                            "emission guard fallback: frozen "
-                            "partition via shared-edge extraction"
-                        )
-                        return extracted
                 except Exception as exc:  # noqa: BLE001 — guard never breaks emission
                     _attempt_trace(
                         f"emission no-worse guard stood down ({exc!r})"
                     )
                     return tiling
             else:
-                return _shared_edge_extract(tiling) or tiling
+                return _shared_edge_extract_verified(tiling) or tiling
     originals = list(polygons)
     # A single pass, in a fixed order — deliberately NOT a loop.
     # Sparsify and conflate first (they only move or drop vertices),
