@@ -308,14 +308,20 @@ const baseDrawingSchema = z.object({
   /** The service's scope-review flag (`roof.scope_review`): a
    * near-flat section stayed in the main house on ambiguous
    * structural evidence, so its scope is a human decision, not a
-   * settled split. Absent/null when nothing needs review. */
+   * settled split. Items are facet-level (facet_id names the
+   * facet) or analysis-level — part of the footprint has no
+   * measured facet — which carry facet_id: null and the uncovered
+   * area as `uncovered_sqft` (mirrors scopeReviewItemSchema in
+   * src/lib/roof-detection.ts). Absent/null when nothing needs
+   * review. */
   service_scope_review: z
     .object({
       needed: z.literal(true),
       items: z
         .array(
           z.object({
-            facet_id: z.string().min(1).max(128),
+            facet_id: z.string().min(1).max(128).nullable(),
+            uncovered_sqft: z.number().finite().nonnegative().optional(),
             reason: z.string().max(2000),
           }),
         )

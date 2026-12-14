@@ -1,4 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { resolveCompanyContext } from "@/lib/company-context";
 import {
@@ -13,7 +16,21 @@ import {
   type SubscriptionPlan,
 } from "@/lib/subscription";
 import { PLATFORM_COMPANY_SLUG } from "@/lib/suggestions";
+import {
+  getMySubscriptionMandateStatus,
+  refreshMySubscriptionMandateStatus,
+  startMyPlanSwitch,
+} from "@/lib/payments/gocardless-subscription.functions";
 import { PlanChecklist } from "@/components/PlanChecklist";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { SectionHeading } from "./CrmControls";
 import { PaymentSettings } from "./PaymentSettings";
 import { FinancingSettings } from "./FinancingSettings";
@@ -46,12 +63,23 @@ type SubscriptionRow = {
 };
 
 /**
- * Plan & billing. Billing is NOT live: this page only shows the plan and
- * status recorded for the company. There is no checkout, no payment
- * method form and nothing here can start a charge — plan changes open
- * when billing turns on, and the page says so in plain words.
+ * Plan & billing. Billing is NOT live: nothing here can start a real
+ * charge, and the page says so in plain words. A company CAN pick a
+ * plan and run the whole GoCardless flow in test (sandbox) mode —
+ * pick, confirm, authorise a test bank mandate — and its recorded
+ * plan flips when the test mandate completes, so the flow is proven
+ * end to end before billing ever turns on. The platform's own
+ * company is excluded server-side: it's carried on the owner plan.
  */
 export function Billing() {
+  const queryClient = useQueryClient();
+  const getMandateStatus = useServerFn(getMySubscriptionMandateStatus);
+  const refreshMandateStatus = useServerFn(refreshMySubscriptionMandateStatus);
+  const startSwitch = useServerFn(startMyPlanSwitch);
+  const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
+  const [switchBusy, setSwitchBusy] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [checkingSwitch, setCheckingSwitch] = useState(false);
   const billing = useQuery({
     queryKey: ["plan-and-billing"],
     queryFn: async () => {
@@ -149,6 +177,77 @@ export function Billing() {
     subscription?.planId,
   );
 
+  // The plan-switch state (test mode): whether a switch is in flight
+  // and which plan it targets. The platform's own company never
+  // switches, so it never needs this read.
+  const mandateStatus = useQuery({
+    queryKey: ["my-subscription-mandate-status"],
+    queryFn: () => getMandateStatus(),
+    enabled: billing.isSuccess && !platformOwner,
+  });
+  const pendingPlanId = platformOwner
+    ? null
+    : (mandateStatus.data?.sandbox.link?.pendingPlanId ?? null);
+  const pendingDefinition = planDefinition(pendingPlanId);
+  const switchInFlight = pendingPlanId !== null && pendingPlanId !== subscription?.planId;
+
+  async function refreshBillingViews() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["plan-and-billing"] }),
+      queryClient.invalidateQueries({ queryKey: ["my-subscription-mandate-status"] }),
+    ]);
+  }
+
+  async function confirmSwitch() {
+    if (!selectedPlan) return;
+    setSwitchBusy(true);
+    setSwitchError(null);
+    try {
+      const result = await startSwitch({
+        data: {
+          environment: "sandbox",
+          planId: selectedPlan.id,
+          origin: window.location.origin,
+        },
+      });
+      if (result.url) {
+        // Off to GoCardless to authorise the test mandate; the plan
+        // flips when the mandate completes (on return or by webhook).
+        window.location.assign(result.url);
+        return;
+      }
+      const switchedName = selectedPlan.name;
+      setSelectedPlan(null);
+      await refreshBillingViews();
+      toast.success(
+        result.outcome === "switched"
+          ? `You're on the ${switchedName} plan now (test mode — nothing was charged).`
+          : "Your switch is completing — it finishes as soon as your test mandate is active.",
+      );
+    } catch (error) {
+      // The plan never changes on a failed start — say so in place.
+      setSwitchError(
+        error instanceof Error
+          ? error.message
+          : "The switch couldn't start. Your plan hasn't changed — try again.",
+      );
+    } finally {
+      setSwitchBusy(false);
+    }
+  }
+
+  async function checkSwitchStatus() {
+    setCheckingSwitch(true);
+    try {
+      await refreshMandateStatus({ data: { environment: "sandbox" } });
+      await refreshBillingViews();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "The status check failed. Try again.");
+    } finally {
+      setCheckingSwitch(false);
+    }
+  }
+
   return (
     <div>
       <SectionHeading title="Plan & billing" />
@@ -218,19 +317,39 @@ export function Billing() {
             </div>
           )}
 
+          {switchInFlight && (
+            <div className="mt-4 max-w-2xl rounded-2xl border border-border bg-card p-5">
+              <p className="text-sm text-muted-foreground">Plan switch in progress</p>
+              <p className="mt-1 text-lg font-bold">
+                Switching to {pendingDefinition?.name ?? pendingPlanId} — still completing
+              </p>
+              <p className="mt-2 text-sm text-muted-foreground">
+                Your plan hasn't changed yet. The switch finishes as soon as your test bank mandate
+                is active — if you closed the GoCardless tab, pick the plan again below to restart
+                the authorisation.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                className="mt-3"
+                disabled={checkingSwitch}
+                onClick={() => void checkSwitchStatus()}
+              >
+                {checkingSwitch ? "Checking…" : "Check status"}
+              </Button>
+            </div>
+          )}
+
           <h3 className="mb-3 mt-8 text-lg font-semibold">Plans</h3>
           <div className="grid max-w-6xl items-start gap-3 md:grid-cols-3">
             {plans.map((plan) => {
               const definition = planDefinition(plan.id);
-              return (
-                <div
-                  key={plan.id}
-                  className={`rounded-2xl border p-4 ${
-                    plan.id === subscription?.planId
-                      ? "border-primary bg-card"
-                      : "border-border bg-card"
-                  }`}
-                >
+              const isCurrent = plan.id === subscription?.planId;
+              const cardClassName = `rounded-2xl border p-4 ${
+                isCurrent ? "border-primary bg-card" : "border-border bg-card"
+              }`;
+              const cardBody = (
+                <>
                   <p className="font-semibold">{plan.name}</p>
                   <p className="mt-1 text-xl font-bold">
                     {formatPlanPrice(plan.monthlyPriceCents)}
@@ -243,19 +362,121 @@ export function Billing() {
                       <PlanChecklist plan={definition} />
                     </div>
                   )}
-                  {plan.id === subscription?.planId && (
+                  {isCurrent ? (
                     <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-primary">
                       Your plan
                     </p>
-                  )}
-                </div>
+                  ) : !platformOwner ? (
+                    <p className="mt-3 text-sm font-semibold text-primary">Switch to {plan.name}</p>
+                  ) : null}
+                </>
+              );
+              if (isCurrent || platformOwner) {
+                return (
+                  <div key={plan.id} className={cardClassName}>
+                    {cardBody}
+                  </div>
+                );
+              }
+              return (
+                <button
+                  key={plan.id}
+                  type="button"
+                  className={`${cardClassName} w-full cursor-pointer text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                  onClick={() => {
+                    setSwitchError(null);
+                    setSelectedPlan(plan);
+                  }}
+                >
+                  {cardBody}
+                </button>
               );
             })}
           </div>
-          <p className="mt-4 max-w-2xl text-sm text-muted-foreground">
-            Plan changes open when billing turns on. You'll always pick and confirm a plan before
-            anything is ever charged.
-          </p>
+          {platformOwner ? (
+            <p className="mt-4 max-w-2xl text-sm text-muted-foreground">
+              Plan changes open when billing turns on. You'll always pick and confirm a plan before
+              anything is ever charged.
+            </p>
+          ) : (
+            <p className="mt-4 max-w-2xl text-sm text-muted-foreground">
+              Plan changes run in test (sandbox) mode while billing isn't live: pick a plan, confirm
+              it, and authorise a test bank mandate — no real money moves. You'll always pick and
+              confirm a plan before anything is ever charged.
+            </p>
+          )}
+
+          <Dialog
+            open={selectedPlan !== null}
+            onOpenChange={(next) => {
+              if (!next && !switchBusy) {
+                setSelectedPlan(null);
+                setSwitchError(null);
+              }
+            }}
+          >
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>
+                  {selectedPlan ? `Switch to ${selectedPlan.name}?` : "Switch plan"}
+                </DialogTitle>
+                <DialogDescription>
+                  This runs in TEST (sandbox) mode — plan billing isn't live yet, so you'll
+                  authorise a test bank mandate with GoCardless and no real money moves. Nothing is
+                  charged today.
+                </DialogDescription>
+              </DialogHeader>
+              {selectedPlan && (
+                <div className="grid gap-2 text-sm">
+                  <p>
+                    <span className="font-semibold">{selectedPlan.name}</span> ·{" "}
+                    {formatPlanPrice(selectedPlan.monthlyPriceCents)}
+                  </p>
+                  {(() => {
+                    const definition = planDefinition(selectedPlan.id);
+                    if (!definition) return null;
+                    return (
+                      <>
+                        <p className="text-muted-foreground">{definition.audience}</p>
+                        <p>
+                          {formatMeasurementAllowance(definition)} · {definition.seatsLabel} ·{" "}
+                          {definition.workspacesLabel}
+                        </p>
+                      </>
+                    );
+                  })()}
+                  {subscription?.status === "trialing" && (
+                    <p className="text-muted-foreground">
+                      Switching ends your free trial — the new plan starts as soon as the switch
+                      completes.
+                    </p>
+                  )}
+                  {switchError && (
+                    <p role="alert" className="text-destructive">
+                      {switchError} Your plan hasn't changed.
+                    </p>
+                  )}
+                </div>
+              )}
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={switchBusy}
+                  onClick={() => {
+                    setSelectedPlan(null);
+                    setSwitchError(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button type="button" disabled={switchBusy} onClick={() => void confirmSwitch()}>
+                  {switchBusy ? "Switching…" : "Confirm switch"}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
           <PaymentSettings />
           <FinancingSettings />
         </>

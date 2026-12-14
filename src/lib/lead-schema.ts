@@ -65,6 +65,30 @@ export const manualLeadSchema = z.object({
 });
 export type ManualLeadInput = z.input<typeof manualLeadSchema>;
 
+/**
+ * In-place contact edits on an existing lead (the lead sheet). The
+ * rules deliberately mirror manualLeadSchema — the fields a roofer may
+ * type when creating a lead by hand are exactly the fields they may
+ * fill in or correct later on a lead that arrived with less (e.g. an
+ * address-only lead auto-created by a measurement order). Name and
+ * address stay required at the same minimums as creation; phone,
+ * email and service may be emptied, and a non-empty email must parse.
+ */
+export const leadContactEditSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  phone: z.string().trim().max(30),
+  email: z.string().trim().max(255).email().or(z.literal("")),
+  address: z.string().trim().min(8).max(250),
+  service: z.string().trim().max(100),
+});
+export type LeadContactEdit = z.infer<typeof leadContactEditSchema>;
+export type LeadContactField = keyof LeadContactEdit;
+
+/** Validate one contact field's new value before it is saved. */
+export function parseLeadContactField(field: LeadContactField, value: string) {
+  return leadContactEditSchema.shape[field].safeParse(value);
+}
+
 const phoneRegex = /^[0-9+()\-.\s]{7,20}$/;
 
 export const leadFormSchema = z

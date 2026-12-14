@@ -3,7 +3,9 @@ import {
   LEAD_STATUSES,
   LEAD_STATUS_LABELS,
   chatStartSchema,
+  leadContactEditSchema,
   leadFormSchema,
+  parseLeadContactField,
 } from "@/lib/lead-schema";
 import { BUSINESS } from "@/lib/site";
 
@@ -118,5 +120,50 @@ describe("lead rules", () => {
   it("business phone is 305-942-3093", () => {
     expect(BUSINESS.phoneDisplay).toBe("305-942-3093");
     expect(BUSINESS.phoneHref).toBe("tel:+13059423093");
+  });
+});
+
+describe("lead contact edits", () => {
+  const complete = {
+    name: "Ana Perez",
+    phone: "305-555-0123",
+    email: "ana@example.com",
+    address: "123 SW 1st St, Homestead, FL 33030",
+    service: "Metal Roof",
+  };
+
+  it("accepts a full contact completion for an address-only lead", () => {
+    expect(leadContactEditSchema.safeParse(complete).success).toBe(true);
+  });
+
+  it("mirrors manual creation: phone, email and service may be emptied", () => {
+    expect(
+      leadContactEditSchema.safeParse({ ...complete, phone: "", email: "", service: "" }).success,
+    ).toBe(true);
+    expect(parseLeadContactField("phone", "").success).toBe(true);
+    expect(parseLeadContactField("email", "").success).toBe(true);
+    expect(parseLeadContactField("service", "").success).toBe(true);
+  });
+
+  it("trims values the way creation does", () => {
+    const parsed = leadContactEditSchema.safeParse({
+      ...complete,
+      phone: "  305-555-0123  ",
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.phone).toBe("305-555-0123");
+  });
+
+  it("rejects what manual creation rejects", () => {
+    // Name keeps the creation minimum; address keeps the creation minimum.
+    expect(parseLeadContactField("name", "A").success).toBe(false);
+    expect(parseLeadContactField("name", "").success).toBe(false);
+    expect(parseLeadContactField("address", "123 SW").success).toBe(false);
+    expect(parseLeadContactField("address", "").success).toBe(false);
+    // A non-empty email must parse; fields keep the creation length caps.
+    expect(parseLeadContactField("email", "not-an-email").success).toBe(false);
+    expect(parseLeadContactField("phone", "3".repeat(31)).success).toBe(false);
+    expect(parseLeadContactField("name", "x".repeat(101)).success).toBe(false);
+    expect(parseLeadContactField("service", "x".repeat(101)).success).toBe(false);
   });
 });

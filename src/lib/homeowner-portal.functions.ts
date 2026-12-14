@@ -282,8 +282,15 @@ export const getHomeownerPortal = createServerFn({ method: "GET" })
       proposal?.language ?? visibleInvoices[0]?.language ?? "en",
     );
 
+    // The portal wears the ISSUING company's brand (name + uploaded
+    // logo), resolved from the token's own company scope — never the
+    // platform's.
+    const { loadCompanyBranding } = await import("./company-branding.server");
+    const company = await loadCompanyBranding(supabaseAdmin, scope.companyId);
+
     return {
       name: (customer.data as { name: string } | null)?.name ?? "",
+      company,
       language,
       job: {
         title: job.title as string,

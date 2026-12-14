@@ -377,12 +377,23 @@ export async function submitAnalysisJob(
  * null when the service lost it (404) or could not be reached —
  * the caller treats a lost job as a resubmit and an unreachable
  * service as a stall, never as a final error.
+ *
+ * A completed job whose result fails the response schema is
+ * neither lost nor stalled: it comes back as `resultError`, one
+ * explicit final error. Validation is two-phase — the envelope
+ * (with the result opaque) first, the result on its own second —
+ * because the old single safeParse of the whole envelope made
+ * that case indistinguishable from an unreachable service
+ * (job: null either way), so a finished measurement polled as
+ * "pending" forever, was silently resubmitted, and never saved
+ * (2026-12-14: a completed 18100 SW 139th Ct job whose payload
+ * carried an analysis-level scope-review item).
  */
 export async function pollAnalysisJob(
   base: string,
   jobId: string,
   signal: AbortSignal,
-): Promise<{ status: number; job: RoofAnalysisJob | null }> {
+): Promise<{ status: number; job: RoofAnalysisJob | null; resultError?: string }> {
   let response: Response;
   try {
     response = await fetch(`${base}/v1/roof/analyze/jobs/${jobId}`, { signal });
@@ -394,9 +405,27 @@ export async function pollAnalysisJob(
   }
   if (!response.ok) return { status: response.status, job: null };
   const body: unknown = await response.json().catch(() => null);
-  const { roofAnalysisJobSchema } = await import("@/lib/roof-detection");
-  const parsed = roofAnalysisJobSchema.safeParse(body);
-  return { status: response.status, job: parsed.success ? parsed.data : null };
+  const { roofAnalysisJobEnvelopeSchema, roofDetectionResponseSchema } =
+    await import("@/lib/roof-detection");
+  const envelope = roofAnalysisJobEnvelopeSchema.safeParse(body);
+  if (!envelope.success) return { status: response.status, job: null };
+  const { result: rawResult, ...jobFields } = envelope.data;
+  if (envelope.data.status !== "complete" || rawResult == null) {
+    return { status: response.status, job: { ...jobFields, result: undefined } };
+  }
+  const result = roofDetectionResponseSchema.safeParse(rawResult);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const where = issue?.path.length ? issue.path.join(".") : "result";
+    return {
+      status: response.status,
+      job: null,
+      resultError:
+        "The measurement service finished the job, but the result it returned could not be read " +
+        `(${where}: ${issue?.message ?? "invalid payload"}), so nothing was saved. Please use Retry.`,
+    };
+  }
+  return { status: response.status, job: { ...jobFields, result: result.data } };
 }
 
 /** Run one address analysis hands-off through the jobs API. A failed
@@ -461,6 +490,11 @@ export async function requestAnalysis(
       const pollStatus = polled.status;
       if (pollStatus === 404) {
         lost = true;
+      } else if (polled.resultError) {
+        // A completed job with an unreadable result is a final
+        // error, not a stall: resubmitting would measure the same
+        // roof again and land on the same unreadable result.
+        return { kind: "error", message: polled.resultError };
       } else if (job?.status === "complete" && job.result) {
         return { kind: "result", body: job.result };
       } else if (job?.status === "failed") {

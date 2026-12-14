@@ -49,7 +49,11 @@ import { createFileRoute } from "@tanstack/react-router";
  *     billing link (a cancelled/expired subscription mandate is
  *     recorded as the mandate's status; the past_due subscription
  *     path belongs to billing activation — BILLING_LIVE is false
- *     and nothing charges). Role (b) mandate events carry no money
+ *     and nothing charges). Role (a) mandate events and fulfilled
+ *     role (a) billing requests also run the plan-switch advance
+ *     step, so a switch the payer started completes even if they
+ *     never return to the billing page — sandbox-only while
+ *     BILLING_LIVE is false. Role (b) mandate events carry no money
  *     state the CRM stores in v1 and are acknowledged.
  *   - organisations: disconnected (the final webhook, event id
  *     null) marks the company's connection revoked.
@@ -70,6 +74,7 @@ export const Route = createFileRoute("/api/public/payments/gocardless-webhook")(
     handlers: {
       POST: async ({ request }) => {
         const {
+          advancePlatformPlanSwitch,
           createCompanyGoCardlessClient,
           createPlatformGoCardlessClient,
           findGoCardlessCompanyByOrganisation,
@@ -251,6 +256,12 @@ export const Route = createFileRoute("/api/public/payments/gocardless-webhook")(
                 ...current,
                 mandateStatus: mandate.status ?? current.mandateStatus,
               });
+              // A mandate turning active can complete a pending plan
+              // switch even if the payer never returns to the page.
+              // Sandbox-only while BILLING_LIVE is false (the advance
+              // refuses live itself); with no switch in flight this
+              // is a no-op.
+              await advancePlatformPlanSwitch(linkOwner.companyId, linkOwner.environment);
             }
             return;
           }
@@ -272,7 +283,13 @@ export const Route = createFileRoute("/api/public/payments/gocardless-webhook")(
               mandateId,
               subscriptionId: current?.subscriptionId ?? null,
               mandateStatus: mandate.status ?? current?.mandateStatus ?? null,
+              pendingPlanId: current?.pendingPlanId ?? null,
             });
+            // The fulfilled mandate can complete a pending plan
+            // switch right here — the payer may never return to the
+            // billing page. Sandbox-only while BILLING_LIVE is
+            // false; a no-op when no switch is in flight.
+            await advancePlatformPlanSwitch(companyId, env);
             return;
           }
           if (event.resource_type === "payments") {

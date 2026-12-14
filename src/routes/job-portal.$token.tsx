@@ -12,7 +12,8 @@ import {
   Phone,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Logo } from "@/components/site/Logo";
+import { CompanyBrand } from "@/components/site/CompanyBrand";
+import { brandedPageTitle } from "@/lib/company-branding";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { getHomeownerPortal } from "@/lib/homeowner-portal.functions";
 import {
@@ -46,10 +47,10 @@ const date = (value: string, language: DocumentLanguage) =>
   formatDocumentDate(value.length === 10 ? value : value.slice(0, 10), language);
 
 export const Route = createFileRoute("/job-portal/$token")({
-  head: () => ({
+  head: ({ loaderData }) => ({
     meta: [
       ...pageMeta(
-        "Your Roof Project | Roofer Masters",
+        brandedPageTitle("Your Roof Project", loaderData?.company),
         "Your private roofing project page: progress, schedule, photos, documents and invoice payments.",
       ),
       { name: "robots", content: "noindex,nofollow,noarchive" },
@@ -66,8 +67,7 @@ function HomeownerPortal() {
   if (!portal)
     return (
       <main className="mx-auto max-w-xl px-5 py-20 text-center">
-        <Logo className="mx-auto h-24" />
-        <h1 className="mt-8 text-3xl font-bold">{docText("en", "portalUnavailableTitle")}</h1>
+        <h1 className="text-3xl font-bold">{docText("en", "portalUnavailableTitle")}</h1>
         <p className="mt-4 text-muted-foreground">{docText("en", "portalUnavailableBody")}</p>
         <Button asChild className="mt-6">
           <a href="tel:3059423093">
@@ -91,7 +91,7 @@ function HomeownerPortal() {
     <div className="min-h-screen bg-background text-foreground">
       <header className="border-b border-border">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8">
-          <Logo className="h-20" />
+          <CompanyBrand branding={portal.company} className="h-20" />
           <Button asChild variant="outline">
             <a href="tel:3059423093">
               <Phone /> 305-942-3093
