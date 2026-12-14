@@ -187,9 +187,7 @@ export function LeadSheet({
                   label="Address"
                   field="address"
                   value={lead.address}
-                  displayValue={
-                    lead.address ? formatMeasurementAddress(lead.address) : undefined
-                  }
+                  displayValue={lead.address ? formatMeasurementAddress(lead.address) : undefined}
                   addLabel={t("leadAddAddress")}
                   editLabel={fillUiText(t("leadEditField"), { label: "Address" })}
                   maxLength={250}
@@ -525,9 +523,7 @@ function EditableServiceRow({
   const [editing, setEditing] = useState(false);
   const current = value ?? "";
   const options =
-    current && !SERVICE_OPTIONS.includes(current)
-      ? [current, ...SERVICE_OPTIONS]
-      : SERVICE_OPTIONS;
+    current && !SERVICE_OPTIONS.includes(current) ? [current, ...SERVICE_OPTIONS] : SERVICE_OPTIONS;
   return (
     <div className="flex items-center justify-between gap-4">
       <dt className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Service</dt>

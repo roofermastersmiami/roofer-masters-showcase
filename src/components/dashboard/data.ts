@@ -91,7 +91,9 @@ export type LeadContactPatch = {
 export function useUpdateLead() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (vars: { id: string; status?: LeadStatus; notes?: string } & LeadContactPatch) => {
+    mutationFn: async (
+      vars: { id: string; status?: LeadStatus; notes?: string } & LeadContactPatch,
+    ) => {
       const patch: { status?: LeadStatus; notes?: string } & LeadContactPatch = {};
       if (vars.status) patch.status = vars.status;
       if (vars.notes !== undefined) patch.notes = vars.notes;
