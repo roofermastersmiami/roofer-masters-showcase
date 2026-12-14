@@ -23589,6 +23589,19 @@ _PLACE_HOME_BUFFER_M = 1.0     # a seat stays on its facets' own ground
 # (MIN_FACET_REMAINING_FRACTION = 0.35).
 _PLACE_MIN_AREA_FRACTION = 0.35
 _PLACE_MAX_AREA_FRACTION = 2.50
+# Stage AU: pairwise overlaps at or below this area are the
+# graph frame's re-noding residue, not territory disputes —
+# the frame's coordinate noise (~1e-7 m, ~3e-7 m at noded
+# junctions) along a border of any realistic length sums to
+# well under 1e-5 m^2, and the input tiling itself carries
+# mismatches of that scale between its rings. Cutting such an
+# overlap re-nodes the loser and can destroy more geometry
+# than the overlap holds (Miramar: a 2e-5 m^2 residue ring
+# along an enclave hole whose cut ate through the hole's wall
+# and re-drew the facet's exterior). The floor stays four
+# orders of magnitude below the 1.0 m^2 sliver cap the
+# arbitration exists for.
+_PLACE_ARBITRATION_NOISE_M2 = 1e-4
 # A sliver cut that splits the loser into pieces is accepted
 # only when the pieces beyond the largest are true slivers.
 _PLACE_CUT_SLIVER_MAX_M2 = 0.05
@@ -23721,6 +23734,81 @@ def _border_vote_accuracy(
     return float(correct.mean()), int(votes.sum())
 
 
+def _segment_deviation(
+    verts: list[tuple[float, float]],
+    p: tuple[float, float],
+    q: tuple[float, float],
+) -> float:
+    """Worst distance of the traced vertices from the segment
+    p -> q — the placement bend test's measuring stick, shared
+    by the whole-chain test and the two-leg split below."""
+    seg_len = math.hypot(q[0] - p[0], q[1] - p[1])
+    if seg_len < 1e-9:
+        return float("inf")
+    ux, uy = (q[0] - p[0]) / seg_len, (q[1] - p[1]) / seg_len
+    worst = 0.0
+    for vx, vy in verts:
+        rx, ry = vx - p[0], vy - p[1]
+        t = rx * ux + ry * uy
+        t = max(0.0, min(seg_len, t))
+        worst = max(
+            worst,
+            math.hypot(vx - (p[0] + t * ux), vy - (p[1] + t * uy)),
+        )
+    return worst
+
+
+def _two_leg_vote_accuracy(
+    points: np.ndarray,
+    plane_models: list[tuple[float, float, float]],
+    facet_i: int,
+    facet_j: int,
+    traced_a: tuple[float, float],
+    bend: tuple[float, float],
+    traced_b: tuple[float, float],
+    placed_a: tuple[float, float],
+    placed_b: tuple[float, float],
+    side_point: tuple[float, float],
+) -> tuple[float | None, float | None, int]:
+    """Stage AU: point-side support for a bent chain placed as
+    two legs, traced_a -> bend -> traced_b against the candidate
+    placed_a -> bend -> placed_b (the bend is traced evidence and
+    does not move). Each leg is scored by _border_vote_accuracy
+    on its own corridor and the legs combine vote-weighted, so
+    the candidate is judged by the same points the same way as
+    the traced path. A leg carrying no votes abstains; a
+    candidate leg whose accuracy cannot be judged despite
+    carrying votes makes the whole candidate unjudgeable.
+    Returns (traced accuracy, candidate accuracy, traced
+    votes)."""
+    legs = []
+    for t0, t1, p0, p1 in (
+        (traced_a, bend, placed_a, bend),
+        (bend, traced_b, bend, placed_b),
+    ):
+        cur_acc, votes = _border_vote_accuracy(
+            points, plane_models, facet_i, facet_j, t0, t1, side_point
+        )
+        cand_acc, cand_votes = _border_vote_accuracy(
+            points, plane_models, facet_i, facet_j, p0, p1, side_point
+        )
+        legs.append((cur_acc, votes, cand_acc, cand_votes))
+    total_votes = sum(v for _, v, _, _ in legs)
+    if any(w > 0 and acc is None for _, _, acc, w in legs):
+        return None, None, total_votes
+    cand_num = sum(
+        acc * w for _, _, acc, w in legs if acc is not None
+    )
+    cand_den = sum(w for _, _, acc, w in legs if acc is not None)
+    cur_num = sum(
+        acc * v for acc, v, _, _ in legs if acc is not None
+    )
+    cur_den = sum(v for acc, v, _, _ in legs if acc is not None)
+    cand = cand_num / cand_den if cand_den else None
+    cur = cur_num / cur_den if cur_den else None
+    return cur, cand, total_votes
+
+
 def _place_emission_borders_impl(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -23770,6 +23858,32 @@ def _place_emission_borders_impl(
       arbitrate keeps its Stage AM rings, and shipped facets
       neighbouring a stood-down edited component keep theirs
       too (the border-coherence rule);
+    * Stage AU (fix64): the stitch arbitration records WHY it
+      refused (overlap, contested sliver, band, or a validity
+      repair that reassigns territory — a rebuilt ring that
+      self-intersects under the moved junctions and whose
+      generic repair moves more than a hair of area is a
+      failure, not a fix), and a refusal escalates the revert
+      through the failing facets' edits, the widening failure
+      set, and finally the whole component, re-stitching at
+      each level — replacing Stage AN's smallest-facet retry,
+      which restored a facet nowhere near the failure and let
+      one bad arbitration discard a component's whole
+      placement (Miramar at AR/AS). A hole the graph frame's
+      quantization pushes across its own shell (an enclave
+      whose border runs along the shell) is first pulled
+      strictly inside by a 2-micrometre erosion, and pairwise
+      overlaps at the frame's re-noding noise scale are not
+      arbitrated at all — cutting either re-draws geometry the
+      overlap never held;
+    * Stage AU: a border whose traced bow is one real corner
+      places as two straight legs meeting at the evidence bend
+      (the traced vertex farthest from the candidate chord,
+      itself unmoved), when each leg passes the bend test the
+      whole chain failed and the point support carries the
+      two-leg candidate leg by leg — AN's whole-chain decline
+      left such seams on their traced bow no matter how well
+      their junctions seated;
     * the certifier's seam ruler (_tiling_seam_pair_scores)
       judges the result: a pair whose worst chain CROSSES the
       0.30 m gate under placement has its chains and junctions
@@ -23871,9 +23985,16 @@ def _place_emission_borders_impl(
         jf = state["junction_final"]
         for ci, snap in enumerate(state["snapshot"]):
             if ci in state["accepted"]:
-                edited.append(
-                    [jf.get(snap[0], snap[0]), jf.get(snap[-1], snap[-1])]
-                )
+                placed = [jf.get(snap[0], snap[0])]
+                bend = state["bent_bends"].get(ci)
+                if bend is not None:
+                    # A bent chain accepted as two legs: the
+                    # traced bend vertex rides between the seated
+                    # endpoints (it is evidence, not a junction,
+                    # and does not move).
+                    placed.append(bend)
+                placed.append(jf.get(snap[-1], snap[-1]))
+                edited.append(placed)
             else:
                 verts = list(snap)
                 if len(verts) >= 2:
@@ -24037,8 +24158,86 @@ def _place_emission_borders_impl(
                 f"no area (facet area {original.area:.2f} m^2)"
             )
             return None
+        if not polygon.is_valid and len(rebuilt) > 1:
+            # Stage AU: an enclave hole whose border runs along
+            # the shell itself can cross the rebuilt shell by the
+            # graph frame's quantization noise (~1e-7 m) —
+            # Miramar's facet 3 carries a hole (a neighbour's
+            # strip) whose south edge IS the facet's own shell
+            # chord: the input carries the two edges a hair apart
+            # and GEOS accepts them; quantizing the shell rotates
+            # its chord by ~1e-7 m, the edges cross, GEOS rejects
+            # the ring, and the generic repair then absorbs the
+            # hole into the facet (+1.87 m^2 of the neighbour's
+            # ground), which the pairwise arbitration refuses —
+            # standing the whole component down. First repair:
+            # erode the holes by 2 micrometres — three orders of
+            # magnitude below the data's precision — which pulls
+            # a quantization-crossed hole strictly inside the
+            # shell and keeps BOTH the rebuilt exterior (the
+            # drawing) and the hole representation. Second
+            # repair, when erosion cannot separate them: rebuild
+            # the same region by boolean difference (identical
+            # point set; the enclave becomes a notch in the
+            # shell).
+            _eroded: list | None = []
+            for _hole in rebuilt[1:]:
+                if len(_hole) < 3:
+                    _eroded = None
+                    break
+                _shrunk = Polygon(_hole).buffer(-2e-6)
+                if _shrunk.is_empty or _shrunk.geom_type != "Polygon":
+                    _eroded = None
+                    break
+                _eroded.append(
+                    [
+                        (float(x), float(y))
+                        for x, y in _shrunk.exterior.coords
+                    ][:-1]
+                )
+            if _eroded is not None:
+                _candidate_poly = Polygon(rebuilt[0], holes=_eroded)
+                if (
+                    not _candidate_poly.is_empty
+                    and _candidate_poly.is_valid
+                    and abs(_candidate_poly.area - polygon.area)
+                    <= max(0.25, 0.01 * original.area)
+                ):
+                    polygon = _candidate_poly
+            if not polygon.is_valid:
+                fixed = Polygon(rebuilt[0])
+                for hole in rebuilt[1:]:
+                    if len(hole) >= 3:
+                        fixed = fixed.difference(Polygon(hole))
+                if (
+                    not fixed.is_empty
+                    and fixed.geom_type == "Polygon"
+                    and fixed.is_valid
+                    and abs(fixed.area - polygon.area)
+                    <= max(0.25, 0.01 * original.area)
+                ):
+                    polygon = fixed
         if not polygon.is_valid:
+            raw_area = polygon.area
             polygon = _repaired_polygon(polygon)
+            if (
+                not polygon.is_empty
+                and abs(polygon.area - raw_area)
+                > max(0.25, 0.01 * original.area)
+            ):
+                # Stage AU: a validity repair that moves this
+                # much territory is not a repair, it is a silent
+                # re-deal — the rebuilt ring self-intersected
+                # under the moved junctions and the generic fix
+                # reassigns ground (at AR, Miramar's facet 3
+                # annexed a neighbour's 1.87 m^2 strip this way
+                # and the pairwise arbitration then refused the
+                # whole component). Record it; the component
+                # stitch treats it as a failure and the escalating
+                # revert decides what placement survives.
+                state.setdefault("repair_distortions", []).append(
+                    original
+                )
         if (
             polygon.is_empty
             or polygon.geom_type != "Polygon"
@@ -24057,6 +24256,8 @@ def _place_emission_borders_impl(
         return polygon
 
     def stitch_component(state: dict[str, Any]) -> None:
+        state["stitch_failure"] = None
+        state["repair_distortions"] = []
         edited = derive_chains(state)
         built: list[Polygon] = []
         for local, original in enumerate(state["polys"]):
@@ -24069,6 +24270,19 @@ def _place_emission_borders_impl(
                 )
                 polygon = original
             built.append(_strip_ring_excursions(polygon))
+        if state["repair_distortions"]:
+            first = state["repair_distortions"][0]
+            local = next(
+                k for k, p in enumerate(state["polys"]) if p is first
+            )
+            _attempt_trace(
+                "emission placement stitch: facet "
+                f"{state['idxs'][local]}'s rebuilt ring needed a "
+                "validity repair that reassigns territory"
+            )
+            state["stitch_failure"] = ("repair", local)
+            state["assembled"] = None
+            return
         for local, (candidate, original) in enumerate(
             zip(built, state["polys"])
         ):
@@ -24086,12 +24300,13 @@ def _place_emission_borders_impl(
                     f"arbitration band (area {candidate.area:.2f} "
                     f"vs original {original.area:.2f} m^2)"
                 )
+                state["stitch_failure"] = ("band", local)
                 state["assembled"] = None
                 return
         for i in range(len(built)):
             for j in range(i + 1, len(built)):
                 overlap = built[i].intersection(built[j])
-                if overlap.area <= 1e-6:
+                if overlap.area <= _PLACE_ARBITRATION_NOISE_M2:
                     continue
                 if overlap.area > 1.0:
                     _attempt_trace(
@@ -24100,6 +24315,7 @@ def _place_emission_borders_impl(
                         f"overlap by {overlap.area:.2f} m^2 after "
                         "placement (over the sliver cap)"
                     )
+                    state["stitch_failure"] = ("overlap", i, j)
                     state["assembled"] = None
                     return
                 probe = overlap.representative_point()
@@ -24115,6 +24331,7 @@ def _place_emission_borders_impl(
                         f"and {state['idxs'][j]} has {len(owners)} "
                         "owners in the input tiling"
                     )
+                    state["stitch_failure"] = ("owners", i, j)
                     state["assembled"] = None
                     return
                 winner = owners[0]
@@ -24158,10 +24375,67 @@ def _place_emission_borders_impl(
                         f"{0.0 if cut.is_empty else cut.area:.2f} vs "
                         f"original {state['polys'][loser].area:.2f} m^2)"
                     )
+                    state["stitch_failure"] = ("cut", loser, winner)
                     state["assembled"] = None
                     return
                 built[loser] = cut
         state["assembled"] = built
+
+    def stitch_with_escalation(state: dict[str, Any]) -> None:
+        """Stage AU: stitch, and when the arbitration refuses the
+        component, escalate the revert the way the seam ruler
+        does — first the edits incident to the facets the failure
+        names, then every edit the widening failure set touches,
+        finally the component's whole placement — re-stitching
+        after each level that changed anything. Stage AN's only
+        retry restored the smallest facet, which need not be
+        anywhere near the failure: at AR, Miramar's (3,11)
+        arbitration failure stood the whole component down and
+        silently discarded ten placed borders because the retry
+        restored facet 5. A component whose full revert still
+        cannot stitch keeps its Stage AM geometry, exactly the
+        pre-AU stand-down."""
+        stitch_component(state)
+        reverted_locals: set[int] = set()
+        level = 0
+        while (
+            state["assembled"] is None
+            and state["edited"]
+            and level < 3
+        ):
+            failure = state.get("stitch_failure")
+            if failure is None:
+                break
+            named = {int(x) for x in failure[1:]}
+            targets = (
+                set(range(len(state["idxs"])))
+                if level == 2
+                else named | reverted_locals
+            )
+            changed = False
+            for ci, chain in enumerate(state["chains"]):
+                if not (set(chain["pair"]) & targets):
+                    continue
+                if ci in state["accepted"]:
+                    state["accepted"].discard(ci)
+                    changed = True
+                for vtx in (
+                    state["snapshot"][ci][0],
+                    state["snapshot"][ci][-1],
+                ):
+                    if vtx in state["junction_final"]:
+                        del state["junction_final"][vtx]
+                        changed = True
+            _attempt_trace(
+                "emission placement stitch: escalating revert "
+                f"level {level + 1} after a {failure[0]} failure "
+                f"on facets "
+                f"{[state['idxs'][k] for k in sorted(targets)]}"
+            )
+            reverted_locals |= named
+            level += 1
+            if changed:
+                stitch_component(state)
 
     for comp in components:
         polys_c = [originals[i] for i in comp]
@@ -24170,6 +24444,7 @@ def _place_emission_borders_impl(
             "idxs": comp, "polys": polys_c, "outline": outline,
             "chains": [], "snapshot": [],
             "junction_final": {}, "accepted": set(),
+            "bent_bends": {},
             "assembled": None, "edited": False,
         }
         states.append(state)
@@ -24466,28 +24741,73 @@ def _place_emission_borders_impl(
             # Bend test: the traced path must not bow away from
             # the candidate segment — a bow wraps a facet the
             # chord would cut across.
-            worst_dev = 0.0
-            ux, uy = cand[0] / seg_len, cand[1] / seg_len
-            for vx, vy in snap:
-                rx, ry = vx - a2[0], vy - a2[1]
-                t = rx * ux + ry * uy
-                t = max(0.0, min(seg_len, t))
-                px, py = a2[0] + t * ux, a2[1] + t * uy
-                worst_dev = max(worst_dev, math.hypot(vx - px, vy - py))
+            worst_dev = _segment_deviation(snap, a2, b2)
+            worst_k = max(
+                range(len(snap)),
+                key=lambda k: _segment_deviation([snap[k]], a2, b2),
+            )
+            bend = None
             if worst_dev > _SURGERY_STRAIGHTEN_MAX_DEV_M:
-                declined(f"bent chain (dev {worst_dev:.2f} m)")
-                stats["borders_declined"] += 1
-                continue
+                # Stage AU: a chain whose bow is ONE real corner
+                # may still place as two straight legs meeting at
+                # the evidence bend — the traced vertex farthest
+                # from the candidate chord (Stage AM's rule: a
+                # real corner is legitimate geometry, and AN's
+                # whole-chain decline left such seams drawn on
+                # their traced bow forever). The bend vertex is
+                # traced evidence and does not move; each leg must
+                # pass the same bend test the whole chain failed,
+                # neither leg may degenerate or reverse, and the
+                # point support below must carry the two-leg
+                # candidate against the traced two-leg path.
+                if 0 < worst_k < len(snap) - 1:
+                    cand_bend = snap[worst_k]
+                    leg1_chord = (
+                        cand_bend[0] - a[0], cand_bend[1] - a[1]
+                    )
+                    leg1_cand = (
+                        cand_bend[0] - a2[0], cand_bend[1] - a2[1]
+                    )
+                    leg2_chord = (b[0] - cand_bend[0], b[1] - cand_bend[1])
+                    leg2_cand = (b2[0] - cand_bend[0], b2[1] - cand_bend[1])
+                    if (
+                        math.hypot(*leg1_cand) >= 0.30
+                        and math.hypot(*leg2_cand) >= 0.30
+                        and leg1_chord[0] * leg1_cand[0]
+                        + leg1_chord[1] * leg1_cand[1]
+                        > 0
+                        and leg2_chord[0] * leg2_cand[0]
+                        + leg2_chord[1] * leg2_cand[1]
+                        > 0
+                        and _segment_deviation(
+                            snap[: worst_k + 1], a2, cand_bend
+                        )
+                        <= _SURGERY_STRAIGHTEN_MAX_DEV_M
+                        and _segment_deviation(
+                            snap[worst_k:], cand_bend, b2
+                        )
+                        <= _SURGERY_STRAIGHTEN_MAX_DEV_M
+                    ):
+                        bend = cand_bend
+                if bend is None:
+                    declined(f"bent chain (dev {worst_dev:.2f} m)")
+                    stats["borders_declined"] += 1
+                    continue
             if points is not None and len(points):
                 centroid_i = polys_c[lo].centroid
-                cur_acc, votes = _border_vote_accuracy(
-                    points, plane_models, gi, gj, a, b,
-                    (float(centroid_i.x), float(centroid_i.y)),
-                )
-                cand_acc, _votes2 = _border_vote_accuracy(
-                    points, plane_models, gi, gj, a2, b2,
-                    (float(centroid_i.x), float(centroid_i.y)),
-                )
+                side = (float(centroid_i.x), float(centroid_i.y))
+                if bend is None:
+                    cur_acc, votes = _border_vote_accuracy(
+                        points, plane_models, gi, gj, a, b, side,
+                    )
+                    cand_acc, _votes2 = _border_vote_accuracy(
+                        points, plane_models, gi, gj, a2, b2, side,
+                    )
+                else:
+                    cur_acc, cand_acc, votes = _two_leg_vote_accuracy(
+                        points, plane_models, gi, gj,
+                        a, bend, b, a2, b2, side,
+                    )
                 if votes < _PLACE_SUPPORT_MIN_VOTES or cand_acc is None:
                     declined(f"thin point evidence ({votes} votes)")
                     stats["borders_declined"] += 1
@@ -24503,39 +24823,13 @@ def _place_emission_borders_impl(
                     stats["borders_declined"] += 1
                     continue
             state["accepted"].add(ci)
+            if bend is not None:
+                state["bent_bends"][ci] = bend
             stats["borders_placed"] += 1
         state["edited"] = bool(jf) or bool(state["accepted"])
         if not state["edited"]:
             continue
-        stitch_component(state)
-        if state["assembled"] is None and len(comp) > 1:
-            # One retry with the smallest facet's chains and
-            # junctions restored to Stage AM geometry (Stage AM's
-            # retry, carried to placement: the usual cause is a
-            # placed border sweeping across a sliver facet).
-            smallest = min(
-                range(len(comp)), key=lambda k: polys_c[k].area
-            )
-            restored = False
-            for ci, chain in enumerate(chains):
-                if smallest in chain["pair"]:
-                    if ci in state["accepted"]:
-                        state["accepted"].discard(ci)
-                        restored = True
-                    for vtx in (
-                        state["snapshot"][ci][0],
-                        state["snapshot"][ci][-1],
-                    ):
-                        if vtx in jf:
-                            del jf[vtx]
-                            restored = True
-            if restored:
-                _attempt_trace(
-                    "emission placement stitch: retrying component "
-                    f"with facet {comp[smallest]}'s chains and "
-                    "junctions restored to Stage AM geometry"
-                )
-                stitch_component(state)
+        stitch_with_escalation(state)
         _comp_new_declines = {
             reason: count - comp_declines_before.get(reason, 0)
             for reason, count in decline_reasons.items()
@@ -24732,7 +25026,7 @@ def _place_emission_borders_impl(
                     if touched:
                         reverted = True
                         if not stood_down:
-                            stitch_component(state)
+                            stitch_with_escalation(state)
                 for pair in crossed_set:
                     pair_levels[pair] = pair_levels.get(pair, 0) + 1
                 if not reverted:
