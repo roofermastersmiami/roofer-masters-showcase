@@ -457,6 +457,21 @@ EMISSION_STAIRCASE_CELL_MAX_M = float(
 )
 EMISSION_STAIRCASE_AXIS_SHARE = 0.7
 EMISSION_STAIRCASE_BAND_SLACK_M = 0.10
+# Stage AM (fix58): the final-gate stitch's per-facet area ceiling.
+# The conditioner's 1.10 ceiling guards rebuilds whose borders
+# barely move; at the final gate the borders move to the fitted
+# lines by design, and a small facet (high perimeter-to-area)
+# legitimately gains or loses ~10-15% of its traced area in the
+# re-deal (Miramar's 11.3 m^2 fan facet gains 11.0% under two
+# independent assemblies). The floor is tighter than the shared
+# destruction guard (MIN_FACET_REMAINING_FRACTION = 0.35): a
+# stitch that costs a facet more than a fifth of its area has cut
+# real geometry, not staircase (Maria's facet-4 ring reached 0.50
+# under an over-eager closed-chain fit before the editor's
+# net-area guard landed). The pairwise arbitration, the 2% total
+# guard and the ledger arbitrate the rest.
+EMISSION_STRAIGHTEN_MAX_AREA_FRACTION = 1.15
+EMISSION_STRAIGHTEN_MIN_AREA_FRACTION = 0.80
 # Final disjointness margin: the last conditioning operation subtracts
 # each facet against its neighbours' ground buffered by this much, so
 # the hairline gap absorbs the centimetre-scale displacement the
@@ -21156,6 +21171,389 @@ def _straighten_staircase_chains(
     return changed
 
 
+def _straighten_emission_chains(
+    chains: list[dict[str, Any]],
+) -> bool:
+    """Stage AM (fix58): straighten chains on the shared graph at the
+    FINAL emission gate, in place; True when any chain changed.
+
+    Fredy's verdict on the Stage AK Miramar report (2026-12-13):
+    the shipped drawing's wiggly lines do not look like the actual
+    roof and cannot be offered to clients — one straight line per
+    edge, on every house. The tiling conditioner already runs
+    _straighten_staircase_chains, but three measured channels
+    re-introduce raster steps downstream of it: the composition's
+    per-pair rebuilds splice arcs out of the input rings (Stage
+    AF–AH), the polygonize rebuild re-nodes perimeter faces on the
+    raw outline trace wherever assembly refuses (Stage J/D), and
+    the legacy conditioning path straightens nothing at all. This
+    editor is the same TLS-piece discipline as
+    _straighten_staircase_chains — junctions pinned, a piece ships
+    as one straight segment only when every traced vertex sits
+    within the band of its fitted line and of its own chord, a
+    genuine bend keeps its vertex, smooth arcs keep every vertex —
+    run where no downstream pass can undo it, on the polygons that
+    are about to be serialized.
+
+    The one deliberate widening against
+    _straighten_staircase_chains: a SEAM chain no longer needs the
+    pure raster signature. By this gate a chain is routinely MIXED
+    — a straightened stretch from the conditioner spliced to a
+    staircase stretch the composition restored — and the signature
+    estimator (an 70% axis-share test over the whole chain) refuses
+    the mixture, shipping the steps. The band is therefore derived
+    per chain from its own step scale: the signature cell when the
+    chain still carries it, else the median of its raster-scale
+    segments (at most EMISSION_STAIRCASE_MAX_SEG_M), clamped to
+    the documented DSM cell range (0.30-0.50 m on the validation
+    tiles) — the same band the signature path computes for a real
+    cell. A chain with fewer than three raster-scale segments has
+    no staircase to remove and is left alone. The driver's guards
+    (per-facet area band, total area, the certifier's seam ruler
+    with per-pair revert) arbitrate the outcome; a chain this
+    editor misjudges is reverted by its pair, never shipped on
+    faith.
+
+    Closed chains (an island facet's own ring, a holed facet's
+    hole ring) are edited by rotating the vertex list onto the
+    ring's sharpest corner — a real corner by construction — and
+    running the same piece machinery with that corner pinned at
+    both ends."""
+    changed = False
+    for chain in chains:
+        verts = chain["verts"]
+        pair = chain["pair"]
+        closed = len(verts) >= 2 and verts[0] == verts[-1]
+        if closed:
+            if len(pair) > 2 or len(verts) < 7:
+                continue
+            if _chain_is_smooth_arc(verts):
+                continue
+            # Anchor on the sharpest corner: rotate so the ring
+            # starts (and ends) there; the piece machinery pins
+            # both ends, so the corner itself never moves.
+            body = verts[:-1]
+            anchor, sharpest = 0, -1.0
+            for k in range(len(body)):
+                a = body[k - 1]
+                b = body[k]
+                c = body[(k + 1) % len(body)]
+                v1 = (b[0] - a[0], b[1] - a[1])
+                v2 = (c[0] - b[0], c[1] - b[1])
+                n1, n2 = math.hypot(*v1), math.hypot(*v2)
+                if n1 < 1e-9 or n2 < 1e-9:
+                    continue
+                cosang = max(
+                    -1.0,
+                    min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)),
+                )
+                turn = math.degrees(math.acos(cosang))
+                if turn > sharpest:
+                    anchor, sharpest = k, turn
+            work = body[anchor:] + body[:anchor]
+            work = work + [work[0]]
+        else:
+            if len(pair) != 2 or len(verts) < 3:
+                continue
+            if _chain_is_smooth_arc(verts):
+                continue
+            work = verts
+        cell = _staircase_cell_m(work)
+        if cell is not None:
+            step = cell
+        else:
+            seg_lens = [
+                math.hypot(
+                    work[k + 1][0] - work[k][0],
+                    work[k + 1][1] - work[k][1],
+                )
+                for k in range(len(work) - 1)
+            ]
+            short = [
+                length
+                for length in seg_lens
+                if 1e-9 < length <= EMISSION_STAIRCASE_MAX_SEG_M
+            ]
+            if len(short) < 3:
+                continue
+            short.sort()
+            step = short[len(short) // 2]
+            step = min(
+                max(step, 0.30),
+                0.50,
+            )
+        band = math.sqrt(2.0) * step + EMISSION_STAIRCASE_BAND_SLACK_M
+
+        def deviation(
+            point: tuple[float, float],
+            line: tuple[float, float, float],
+        ) -> float:
+            la, lb, lc = line
+            return (
+                abs(la * point[0] + lb * point[1] + lc)
+                / math.hypot(la, lb)
+            )
+
+        def project(
+            point: tuple[float, float],
+            line: tuple[float, float, float],
+        ) -> tuple[float, float]:
+            la, lb, lc = line
+            t = -(la * point[0] + lb * point[1] + lc) / (la * la + lb * lb)
+            return (point[0] + la * t, point[1] + lb * t)
+
+        def pieces_for(
+            piece_verts: list[tuple[float, float]], depth: int
+        ) -> list[tuple[list[tuple[float, float]], Any]]:
+            if len(piece_verts) <= 2:
+                return [(piece_verts, None)]
+            traced = LineString(piece_verts).length
+            chord = math.hypot(
+                piece_verts[-1][0] - piece_verts[0][0],
+                piece_verts[-1][1] - piece_verts[0][1],
+            )
+            line = None
+            if traced > 0 and chord >= 0.5 * traced:
+                line = _tls_line(piece_verts)
+            if line is not None and max(
+                deviation(v, line) for v in piece_verts
+            ) <= band:
+                # Equal-area offset: the traced border bulges
+                # systematically outward (the silhouette of the
+                # point support), so the TLS line through it
+                # insets the facet — measured at several m^2 per
+                # long perimeter chain, -3 to -5% of total ring
+                # area across the validation houses, which would
+                # move the headline (computed FROM the emitted
+                # rings since the 2026-12-07 audit) off its
+                # baseline. Offset the fitted line parallel to
+                # itself until the signed area between the
+                # shipped segment (the endpoints projected on the
+                # offset line) and the traced piece is zero: the
+                # segment keeps the fitted direction, the facet
+                # keeps its area, only the staircase length
+                # leaves. The offset is clamped to the band, and
+                # the deviation test is re-run against the offset
+                # line — a piece whose bulge is a genuine arc
+                # (Maria's leaf-shaped facet-4 ring lost half
+                # its area to a two-chord fit before this guard)
+                # now fails the re-test and splits instead.
+                def seg_net(ln) -> float:
+                    pa = project(piece_verts[0], ln)
+                    pb = project(piece_verts[-1], ln)
+                    pts = [pa] + list(piece_verts[1:-1]) + [pb]
+                    s = 0.0
+                    for k in range(len(pts)):
+                        xa, ya = pts[k]
+                        xb, yb = pts[(k + 1) % len(pts)]
+                        s += xa * yb - xb * ya
+                    return s / 2.0
+
+                la, lb, lc = line
+                norm = math.hypot(la, lb)
+                s0 = seg_net(line)
+                if abs(s0) > 1e-9 and norm > 1e-12:
+                    eps = 0.05
+                    probe = (la, lb, lc - eps * norm)
+                    rate = (seg_net(probe) - s0) / eps
+                    if abs(rate) > 1e-9:
+                        delta = -s0 / rate
+                        if abs(delta) <= band:
+                            line = (la, lb, lc - delta * norm)
+                if max(
+                    deviation(v, line) for v in piece_verts
+                ) <= band:
+                    # Territory budget on the CHORD: the merge
+                    # pins the chain's ends and every bend
+                    # boundary to their traced positions, so a
+                    # piece whose traced path encloses a large
+                    # signed area against its own chord ships
+                    # that area change whenever both its ends
+                    # are pinned (a whole seam chain shipped as
+                    # one piece is exactly that case — NW60's
+                    # west perimeter staircase held -4.5 m^2
+                    # against its chord). Split such a piece
+                    # instead: the sub-pieces' interior joins
+                    # are free, and the merge's residual
+                    # correction can then act.
+                    pa, pb = piece_verts[0], piece_verts[-1]
+                    pts = [pa] + list(piece_verts[1:-1]) + [pb]
+                    s = 0.0
+                    for k in range(len(pts)):
+                        xa, ya = pts[k]
+                        xb, yb = pts[(k + 1) % len(pts)]
+                        s += xa * yb - xb * ya
+                    chord_net = s / 2.0
+                    if (
+                        abs(chord_net)
+                        <= max(0.5, 0.25 * band * chord)
+                        or len(piece_verts) < 4
+                        or depth >= 3
+                    ):
+                        return [(piece_verts, line)]
+            (x0, y0), (x1, y1) = piece_verts[0], piece_verts[-1]
+            dx, dy = x1 - x0, y1 - y0
+            split_at, worst = -1, 0.0
+            for k in range(1, len(piece_verts) - 1):
+                x, y = piece_verts[k]
+                dev = (
+                    abs(dx * (y - y0) - dy * (x - x0)) / chord
+                    if chord > 1e-9
+                    else 0.0
+                )
+                if dev > worst:
+                    split_at, worst = k, dev
+            if (
+                depth >= 3
+                or len(piece_verts) < 4
+                or split_at < 0
+                or worst <= band
+            ):
+                return [(piece_verts, None)]
+            return (
+                pieces_for(piece_verts[: split_at + 1], depth + 1)
+                + pieces_for(piece_verts[split_at:], depth + 1)
+            )
+
+        if closed:
+            # The whole ring has no chord to fit against: split it
+            # at the vertex farthest from the anchor corner, then
+            # fit the two arcs independently. The far vertex is a
+            # piece boundary and stays exact unless both arcs'
+            # projections agree on it (the merge below arbitrates).
+            far_k, far_d = -1, -1.0
+            for k in range(1, len(work) - 1):
+                d = math.hypot(
+                    work[k][0] - work[0][0], work[k][1] - work[0][1]
+                )
+                if d > far_d:
+                    far_k, far_d = k, d
+            if far_k < 2 or far_k > len(work) - 3:
+                continue
+            pieces = (
+                pieces_for(work[: far_k + 1], 0)
+                + pieces_for(work[far_k:], 0)
+            )
+        else:
+            pieces = pieces_for(work, 0)
+        if not any(line is not None for _pv, line in pieces):
+            continue
+        bend_boundaries: set[int] = set()
+        for idx in range(1, len(pieces)):
+            prev_line, line = pieces[idx - 1][1], pieces[idx][1]
+            if prev_line is None or line is None:
+                continue
+            d_prev = (-prev_line[1], prev_line[0])
+            d_cur = (-line[1], line[0])
+            dot = abs(
+                d_prev[0] * d_cur[0] + d_prev[1] * d_cur[1]
+            ) / (
+                math.hypot(*d_prev) * math.hypot(*d_cur)
+            )
+            if math.degrees(math.acos(min(1.0, dot))) > 10.0:
+                bend_boundaries.add(idx)
+        out: list[tuple[float, float]] = []
+        for idx, (piece_verts, line) in enumerate(pieces):
+            if line is None:
+                seg = list(piece_verts)
+            else:
+                a, b = piece_verts[0], piece_verts[-1]
+                if (
+                    idx > 0
+                    and idx not in bend_boundaries
+                    and deviation(a, line) <= band
+                ):
+                    a = project(a, line)
+                if (
+                    idx < len(pieces) - 1
+                    and idx + 1 not in bend_boundaries
+                    and deviation(b, line) <= band
+                ):
+                    b = project(b, line)
+                # Residual area correction: the fit offset the
+                # line assuming both endpoints project onto it,
+                # but pinned endpoints (chain ends, bend
+                # boundaries) ship at their traced positions.
+                # Zero the realized segment's remaining signed
+                # area against the traced piece by moving only
+                # the free endpoints along the segment normal;
+                # a piece pinned at both ends ships as its
+                # chord, its net already budgeted by the split
+                # test in pieces_for.
+                a_free = idx > 0 and idx not in bend_boundaries
+                b_free = (
+                    idx < len(pieces) - 1
+                    and idx + 1 not in bend_boundaries
+                )
+                seg_len = math.hypot(b[0] - a[0], b[1] - a[1])
+                if (
+                    seg_len > 1e-9
+                    and len(piece_verts) > 2
+                    and (a_free or b_free)
+                ):
+                    def _seg_signed_area(
+                        pa: tuple[float, float],
+                        pb: tuple[float, float],
+                    ) -> float:
+                        pts = [pa] + list(piece_verts[1:-1]) + [pb]
+                        s = 0.0
+                        for k in range(len(pts)):
+                            xa, ya = pts[k]
+                            xb, yb = pts[(k + 1) % len(pts)]
+                            s += xa * yb - xb * ya
+                        return s / 2.0
+
+                    nx = -(b[1] - a[1]) / seg_len
+                    ny = (b[0] - a[0]) / seg_len
+                    s0 = _seg_signed_area(a, b)
+                    if abs(s0) > 1e-9:
+                        eps = 0.01
+                        pa1 = (
+                            (a[0] + eps * nx, a[1] + eps * ny)
+                            if a_free
+                            else a
+                        )
+                        pb1 = (
+                            (b[0] + eps * nx, b[1] + eps * ny)
+                            if b_free
+                            else b
+                        )
+                        rate = (_seg_signed_area(pa1, pb1) - s0) / eps
+                        if abs(rate) > 1e-9:
+                            delta = -s0 / rate
+                            if abs(delta) <= band:
+                                if a_free:
+                                    a = (
+                                        a[0] + delta * nx,
+                                        a[1] + delta * ny,
+                                    )
+                                if b_free:
+                                    b = (
+                                        b[0] + delta * nx,
+                                        b[1] + delta * ny,
+                                    )
+                seg = [a, b]
+            if not out:
+                out = seg
+                continue
+            traced_shared = piece_verts[0]
+            prev_end, cur_start = out[-1], seg[0]
+            if cur_start != traced_shared and prev_end == traced_shared:
+                out[-1] = cur_start
+            elif (
+                cur_start != traced_shared
+                and prev_end != traced_shared
+                and LineString(piece_verts).length
+                >= LineString(pieces[idx - 1][0]).length
+            ):
+                out[-1] = cur_start
+            out.extend(seg[1:])
+        if len(out) < len(work):
+            chain["verts"] = out
+            changed = True
+    return changed
+
+
 def _repair_chain_endpoint_tears(
     chains: list[dict[str, Any]],
 ) -> None:
@@ -22120,6 +22518,763 @@ def _condition_tiling_for_emission(
         for i, polygon in zip(comp, conditioned):
             result[i] = _strip_ring_excursions(polygon)
     return [polygon for polygon in result if polygon is not None]
+
+
+def _straighten_emission_polygons(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    step_from_index: int | None = None,
+    curved: dict[int, Any] | None = None,
+) -> list[Polygon]:
+    """Stage AM (fix58) entry point: the impl, wrapped so the
+    final-gate pass can NEVER break a measurement — any unforeseen
+    geometry returns the boundary polygons exactly as they arrived
+    (the pre-AM behaviour) and traces the failure. (First field
+    lesson: a degenerate single-mark ring threw inside the stitch
+    and the job runner swallowed it into an empty payload on four
+    houses; the pass is cosmetic next to a measurement existing
+    at all.)"""
+    try:
+        return _straighten_emission_polygons_impl(
+            polygons, plane_models, pitches, points,
+            step_from_index=step_from_index, curved=curved,
+        )
+    except Exception as exc:  # noqa: BLE001 — never break emission
+        _attempt_trace(
+            "emission straightening stood down: unexpected "
+            f"failure ({exc!r}); boundary polygons unchanged"
+        )
+        return polygons
+
+
+def _straighten_emission_polygons_impl(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    step_from_index: int | None = None,
+    curved: dict[int, Any] | None = None,
+) -> list[Polygon]:
+    """Stage AM (fix58): final-gate straight-line emission.
+
+    Runs on the boundary polygons after every other emission pass
+    (conditioning, junction re-seating, island representation) —
+    the last geometry the serializer sees. Fredy's order
+    (2026-12-13): the shipped drawing must look like the actual
+    roof, one straight line per edge, on every house; the Stage AK
+    report's wiggly borders are not offerable to clients. The
+    upstream channels that re-introduce raster steps downstream of
+    the tiling conditioner are named in
+    _straighten_emission_chains; this driver applies the shared-
+    graph straightening where nothing can undo it, under the
+    guard stack every emission rebuild answers to:
+
+    * the input must be an exact partition (valid plain polygons,
+      pairwise disjoint) — anything else keeps its geometry and is
+      traced, because chain-graph ownership is meaningless on
+      overlapping rings;
+    * per component, the boundary graph's chains are edited by
+      _straighten_staircase_chains, _straighten_emission_chains
+      and _simplify_tiling_chains, and each facet's ring is then
+      stitched from its own edited chains (the face-walk assembly
+      the conditioner uses refuses this stage's geometry on
+      principle — point-attached facets read as pinches, fitted
+      lines crossing near a junction read as extra faces — so
+      the stitch is arbitrated directly on the shipped rings:
+      validity, the per-facet area band, pairwise disjointness);
+      a facet whose chains do not stitch into clean loops, or
+      whose ring fails arbitration, keeps the whole component on
+      its original rings. Where two straightened borders cross,
+      the contested lens (<= 1.0 m^2; NW60's known-deviant (0,3)
+      border produces a 0.30 m^2 one) is awarded by the input
+      tiling — the territory authority — to the facet whose own
+      polygon contains it, and cut from the other, with the
+      loser's validity and area band re-checked after the cut;
+    * per-facet areas stay inside the pass's band
+      (MIN_FACET_REMAINING_FRACTION ..
+      EMISSION_STRAIGHTEN_MAX_AREA_FRACTION) and the set's total
+      ring area inside 2% (the traced silhouette bulges outward
+      from the fitted borders, so straightening shrinks the rings
+      systematically by ~1-1.5% — the staircase bias leaving);
+    * the certifier's seam ruler (_tiling_seam_pair_scores, the
+      Stage R measuring stick) judges the result: a pair whose
+      worst chain CROSSES the 0.30 m gate under straightening has
+      its chains reverted to their traced geometry and the
+      component is re-assembled (junctions never move, so a
+      pair's border is exactly its own chains — the revert is
+      surgical and converges); a crossing that survives a full
+      revert refuses the whole pass. Sub-gate score movement is
+      the expected price of straight lines (the ruler prefers the
+      staircase trace the points were sampled from — Stage AH
+      measured 0.018 staircase vs 0.067 chord on Miramar's (0,7))
+      and is reported, not reverted: the gate, not the trace, is
+      the certification standard.
+
+    Classifications are not re-opened: the emitted-totals engine
+    classifies the straightened rings under its standing rules,
+    exactly as it classifies any rebuild's rings. Kill-switch:
+    ROOF_NO_STRAIGHTEN_EMISSION (the caller checks it)."""
+    from shapely.ops import unary_union
+
+    if os.getenv("ROOF_AM_DUMP_DIR"):
+        # Stage AM diagnosis: capture the pass's exact inputs so a
+        # refusal can be replayed offline in seconds instead of
+        # through a full server run.
+        try:
+            import pickle
+
+            dump_dir = os.environ["ROOF_AM_DUMP_DIR"]
+            os.makedirs(dump_dir, exist_ok=True)
+            tag = f"{len(os.listdir(dump_dir)):03d}"
+            with open(os.path.join(dump_dir, f"am-input-{tag}.pkl"), "wb") as fh:
+                pickle.dump(
+                    {
+                        "polygons_wkt": [
+                            p.wkt if p is not None else None
+                            for p in polygons
+                        ],
+                        "plane_models": plane_models,
+                        "pitches": pitches,
+                        "points": points,
+                        "step_from_index": step_from_index,
+                        "curved": curved,
+                    },
+                    fh,
+                )
+        except Exception:  # noqa: BLE001 — diagnosis never breaks emission
+            pass
+    if not polygons:
+        return polygons
+    originals = list(polygons)
+    if any(
+        p is None or p.is_empty or p.geom_type != "Polygon"
+        for p in originals
+    ):
+        _attempt_trace(
+            "emission straightening stood down: a facet is empty "
+            "or not a plain polygon"
+        )
+        return originals
+    repaired = [
+        _dedupe_ring_points(_repaired_polygon(p)) for p in originals
+    ]
+    for original, candidate in zip(originals, repaired):
+        if (
+            candidate.is_empty
+            or not candidate.is_valid
+            or candidate.area
+            < MIN_FACET_REMAINING_FRACTION * original.area - 1e-9
+            or candidate.area > 1.10 * original.area + 1e-9
+        ):
+            _attempt_trace(
+                "emission straightening stood down: repair moved "
+                "a facet outside its area band"
+            )
+            return originals
+    for i in range(len(repaired)):
+        for j in range(i + 1, len(repaired)):
+            if repaired[i].intersection(repaired[j]).area > 1e-6:
+                _attempt_trace(
+                    "emission straightening stood down: the "
+                    "boundary set is not an exact partition "
+                    f"(facets {i} and {j} overlap)"
+                )
+                return originals
+
+    components = _tiling_components(repaired)
+    # Per-component working state: the edited chain graph plus its
+    # pre-edit snapshot (the per-pair revert restores from it), and
+    # the stitched rings when stitching accepted.
+    states: list[dict[str, Any]] = []
+
+    def stitch_facet(
+        chains: list[dict[str, Any]],
+        snapshot: list[list],
+        original: Polygon,
+    ) -> Polygon | None:
+        """One facet's rings, rebuilt stretch by stretch from the
+        component's edited chains. The graph's pair labels are
+        the extraction's probe verdicts and they have gaps (a
+        stretch of a facet's own ring can sit in a chain labelled
+        for the outside alone — Miramar facet 14's closing segment
+        lives in the outline's needle chain), so the stitch never
+        trusts pairs for geometry: it walks each ring of the
+        facet's repaired polygon and replaces every stretch
+        between chain-boundary vertices with the edited chain
+        sequence covering it (following chains across
+        intermediate junctions — a T another facet's corner makes
+        mid-edge), keeping the traced stretch when no chain
+        sequence covers it. Covering is judged on the chains'
+        PRE-EDIT (snapshot) geometry — the edited vertices have
+        left the traced stretch by design — while the sequence
+        emitted is the edited one; editing never moves a chain's
+        endpoints, so the two stay index-aligned. A self-crossing
+        stitched ring (a facet whose straightened seam crosses
+        its own straightened perimeter near their junction) is
+        repaired to its largest valid part; the area band
+        arbitrates what that may cost."""
+        from shapely.geometry import LineString, Point
+
+        starts: dict[tuple, list[tuple[int, list]]] = {}
+        closed_snaps: list[tuple[int, list]] = []
+        boundary_pts: set[tuple[float, float]] = set()
+        for ci, snap in enumerate(snapshot):
+            if snap[0] == snap[-1]:
+                closed_snaps.append((ci, snap))
+                boundary_pts.update(snap)
+            else:
+                boundary_pts.add(snap[0])
+                boundary_pts.add(snap[-1])
+                starts.setdefault(snap[0], []).append((ci, snap))
+                starts.setdefault(snap[-1], []).append(
+                    (ci, snap[::-1])
+                )
+
+        def follow(u, v, stretch):
+            """The edited chain sequence covering ring stretch
+            u -> v (stretch = the traced verts between them), or
+            None. Covering is judged in the contraction corridor:
+            the graph contracts micro-segments (< 0.15 m) to their
+            midpoints, so a chain's snapshot vertices can sit that
+            far off the ring and a ring vertex can be contracted
+            away entirely — the sequence and the stretch must
+            contain each other, in order, within the corridor."""
+            if len(stretch) < 2:
+                return None
+            line = LineString(stretch)
+            stretch_set = set(stretch)
+            corridor = _SURGERY_MICRO_SEGMENT_M + 0.01
+
+            def rec(p, acc_geom, acc_trace, used, depth):
+                if p == v and (depth > 0 or u != v):
+                    # A whole-ring stretch (u == v, the ring carries
+                    # a single chain-boundary vertex) is coverable by
+                    # a chain sequence that loops back to u — but not
+                    # by the empty path, hence the depth condition.
+                    present = [w for w in acc_trace if w in stretch_set]
+                    expect = [
+                        s for s in stretch if s in set(acc_trace)
+                    ]
+                    if present != expect:
+                        return None
+                    acc_line = LineString(acc_trace)
+                    if any(
+                        acc_line.distance(Point(s)) > corridor
+                        for s in stretch
+                    ):
+                        return None
+                    return acc_geom
+                if depth > 6:
+                    return None
+                for ci, sseq in starts.get(p, []):
+                    if ci in used:
+                        continue
+                    if any(
+                        line.distance(Point(w)) > corridor
+                        for w in sseq[1:-1]
+                    ):
+                        continue
+                    everts = chains[ci]["verts"]
+                    eseq = (
+                        everts if everts[0] == p else everts[::-1]
+                    )
+                    got = rec(
+                        sseq[-1],
+                        acc_geom + eseq[1:],
+                        acc_trace + sseq[1:],
+                        used | {ci},
+                        depth + 1,
+                    )
+                    if got is not None:
+                        return got
+                return None
+
+            return rec(u, [u], [u], set(), 0)
+
+        def rebuild_ring(ring):
+            if not ring:
+                return ring
+            # The graph lives in the _graph_vertex frame (1e-7
+            # rounding); quantize the ring into it so stretch
+            # endpoints match chain endpoints exactly.
+            quantized: list = []
+            for x, y in ring:
+                vertex = _graph_vertex(x, y)
+                if not quantized or quantized[-1] != vertex:
+                    quantized.append(vertex)
+            if len(quantized) > 1 and quantized[0] == quantized[-1]:
+                quantized.pop()
+            ring = quantized
+            # A closed chain is this ring's loop when the two
+            # polylines contain each other within the contraction
+            # corridor (the graph's contraction can replace ring
+            # vertices with midpoints, so exact vertex-set equality
+            # is too strict a test for the same loop).
+            corridor = _SURGERY_MICRO_SEGMENT_M + 0.01
+            ring_line = LineString(ring + [ring[0]])
+            for ci, snap in closed_snaps:
+                if len(set(snap)) < 3:
+                    continue
+                snap_line = LineString(snap)
+                if all(
+                    ring_line.distance(Point(w)) <= corridor
+                    for w in snap
+                ) and all(
+                    snap_line.distance(Point(w)) <= corridor
+                    for w in ring
+                ):
+                    return list(chains[ci]["verts"])
+            marks = [i for i, vtx in enumerate(ring) if vtx in boundary_pts]
+            if not marks:
+                return list(ring)
+            out: list = []
+            n = len(ring)
+            for k, i0 in enumerate(marks):
+                i1 = marks[(k + 1) % len(marks)]
+                # The stretch runs from mark i0 forward around the
+                # ring to mark i1 — always advancing at least one
+                # step, so a lone mark's stretch is the whole ring
+                # (start repeated at the end), never a single point.
+                stretch = [ring[i0]]
+                i = i0
+                while True:
+                    i = (i + 1) % n
+                    stretch.append(ring[i])
+                    if i == i1:
+                        break
+                seq = follow(stretch[0], stretch[-1], stretch)
+                out.extend((seq if seq is not None else stretch)[:-1])
+            return out
+
+        rings = [_ring_coords(original)] + [
+            [(float(x), float(y)) for x, y in interior.coords][:-1]
+            for interior in original.interiors
+        ]
+        rebuilt = [rebuild_ring(ring) for ring in rings]
+        if any(len(ring) < 3 for ring in rebuilt):
+            _attempt_trace(
+                "emission stitch: a ring collapsed below 3 vertices "
+                f"(facet area {original.area:.2f} m^2, ring sizes "
+                f"{[len(r) for r in rings]} -> "
+                f"{[len(r) for r in rebuilt]})"
+            )
+            return None
+        polygon = Polygon(rebuilt[0], holes=rebuilt[1:])
+        if polygon.is_empty:
+            _attempt_trace(
+                "emission stitch: rebuilt ring encloses no area "
+                f"(facet area {original.area:.2f} m^2, rebuilt ring "
+                f"sizes {[len(r) for r in rebuilt]})"
+            )
+            return None
+        if not polygon.is_valid:
+            polygon = _repaired_polygon(polygon)
+        if (
+            polygon.is_empty
+            or polygon.geom_type != "Polygon"
+            or not polygon.is_valid
+            or polygon.area
+            < EMISSION_STRAIGHTEN_MIN_AREA_FRACTION * original.area - 1e-9
+            or polygon.area > EMISSION_STRAIGHTEN_MAX_AREA_FRACTION * original.area + 1e-9
+        ):
+            _attempt_trace(
+                "emission stitch: facet failed arbitration "
+                f"(area {polygon.area:.2f} vs original "
+                f"{original.area:.2f} m^2, valid={polygon.is_valid}, "
+                f"type={polygon.geom_type})"
+            )
+            return None
+        return polygon
+
+    def stitch_component(state: dict[str, Any]) -> None:
+        built: list[Polygon] = []
+        for local, original in enumerate(state["polys"]):
+            polygon = stitch_facet(
+                state["chains"], state["snapshot"], original
+            )
+            if polygon is None:
+                # Per-facet fallback: this facet keeps its traced
+                # ring while its neighbours straighten (Ave148's
+                # 2.49 m^2 facet 3 collapses to zero area when its
+                # borders straighten — the facet is a sliver
+                # between two fitted lines). The pairwise
+                # arbitration below decides whether the traced
+                # ring still tiles against the straightened
+                # neighbours; if it does not, the whole component
+                # falls back as before.
+                _attempt_trace(
+                    "emission stitch: facet "
+                    f"{state['idxs'][local]} keeps its traced ring "
+                    "inside a straightened component"
+                )
+                polygon = original
+            built.append(_strip_ring_excursions(polygon))
+        for local, (candidate, original) in enumerate(
+            zip(built, state["polys"])
+        ):
+            if (
+                candidate.is_empty
+                or not candidate.is_valid
+                or candidate.geom_type != "Polygon"
+                or candidate.area
+                < MIN_FACET_REMAINING_FRACTION * original.area - 1e-9
+                or candidate.area > EMISSION_STRAIGHTEN_MAX_AREA_FRACTION * original.area + 1e-9
+            ):
+                _attempt_trace(
+                    "emission stitch: facet "
+                    f"{state['idxs'][local]} failed the post-"
+                    f"arbitration band (area {candidate.area:.2f} "
+                    f"vs original {original.area:.2f} m^2, valid="
+                    f"{candidate.is_valid}, type="
+                    f"{candidate.geom_type})"
+                )
+                state["assembled"] = None
+                return
+        # Pairwise disjointness, with the input tiling arbitrating
+        # contested slivers (see the docstring): a crossing of two
+        # straightened borders leaves a lens both rings claim; the
+        # facet whose ORIGINAL polygon contains the lens keeps it.
+        for i in range(len(built)):
+            for j in range(i + 1, len(built)):
+                overlap = built[i].intersection(built[j])
+                if overlap.area <= 1e-6:
+                    continue
+                if overlap.area > 1.0:
+                    _attempt_trace(
+                        "emission stitch: facets "
+                        f"{state['idxs'][i]} and {state['idxs'][j]} "
+                        f"overlap by {overlap.area:.2f} m^2 after "
+                        "straightening (over the sliver cap)"
+                    )
+                    state["assembled"] = None
+                    return
+                probe = overlap.representative_point()
+                owners = [
+                    k
+                    for k in (i, j)
+                    if state["polys"][k].covers(probe)
+                ]
+                if len(owners) != 1:
+                    _attempt_trace(
+                        "emission stitch: contested sliver between "
+                        f"facets {state['idxs'][i]} and "
+                        f"{state['idxs'][j]} has {len(owners)} owners "
+                        "in the input tiling"
+                    )
+                    state["assembled"] = None
+                    return
+                winner = owners[0]
+                loser = j if winner == i else i
+                cut = built[loser].difference(built[winner])
+                if (
+                    cut.is_empty
+                    or not cut.is_valid
+                    or cut.geom_type != "Polygon"
+                    or cut.area
+                    < MIN_FACET_REMAINING_FRACTION
+                    * state["polys"][loser].area
+                    - 1e-9
+                    or cut.area > EMISSION_STRAIGHTEN_MAX_AREA_FRACTION * state["polys"][loser].area + 1e-9
+                ):
+                    state["assembled"] = None
+                    return
+                built[loser] = cut
+        state["assembled"] = built
+
+    for comp in components:
+        polys_c = [repaired[i] for i in comp]
+        outline = _largest_polygon_part(unary_union(polys_c))
+        state: dict[str, Any] = {
+            "idxs": comp, "polys": polys_c, "outline": outline,
+            "chains": [], "snapshot": [],
+            "assembled": None, "edited": False,
+        }
+        states.append(state)
+        if outline is None:
+            continue
+        graph = _boundary_chains(polys_c, outline)
+        chains = graph["chains"]
+        state["chains"] = chains
+        state["snapshot"] = [list(c["verts"]) for c in chains]
+        # The conditioner's _straighten_staircase_chains is
+        # deliberately NOT re-run here: its TLS fits inset the
+        # traced borders by the silhouette bulge (measured at
+        # -1 to -2.5 m^2 per long chain on the validation
+        # houses), an effect the conditioner's own rebuild
+        # absorbs by re-dealing territory but which lands 1:1 on
+        # the shipped rings at this gate. The emission editor is
+        # the area-neutral superset (equal-area offset + residual
+        # correction) and straightens strictly more on its own
+        # (NW60: 179 -> 66 ring verts alone, vs 179 -> 177 with
+        # the staircase editor first).
+        changed = _straighten_emission_chains(chains)
+        changed = (
+            _simplify_tiling_chains(chains, EMISSION_CHAIN_SIMPLIFY_TOL_M)
+            or changed
+        )
+        state["edited"] = bool(changed)
+        if not changed:
+            # Stage Q's singleton rule, mirrored: a lone facet's
+            # closed ring never edits (both straighteners skip or
+            # keep it), yet the graph's own trace of the ring —
+            # noded and micro-contracted — may already be leaner
+            # than the ring; let the stitch judge it.
+            if len(comp) == 1:
+                chain_verts = sum(len(c["verts"]) for c in chains)
+                ring_verts = sum(len(_ring_coords(p)) for p in polys_c)
+                if chain_verts >= ring_verts:
+                    continue
+            else:
+                continue
+        stitch_component(state)
+        if state["assembled"] is None and len(comp) > 1:
+            # One retry with the smallest facet's chains restored
+            # to their traced geometry: the usual cause is a
+            # straightened neighbour sweeping across a sliver
+            # facet (Ave148: facet 2's fitted border covers the
+            # whole 2.49 m^2 facet 3). The shared chains are
+            # incident to the small facet, so restoring them
+            # returns the contested border to traced on both
+            # sides while the rest of the component keeps its
+            # straightened geometry.
+            smallest = min(
+                range(len(comp)), key=lambda k: polys_c[k].area
+            )
+            restored = False
+            for chain, snap in zip(chains, state["snapshot"]):
+                if smallest in chain["pair"] and chain["verts"] != snap:
+                    chain["verts"] = list(snap)
+                    restored = True
+            if restored:
+                _attempt_trace(
+                    "emission stitch: retrying component with "
+                    f"facet {comp[smallest]}'s chains restored "
+                    "to traced geometry"
+                )
+                stitch_component(state)
+
+    def current_result() -> list[Polygon]:
+        result = list(repaired)
+        for state in states:
+            if state["assembled"] is not None:
+                for local, polygon in enumerate(state["assembled"]):
+                    result[state["idxs"][local]] = polygon
+        return result
+
+    if all(state["assembled"] is None for state in states):
+        _attempt_trace(
+            "emission straightening stood down: no component "
+            "stitched (editors fired on "
+            f"{sum(1 for s in states if s['edited'])}/"
+            f"{len(states)} components)"
+        )
+        return originals
+    # Border-coherence fallback: a component that was edited but
+    # could not assemble keeps its facets' traced borders; a
+    # SHIPPED neighbour across one of those borders now carries
+    # different geometry for the shared line, and the emitted-
+    # totals reconciliation — which stamps one class per shared
+    # line — can no longer pair the two sides (Maria: facet 3
+    # straightened alone as a singleton, its (1,3) border no
+    # longer matched facet 1's traced side, and the pair's
+    # 20.4 ft of hip lost its class entirely). A shipped facet
+    # in the same border neighbourhood as an edited-but-stood-
+    # down facet therefore also keeps its traced ring: a border
+    # neighbourhood ships together or not at all. The
+    # neighbourhood is judged by proximity, not contact: the
+    # boundary polygons sit across hairline moats from each
+    # other (the emission disjointness margin, ~0.02 m at
+    # Maria) and only become neighbours when the converter
+    # frame closes the moat.
+    down_polys = [
+        repaired[state["idxs"][local]]
+        for state in states
+        if state["assembled"] is None and state["edited"]
+        for local in range(len(state["idxs"]))
+    ]
+    if down_polys:
+        for state in states:
+            if state["assembled"] is None:
+                continue
+            for local, gi in enumerate(state["idxs"]):
+                poly = repaired[gi]
+                if any(
+                    poly.distance(dp) <= 0.05 for dp in down_polys
+                ):
+                    _attempt_trace(
+                        "emission stitch: facet "
+                        f"{gi} keeps its traced ring for border "
+                        "coherence with a stood-down neighbour"
+                    )
+                    state["assembled"][local] = poly
+    result = current_result()
+    total_before = sum(p.area for p in repaired)
+    total_after = sum(p.area for p in result)
+    # The total ring-area band is 2%, not the 1% first drafted:
+    # the traced rings are the raster silhouette of the point
+    # region and bulge systematically OUTWARD from the fitted
+    # borders (Miramar: -1.46% on straightening, spread across
+    # facets, every facet inside its own [0.85, 1.10] band) — the
+    # shrink is the staircase bias leaving, in the direction of
+    # the pro drawings' straight-line areas. The payload's pitched
+    # area comes from the plane fits, not the rings, and does not
+    # move at all; the per-facet band and the ledger arbitrate
+    # what the ring movement means house by house.
+    if total_before <= 0 or abs(total_after - total_before) > 0.02 * total_before:
+        deltas = sorted(
+            (
+                (abs(after.area - before.area), idx,
+                 round(before.area, 2), round(after.area, 2))
+                for idx, (before, after) in enumerate(
+                    zip(repaired, result)
+                )
+            ),
+            reverse=True,
+        )[:5]
+        _attempt_trace(
+            "emission straightening refused: total ring area moved "
+            f"{total_before:.2f} -> {total_after:.2f} m^2 (over 2%); "
+            f"largest facet moves (idx, before, after): {deltas}"
+        )
+        return originals
+    for polygon in result:
+        ring = _ring_coords(polygon)
+        if len(ring) > EMISSION_MAX_RING_POINTS:
+            _attempt_trace(
+                "emission straightening refused: a ring exceeds "
+                "the emission vertex cap"
+            )
+            return originals
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            if math.hypot(a[0] - b[0], a[1] - b[1]) == 0.0:
+                _attempt_trace(
+                    "emission straightening refused: a ring carries "
+                    "a zero-length segment"
+                )
+                return originals
+
+    # The certifier's ruler, with per-pair revert of gate crossings.
+    if (
+        points is not None
+        and len(plane_models) == len(originals)
+        and len(pitches) == len(originals)
+    ):
+        try:
+            before = _tiling_seam_pair_scores(
+                repaired, plane_models, pitches, points,
+                step_from_index=step_from_index, curved=curved,
+            )
+        except Exception as exc:  # noqa: BLE001 — the ruler never breaks emission
+            _attempt_trace(
+                f"emission straightening score guard stood down ({exc!r})"
+            )
+            before = None
+        if before is not None:
+            gate = _DRAWING_QUALITY_SEAM_GATE_M
+
+            def crossings(after: dict[tuple[int, int], float]) -> list:
+                return [
+                    pair
+                    for pair in sorted(after)
+                    if after[pair] > gate
+                    and (pair not in before or before[pair] <= gate)
+                ]
+
+            for _round in range(3):
+                try:
+                    after = _tiling_seam_pair_scores(
+                        result, plane_models, pitches, points,
+                        step_from_index=step_from_index, curved=curved,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _attempt_trace(
+                        "emission straightening score guard stood "
+                        f"down mid-pass ({exc!r})"
+                    )
+                    after = None
+                    break
+                if after is None:
+                    break
+                crossed = crossings(after)
+                if not crossed:
+                    break
+                crossed_facets = {
+                    k for pair in crossed for k in pair if k >= 0
+                }
+                reverted = False
+                for state in states:
+                    if state["assembled"] is None:
+                        continue
+                    idxs = state["idxs"]
+                    touched = False
+                    for chain, snap in zip(
+                        state["chains"], state["snapshot"]
+                    ):
+                        global_pair = frozenset(
+                            idxs[k] if k >= 0 else -1
+                            for k in chain["pair"]
+                        )
+                        # Restore every chain incident to a
+                        # crossed facet, not just the pair's own
+                        # chain: a moat pair (two facets the
+                        # tiling keeps in separate components —
+                        # Weston's (1,3)) has NO chain labelled
+                        # with the pair; its border lives inside
+                        # each facet's own perimeter/closed
+                        # chains, and only restoring those returns
+                        # the pair's traced geometry.
+                        if (
+                            global_pair & crossed_facets
+                            and chain["verts"] != snap
+                        ):
+                            chain["verts"] = list(snap)
+                            touched = True
+                    if touched:
+                        reverted = True
+                        stitch_component(state)
+                        # If the revert itself cannot stitch, the
+                        # component keeps its original rings
+                        # outright (state["assembled"] is None and
+                        # current_result leaves its polys in place).
+                if not reverted:
+                    _attempt_trace(
+                        "emission straightening refused: gate "
+                        f"crossings {crossed} could not be reverted"
+                    )
+                    return originals
+                _attempt_trace(
+                    "emission straightening: seam-gate revert of "
+                    f"pairs {crossed} to their traced geometry"
+                )
+                result = current_result()
+            else:
+                try:
+                    after = _tiling_seam_pair_scores(
+                        result, plane_models, pitches, points,
+                        step_from_index=step_from_index, curved=curved,
+                    )
+                except Exception:  # noqa: BLE001
+                    after = None
+                if after is not None and crossings(after):
+                    _attempt_trace(
+                        "emission straightening refused: gate "
+                        f"crossings {crossings(after)} survived the "
+                        "per-pair revert"
+                    )
+                    return originals
+    verts_before = sum(len(_ring_coords(p)) for p in repaired)
+    verts_after = sum(len(_ring_coords(p)) for p in result)
+    _attempt_trace(
+        "emission straightening shipped: "
+        f"ring verts {verts_before} -> {verts_after}, "
+        f"total area {total_before:.2f} -> {total_after:.2f} m^2, "
+        f"components stitched "
+        f"{sum(1 for s in states if s['assembled'] is not None)}"
+        f"/{len(states)}"
+    )
+    return result
 
 
 def _condition_tiling_component(
@@ -32624,6 +33779,35 @@ def _facets_from_local_points(
                 f"area={float(_bp.area) * _SQFT_PER_SQM:.1f} "
                 f"verts={len(_ring_coords(_bp))}"
             )
+    # Stage AM (fix58): final-gate straight-line emission — the
+    # last geometry pass before serialization (see
+    # _straighten_emission_polygons). Fredy's order (2026-12-13):
+    # one straight line per edge on every house; the wiggly
+    # borders the earlier passes leave or re-introduce are
+    # straightened here, on the shared graph, under the area and
+    # seam-gate guards. ROOF_NO_STRAIGHTEN_EMISSION=1 is the
+    # bisection kill-switch (diagnosability precedent, Stage W).
+    if not os.getenv("ROOF_NO_STRAIGHTEN_EMISSION"):
+        _am_planes = [
+            tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
+            for facet in raw_facets
+        ]
+        _am_pitches = [
+            float(facet["pitch_degrees"]) for facet in raw_facets
+        ]
+        _am_curved = {
+            index: True
+            for index, facet in enumerate(raw_facets)
+            if facet.get("_surface") is not None
+        } or None
+        boundary_polygons = _straighten_emission_polygons(
+            boundary_polygons,
+            _am_planes,
+            _am_pitches,
+            unique_points,
+            step_from_index=n_fitted_facets,
+            curved=_am_curved,
+        )
     # Phase 5j: _serialize_facet_boundaries pops each facet's
     # curved surface; the emitted-totals engine still needs them
     # (a curved pair is classified on its surface), so capture
