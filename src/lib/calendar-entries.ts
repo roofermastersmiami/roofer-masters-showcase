@@ -156,6 +156,51 @@ export function formatEntryTime(
   return `${format(start, "h:mm a")} – ${format(entryEnd(entry), "h:mm a")}`;
 }
 
+/** One choice in the entry form's time dropdowns. */
+export type TimeOption = {
+  /** The draft's stored form: "HH:mm" in 24-hour time. */
+  value: string;
+  /** What the roofer sees: "9:00 AM". */
+  label: string;
+};
+
+/** "HH:mm" (24-hour) → its 12-hour label with AM/PM ("09:00" → "9:00 AM"). */
+export function formatTimeValue(value: string): string {
+  const match = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return value;
+  const hour24 = Number(match[1]);
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${hour12}:${match[2]} ${hour24 < 12 ? "AM" : "PM"}`;
+}
+
+/** Every quarter hour of the day, in order — the dropdown's full list. */
+export function timeOptions(): TimeOption[] {
+  const options: TimeOption[] = [];
+  for (let minutes = 0; minutes < 24 * 60; minutes += 15) {
+    const value = `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(
+      minutes % 60,
+    ).padStart(2, "0")}`;
+    options.push({ value, label: formatTimeValue(value) });
+  }
+  return options;
+}
+
+/**
+ * The dropdown list for a field holding `value`. A saved time can sit off
+ * the quarter-hour steps (an entry stored at 9:07, say); it is inserted in
+ * time order so the field shows and keeps it exactly — never rounded.
+ */
+export function timeOptionsWithValue(value: string): TimeOption[] {
+  const options = timeOptions();
+  if (!/^\d{2}:\d{2}$/.test(value) || options.some((option) => option.value === value)) {
+    return options;
+  }
+  const at = options.findIndex((option) => option.value > value);
+  const extra = { value, label: formatTimeValue(value) };
+  if (at === -1) return [...options, extra];
+  return [...options.slice(0, at), extra, ...options.slice(at)];
+}
+
 /** One row in a day listing: either a booked visit or a manual entry. */
 export type DayItem = {
   key: string;

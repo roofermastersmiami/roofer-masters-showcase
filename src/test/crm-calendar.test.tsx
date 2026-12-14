@@ -180,8 +180,14 @@ describe("writable appointment calendar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add entry" }));
     const titleInput = await screen.findByLabelText(/What do you need to do/);
     fireEvent.change(titleInput, { target: { value: "Lunch — call the supplier" } });
-    fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "12:00" } });
-    fireEvent.change(screen.getByLabelText("End time"), { target: { value: "13:00" } });
+    const startSelect = screen.getByRole("combobox", { name: "Start time" });
+    startSelect.focus();
+    fireEvent.keyDown(startSelect, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "12:00 PM" }));
+    const endSelect = screen.getByRole("combobox", { name: "End time" });
+    endSelect.focus();
+    fireEvent.keyDown(endSelect, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "1:00 PM" }));
     const dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Add entry" }));
     await waitFor(() =>
