@@ -210,6 +210,16 @@ const en = {
   pipelineTitle: "Pipeline",
   dropLeadsHere: "Drop leads here",
   addLead: "Add lead",
+  // Lead sheet contact editor (LeadSheet.tsx): empty contact fields
+  // invite completion in place; filled ones offer an edit affordance.
+  leadAddName: "Add name",
+  leadAddPhone: "Add phone",
+  leadAddEmail: "Add email",
+  leadAddAddress: "Add address",
+  leadAddService: "Add service",
+  leadEditField: "Edit {label}",
+  leadContactSaved: "Contact details saved",
+  leadServiceNone: "Not specified",
   // Dashboard overview (CrmOverview.tsx) — the card/panel English
   // labels double as layout-storage keys there; only the rendered
   // text goes through this table.
@@ -484,6 +494,14 @@ const es: Record<UiStringKey, string> = {
   pipelineTitle: "Embudo de ventas",
   dropLeadsHere: "Suelte los clientes potenciales aquí",
   addLead: "Agregar cliente potencial",
+  leadAddName: "Agregar nombre",
+  leadAddPhone: "Agregar teléfono",
+  leadAddEmail: "Agregar correo electrónico",
+  leadAddAddress: "Agregar dirección",
+  leadAddService: "Agregar servicio",
+  leadEditField: "Editar {label}",
+  leadContactSaved: "Datos de contacto guardados",
+  leadServiceNone: "Sin especificar",
   ovEyebrow: "Resumen del negocio",
   ovTitle: "Su negocio de un vistazo",
   ovCustomize: "Personalizar el espacio de trabajo",
