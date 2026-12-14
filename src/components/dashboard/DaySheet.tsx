@@ -85,6 +85,13 @@ export function DaySheet({ leads }: { leads: Lead[] }) {
           </Button>
         }
       />
+      <p className="mb-5 max-w-2xl text-sm text-muted-foreground">
+        Your crew's day on one page. Every job set to start on the date above appears here on its
+        own — customer, address with a map link, permit and inspection status, the next checklist
+        step, and the materials for the job, grouped by crew. Print it or open it on a phone and
+        hand it to the crew before they roll out. To put a job on this sheet, open the job and set
+        its start date.
+      </p>
       <div className="mb-5 flex flex-wrap items-center gap-2">
         <Button variant="outline" onClick={() => setDay((d) => shiftDay(d, -1))}>
           <ChevronLeft /> Prev
@@ -113,7 +120,11 @@ export function DaySheet({ leads }: { leads: Lead[] }) {
           The day sheet could not load.
         </p>
       ) : !sheet.totalJobs ? (
-        <p className="text-muted-foreground">No jobs scheduled for this day.</p>
+        <p className="text-muted-foreground">
+          No jobs start on this day. A job lands here when its start date is set to this date —
+          open Jobs, pick the job, set the start date, and it shows up here with its address,
+          materials and permit status.
+        </p>
       ) : (
         sheet.groups.map((group) => (
           <section key={group.crew ?? "__unassigned"} className="mb-6">
