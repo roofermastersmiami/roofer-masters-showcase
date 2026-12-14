@@ -3,8 +3,11 @@ import {
   draftForSlot,
   draftToTimes,
   entriesOnDay,
+  formatTimeValue,
   monthCellItems,
   sortEntriesByTime,
+  timeOptions,
+  timeOptionsWithValue,
   validateEntryDraft,
   type CalendarEntry,
   type CalendarEntryDraft,
@@ -142,5 +145,42 @@ describe("entry drafts", () => {
     expect(draft.date).toBe("2026-12-08");
     expect(draft.startTime).toBe("12:00");
     expect(draft.endTime).toBe("13:00");
+  });
+});
+
+describe("time dropdown options", () => {
+  it("labels times in 12-hour form across the AM/PM boundaries", () => {
+    expect(formatTimeValue("00:00")).toBe("12:00 AM");
+    expect(formatTimeValue("00:15")).toBe("12:15 AM");
+    expect(formatTimeValue("09:00")).toBe("9:00 AM");
+    expect(formatTimeValue("11:45")).toBe("11:45 AM");
+    expect(formatTimeValue("12:00")).toBe("12:00 PM");
+    expect(formatTimeValue("12:15")).toBe("12:15 PM");
+    expect(formatTimeValue("13:00")).toBe("1:00 PM");
+    expect(formatTimeValue("23:45")).toBe("11:45 PM");
+  });
+
+  it("lists every quarter hour of the day in order", () => {
+    const options = timeOptions();
+    expect(options).toHaveLength(96);
+    expect(options[0]).toEqual({ value: "00:00", label: "12:00 AM" });
+    expect(options[36]).toEqual({ value: "09:00", label: "9:00 AM" });
+    expect(options[48]).toEqual({ value: "12:00", label: "12:00 PM" });
+    expect(options[95]).toEqual({ value: "23:45", label: "11:45 PM" });
+  });
+
+  it("keeps an on-step value without duplicating it", () => {
+    const options = timeOptionsWithValue("09:00");
+    expect(options).toHaveLength(96);
+    expect(options.filter((option) => option.value === "09:00")).toHaveLength(1);
+  });
+
+  it("inserts an off-step saved time in order instead of rounding it", () => {
+    const options = timeOptionsWithValue("09:07");
+    expect(options).toHaveLength(97);
+    const at = options.findIndex((option) => option.value === "09:07");
+    expect(options[at]).toEqual({ value: "09:07", label: "9:07 AM" });
+    expect(options[at - 1]?.value).toBe("09:00");
+    expect(options[at + 1]?.value).toBe("09:15");
   });
 });

@@ -57,6 +57,7 @@ import {
   entryStart,
   formatEntryTime,
   monthCellItems,
+  timeOptionsWithValue,
   validateEntryDraft,
   type CalendarEntry,
   type CalendarEntryDraft,
@@ -139,6 +140,41 @@ async function resolveTaskCompanyId(leadId: string | null): Promise<string> {
   if (membershipError || !membership)
     throw new Error("You cannot save calendar entries for this company");
   return companyId;
+}
+
+/**
+ * One time field of the entry form: a scroll-down list of the day's
+ * quarter hours, each written with AM/PM, instead of the browser's
+ * type-it-in time box (which renders differently in every browser).
+ * The draft keeps its "HH:mm" string, so saving is unchanged; a saved
+ * time off the quarter-hour steps is added to the list as-is.
+ */
+function TimeSelect({
+  id,
+  label,
+  value,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const options = useMemo(() => timeOptionsWithValue(value), [value]);
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger id={id} aria-label={label} className="h-11">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }
 
 function CalendarEntryDialog({
@@ -295,24 +331,22 @@ function CalendarEntryDialog({
                 <label htmlFor="entry-start" className="text-sm font-medium">
                   Start time
                 </label>
-                <Input
+                <TimeSelect
                   id="entry-start"
-                  type="time"
-                  className="h-11"
+                  label="Start time"
                   value={draft.startTime}
-                  onChange={(event) => set({ startTime: event.target.value })}
+                  onChange={(value) => set({ startTime: value })}
                 />
               </div>
               <div className="space-y-1">
                 <label htmlFor="entry-end" className="text-sm font-medium">
                   End time
                 </label>
-                <Input
+                <TimeSelect
                   id="entry-end"
-                  type="time"
-                  className="h-11"
+                  label="End time"
                   value={draft.endTime}
-                  onChange={(event) => set({ endTime: event.target.value })}
+                  onChange={(value) => set({ endTime: value })}
                 />
               </div>
             </div>
