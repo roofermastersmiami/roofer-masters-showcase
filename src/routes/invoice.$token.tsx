@@ -7,7 +7,8 @@ import { z } from "zod";
 import { Download, CreditCard, BadgeCheck, Landmark } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Logo } from "@/components/site/Logo";
+import { CompanyBrand } from "@/components/site/CompanyBrand";
+import { brandedPageTitle } from "@/lib/company-branding";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { getSharedInvoice } from "@/lib/invoices.functions";
 import { docText, formatDocumentDate, parseDocumentLanguage } from "@/lib/document-language";
@@ -36,10 +37,10 @@ export const Route = createFileRoute("/invoice/$token")({
         ? search["session_id"]
         : "",
   }),
-  head: () => ({
+  head: ({ loaderData }) => ({
     meta: [
       ...pageMeta(
-        "Your Roofing Invoice | Roofer Masters",
+        brandedPageTitle("Your Roofing Invoice", loaderData?.company),
         "View your private roofing invoice and pay a deposit or balance securely.",
       ),
       { name: "robots", content: "noindex,nofollow" },
@@ -121,8 +122,7 @@ function SharedInvoice() {
   if (!invoice)
     return (
       <main className="mx-auto max-w-lg px-6 py-20 text-center">
-        <Logo className="mx-auto h-20" />
-        <h1 className="mt-8 text-2xl font-bold text-foreground">Invoice unavailable</h1>
+        <h1 className="text-2xl font-bold text-foreground">Invoice unavailable</h1>
         <p className="mt-3 text-muted-foreground">
           This link may be expired or the invoice was withdrawn. Call 305-942-3093.
         </p>
@@ -157,7 +157,7 @@ function SharedInvoice() {
       <PaymentTestModeBanner />
       <main className="mx-auto max-w-3xl px-5 py-10 sm:py-16">
         <header className="flex flex-wrap justify-between gap-5 border-b border-border pb-8">
-          <Logo className="h-20" />
+          <CompanyBrand branding={invoice.company} className="h-20" />
           <div className="text-right">
             <p className="text-sm font-bold uppercase text-primary">
               {docText(lang, "invoiceSubjectWord")} RM-{invoice.number}

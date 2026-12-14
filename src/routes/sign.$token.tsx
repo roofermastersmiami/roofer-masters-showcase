@@ -6,7 +6,8 @@ import { BadgeCheck, CalendarDays, Check, FileText, Loader2, PenLine, Phone } fr
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Logo } from "@/components/site/Logo";
+import { CompanyBrand } from "@/components/site/CompanyBrand";
+import { brandedPageDescription, brandedPageTitle } from "@/lib/company-branding";
 import { SignaturePad } from "@/components/dashboard/SignaturePad";
 import { renderPagePreview } from "@/lib/pdf-tools-browser";
 import { pdfPageCount } from "@/lib/pdf-tools";
@@ -25,17 +26,20 @@ const signQuery = (token: string) =>
   });
 
 export const Route = createFileRoute("/sign/$token")({
-  head: () => ({
+  head: ({ loaderData }) => ({
     meta: [
-      { title: "Sign your document | Roofer Masters" },
+      { title: brandedPageTitle("Sign your document", loaderData?.company) },
       {
         name: "description",
-        content: "Review and sign your document from Roofer Masters.",
+        content: brandedPageDescription("Review and sign your document", loaderData?.company),
       },
-      { property: "og:title", content: "Sign your document | Roofer Masters" },
+      {
+        property: "og:title",
+        content: brandedPageTitle("Sign your document", loaderData?.company),
+      },
       {
         property: "og:description",
-        content: "Review and sign your document from Roofer Masters.",
+        content: brandedPageDescription("Review and sign your document", loaderData?.company),
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
@@ -327,7 +331,7 @@ function SigningWorkspace({
               : ""}
         </p>
         <p className="mt-3 text-sm text-muted-foreground">
-          Questions? Call Roofer Masters at 305-942-3093.
+          Questions? Contact {data.company?.name ?? "the sender"}.
         </p>
       </div>
     );
@@ -339,8 +343,11 @@ function SigningWorkspace({
         <div>
           <h1 className="text-2xl font-bold">{data.documentName}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Hi {data.signerName} — Roofer Masters asked you to sign this document. Tap each
-            highlighted field, fill it in, and finish at the bottom.{" "}
+            Hi {data.signerName} —{" "}
+            {data.company?.name
+              ? `${data.company.name} asked you to sign this document.`
+              : "you were asked to sign this document."}{" "}
+            Tap each highlighted field, fill it in, and finish at the bottom.{" "}
             {requiredCount > 0 && `${filledRequired} of ${requiredCount} required fields done.`}
           </p>
         </div>
@@ -481,7 +488,7 @@ function SignDocument() {
     <div className="min-h-screen bg-muted">
       <header className="border-b border-border bg-card">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4">
-          <Logo className="h-14" />
+          <CompanyBrand branding={data?.company} className="h-14" />
           <Button asChild variant="outline">
             <a href="tel:3059423093">
               <Phone /> 305-942-3093
@@ -497,8 +504,7 @@ function SignDocument() {
             <FileText className="mx-auto mb-4 size-10 text-muted-foreground" />
             <h1 className="text-2xl font-bold">Signing link unavailable</h1>
             <p className="mt-3 text-muted-foreground">
-              This link has expired or been revoked. Call Roofer Masters at 305-942-3093 for a new
-              one.
+              This link has expired or been revoked. Contact the sender for a new one.
             </p>
           </div>
         )}
