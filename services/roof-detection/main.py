@@ -6210,6 +6210,36 @@ def _choose_chain_curves_inner(
     return current
 
 
+def _overlap_pairs_text(polygons: list, floor: float = 1e-9) -> str:
+    """Stage AW diagnosis: pairwise-overlap summary of a polygon
+    set as compact text for traces — "[(1, 3)=0.003309]" — so the
+    exact emission step that ships an overlap can be named from
+    the run log alone. Pure measurement; never mutates."""
+    pairs = []
+    for i in range(len(polygons)):
+        if polygons[i] is None:
+            continue
+        for j in range(i + 1, len(polygons)):
+            if polygons[j] is None:
+                continue
+            try:
+                area = polygons[i].intersection(polygons[j]).area
+            except Exception:  # noqa: BLE001 — diagnosis only
+                pairs.append(f"({i}, {j})=ERR")
+                continue
+            if area > floor:
+                pairs.append(f"({i}, {j})={area:.6f}")
+    return "[" + ", ".join(pairs) + "]"
+
+
+def _trace_overlaps(label: str, polygons: list) -> None:
+    """Trace a polygon set's pairwise overlaps (Stage AW), but
+    only when tracing is on: the summary costs O(n^2) boolean
+    intersections and production runs must not pay it."""
+    if os.getenv("ROOF_STAGE_TRACE"):
+        _attempt_trace(f"{label} {_overlap_pairs_text(polygons)}")
+
+
 def _condition_polygons_for_emission(
     polygons: list[Polygon],
     exact_tiling: bool = False,
@@ -6241,6 +6271,12 @@ def _condition_polygons_for_emission(
     fitted ring instead."""
     if not polygons:
         return polygons
+    _attempt_trace(
+        "conditioning entry: "
+        f"exact_tiling={exact_tiling} "
+        f"seam_guard={seam_guard is not None}"
+    )
+    _trace_overlaps("conditioning input overlaps", polygons)
     if exact_tiling:
         # The input is the surgery's exact tiling: condition it
         # without breaking seam coincidence (see
@@ -6277,6 +6313,16 @@ def _condition_polygons_for_emission(
         # now drops hole-FILLING facets as well as moat islands,
         # on every path (see _represent_island_facets).
         tiling = _condition_tiling_for_emission(polygons)
+        _attempt_trace(
+            "tiling conditioner: "
+            + (
+                "None (legacy fallthrough)"
+                if tiling is None
+                else "rings"
+            )
+        )
+        if tiling is not None:
+            _trace_overlaps("tiling conditioner output overlaps", tiling)
         if tiling is not None:
             if seam_guard is not None and len(
                 seam_guard["planes"]
@@ -6329,10 +6375,13 @@ def _condition_polygons_for_emission(
                         and _s > _DRAWING_QUALITY_SEAM_GATE_M
                     ]
                     if not _worse and not _vanished:
-                        return (
-                            _shared_edge_extract_verified(tiling)
-                            or tiling
+                        _extracted = _shared_edge_extract_verified(tiling)
+                        _attempt_trace(
+                            "conditioning ships tiling (guard-clean; "
+                            "extract="
+                            f"{'yes' if _extracted is not None else 'refused, tiling ships'})"
                         )
+                        return _extracted or tiling
                     if _vanished:
                         _attempt_trace(
                             "emission conditioning erased "
@@ -6383,6 +6432,12 @@ def _condition_polygons_for_emission(
                         legacy_supplier=_legacy_supplier,
                     )
                     if _composed is not None:
+                        _attempt_trace(
+                            "conditioning ships COMPOSED tiling"
+                        )
+                        _trace_overlaps(
+                            "composed output overlaps", _composed
+                        )
                         return (
                             _shared_edge_extract_verified(_composed)
                             or _composed
@@ -6427,8 +6482,47 @@ def _condition_polygons_for_emission(
                     )
                     return tiling
             else:
+                _attempt_trace(
+                    "conditioning ships tiling (no seam guard)"
+                )
                 return _shared_edge_extract_verified(tiling) or tiling
-    return _legacy_condition_polygons(polygons, island_form_limit)
+    _legacy_out = _legacy_condition_polygons(polygons, island_form_limit)
+    _attempt_trace("conditioning ships LEGACY output")
+    _trace_overlaps("legacy output overlaps", _legacy_out)
+    return _legacy_out
+
+
+def _legacy_step_dump(step: str, polygons: list[Polygon]) -> None:
+    """Stage AW diagnosis: capture _legacy_condition_polygons'
+    per-sub-step state so a shipped overlap can be attributed to
+    the exact sub-step that (re-)created it. Env-gated
+    (ROOF_LEGACY_DUMP_DIR), exception-swallowing — diagnosis never
+    breaks emission (the ROOF_AM_DUMP_DIR pattern). JSON only:
+    the payload is WKT text, and a data-only format keeps the
+    captures inert under any tooling that reads them."""
+    if not os.getenv("ROOF_LEGACY_DUMP_DIR"):
+        return
+    try:
+        if step == "input":
+            _legacy_step_dump.call_id += 1  # type: ignore[attr-defined]
+        call_id = _legacy_step_dump.call_id  # type: ignore[attr-defined]
+        dump_dir = os.environ["ROOF_LEGACY_DUMP_DIR"]
+        os.makedirs(dump_dir, exist_ok=True)
+        path = os.path.join(dump_dir, f"legacy-{call_id:03d}-{step}.json")
+        with open(path, "w") as fh:
+            json.dump(
+                {
+                    "polygons_wkt": [
+                        p.wkt if p is not None else None for p in polygons
+                    ],
+                },
+                fh,
+            )
+    except Exception:  # noqa: BLE001 — diagnosis never breaks emission
+        pass
+
+
+_legacy_step_dump.call_id = 0  # type: ignore[attr-defined]
 
 
 def _legacy_condition_polygons(
@@ -6454,17 +6548,24 @@ def _legacy_condition_polygons(
     # three cycles. One pass leaves the facets separated by the
     # EMISSION_GAP_M hairline, and a ring tidy then removes any
     # near-duplicate consecutive vertices the cut points left behind.
+    _legacy_step_dump("input", originals)
     conditioned = [_repaired_polygon(polygon) for polygon in originals]
+    _legacy_step_dump("repaired", conditioned)
     conditioned = [
         _sparsify_ring(polygon) if not polygon.is_empty else polygon
         for polygon in conditioned
     ]
+    _legacy_step_dump("sparsified", conditioned)
     conditioned = _conflate_junction_vertices(conditioned)
+    _legacy_step_dump("conflated", conditioned)
     conditioned = [_repaired_polygon(polygon) for polygon in conditioned]
+    _legacy_step_dump("repaired2", conditioned)
     conditioned = _resolve_overlaps_largest_first(conditioned, gap_m=EMISSION_GAP_M)
+    _legacy_step_dump("resolved", conditioned)
     conditioned = [
         _tidy_ring(_repaired_polygon(polygon)) for polygon in conditioned
     ]
+    _legacy_step_dump("tidied", conditioned)
     result: list[Polygon] = []
     for index, original in enumerate(originals):
         candidate = conditioned[index]
@@ -6552,6 +6653,7 @@ def _legacy_condition_polygons(
                 result.append(candidate)
         else:
             result.append(candidate)
+    _legacy_step_dump("final", result)
     return result
 
 
@@ -22687,6 +22789,166 @@ def _strip_ring_excursions(polygon: Polygon) -> Polygon:
     return candidate
 
 
+def _reconcile_strip_overlaps(
+    pre_strip: list[Polygon],
+    stripped: list[Polygon],
+) -> list[Polygon]:
+    """Stage AW (fix68): the excursion strip is a PER-RING edit —
+    it drops a needle sub-ring's interior vertices from one ring
+    without consulting the neighbours that share the border the
+    needle sits on. When a dropped vertex is a shared border
+    vertex, the stripped ring re-draws its side of the border as
+    a chord from its own remaining vertices while the neighbour
+    keeps the shared trace, and the two traces diverge along the
+    whole border: measured at Weston, where facet 3's strip
+    dropped the shared ridge-top vertex (3.31341, 13.04010) —
+    the needle's base revisit sat 1.26 cm from facet 3's own
+    needle tip — and facet 3's ridge became the segment from
+    its tip (3.31394, 13.05266), crossing facet 1's trace over
+    the full 11.79 m ridge into a 0.003309 m2 lens; and at
+    Hialeah839, where facets 1 and 4 each stripped the same
+    micro-jog on their shared border but kept opposite endpoints
+    of it, crossing their traces into 0.000124 m2 of slivers.
+    The conditioned set that enters the strip is an exact
+    partition, so the strip is the step that ships the overlap
+    (the legacy conditioner the fallthrough was blamed on never
+    runs for these houses — the tiling ships guard-clean because
+    the seam ruler scores chains, not disjointness).
+
+    The reconciliation follows the emission passes' own contested-
+    lens doctrine (Stage AM): the PRE-STRIP tiling is the
+    territory authority — each overlap lens is awarded to the
+    facet whose pre-strip ring owned it, and cut from the other
+    ring, which makes the loser's border exactly the winner's
+    trace there (coincidence restored, needle still stripped).
+    The cut answers to the standing guards: valid, non-empty,
+    inside the per-facet remaining-fraction band against the
+    pre-strip ring, and disjoint from the winner afterwards. A
+    refused cut reverts the loser's strip (its conditioned ring
+    ships unstripped); a pair still over the bar after that
+    reverts both strips; and the function returns the first of
+    (reconciled, pre-strip, stripped) that is pairwise disjoint
+    at the conditioner's own 1e-6 bar — so it can never ship a
+    worse partition than the strip alone does today."""
+    result = list(stripped)
+
+    def _pair_area(a: Polygon, b: Polygon) -> float:
+        try:
+            return a.intersection(b).area
+        except Exception:  # noqa: BLE001 — reconciliation never breaks emission
+            return 0.0
+
+    def _disjoint(rings: list[Polygon]) -> bool:
+        for i in range(len(rings)):
+            if rings[i] is None:
+                continue
+            for j in range(i + 1, len(rings)):
+                if rings[j] is None:
+                    continue
+                if _pair_area(rings[i], rings[j]) > 1e-6:
+                    return False
+        return True
+
+    for i in range(len(result)):
+        if result[i] is None:
+            continue
+        for j in range(i + 1, len(result)):
+            if result[j] is None:
+                continue
+            if _pair_area(result[i], result[j]) <= 1e-6:
+                continue
+            lens = result[i].intersection(result[j])
+            share_i = (
+                lens.intersection(pre_strip[i]).area
+                if pre_strip[i] is not None
+                else 0.0
+            )
+            share_j = (
+                lens.intersection(pre_strip[j]).area
+                if pre_strip[j] is not None
+                else 0.0
+            )
+            owner, loser = (i, j) if share_i >= share_j else (j, i)
+            cut = None
+            try:
+                part = _largest_polygon_part(
+                    result[loser].difference(result[owner])
+                )
+                if (
+                    part is not None
+                    and not part.is_empty
+                    and part.is_valid
+                    and part.area
+                    >= MIN_FACET_REMAINING_FRACTION
+                    * pre_strip[loser].area
+                    - 1e-9
+                    and _pair_area(part, result[owner]) <= 1e-6
+                ):
+                    cut = part
+            except Exception:  # noqa: BLE001 — guarded above by the revert
+                cut = None
+            if cut is not None:
+                result[loser] = cut
+                _attempt_trace(
+                    f"strip lens ({i}, {j}) awarded to facet "
+                    f"{owner} per the pre-strip tiling; cut from "
+                    f"facet {loser}"
+                )
+            else:
+                result[loser] = pre_strip[loser]
+                _attempt_trace(
+                    f"strip lens ({i}, {j}): cut refused; facet "
+                    f"{loser}'s strip reverted"
+                )
+    if _disjoint(result):
+        return result
+    for i in range(len(result)):
+        if result[i] is None:
+            continue
+        for j in range(i + 1, len(result)):
+            if result[j] is None:
+                continue
+            if _pair_area(result[i], result[j]) > 1e-6:
+                result[i] = pre_strip[i]
+                result[j] = pre_strip[j]
+    if _disjoint(result):
+        return result
+    if _disjoint(pre_strip):
+        return list(pre_strip)
+    return list(stripped)
+
+
+def _tiling_dump(step: str, rings: list) -> None:
+    """Stage AW diagnosis: capture _condition_tiling_for_emission's
+    per-sub-step state (JSON; env ROOF_TILING_DUMP_DIR), the
+    _legacy_step_dump pattern — a shipped overlap is attributed to
+    the exact sub-step that created it."""
+    if not os.getenv("ROOF_TILING_DUMP_DIR"):
+        return
+    try:
+        _tiling_dump.call_id += 1  # type: ignore[attr-defined]
+        dump_dir = os.environ["ROOF_TILING_DUMP_DIR"]
+        os.makedirs(dump_dir, exist_ok=True)
+        path = os.path.join(
+            dump_dir,
+            f"tiling-{_tiling_dump.call_id:03d}-{step}.json",  # type: ignore[attr-defined]
+        )
+        with open(path, "w") as fh:
+            json.dump(
+                {
+                    "polygons_wkt": [
+                        p.wkt if p is not None else None for p in rings
+                    ],
+                },
+                fh,
+            )
+    except Exception:  # noqa: BLE001 — diagnosis never breaks emission
+        pass
+
+
+_tiling_dump.call_id = 0  # type: ignore[attr-defined]
+
+
 def _condition_tiling_for_emission(
     polygons: list[Polygon],
 ) -> list[Polygon] | None:
@@ -22766,7 +23028,10 @@ def _condition_tiling_for_emission(
                     return False
         return True
 
+    _tiling_dump("repaired", repaired)
+    _trace_overlaps("tiling conditioner: repaired overlaps", repaired)
     repaired = _snap_moat_borders(repaired)
+    _trace_overlaps("tiling conditioner: post-snap overlaps", repaired)
     components = _tiling_components(repaired)
     if len(components) == 1:
         conditioned = _condition_tiling_component(
@@ -22774,12 +23039,28 @@ def _condition_tiling_for_emission(
         )
         if conditioned is None:
             return None
+        _tiling_dump("component", conditioned)
+        _trace_overlaps(
+            "tiling conditioner: post-component overlaps", conditioned
+        )
         # Stage R: strip needle excursions from the conditioned
         # rings (see _strip_ring_excursions) — the assembler's
         # out-and-back traces are not territory, and downstream
         # they fold in the converter's frame.
-        return [_strip_ring_excursions(p) for p in conditioned]
+        stripped = [_strip_ring_excursions(p) for p in conditioned]
+        _tiling_dump("stripped", stripped)
+        # Stage AW: the strip is a per-ring edit and can re-draw
+        # one side of a shared border off the neighbour's trace;
+        # reconcile any overlap it created against the pre-strip
+        # partition before the set ships (see
+        # _reconcile_strip_overlaps).
+        reconciled = _reconcile_strip_overlaps(conditioned, stripped)
+        _trace_overlaps(
+            "tiling conditioner: post-strip overlaps", reconciled
+        )
+        return reconciled
     result: list[Polygon | None] = [None] * len(repaired)
+    prestrip: list[Polygon | None] = [None] * len(repaired)
     for comp in components:
         conditioned = _condition_tiling_component(
             [repaired[i] for i in comp],
@@ -22789,8 +23070,20 @@ def _condition_tiling_for_emission(
         if conditioned is None:
             return None
         for i, polygon in zip(comp, conditioned):
+            prestrip[i] = polygon
             result[i] = _strip_ring_excursions(polygon)
-    return [polygon for polygon in result if polygon is not None]
+    _assembled_pre = [
+        polygon for polygon in prestrip if polygon is not None
+    ]
+    _assembled = [polygon for polygon in result if polygon is not None]
+    # Stage AW: same strip reconciliation as the single-component
+    # path (see _reconcile_strip_overlaps).
+    _assembled = _reconcile_strip_overlaps(_assembled_pre, _assembled)
+    _trace_overlaps(
+        "tiling conditioner: multi-component assembled overlaps",
+        _assembled,
+    )
+    return _assembled
 
 
 def _straighten_emission_polygons(
@@ -22894,25 +23187,36 @@ def _straighten_emission_polygons_impl(
     if os.getenv("ROOF_AM_DUMP_DIR"):
         # Stage AM diagnosis: capture the pass's exact inputs so a
         # refusal can be replayed offline in seconds instead of
-        # through a full server run.
+        # through a full server run. JSON only (Stage AW): the
+        # payload is WKT text plus plain numbers, and a data-only
+        # format keeps the captures inert under any tooling that
+        # reads them.
         try:
-            import pickle
-
             dump_dir = os.environ["ROOF_AM_DUMP_DIR"]
             os.makedirs(dump_dir, exist_ok=True)
             tag = f"{len(os.listdir(dump_dir)):03d}"
-            with open(os.path.join(dump_dir, f"am-input-{tag}.pkl"), "wb") as fh:
-                pickle.dump(
+            with open(os.path.join(dump_dir, f"am-input-{tag}.json"), "w") as fh:
+                json.dump(
                     {
                         "polygons_wkt": [
                             p.wkt if p is not None else None
                             for p in polygons
                         ],
-                        "plane_models": plane_models,
-                        "pitches": pitches,
-                        "points": points,
+                        "plane_models": [
+                            list(model) for model in plane_models
+                        ],
+                        "pitches": list(pitches),
+                        "points": (
+                            None
+                            if points is None
+                            else np.asarray(points, dtype=float).tolist()
+                        ),
                         "step_from_index": step_from_index,
-                        "curved": curved,
+                        "curved": (
+                            None
+                            if curved is None
+                            else {str(k): bool(v) for k, v in curved.items()}
+                        ),
                     },
                     fh,
                 )
