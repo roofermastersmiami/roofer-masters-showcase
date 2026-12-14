@@ -1,4 +1,4 @@
-import { addDays, format, isSameDay, startOfDay } from "date-fns";
+import { addDays, differenceInCalendarDays, format, isSameDay, startOfDay } from "date-fns";
 
 /**
  * Manual calendar entries.
@@ -145,6 +145,64 @@ export function draftForSlot(day: Date, hour?: number): CalendarEntryDraft {
     notes: "",
     leadId: null,
   };
+}
+
+/**
+ * Times for a manual entry dragged to another day: the whole entry
+ * shifts by the calendar-day delta between its start day and the
+ * target day, so the time of day and the duration are preserved
+ * exactly. An all-day entry's stored span is already midnight to
+ * midnight, so it lands on the target day untouched in shape. An
+ * entry with no stored end stays point-in-time.
+ */
+export function shiftedEntryTimes(
+  entry: Pick<CalendarEntry, "due_at" | "ends_at">,
+  targetDay: Date,
+): { due_at: string; ends_at: string | null } {
+  const delta = differenceInCalendarDays(targetDay, entryStart(entry));
+  return {
+    due_at: addDays(entryStart(entry), delta).toISOString(),
+    ends_at: entry.ends_at ? addDays(new Date(entry.ends_at), delta).toISOString() : null,
+  };
+}
+
+/**
+ * The appointment start rule shared by the reschedule editor and by
+ * drag-and-drop, so a drop is judged exactly like a typed reschedule:
+ * a real time, on the hour, in the future. Returns the message to
+ * show, or null when the start is acceptable.
+ */
+export function validateAppointmentStart(start: Date, now: Date = new Date()): string | null {
+  if (Number.isNaN(start.getTime()) || start.getMinutes() !== 0 || start.getTime() <= now.getTime())
+    return "Choose a future appointment time on the hour";
+  return null;
+}
+
+/**
+ * A booked visit dragged to another day: same calendar-day shift as
+ * a manual entry, so the visit keeps its time of day and its booked
+ * duration.
+ */
+export function shiftedAppointmentTimes(
+  appointment: { start_time: string; end_time: string },
+  targetDay: Date,
+): { start: Date; end: Date } {
+  const start = new Date(appointment.start_time);
+  const end = new Date(appointment.end_time);
+  const delta = differenceInCalendarDays(targetDay, start);
+  return { start: addDays(start, delta), end: addDays(end, delta) };
+}
+
+/**
+ * The message for a refused appointments write, shared by the
+ * reschedule editor and drag-and-drop: the database's overlap refusal
+ * is a scheduling conflict; anything else is the business-hours /
+ * availability refusal.
+ */
+export function appointmentWriteErrorMessage(error: { message?: string | null }): string {
+  return error.message?.toLowerCase().includes("overlap")
+    ? "That time conflicts with another appointment"
+    : "Could not save changes. Check business hours and availability.";
 }
 
 export function formatEntryTime(

@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  appointmentWriteErrorMessage,
   draftForSlot,
   draftToTimes,
   entriesOnDay,
   monthCellItems,
+  shiftedAppointmentTimes,
+  shiftedEntryTimes,
   sortEntriesByTime,
+  validateAppointmentStart,
   validateEntryDraft,
   type CalendarEntry,
   type CalendarEntryDraft,
@@ -142,5 +146,91 @@ describe("entry drafts", () => {
     expect(draft.date).toBe("2026-12-08");
     expect(draft.startTime).toBe("12:00");
     expect(draft.endTime).toBe("13:00");
+  });
+});
+
+describe("dragging an entry to another day", () => {
+  it("keeps the time of day and the duration", () => {
+    const timed = entry({
+      due_at: new Date(2026, 11, 8, 9, 15).toISOString(),
+      ends_at: new Date(2026, 11, 8, 10, 45).toISOString(),
+    });
+    const times = shiftedEntryTimes(timed, new Date(2026, 11, 11));
+    const start = new Date(times.due_at);
+    const end = new Date(times.ends_at!);
+    expect([start.getDate(), start.getHours(), start.getMinutes()]).toEqual([11, 9, 15]);
+    expect(end.getTime() - start.getTime()).toBe(90 * 60000);
+  });
+
+  it("crosses a month boundary in both directions", () => {
+    const jan31 = entry({
+      due_at: new Date(2027, 0, 31, 14, 0).toISOString(),
+      ends_at: new Date(2027, 0, 31, 15, 0).toISOString(),
+    });
+    const forward = shiftedEntryTimes(jan31, new Date(2027, 1, 2));
+    expect(new Date(forward.due_at).getMonth()).toBe(1);
+    expect(new Date(forward.due_at).getDate()).toBe(2);
+    const back = shiftedEntryTimes(jan31, new Date(2027, 0, 30));
+    expect(new Date(back.due_at).getDate()).toBe(30);
+    expect(new Date(back.due_at).getHours()).toBe(14);
+  });
+
+  it("moves an all-day entry as a whole-day span on the target day", () => {
+    const allDay = entry({
+      all_day: true,
+      due_at: new Date(2026, 11, 8, 0, 0).toISOString(),
+      ends_at: new Date(2026, 11, 9, 0, 0).toISOString(),
+    });
+    const times = shiftedEntryTimes(allDay, new Date(2026, 11, 14));
+    const start = new Date(times.due_at);
+    const end = new Date(times.ends_at!);
+    expect([start.getDate(), start.getHours()]).toEqual([14, 0]);
+    expect(end.getTime() - start.getTime()).toBe(24 * 3600000);
+  });
+
+  it("keeps a point-in-time entry end-less", () => {
+    const point = entry({ ends_at: null });
+    expect(shiftedEntryTimes(point, new Date(2026, 11, 9)).ends_at).toBeNull();
+  });
+});
+
+describe("dragging an appointment to another day", () => {
+  const visit = {
+    start_time: new Date(2027, 0, 31, 10, 0).toISOString(),
+    end_time: new Date(2027, 0, 31, 11, 30).toISOString(),
+  };
+
+  it("keeps the time of day and the booked duration across a month boundary", () => {
+    const { start, end } = shiftedAppointmentTimes(visit, new Date(2027, 1, 2));
+    expect([start.getMonth(), start.getDate(), start.getHours()]).toEqual([1, 2, 10]);
+    expect(end.getTime() - start.getTime()).toBe(90 * 60000);
+  });
+
+  it("judges a dropped start with the editor's rule and message", () => {
+    const now = new Date(2026, 11, 14, 9, 0);
+    expect(validateAppointmentStart(new Date(2026, 11, 15, 10, 0), now)).toBeNull();
+    // Off the hour, in the past, and not a date at all are all refused
+    // with the exact words the reschedule editor shows.
+    expect(validateAppointmentStart(new Date(2026, 11, 15, 10, 30), now)).toBe(
+      "Choose a future appointment time on the hour",
+    );
+    expect(validateAppointmentStart(new Date(2026, 11, 14, 8, 0), now)).toBe(
+      "Choose a future appointment time on the hour",
+    );
+    expect(validateAppointmentStart(new Date("not a date"), now)).toBe(
+      "Choose a future appointment time on the hour",
+    );
+  });
+
+  it("maps a database overlap refusal to the conflict message", () => {
+    expect(
+      appointmentWriteErrorMessage({ message: "duplicate key value violates exclusion: overlap" }),
+    ).toBe("That time conflicts with another appointment");
+    expect(appointmentWriteErrorMessage({ message: "outside business hours" })).toBe(
+      "Could not save changes. Check business hours and availability.",
+    );
+    expect(appointmentWriteErrorMessage({})).toBe(
+      "Could not save changes. Check business hours and availability.",
+    );
   });
 });

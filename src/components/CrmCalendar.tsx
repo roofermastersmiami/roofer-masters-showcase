@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   addDays,
   addWeeks,
@@ -26,6 +26,20 @@ import {
   Trash2,
 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  DndContext,
+  KeyboardSensor,
+  MouseSensor,
+  TouchSensor,
+  pointerWithin,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DraggableAttributes,
+  type DraggableSyntheticListeners,
+} from "@dnd-kit/core";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -49,7 +63,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { leadsQuery, type Lead } from "@/components/dashboard/data";
+import { useDragClickGuard } from "@/lib/drag-click-guard";
 import {
+  appointmentWriteErrorMessage,
   draftForSlot,
   draftFromEntry,
   draftToTimes,
@@ -57,6 +73,9 @@ import {
   entryStart,
   formatEntryTime,
   monthCellItems,
+  shiftedAppointmentTimes,
+  shiftedEntryTimes,
+  validateAppointmentStart,
   validateEntryDraft,
   type CalendarEntry,
   type CalendarEntryDraft,
@@ -404,6 +423,174 @@ function CalendarEntryDialog({
   );
 }
 
+/** Drag payload ids: which kind of calendar item is being dragged. */
+const entryDragId = (entry: CalendarEntry) => `entry:${entry.id}`;
+const appointmentDragId = (appointment: Appointment) => `appointment:${appointment.id}`;
+
+function dragStyle(transform: { x: number; y: number } | null) {
+  return transform
+    ? {
+        transform: `translate3d(${transform.x}px, ${transform.y}px, 0)`,
+        position: "relative" as const,
+        zIndex: 20,
+      }
+    : undefined;
+}
+
+/**
+ * A manual-entry chip in any view. The whole chip is the drag
+ * surface: the board sensors only start a drag after a real move
+ * (mouse) or a long-press (touch), so a plain tap still opens the
+ * entry, and touch scrolling over chips still scrolls.
+ */
+function EntryChip({
+  entry,
+  compact = false,
+  onOpen,
+}: {
+  entry: CalendarEntry;
+  compact?: boolean;
+  onOpen: (entry: CalendarEntry) => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+    id: entryDragId(entry),
+  });
+  return (
+    <button
+      ref={setNodeRef}
+      type="button"
+      {...attributes}
+      {...listeners}
+      style={dragStyle(transform)}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen(entry);
+      }}
+      className={cn(
+        "block w-full cursor-grab truncate rounded border-l-2 px-1.5 py-1 text-left hover:ring-1 hover:ring-amber-500 active:cursor-grabbing",
+        compact ? "text-[10px]" : "text-xs",
+        manualColor,
+        entry.completed_at && "opacity-50 line-through",
+        isDragging && "shadow-lg ring-1 ring-amber-500",
+      )}
+    >
+      <span className="font-semibold">
+        {entry.all_day ? "All day" : format(entryStart(entry), "h:mm a")}
+      </span>{" "}
+      {entry.title} <span className="font-medium text-amber-700 dark:text-amber-400">· Manual</span>
+    </button>
+  );
+}
+
+/** A booked-visit chip in the month and day views; drag surface like EntryChip. */
+function AppointmentChip({
+  appointment,
+  compact = false,
+  showService = false,
+  onOpen,
+}: {
+  appointment: Appointment;
+  compact?: boolean;
+  showService?: boolean;
+  onOpen: (appointment: Appointment) => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+    id: appointmentDragId(appointment),
+  });
+  return (
+    <button
+      ref={setNodeRef}
+      type="button"
+      {...attributes}
+      {...listeners}
+      style={dragStyle(transform)}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen(appointment);
+      }}
+      className={cn(
+        "block w-full cursor-grab truncate rounded border-l-2 px-1.5 py-1 text-left hover:ring-1 hover:ring-primary active:cursor-grabbing",
+        compact ? "text-[10px]" : "text-xs",
+        serviceColors[appointment.service_type] ?? serviceColors["Other"],
+        appointment.status === "Cancelled" && "opacity-50 line-through",
+        isDragging && "shadow-lg ring-1 ring-primary",
+      )}
+    >
+      <span className="font-semibold">{format(new Date(appointment.start_time), "h:mm a")}</span>{" "}
+      {appointment.customer_name}
+      {showService ? ` · ${appointment.service_type}` : ""}
+    </button>
+  );
+}
+
+/**
+ * A calendar day cell that accepts dropped items. The target day
+ * travels in the droppable data; `idSuffix` keeps ids unique where
+ * one day renders several cells (the week grid).
+ */
+function DayDropCell({
+  day,
+  idSuffix = "",
+  className,
+  onClick,
+  children,
+}: {
+  day: Date;
+  idSuffix?: string;
+  className?: string;
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  const { isOver, setNodeRef } = useDroppable({
+    id: `day:${format(day, "yyyy-MM-dd")}${idSuffix}`,
+    data: { day },
+  });
+  return (
+    <div
+      ref={setNodeRef}
+      onClick={onClick}
+      className={cn(className, isOver && "bg-primary/10 ring-2 ring-primary/60 ring-inset")}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * The week view's appointment card: the card body must stay usable
+ * (status select, buttons), so only its title button is the drag
+ * activator while the whole card follows the drag.
+ */
+function DraggableCardShell({
+  id,
+  className,
+  children,
+}: {
+  id: string;
+  className?: string;
+  children: (handle: {
+    setActivatorNodeRef: (element: HTMLElement | null) => void;
+    listeners: DraggableSyntheticListeners;
+    attributes: DraggableAttributes;
+  }) => ReactNode;
+}) {
+  const drag = useDraggable({ id });
+  return (
+    <article
+      ref={drag.setNodeRef}
+      onClick={(event) => event.stopPropagation()}
+      style={dragStyle(drag.transform)}
+      className={cn(className, drag.isDragging && "shadow-lg")}
+    >
+      {children({
+        setActivatorNodeRef: drag.setActivatorNodeRef,
+        listeners: drag.listeners,
+        attributes: drag.attributes,
+      })}
+    </article>
+  );
+}
+
 export function CrmCalendar({
   onOpenRoofReport,
 }: {
@@ -421,6 +608,15 @@ export function CrmCalendar({
     initial: CalendarEntryDraft;
   } | null>(null);
   const qc = useQueryClient();
+  // Same drag setup as the Pipeline/Jobs boards: a mouse drag starts
+  // after a real move, a touch drag after a long-press, so taps and
+  // scrolling over the chips keep their normal meaning.
+  const dragGuard = useDragClickGuard();
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
+    useSensor(KeyboardSensor),
+  );
   const from =
     mode === "month"
       ? startOfWeek(startOfMonth(anchor), { weekStartsOn: 1 })
@@ -507,14 +703,22 @@ export function CrmCalendar({
     });
   };
 
+  // Cell clicks go through the drag guard: the pointer-up that ends
+  // a drop also produces a click on the cell under the pointer, and
+  // that click must not open the day or the create form.
   const openDay = (day: Date) => {
+    if (!dragGuard.shouldOpen()) return;
     setAnchor(day);
     setMode("day");
   };
-  const openCreate = (day: Date, hour?: number) =>
+  const openCreate = (day: Date, hour?: number) => {
+    if (!dragGuard.shouldOpen()) return;
     setEntryForm({ entry: null, initial: draftForSlot(day, hour) });
-  const openEntry = (entry: CalendarEntry) =>
+  };
+  const openEntry = (entry: CalendarEntry) => {
+    if (!dragGuard.shouldOpen()) return;
     setEntryForm({ entry, initial: draftFromEntry(entry) });
+  };
   const refreshEntries = async () => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["crm-calendar-entries"] }),
@@ -523,6 +727,7 @@ export function CrmCalendar({
   };
 
   const openAppointment = (appointment: Appointment) => {
+    if (!dragGuard.shouldOpen()) return;
     setSelectedAppointment(appointment);
     setEditStart(format(new Date(appointment.start_time), "yyyy-MM-dd'T'HH:mm"));
     setEditNotes(appointment.notes ?? "");
@@ -530,12 +735,9 @@ export function CrmCalendar({
   const saveAppointment = async () => {
     if (!selectedAppointment || !editStart) return;
     const start = new Date(editStart);
-    if (
-      Number.isNaN(start.getTime()) ||
-      start.getMinutes() !== 0 ||
-      start.getTime() <= Date.now()
-    ) {
-      toast.error("Choose a future appointment time on the hour");
+    const problem = validateAppointmentStart(start);
+    if (problem) {
+      toast.error(problem);
       return;
     }
     setSavingAppointment(true);
@@ -549,16 +751,69 @@ export function CrmCalendar({
       .eq("id", selectedAppointment.id);
     setSavingAppointment(false);
     if (error) {
-      toast.error(
-        error.message?.toLowerCase().includes("overlap")
-          ? "That time conflicts with another appointment"
-          : "Could not save changes. Check business hours and availability.",
-      );
+      toast.error(appointmentWriteErrorMessage(error));
       return;
     }
     toast.success("Appointment updated");
     setSelectedAppointment(null);
     await qc.invalidateQueries({ queryKey: ["crm-appointments"] });
+  };
+
+  /**
+   * Drag-and-drop moves. Nothing moves on screen until the write
+   * lands, so a refused move leaves the item where it was and the
+   * toast says why — the same words the editors use.
+   */
+  const moveEntryToDay = async (entry: CalendarEntry, day: Date) => {
+    if (isSameDay(entryStart(entry), day)) return;
+    const { error } = await db
+      .from("crm_tasks")
+      .update(shiftedEntryTimes(entry, day))
+      .eq("id", entry.id)
+      .eq("company_id", entry.company_id);
+    if (error) {
+      toast.error("Could not move the entry");
+      return;
+    }
+    toast.success(`Entry moved to ${format(day, "MMM d")}`);
+    await refreshEntries();
+  };
+  const moveAppointmentToDay = async (appointment: Appointment, day: Date) => {
+    if (isSameDay(new Date(appointment.start_time), day)) return;
+    // A drop is a reschedule: same start rule and same write (with
+    // its overlap / business-hours refusals) as the editor above.
+    const { start, end } = shiftedAppointmentTimes(appointment, day);
+    const problem = validateAppointmentStart(start);
+    if (problem) {
+      toast.error(problem);
+      return;
+    }
+    const { error } = await db
+      .from("appointments")
+      .update({ start_time: start.toISOString(), end_time: end.toISOString() })
+      .eq("id", appointment.id);
+    if (error) {
+      toast.error(appointmentWriteErrorMessage(error));
+      return;
+    }
+    toast.success(`Appointment moved to ${format(day, "MMM d")}`);
+    await qc.invalidateQueries({ queryKey: ["crm-appointments"] });
+  };
+  const handleDragEnd = (event: DragEndEvent) => {
+    dragGuard.markDragEnd();
+    const day = event.over?.data.current?.["day"] as Date | undefined;
+    if (!day) return;
+    const [kind, id] = String(event.active.id).split(":", 2);
+    if (kind === "entry") {
+      const entry = entries.find((candidate) => candidate.id === id);
+      if (entry) void moveEntryToDay(entry, day);
+    } else if (kind === "appointment") {
+      const appointment = appointments.find((candidate) => candidate.id === id);
+      if (appointment) void moveAppointmentToDay(appointment, day);
+    }
+  };
+  const handleDragCancel = () => {
+    dragGuard.markDragEnd();
   };
   const changeStatus = async (id: string, status: Appointment["status"]) => {
     setBusyId(id);
@@ -597,28 +852,6 @@ export function CrmCalendar({
     onOpenRoofReport(data.id);
   };
 
-  const entryChip = (entry: CalendarEntry, compact = false) => (
-    <button
-      key={entry.id}
-      type="button"
-      onClick={(event) => {
-        event.stopPropagation();
-        openEntry(entry);
-      }}
-      className={cn(
-        "block w-full truncate rounded border-l-2 px-1.5 py-1 text-left hover:ring-1 hover:ring-amber-500",
-        compact ? "text-[10px]" : "text-xs",
-        manualColor,
-        entry.completed_at && "opacity-50 line-through",
-      )}
-    >
-      <span className="font-semibold">
-        {entry.all_day ? "All day" : format(entryStart(entry), "h:mm a")}
-      </span>{" "}
-      {entry.title} <span className="font-medium text-amber-700 dark:text-amber-400">· Manual</span>
-    </button>
-  );
-
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -627,8 +860,8 @@ export function CrmCalendar({
             <CalendarDays className="size-5 text-primary" /> Appointment Calendar
           </h2>
           <p className="text-sm text-muted-foreground">
-            Customer visits and your own entries · tap a day to open it, tap a time to add something
-            · Eastern Time
+            Customer visits and your own entries · tap a day to open it, drag an item to another day
+            to move it · Eastern Time
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -707,277 +940,284 @@ export function CrmCalendar({
           Appointments could not be loaded.
         </p>
       )}
-      {isLoading ? (
-        <p className="p-8 text-center text-sm text-muted-foreground">Loading calendar…</p>
-      ) : mode === "month" ? (
-        <div className="overflow-hidden rounded-xl border">
-          <div className="grid grid-cols-7 border-b bg-muted/40">
-            {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label) => (
-              <div
-                key={label}
-                className="p-2 text-center text-xs font-semibold text-muted-foreground"
-              >
-                {label}
-              </div>
-            ))}
-          </div>
-          <div className="grid grid-cols-7">
-            {days.map((day) => {
-              const items = itemsForDay(day);
-              const { visible, overflow } = monthCellItems(items, 3);
-              return (
+      <DndContext
+        sensors={sensors}
+        collisionDetection={pointerWithin}
+        onDragEnd={handleDragEnd}
+        onDragCancel={handleDragCancel}
+      >
+        {isLoading ? (
+          <p className="p-8 text-center text-sm text-muted-foreground">Loading calendar…</p>
+        ) : mode === "month" ? (
+          <div className="overflow-hidden rounded-xl border">
+            <div className="grid grid-cols-7 border-b bg-muted/40">
+              {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label) => (
                 <div
-                  key={day.toISOString()}
-                  onClick={() => openDay(day)}
-                  className={cn(
-                    "min-h-32 cursor-pointer border-b border-r p-1.5 hover:bg-primary/5",
-                    !isSameMonth(day, anchor) && "bg-muted/20 text-muted-foreground",
-                    isSameDay(day, new Date()) && "bg-primary/5",
-                  )}
+                  key={label}
+                  className="p-2 text-center text-xs font-semibold text-muted-foreground"
                 >
-                  <div className="mb-1 flex items-center justify-between">
-                    <button
-                      type="button"
-                      aria-label={`Open ${format(day, "MMMM d, yyyy")}`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openDay(day);
-                      }}
-                      className={cn(
-                        "flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold",
-                        isSameDay(day, new Date()) && "bg-primary text-primary-foreground",
-                      )}
-                    >
-                      {format(day, "d")}
-                    </button>
-                    <span className="text-[10px] text-muted-foreground">{items.length || ""}</span>
-                  </div>
-                  <div className="space-y-1">
-                    {visible.map((item) =>
-                      item.kind === "manual" && item.entry ? (
-                        entryChip(item.entry, true)
-                      ) : item.appointment ? (
-                        <button
-                          key={item.key}
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            openAppointment(item.appointment!);
-                          }}
-                          className={cn(
-                            "block w-full truncate rounded border-l-2 px-1.5 py-1 text-left text-[10px] hover:ring-1 hover:ring-primary",
-                            serviceColors[item.appointment.service_type] ?? serviceColors["Other"],
-                            item.appointment.status === "Cancelled" && "opacity-50 line-through",
-                          )}
-                        >
-                          <span className="font-semibold">
-                            {format(new Date(item.appointment.start_time), "h:mm a")}
-                          </span>{" "}
-                          {item.appointment.customer_name}
-                        </button>
-                      ) : null,
-                    )}
-                    {overflow > 0 && (
-                      <p className="px-1 text-[10px] text-muted-foreground">+{overflow} more</p>
-                    )}
-                  </div>
+                  {label}
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : mode === "day" ? (
-        <div className="overflow-hidden rounded-xl border">
-          {itemsForDay(anchor)
-            .filter((item) => item.allDay)
-            .map((item) => (
-              <div
-                key={item.key}
-                className="flex items-center gap-2 border-b bg-muted/40 px-3 py-2"
-              >
-                <span className="w-16 shrink-0 text-xs text-muted-foreground">All day</span>
-                {item.kind === "manual" && item.entry ? (
-                  entryChip(item.entry)
-                ) : (
-                  <span className="text-sm font-medium">{item.title}</span>
-                )}
-              </div>
-            ))}
-          {dayHours.map((hour) => {
-            const hourItems = itemsForDay(anchor).filter(
-              (item) => !item.allDay && item.start.getHours() === hour,
-            );
-            return (
-              <div
-                key={hour}
-                onClick={() => openCreate(anchor, hour)}
-                className="flex min-h-11 cursor-pointer items-start gap-2 border-b px-3 py-1.5 last:border-b-0 hover:bg-primary/5"
-              >
-                <span className="w-16 shrink-0 pt-1 text-xs text-muted-foreground">
-                  {format(new Date(2026, 0, 1, hour), "h a")}
-                </span>
-                <div className="min-w-0 flex-1 space-y-1">
-                  {hourItems.map((item) =>
-                    item.kind === "manual" && item.entry ? (
-                      entryChip(item.entry)
-                    ) : item.appointment ? (
+              ))}
+            </div>
+            <div className="grid grid-cols-7">
+              {days.map((day) => {
+                const items = itemsForDay(day);
+                const { visible, overflow } = monthCellItems(items, 3);
+                return (
+                  <DayDropCell
+                    key={day.toISOString()}
+                    day={day}
+                    onClick={() => openDay(day)}
+                    className={cn(
+                      "min-h-32 cursor-pointer border-b border-r p-1.5 hover:bg-primary/5",
+                      !isSameMonth(day, anchor) && "bg-muted/20 text-muted-foreground",
+                      isSameDay(day, new Date()) && "bg-primary/5",
+                    )}
+                  >
+                    <div className="mb-1 flex items-center justify-between">
                       <button
-                        key={item.key}
                         type="button"
+                        aria-label={`Open ${format(day, "MMMM d, yyyy")}`}
                         onClick={(event) => {
                           event.stopPropagation();
-                          openAppointment(item.appointment!);
+                          openDay(day);
                         }}
                         className={cn(
-                          "block w-full truncate rounded border-l-2 px-1.5 py-1 text-left text-xs hover:ring-1 hover:ring-primary",
-                          serviceColors[item.appointment.service_type] ?? serviceColors["Other"],
-                          item.appointment.status === "Cancelled" && "opacity-50 line-through",
+                          "flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold",
+                          isSameDay(day, new Date()) && "bg-primary text-primary-foreground",
                         )}
                       >
-                        <span className="font-semibold">
-                          {format(new Date(item.appointment.start_time), "h:mm a")}
-                        </span>{" "}
-                        {item.appointment.customer_name} · {item.appointment.service_type}
+                        {format(day, "d")}
                       </button>
-                    ) : null,
+                      <span className="text-[10px] text-muted-foreground">
+                        {items.length || ""}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {visible.map((item) =>
+                        item.kind === "manual" && item.entry ? (
+                          <EntryChip key={item.key} entry={item.entry} compact onOpen={openEntry} />
+                        ) : item.appointment ? (
+                          <AppointmentChip
+                            key={item.key}
+                            appointment={item.appointment}
+                            compact
+                            onOpen={openAppointment}
+                          />
+                        ) : null,
+                      )}
+                      {overflow > 0 && (
+                        <p className="px-1 text-[10px] text-muted-foreground">+{overflow} more</p>
+                      )}
+                    </div>
+                  </DayDropCell>
+                );
+              })}
+            </div>
+          </div>
+        ) : mode === "day" ? (
+          <div className="overflow-hidden rounded-xl border">
+            {itemsForDay(anchor)
+              .filter((item) => item.allDay)
+              .map((item) => (
+                <div
+                  key={item.key}
+                  className="flex items-center gap-2 border-b bg-muted/40 px-3 py-2"
+                >
+                  <span className="w-16 shrink-0 text-xs text-muted-foreground">All day</span>
+                  {item.kind === "manual" && item.entry ? (
+                    <EntryChip entry={item.entry} onOpen={openEntry} />
+                  ) : (
+                    <span className="text-sm font-medium">{item.title}</span>
                   )}
                 </div>
-              </div>
-            );
-          })}
-          <p className="bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-            Tap any time row to add an entry at that hour.
-          </p>
-        </div>
-      ) : (
-        <div className="overflow-x-auto rounded-xl border">
-          <div className="grid min-w-[720px] grid-cols-[64px_repeat(7,minmax(130px,1fr))]">
-            <div className="border-b bg-muted/40 p-2 text-xs text-muted-foreground">Time</div>
-            {days.map((day) => (
-              <button
-                key={day.toISOString()}
-                type="button"
-                onClick={() => openDay(day)}
-                className={cn(
-                  "min-h-11 border-b border-l bg-muted/40 p-2 text-center hover:bg-primary/10",
-                  isSameDay(day, new Date()) && "bg-primary/10",
-                )}
-              >
-                <p className="text-xs text-muted-foreground">{format(day, "EEE")}</p>
-                <p className="font-semibold">{format(day, "MMM d")}</p>
-              </button>
-            ))}
-            <div className="border-b p-2 text-xs text-muted-foreground">All day</div>
-            {days.map((day) => {
-              const allDayEntries = entriesOnDay(entries, day).filter((entry) => entry.all_day);
+              ))}
+            {dayHours.map((hour) => {
+              const hourItems = itemsForDay(anchor).filter(
+                (item) => !item.allDay && item.start.getHours() === hour,
+              );
               return (
-                <div key={day.toISOString()} className="space-y-1 border-b border-l p-1">
-                  {allDayEntries.map((entry) => entryChip(entry, true))}
-                </div>
+                <DayDropCell
+                  key={hour}
+                  day={anchor}
+                  idSuffix={`-hour-${hour}`}
+                  onClick={() => openCreate(anchor, hour)}
+                  className="flex min-h-11 cursor-pointer items-start gap-2 border-b px-3 py-1.5 last:border-b-0 hover:bg-primary/5"
+                >
+                  <span className="w-16 shrink-0 pt-1 text-xs text-muted-foreground">
+                    {format(new Date(2026, 0, 1, hour), "h a")}
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {hourItems.map((item) =>
+                      item.kind === "manual" && item.entry ? (
+                        <EntryChip key={item.key} entry={item.entry} onOpen={openEntry} />
+                      ) : item.appointment ? (
+                        <AppointmentChip
+                          key={item.key}
+                          appointment={item.appointment}
+                          showService
+                          onOpen={openAppointment}
+                        />
+                      ) : null,
+                    )}
+                  </div>
+                </DayDropCell>
               );
             })}
-            {hours.map((hour) => (
-              <div key={hour} className="contents">
-                <div className="h-24 border-b p-2 text-xs text-muted-foreground">
-                  {format(new Date(2026, 0, 1, hour), "h a")}
-                </div>
-                {days.map((day) => {
-                  const matches = appointments.filter((appointment) => {
-                    const start = new Date(appointment.start_time);
-                    return isSameDay(start, day) && start.getHours() === hour;
-                  });
-                  const cellEntries = entriesOnDay(entries, day).filter(
-                    (entry) => !entry.all_day && entryStart(entry).getHours() === hour,
-                  );
-                  return (
-                    <div
-                      key={day.toISOString() + hour}
-                      onClick={() => openCreate(day, hour)}
-                      className="min-h-24 cursor-pointer border-b border-l p-1 hover:bg-primary/5"
-                    >
-                      {matches.map((appointment) => (
-                        <article
-                          key={appointment.id}
-                          onClick={(event) => event.stopPropagation()}
-                          className={cn(
-                            "mb-1 rounded-md border-l-4 p-2 text-xs",
-                            serviceColors[appointment.service_type] ?? serviceColors["Other"],
-                            appointment.status === "Cancelled" && "opacity-50 line-through",
-                          )}
-                        >
-                          <button
-                            type="button"
-                            className="text-left font-semibold hover:underline"
-                            onClick={() => openAppointment(appointment)}
-                          >
-                            {format(new Date(appointment.start_time), "h:mm a")} ·{" "}
-                            {appointment.customer_name}
-                          </button>
-                          <p className="mt-1 line-clamp-2">{appointment.service_type}</p>
-                          <p className="mt-1 line-clamp-2 text-muted-foreground">
-                            {appointment.property_address}
-                          </p>
-                          <p className="mt-1 text-muted-foreground">
-                            {appointment.source === "manual" ? "Manual" : "AI receptionist"} ·{" "}
-                            {appointment.status}
-                          </p>
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            <Select
-                              value={appointment.status}
-                              onValueChange={(value) =>
-                                void changeStatus(appointment.id, value as Appointment["status"])
-                              }
-                              disabled={busyId === appointment.id}
-                            >
-                              <SelectTrigger className="h-7 w-28 bg-background text-[11px]">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="Scheduled">Scheduled</SelectItem>
-                                <SelectItem value="Completed">Completed</SelectItem>
-                                <SelectItem value="Cancelled">Cancelled</SelectItem>
-                              </SelectContent>
-                            </Select>
-                            <Button
-                              size="icon"
-                              variant="outline"
-                              className="size-7"
-                              title="Appointment details"
-                              onClick={() => openAppointment(appointment)}
-                            >
-                              <Pencil className="size-3" />
-                            </Button>
-                            {onOpenRoofReport && (
-                              <Button
-                                size="icon"
-                                variant="outline"
-                                className="size-7"
-                                title="Open roof report"
-                                onClick={() => void openReport(appointment)}
-                              >
-                                <ExternalLink className="size-3" />
-                              </Button>
-                            )}
-                          </div>
-                        </article>
-                      ))}
-                      {cellEntries.map((entry) => (
-                        <div key={entry.id} onClick={(event) => event.stopPropagation()}>
-                          {entryChip(entry, true)}
-                          <p className="px-1 text-[10px] text-muted-foreground">
-                            {formatEntryTime(entry)}
-                            {entry.completed_at ? " · Done" : ""}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
+            <p className="bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              Tap any time row to add an entry at that hour.
+            </p>
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="overflow-x-auto rounded-xl border">
+            <div className="grid min-w-[720px] grid-cols-[64px_repeat(7,minmax(130px,1fr))]">
+              <div className="border-b bg-muted/40 p-2 text-xs text-muted-foreground">Time</div>
+              {days.map((day) => (
+                <button
+                  key={day.toISOString()}
+                  type="button"
+                  onClick={() => openDay(day)}
+                  className={cn(
+                    "min-h-11 border-b border-l bg-muted/40 p-2 text-center hover:bg-primary/10",
+                    isSameDay(day, new Date()) && "bg-primary/10",
+                  )}
+                >
+                  <p className="text-xs text-muted-foreground">{format(day, "EEE")}</p>
+                  <p className="font-semibold">{format(day, "MMM d")}</p>
+                </button>
+              ))}
+              <div className="border-b p-2 text-xs text-muted-foreground">All day</div>
+              {days.map((day) => {
+                const allDayEntries = entriesOnDay(entries, day).filter((entry) => entry.all_day);
+                return (
+                  <DayDropCell
+                    key={day.toISOString()}
+                    day={day}
+                    idSuffix="-allday"
+                    className="space-y-1 border-b border-l p-1"
+                  >
+                    {allDayEntries.map((entry) => (
+                      <EntryChip key={entry.id} entry={entry} compact onOpen={openEntry} />
+                    ))}
+                  </DayDropCell>
+                );
+              })}
+              {hours.map((hour) => (
+                <div key={hour} className="contents">
+                  <div className="h-24 border-b p-2 text-xs text-muted-foreground">
+                    {format(new Date(2026, 0, 1, hour), "h a")}
+                  </div>
+                  {days.map((day) => {
+                    const matches = appointments.filter((appointment) => {
+                      const start = new Date(appointment.start_time);
+                      return isSameDay(start, day) && start.getHours() === hour;
+                    });
+                    const cellEntries = entriesOnDay(entries, day).filter(
+                      (entry) => !entry.all_day && entryStart(entry).getHours() === hour,
+                    );
+                    return (
+                      <DayDropCell
+                        key={day.toISOString() + hour}
+                        day={day}
+                        idSuffix={`-hour-${hour}`}
+                        onClick={() => openCreate(day, hour)}
+                        className="min-h-24 cursor-pointer border-b border-l p-1 hover:bg-primary/5"
+                      >
+                        {matches.map((appointment) => (
+                          <DraggableCardShell
+                            key={appointment.id}
+                            id={appointmentDragId(appointment)}
+                            className={cn(
+                              "mb-1 rounded-md border-l-4 p-2 text-xs",
+                              serviceColors[appointment.service_type] ?? serviceColors["Other"],
+                              appointment.status === "Cancelled" && "opacity-50 line-through",
+                            )}
+                          >
+                            {({ setActivatorNodeRef, listeners, attributes }) => (
+                              <>
+                                <button
+                                  ref={setActivatorNodeRef}
+                                  type="button"
+                                  {...attributes}
+                                  {...listeners}
+                                  className="cursor-grab text-left font-semibold hover:underline active:cursor-grabbing"
+                                  onClick={() => openAppointment(appointment)}
+                                >
+                                  {format(new Date(appointment.start_time), "h:mm a")} ·{" "}
+                                  {appointment.customer_name}
+                                </button>
+                                <p className="mt-1 line-clamp-2">{appointment.service_type}</p>
+                                <p className="mt-1 line-clamp-2 text-muted-foreground">
+                                  {appointment.property_address}
+                                </p>
+                                <p className="mt-1 text-muted-foreground">
+                                  {appointment.source === "manual" ? "Manual" : "AI receptionist"} ·{" "}
+                                  {appointment.status}
+                                </p>
+                                <div className="mt-2 flex flex-wrap gap-1">
+                                  <Select
+                                    value={appointment.status}
+                                    onValueChange={(value) =>
+                                      void changeStatus(
+                                        appointment.id,
+                                        value as Appointment["status"],
+                                      )
+                                    }
+                                    disabled={busyId === appointment.id}
+                                  >
+                                    <SelectTrigger className="h-7 w-28 bg-background text-[11px]">
+                                      <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      <SelectItem value="Scheduled">Scheduled</SelectItem>
+                                      <SelectItem value="Completed">Completed</SelectItem>
+                                      <SelectItem value="Cancelled">Cancelled</SelectItem>
+                                    </SelectContent>
+                                  </Select>
+                                  <Button
+                                    size="icon"
+                                    variant="outline"
+                                    className="size-7"
+                                    title="Appointment details"
+                                    onClick={() => openAppointment(appointment)}
+                                  >
+                                    <Pencil className="size-3" />
+                                  </Button>
+                                  {onOpenRoofReport && (
+                                    <Button
+                                      size="icon"
+                                      variant="outline"
+                                      className="size-7"
+                                      title="Open roof report"
+                                      onClick={() => void openReport(appointment)}
+                                    >
+                                      <ExternalLink className="size-3" />
+                                    </Button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </DraggableCardShell>
+                        ))}
+                        {cellEntries.map((entry) => (
+                          <div key={entry.id} onClick={(event) => event.stopPropagation()}>
+                            <EntryChip entry={entry} compact onOpen={openEntry} />
+                            <p className="px-1 text-[10px] text-muted-foreground">
+                              {formatEntryTime(entry)}
+                              {entry.completed_at ? " · Done" : ""}
+                            </p>
+                          </div>
+                        ))}
+                      </DayDropCell>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </DndContext>
 
       <Dialog
         open={Boolean(selectedAppointment)}

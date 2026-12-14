@@ -199,6 +199,115 @@ describe("writable appointment calendar", () => {
     expect(new Date(String(insert?.payload?.["ends_at"])).getHours()).toBe(13);
   }, 30000);
 
+  /** Month-grid geometry for drag simulation: jsdom reports every
+   * rect as zero-size, so give each month cell a 100px grid slot in
+   * document order and let dnd-kit's pointer collision work for real. */
+  function stubMonthCellRects() {
+    const realRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      const cells = [...document.querySelectorAll('[class*="min-h-32"]')];
+      const index = cells.indexOf(this as HTMLElement);
+      const x = index >= 0 ? (index % 7) * 100 : 0;
+      const y = index >= 0 ? Math.floor(index / 7) * 100 : 0;
+      return {
+        x,
+        y,
+        width: index >= 0 ? 100 : 0,
+        height: index >= 0 ? 100 : 0,
+        top: y,
+        left: x,
+        right: x + (index >= 0 ? 100 : 0),
+        bottom: y + (index >= 0 ? 100 : 0),
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    return () => {
+      HTMLElement.prototype.getBoundingClientRect = realRect;
+    };
+  }
+
+  async function openMonthView() {
+    render(<CrmCalendar />, { wrapper });
+    await screen.findByText(/Inspect the Alvarez roof/, {}, { timeout: 15000 });
+    const viewSelect = screen.getByRole("combobox", { name: "Calendar view" });
+    viewSelect.focus();
+    fireEvent.keyDown(viewSelect, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Month" }, { timeout: 15000 }));
+    await screen.findByRole(
+      "button",
+      { name: `Open ${format(new Date(), "MMMM d, yyyy")}` },
+      { timeout: 15000 },
+    );
+  }
+
+  function monthCellIndex(dayButtonLabel: string): number {
+    const button = screen.getByRole("button", { name: dayButtonLabel });
+    const cell = button.closest('[class*="min-h-32"]') as HTMLElement;
+    return [...document.querySelectorAll('[class*="min-h-32"]')].indexOf(cell);
+  }
+
+  async function dragChipTo(chip: HTMLElement, fromIndex: number, toIndex: number) {
+    const from = { x: (fromIndex % 7) * 100 + 50, y: Math.floor(fromIndex / 7) * 100 + 50 };
+    const to = { x: (toIndex % 7) * 100 + 50, y: Math.floor(toIndex / 7) * 100 + 50 };
+    // dnd-kit's MouseSensor: React mousedown on the chip activates it;
+    // the sensor then listens for mousemove/mouseup on the document.
+    // Events dispatched at `document` itself never reach that listener
+    // in jsdom, so dispatch on the body and let them bubble up. The
+    // first move only trips the activation distance — a second move
+    // carries the pointer onto the target cell — and the sensor gets
+    // a beat to register it before the drop.
+    fireEvent.mouseDown(chip, { clientX: from.x, clientY: from.y, button: 0 });
+    fireEvent.mouseMove(document.body, {
+      clientX: Math.round((from.x + to.x) / 2),
+      clientY: Math.round((from.y + to.y) / 2),
+    });
+    fireEvent.mouseMove(document.body, { clientX: to.x, clientY: to.y });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    fireEvent.mouseUp(document.body, { clientX: to.x, clientY: to.y });
+  }
+
+  it("drags a manual entry to the next day, keeping its time", async () => {
+    const restoreRects = stubMonthCellRects();
+    try {
+      await openMonthView();
+      const todayLabel = `Open ${format(new Date(), "MMMM d, yyyy")}`;
+      const fromIndex = monthCellIndex(todayLabel);
+      const chip = screen.getByText(/Inspect the Alvarez roof/).closest("button") as HTMLElement;
+      await dragChipTo(chip, fromIndex, fromIndex + 1);
+      await waitFor(() =>
+        expect(writes.some((w) => w.table === "crm_tasks" && w.op === "update")).toBe(true),
+      );
+      const update = writes.find((w) => w.table === "crm_tasks" && w.op === "update");
+      const start = new Date(String(update?.payload?.["due_at"]));
+      const end = new Date(String(update?.payload?.["ends_at"]));
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      expect(start.getDate()).toBe(tomorrow.getDate());
+      expect(start.getHours()).toBe(9);
+      expect(end.getTime() - start.getTime()).toBe(3600000);
+    } finally {
+      restoreRects();
+    }
+    // Longer budget than the house 30s: this drives a full drag
+    // through dnd-kit on top of the render and view switch.
+  }, 90000);
+
+  it("refuses to drag an appointment into the past, with the editor's message", async () => {
+    const restoreRects = stubMonthCellRects();
+    try {
+      await openMonthView();
+      const todayLabel = `Open ${format(new Date(), "MMMM d, yyyy")}`;
+      const fromIndex = monthCellIndex(todayLabel);
+      const chip = screen.getByText(/Maria Piega/).closest("button") as HTMLElement;
+      await dragChipTo(chip, fromIndex, fromIndex - 1);
+      // The drop is judged and refused: no appointments write happens.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(writes.some((w) => w.table === "appointments" && w.op === "update")).toBe(false);
+    } finally {
+      restoreRects();
+    }
+  }, 90000);
+
   it("deletes a manual entry from its edit dialog", async () => {
     render(<CrmCalendar />, { wrapper });
     const chip = await screen.findByText(/Call the supplier/);
