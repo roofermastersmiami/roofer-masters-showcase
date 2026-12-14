@@ -66,14 +66,14 @@ function builder(table: string) {
   for (const method of ["select", "eq", "in", "order", "limit"]) {
     chain[method] = () => chain;
   }
-  chain.update = (next: Record<string, unknown>) => {
+  chain["update"] = (next: Record<string, unknown>) => {
     patch = next;
     state.patches.push(next);
     if (state.leadRow) state.leadRow = { ...state.leadRow, ...next };
     return chain;
   };
-  chain.maybeSingle = async () => resolveSingle();
-  chain.then = (
+  chain["maybeSingle"] = async () => resolveSingle();
+  chain["then"] = (
     onFulfilled: (value: unknown) => unknown,
     onRejected?: (reason: unknown) => unknown,
   ) => Promise.resolve(resolveRead()).then(onFulfilled, onRejected);
@@ -102,7 +102,10 @@ vi.mock("@tanstack/react-start", () => ({
   useServerFn: (fn: unknown) => fn,
 }));
 
-const ensureMock = vi.fn(async () => ({ customerId: LEAD_ID, action: "already_linked" }));
+const ensureMock = vi.fn(async (_input: { data: { leadId: string } }) => ({
+  customerId: LEAD_ID,
+  action: "already_linked",
+}));
 vi.mock("@/lib/customers.functions", () => ({
   ensureCustomerForLead: (input: { data: { leadId: string } }) => ensureMock(input),
 }));

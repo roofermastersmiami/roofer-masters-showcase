@@ -396,7 +396,7 @@ function EditableRow({
   label: string;
   field: LeadContactField;
   value: string | null;
-  displayValue?: string;
+  displayValue?: string | undefined;
   addLabel: string;
   editLabel: string;
   type?: string;
