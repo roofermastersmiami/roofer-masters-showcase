@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database } from "@/integrations/supabase/types";
 import { invoiceSchema, invoiceTotals } from "./crm-schema";
+import type { CompanyBranding } from "./company-branding";
 
 type InvoiceInsert = Database["public"]["Tables"]["crm_invoices"]["Insert"];
 
@@ -154,13 +155,14 @@ export const getSharedInvoice = createServerFn({ method: "GET" })
     // page renders exactly as it always has.
     let achAvailable = false;
     let invoiceId: string | null = null;
+    let companyId: string | null = null;
     try {
       const companyResult = await (supabaseAdmin as any)
         .from("crm_invoices")
         .select("id,company_id")
         .eq("token", data.token)
         .maybeSingle();
-      const companyId = companyResult.data?.company_id as string | null | undefined;
+      companyId = (companyResult.data?.company_id as string | null | undefined) ?? null;
       invoiceId = (companyResult.data?.id as string | null | undefined) ?? null;
       if (!companyResult.error && companyId) {
         const { resolveCompanyPaymentOptions } = await import("./payments/provider.server");
@@ -204,5 +206,18 @@ export const getSharedInvoice = createServerFn({ method: "GET" })
     } catch {
       installments = [];
     }
-    return { ...invoice, language, ach_available: achAvailable, installments };
+    // The page wears the ISSUING company's brand (name + uploaded logo),
+    // resolved from the invoice's own company_id — never the platform's.
+    // Tolerant like the reads above: a branding failure leaves the page
+    // exactly as it renders today, minus the wrong brand.
+    let company: CompanyBranding | null = null;
+    try {
+      if (companyId) {
+        const { loadCompanyBranding } = await import("./company-branding.server");
+        company = await loadCompanyBranding(supabaseAdmin, companyId);
+      }
+    } catch {
+      company = null;
+    }
+    return { ...invoice, language, ach_available: achAvailable, installments, company };
   });

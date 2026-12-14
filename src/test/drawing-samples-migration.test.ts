@@ -21,12 +21,12 @@ describe("drawing samples migration 0118", () => {
     expect(entry).toMatchObject({ idx: 117, tag: "0118_drawing_samples" });
     expect(previous).toMatchObject({ idx: 116, tag: "0117_financing_settings" });
     expect(entry!.when).toBeGreaterThan(previous!.when);
-    expect(journal.entries).toHaveLength(122);
-    expect(replayWorkflow).toContain("journal.entries.length !== 122");
-    expect(replayWorkflow).toContain("Expected 122 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 122");
+    expect(journal.entries).toHaveLength(123);
+    expect(replayWorkflow).toContain("journal.entries.length !== 123");
+    expect(replayWorkflow).toContain("Expected 123 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 123");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 122",
+      "max(sequence_no) FROM public.migration_replay_history) <> 123",
     );
     expect(replayWorkflow).toContain("Verify drawing samples (0118)");
   });

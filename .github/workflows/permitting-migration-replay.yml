@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 122) throw new Error(`Expected 122 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 123) throw new Error(`Expected 123 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/122: ${item.tag}`);
+            console.log(`Applying ${item.index}/123: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/122: ${item.tag}`);
+            console.log(`Applying ${item.index}/123: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 122 migrations and Permitting schema/security
+      - name: Verify all 123 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 122 THEN
-              RAISE EXCEPTION 'Expected 122 applied migrations, found %', applied_count;
+            IF applied_count <> 123 THEN
+              RAISE EXCEPTION 'Expected 123 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 122 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 123 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 122 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 123 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -1650,6 +1650,41 @@ jobs:
             RAISE NOTICE 'Verified GoCardless partner tables (0122): accounts + platform billing + webhook ledger, RLS on, no credential columns.';
           END
           $verify_gc$;
+          SQL
+
+      - name: Verify plan switch pending plan (0123)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_plan_switch$
+          DECLARE
+            fk_def text;
+          BEGIN
+            -- The in-flight plan choice lives on the platform billing
+            -- link, referencing the plan catalog, and clears itself
+            -- (SET NULL) if a plan is ever retired.
+            IF NOT EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'crm_platform_gc_billing'
+                AND column_name = 'pending_plan_id'
+            ) THEN
+              RAISE EXCEPTION 'crm_platform_gc_billing.pending_plan_id missing (0123)';
+            END IF;
+            SELECT pg_get_constraintdef(oid) INTO fk_def
+            FROM pg_constraint
+            WHERE conrelid = 'public.crm_platform_gc_billing'::regclass
+              AND contype = 'f'
+              AND conname LIKE '%pending_plan%';
+            IF fk_def IS NULL
+               OR position('crm_subscription_plans' IN fk_def) = 0
+               OR position('ON DELETE SET NULL' IN fk_def) = 0 THEN
+              RAISE EXCEPTION 'pending_plan_id must reference crm_subscription_plans ON DELETE SET NULL (0123), found: %', fk_def;
+            END IF;
+            RAISE NOTICE 'Verified plan switch pending plan (0123): pending_plan_id on crm_platform_gc_billing references the plan catalog.';
+          END
+          $verify_plan_switch$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline

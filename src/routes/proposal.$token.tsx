@@ -15,7 +15,8 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Logo } from "@/components/site/Logo";
+import { CompanyBrand } from "@/components/site/CompanyBrand";
+import { brandedPageDescription, brandedPageTitle } from "@/lib/company-branding";
 import { SignaturePad } from "@/components/dashboard/SignaturePad";
 import { getSharedProposal, signSharedProposal } from "@/lib/proposals.functions";
 import type { ProposalOption, SignatureMethod } from "@/lib/proposal-signing";
@@ -33,14 +34,20 @@ const sharedQuery = (token: string) =>
     staleTime: 0,
   });
 export const Route = createFileRoute("/proposal/$token")({
-  head: () => ({
+  head: ({ loaderData }) => ({
     meta: [
-      { title: "Your Roofing Proposal | Roofer Masters" },
-      { name: "description", content: "View your private roofing proposal from Roofer Masters." },
-      { property: "og:title", content: "Your Roofing Proposal | Roofer Masters" },
+      { title: brandedPageTitle("Your Roofing Proposal", loaderData?.company) },
+      {
+        name: "description",
+        content: brandedPageDescription("View your private roofing proposal", loaderData?.company),
+      },
+      {
+        property: "og:title",
+        content: brandedPageTitle("Your Roofing Proposal", loaderData?.company),
+      },
       {
         property: "og:description",
-        content: "View your private roofing proposal from Roofer Masters.",
+        content: brandedPageDescription("View your private roofing proposal", loaderData?.company),
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
@@ -324,7 +331,7 @@ function SharedProposal() {
     <div className="min-h-screen bg-muted">
       <header className="border-b border-border bg-card">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4">
-          <Logo className="h-14" />
+          <CompanyBrand branding={data?.company} className="h-14" />
           <Button asChild variant="outline">
             <a href="tel:3059423093">
               <Phone /> 305-942-3093
@@ -371,7 +378,7 @@ function SharedProposal() {
             <FileText className="mx-auto mb-4 size-10 text-muted-foreground" />
             <h1 className="text-2xl font-bold">Proposal link unavailable</h1>
             <p className="mt-3 text-muted-foreground">
-              This link has expired or been revoked. Call Roofer Masters for a new copy.
+              This link has expired or been revoked. Call your roofing company for a new copy.
             </p>
           </div>
         )}

@@ -332,6 +332,13 @@ export const getSharedProposal = createServerFn({ method: "GET" })
       language,
       // The company's own financing line, or null while unconfigured.
       financing,
+      // The page wears the ISSUING company's brand (name + uploaded
+      // logo), resolved from the share's own company_id — never the
+      // platform's.
+      company: await (async () => {
+        const { loadCompanyBranding } = await import("./company-branding.server");
+        return loadCompanyBranding(supabaseAdmin, share.company_id as string);
+      })(),
     };
   });
 

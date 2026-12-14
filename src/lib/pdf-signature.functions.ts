@@ -265,7 +265,12 @@ export const getPublicSignatureRequest = createServerFn({ method: "GET" })
       .from(BUCKET)
       .createSignedUrl(path, 900);
     if (signedError || !signed?.signedUrl) throw new Error("Could not prepare the document");
+    // The page wears the ISSUING company's brand (name + uploaded logo),
+    // resolved from the request's own company_id — never the platform's.
+    const { loadCompanyBranding } = await import("./company-branding.server");
+    const company = await loadCompanyBranding(supabaseAdmin, request.company_id);
     return {
+      company,
       documentName: request.document_name,
       documentUrl: signed.signedUrl,
       signerName: signer.name,

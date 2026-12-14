@@ -159,11 +159,21 @@ describe("crew day sheet", () => {
     expect(screen.getByText(/Standing seam panels — 42 pcs/)).toBeTruthy();
   }, 60000);
 
+  it("explains what the day sheet is and how a job gets onto it", async () => {
+    renderSheet();
+    expect(await screen.findByText("TEST Day Sheet Alpha")).toBeTruthy();
+    expect(screen.getByText(/Your crew's day on one page/)).toBeTruthy();
+    expect(screen.getByText(/grouped by crew/)).toBeTruthy();
+    expect(screen.getByText(/open the job and set its start date/)).toBeTruthy();
+  }, 60000);
+
   it("moves to the next day, which has nothing scheduled", async () => {
     renderSheet();
     expect(await screen.findByText("TEST Day Sheet Alpha")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Next/ }));
-    expect(await screen.findByText("No jobs scheduled for this day.")).toBeTruthy();
+    expect(
+      await screen.findByText(/No jobs start on this day\. A job lands here when its start date/),
+    ).toBeTruthy();
     expect(screen.queryByText("TEST Day Sheet Alpha")).toBeNull();
   }, 60000);
 });

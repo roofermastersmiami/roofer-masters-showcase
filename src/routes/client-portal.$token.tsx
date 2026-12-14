@@ -14,7 +14,8 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Logo } from "@/components/site/Logo";
+import { CompanyBrand } from "@/components/site/CompanyBrand";
+import { brandedPageTitle } from "@/lib/company-branding";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { getClientPortal } from "@/lib/client-portal.functions";
 import { money, invoiceState } from "@/lib/crm-schema";
@@ -54,10 +55,10 @@ const date = (value: string) =>
   });
 
 export const Route = createFileRoute("/client-portal/$token")({
-  head: () => ({
+  head: ({ loaderData }) => ({
     meta: [
       ...pageMeta(
-        "Your Client Portal | Roofer Masters",
+        brandedPageTitle("Your Client Portal", loaderData?.company),
         "Your private roofing estimates, signed proposals, project updates and invoice payments.",
       ),
       { name: "robots", content: "noindex,nofollow,noarchive" },
@@ -77,16 +78,10 @@ function ClientPortal() {
   if (!portal)
     return (
       <main className="mx-auto max-w-xl px-5 py-20 text-center">
-        <Logo className="mx-auto h-24" />
-        <h1 className="mt-8 text-3xl font-bold">Portal unavailable</h1>
+        <h1 className="text-3xl font-bold">Portal unavailable</h1>
         <p className="mt-4 text-muted-foreground">
-          This private link has expired or was revoked. Contact Roofer Masters for a new link.
+          This private link has expired or was revoked. Contact your roofing company for a new link.
         </p>
-        <Button asChild className="mt-6">
-          <a href="tel:3059423093">
-            <Phone /> Call Roofer Masters
-          </a>
-        </Button>
       </main>
     );
   const balance = portal.invoices.reduce(
@@ -104,7 +99,7 @@ function ClientPortal() {
     <div className="min-h-screen bg-background text-foreground">
       <header className="border-b border-border">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8">
-          <Logo className="h-20" />
+          <CompanyBrand branding={portal.company} className="h-20" />
           <Button asChild variant="outline">
             <a href="tel:3059423093">
               <Phone /> 305-942-3093
@@ -121,9 +116,9 @@ function ClientPortal() {
             <h1 className="mt-2 break-words font-display text-3xl font-bold sm:text-4xl">
               Welcome, {portal.name}
             </h1>
-            <p className="mt-3 text-sm text-muted-foreground">
-              Roofer Masters · Your roof, our masterpiece.
-            </p>
+            {portal.company?.name && (
+              <p className="mt-3 text-sm text-muted-foreground">{portal.company.name}</p>
+            )}
           </div>
           <Button
             variant="outline"
