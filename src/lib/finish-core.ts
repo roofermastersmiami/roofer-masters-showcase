@@ -6,6 +6,7 @@ import {
   detectedFacetsToDrawing,
   roofDetectionResponseSchema,
   structureToDrawing,
+  type RoofDetectionResponse,
 } from "@/lib/roof-detection";
 import { restoreRoofDrawingMedia, type RoofDrawingMedia } from "@/lib/roof-drawing-media";
 import { drawingSchema, measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
@@ -488,6 +489,61 @@ export type ConvertedAnalysis =
   | { kind: "drawing"; drawing: RoofDrawing }
   | { kind: "unmeasurable"; message: string };
 
+/** Drop the advisory scope-review blocks (the main roof's and
+ * every structure's) from a raw payload. Returns the original
+ * reference when there was nothing to strip. */
+function stripScopeReviewBlocks(body: unknown): unknown {
+  if (!body || typeof body !== "object") return body;
+  const stripRoof = (roof: unknown): unknown => {
+    if (!roof || typeof roof !== "object" || !("scope_review" in roof)) return roof;
+    return { ...(roof as Record<string, unknown>), scope_review: null };
+  };
+  const root = body as Record<string, unknown>;
+  let changed = false;
+  const next: Record<string, unknown> = { ...root };
+  if ("roof" in root) {
+    const stripped = stripRoof(root["roof"]);
+    if (stripped !== root["roof"]) {
+      next["roof"] = stripped;
+      changed = true;
+    }
+  }
+  if (Array.isArray(root["structures"])) {
+    next["structures"] = (root["structures"] as unknown[]).map((structure) => {
+      if (!structure || typeof structure !== "object" || !("roof" in structure)) return structure;
+      const record = structure as Record<string, unknown>;
+      const stripped = stripRoof(record["roof"]);
+      if (stripped === record["roof"]) return structure;
+      changed = true;
+      return { ...record, roof: stripped };
+    });
+  }
+  return changed ? next : body;
+}
+
+/**
+ * Parse a detection payload for conversion. The first pass is the
+ * strict schema. If it fails, one retry runs with the advisory
+ * scope-review blocks stripped: scope review is a human-judgement
+ * footnote, not geometry, so a payload whose only defect sits
+ * there still converts — the finished measurement degrades (the
+ * drawing simply carries no scope-review flag) instead of
+ * vanishing. Only when the stripped payload still fails is the
+ * payload genuinely unreadable, and the original schema error
+ * throws: a core-geometry failure, which the callers route to
+ * their loud-failure paths.
+ */
+function parseDetectionResponse(body: unknown): RoofDetectionResponse {
+  const first = roofDetectionResponseSchema.safeParse(body);
+  if (first.success) return first.data;
+  const stripped = stripScopeReviewBlocks(body);
+  if (stripped !== body) {
+    const second = roofDetectionResponseSchema.safeParse(stripped);
+    if (second.success) return second.data;
+  }
+  return roofDetectionResponseSchema.parse(body);
+}
+
 /**
  * Convert one detection-service payload into the CRM drawing —
  * byte-for-byte the workspace's apply step (see measureOrderDrawing
@@ -498,7 +554,7 @@ export type ConvertedAnalysis =
  * anywhere else — this is the one converter.
  */
 export function convertAnalysisResult(body: unknown): ConvertedAnalysis {
-  const result = roofDetectionResponseSchema.parse(body);
+  const result = parseDetectionResponse(body);
   if (result.status !== "lidar_facets" || result.roof.facets.length === 0) {
     return {
       kind: "unmeasurable",

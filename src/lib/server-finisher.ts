@@ -11,6 +11,7 @@ import {
   completeFinishWithDrawing,
   completeRefreshWithDrawing,
   convertAnalysisResult,
+  type ConvertedAnalysis,
   isOwnerAuthoritative,
   readDrawingRow,
   readOrderState,
@@ -697,6 +698,14 @@ async function advanceMeasurement(
   }
   const job = polled.job;
   if (!job) {
+    if (polled.resultError) {
+      // The job completed but its result cannot be read: a final
+      // error, not an unparsable tick. The caller's failure path
+      // counts it and writes the loud note; the card's Retry
+      // re-polls this same job (provider_reference is untouched
+      // by the retry reset) and re-converts its finished result.
+      return { kind: "error", message: polled.resultError };
+    }
     // Unreachable or unparsable this tick: leave the progress
     // clock untouched — a genuinely stalled job still trips the
     // stall rule on a later tick.
@@ -981,8 +990,26 @@ async function processFinishOrder(ctx: TickContext, order: FinisherOrderRow): Pr
   }
   // A completed job: convert with the shared converter, then
   // finish with the shared core — the same end state the browser
-  // engine produces.
-  const converted = convertAnalysisResult(step.body);
+  // engine produces. A conversion that still throws after the
+  // converter's own advisory degrade is a core-geometry failure:
+  // it fails loudly here (counted, noted, Retry-able) instead of
+  // throwing past the tick, which recorded nothing and left the
+  // order due — and silently re-throwing — on every later tick.
+  let converted: ConvertedAnalysis;
+  try {
+    converted = convertAnalysisResult(step.body);
+  } catch (cause) {
+    await failOrder(
+      ctx,
+      fresh,
+      parseFinishState(fresh.finish_state),
+      cause instanceof Error
+        ? cause.message
+        : "The finished measurement could not be converted into a drawing.",
+      "Automatic measurement",
+    );
+    return;
+  }
   if (converted.kind === "unmeasurable") {
     await failOrder(
       ctx,
@@ -1163,7 +1190,24 @@ async function processRefreshOrder(ctx: TickContext, order: FinisherOrderRow): P
     await failOrder(ctx, fresh, freshState, step.message, "Automatic update");
     return true;
   }
-  const converted = convertAnalysisResult(step.body);
+  // Same loud-failure routing as the finish lane: a conversion
+  // throw is a core-geometry failure, counted and noted — never a
+  // bare throw past the tick that records nothing.
+  let converted: ConvertedAnalysis;
+  try {
+    converted = convertAnalysisResult(step.body);
+  } catch (cause) {
+    await failOrder(
+      ctx,
+      fresh,
+      freshState,
+      cause instanceof Error
+        ? cause.message
+        : "The finished measurement could not be converted into a drawing.",
+      "Automatic update",
+    );
+    return true;
+  }
   if (converted.kind === "unmeasurable") {
     await writeReportRefreshBookkeeping(ctxDeps(ctx).recordRefresh, ctx.db, fresh.id, {
       refresh_state: "awaiting_pipeline",

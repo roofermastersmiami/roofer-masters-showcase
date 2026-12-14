@@ -20,6 +20,19 @@ const FIXTURE = JSON.parse(
   readFileSync(resolve(process.cwd(), "src/test/fixtures/maria-post5j-payload.json"), "utf8"),
 );
 
+// The result half of a live production job envelope captured
+// 2026-12-14: its scope_review carries an analysis-level item
+// with facet_id: null — the payload shape behind the result-save
+// defect (the completed job polled as "no job" and never saved).
+const LIVE_NULL_FACET_RESULT = (
+  JSON.parse(
+    readFileSync(
+      resolve(process.cwd(), "src/test/fixtures/completed-job-null-facet-scope-review.json"),
+      "utf8",
+    ),
+  ) as { result: unknown }
+).result;
+
 const COMPANY_ID = "b54b9973-66bc-4cc9-aa33-5020d6f8a7e1";
 const PROPERTY_ID = "33333333-3333-4333-8333-333333333333";
 const ORDER_ID = "11111111-1111-4111-8111-111111111111";
@@ -353,6 +366,31 @@ describe("server-side finisher tick", () => {
     // The PDF the tick generated is on file in storage.
     const pdfPath = String(row["file_path"]);
     expect(store.storageFiles.has(`roofing-proposals/${pdfPath}`)).toBe(true);
+  });
+
+  it("finishes an order whose completed job carries an analysis-level scope-review item", async () => {
+    // Regression (2026-12-14): the stored job already completed on
+    // the service with a result whose scope_review includes a
+    // facet_id: null item. Before the fix the poll's whole-envelope
+    // parse failed on that one item, the tick read the job as
+    // unparsable forever, and the finished measurement never
+    // saved — reopening the report re-measured from 0%.
+    store.tables["roof_report_orders"] = [makeOrder({ provider_reference: "job-1" })];
+    jobStates["job-1"] = { status: "complete", result: LIVE_NULL_FACET_RESULT };
+
+    const summary = await runFinisherTick({ db: store as never });
+    expect(summary.finished).toContain(ORDER_ID);
+    expect(summary.failed).toEqual([]);
+    const row = orderRow(ORDER_ID);
+    expect(row["status"]).toBe("received");
+    expect(typeof row["file_path"]).toBe("string");
+    const drawings = store.tables["roof_drawings"] ?? [];
+    expect(drawings).toHaveLength(1);
+    const saved = drawingSchema.parse(drawings[0]!["geometry"]);
+    expect(saved.planes.length).toBeGreaterThan(0);
+    // The advisory items survive the round trip, null facet and all.
+    expect(saved.service_scope_review?.items).toHaveLength(2);
+    expect(saved.service_scope_review?.items.some((item) => item.facet_id === null)).toBe(true);
   });
 
   it("stands down when another runner holds a fresh finish claim", async () => {

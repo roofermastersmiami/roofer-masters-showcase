@@ -108,6 +108,21 @@ const detachableSectionSchema = z.object({
   reason: z.string().nullable().optional(),
 });
 
+/** One scope-review item. Two shapes ship from the service: a
+ * facet item (facet_id names the facet a human should judge) and
+ * an ANALYSIS-level item — part of the selected footprint has no
+ * measured facet at all — which carries facet_id: null plus the
+ * uncovered area in `uncovered_sqft`. The null shape is deliberate
+ * service output (see _scope_review_payload in the detection
+ * service), and it is advisory metadata only: requiring a string
+ * here made the whole response schema reject finished
+ * measurements over one footnote (2026-12-14). */
+const scopeReviewItemSchema = z.object({
+  facet_id: z.string().min(1).nullable(),
+  uncovered_sqft: z.number().finite().nonnegative().optional(),
+  reason: z.string(),
+});
+
 const roofSchema = z.object({
   facet_count: z.number().int().nonnegative(),
   area_sqft: z.number().finite().positive().nullable(),
@@ -126,7 +141,7 @@ const roofSchema = z.object({
   scope_review: z
     .object({
       needed: z.boolean(),
-      items: z.array(z.object({ facet_id: z.string().min(1), reason: z.string() })),
+      items: z.array(scopeReviewItemSchema),
     })
     .nullable()
     .optional(),
@@ -241,6 +256,20 @@ export const roofAnalysisJobSchema = z.object({
 });
 
 export type RoofAnalysisJob = z.infer<typeof roofAnalysisJobSchema>;
+
+/** The same job envelope with `result` left opaque. The poll path
+ * (pollAnalysisJob in src/lib/roof-analysis.ts) validates the
+ * envelope first and the result separately, so a completed job
+ * whose result fails the response schema surfaces as one explicit
+ * error instead of collapsing into the same "no job" as an
+ * unreachable service — the 2026-12-14 result-save defect, where a
+ * finished measurement polled as pending forever and was silently
+ * resubmitted. */
+export const roofAnalysisJobEnvelopeSchema = roofAnalysisJobSchema
+  .omit({ result: true })
+  .extend({ result: z.unknown().optional() });
+
+export type RoofAnalysisJobEnvelope = z.infer<typeof roofAnalysisJobEnvelopeSchema>;
 
 type PlanVertex = { x: number; z: number; elevation: number };
 

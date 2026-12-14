@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import { auditRoofReport, measureDrawing } from "@/lib/roof-geometry";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { auditRoofReport, drawingSchema, measureDrawing } from "@/lib/roof-geometry";
+import { convertAnalysisResult } from "@/lib/finish-core";
+import { pollAnalysisJob } from "@/lib/roof-analysis";
 import {
   detectedFacetsToDrawing,
   roofAnalysisJobSchema,
@@ -745,6 +747,131 @@ describe("Async analyze job envelope", () => {
         result: { status: "lidar_facets" },
       }),
     ).toThrow();
+  });
+});
+
+describe("Completed jobs carrying analysis-level scope-review items (2026-12-14)", () => {
+  // Live production job envelope, captured 2026-12-14: the job
+  // completed, but its result's scope_review mixes a facet item
+  // with an ANALYSIS-level item — part of the footprint has no
+  // measured facet — which the service deliberately ships as
+  // facet_id: null with `uncovered_sqft`. The CRM's schemas
+  // required a non-empty string facet_id, so the whole envelope
+  // failed validation at poll time: the completed job read as
+  // "no job", the finished measurement never saved, and reopening
+  // the report re-measured from 0%.
+  const liveEnvelope = JSON.parse(
+    readFileSync(
+      resolve(process.cwd(), "src/test/fixtures/completed-job-null-facet-scope-review.json"),
+      "utf8",
+    ),
+  ) as {
+    job_id: string;
+    status: string;
+    result: {
+      roof: {
+        scope_review: {
+          needed: boolean;
+          items: { facet_id: string | null; uncovered_sqft?: number; reason: string }[];
+        } | null;
+      };
+    };
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("ships the fixture with the real null-facet item shape", () => {
+    const items = liveEnvelope.result.roof.scope_review?.items ?? [];
+    expect(items).toHaveLength(2);
+    expect(items.some((item) => typeof item.facet_id === "string")).toBe(true);
+    const analysisLevel = items.find((item) => item.facet_id === null);
+    expect(analysisLevel).toBeDefined();
+    expect(analysisLevel?.uncovered_sqft).toBeCloseTo(172.4, 1);
+  });
+
+  it("parses the live envelope through the job schema", () => {
+    const parsed = roofAnalysisJobSchema.parse(liveEnvelope);
+    expect(parsed.status).toBe("complete");
+    const items = parsed.result?.roof.scope_review?.items ?? [];
+    expect(items).toHaveLength(2);
+    expect(items.some((item) => item.facet_id === null)).toBe(true);
+  });
+
+  it("converts the live payload into a drawing that keeps the scope-review items", () => {
+    const converted = convertAnalysisResult(liveEnvelope.result);
+    if (converted.kind !== "drawing") throw new Error("Live payload did not convert");
+    expect(converted.drawing.planes.length).toBeGreaterThan(0);
+    const review = converted.drawing.service_scope_review;
+    expect(review?.needed).toBe(true);
+    expect(review?.items).toHaveLength(2);
+    expect(review?.items.some((item) => item.facet_id === null)).toBe(true);
+    // The drawing round-trips through the stored-drawing schema:
+    // what conversion produces, the database read-back accepts.
+    expect(drawingSchema.parse(converted.drawing)).toBeDefined();
+  });
+
+  it("polls the completed job as complete — not as a lost job", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify(liveEnvelope), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      ),
+    );
+    const polled = await pollAnalysisJob(
+      "https://service.test",
+      liveEnvelope.job_id,
+      new AbortController().signal,
+    );
+    expect(polled.resultError).toBeUndefined();
+    expect(polled.job?.status).toBe("complete");
+    expect(polled.job?.result?.roof.scope_review?.items).toHaveLength(2);
+  });
+
+  it("surfaces one explicit error for a completed job whose result is unreadable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              job_id: "abc123",
+              status: "complete",
+              result: { status: "lidar_facets" },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      ),
+    );
+    const polled = await pollAnalysisJob(
+      "https://service.test",
+      "abc123",
+      new AbortController().signal,
+    );
+    expect(polled.job).toBeNull();
+    expect(polled.resultError).toContain("could not be read");
+  });
+
+  it("degrades instead of vanishing when only the advisory block is unreadable", () => {
+    // The same live payload, but the analysis-level item's
+    // facet_id is a number — a shape even the tolerant schema
+    // rejects. Conversion must strip the advisory block and still
+    // produce the drawing; only a core-geometry failure may throw.
+    const broken = JSON.parse(JSON.stringify(liveEnvelope.result)) as typeof liveEnvelope.result;
+    const items = broken.roof.scope_review?.items ?? [];
+    const analysisLevel = items.find((item) => item.facet_id === null);
+    if (!analysisLevel) throw new Error("Fixture lost its null-facet item");
+    (analysisLevel as { facet_id: unknown }).facet_id = 42;
+    expect(() => roofDetectionResponseSchema.parse(broken)).toThrow();
+    const converted = convertAnalysisResult(broken);
+    if (converted.kind !== "drawing") throw new Error("Degraded payload did not convert");
+    expect(converted.drawing.planes.length).toBeGreaterThan(0);
+    expect(converted.drawing.service_scope_review).toBeUndefined();
   });
 });
 
