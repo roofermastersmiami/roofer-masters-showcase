@@ -23277,6 +23277,1231 @@ def _straighten_emission_polygons_impl(
     return result
 
 
+# ------------------------------------------------------------------
+# Stage AN (fix59): seam / junction placement at the final gate.
+#
+# Stage AM straightened the borders; straightening exposed that
+# the geometry underneath sits off the roof's real lines — the
+# junctions sit inside the pro spans (Miramar's hip total fell to
+# an honest 236.4 ft against the 269.3 ft key once staircase
+# inflation stopped masking the shortfall) and the report's Sketch
+# Placement Check flags seams sitting metres off their point
+# features. The partition's topology is right; its geometry is
+# not on the planes' own lines. This pass re-places it: shared
+# borders onto the intersection lines of the two incident facets'
+# fitted planes, junctions at the intersections of those lines
+# (with the perimeter where a border meets it) — the charter's
+# drafting rule (Stage C: borders belong on plane-intersection
+# lines; regularization may move vertices within their evidence
+# envelope; it may never change ownership or adjacency). Topology,
+# facet dealing and classifications are not re-opened: same
+# facets, same adjacency, same pairs — only positions move, and
+# only where the point evidence carries the move.
+
+_PLACE_MIN_SINGULAR = 0.10     # junction solve conditioning floor
+_PLACE_SUPPORT_CORRIDOR_M = 1.0  # point-vote corridor half-width
+_PLACE_SUPPORT_MIN_VOTES = 10  # informative votes a border must carry
+_PLACE_SUPPORT_TOLERANCE = 0.05  # candidate may trail the chord by this
+_PLACE_SUPPORT_FLOOR = 0.50    # and must still separate better than chance
+_PLACE_HOME_BUFFER_M = 1.0     # a seat stays on its facets' own ground
+# Placement area bands (Stage AN, deliberately NOT Stage AM's
+# [0.80, 1.15]): AM's band was calibrated for sub-metre chain
+# edits, where a facet's area barely moves; a junction re-seated
+# metres along its lines legitimately re-deals area between its
+# facets (Miramar's fan facets move +/-45%). The band's job here
+# is only the sanity floor — a collapsed, folded or exploded
+# ring — while placement TRUTH is judged by the evidence guards
+# (concurrence, point support) and the certifier's seam ruler.
+# The floor matches the pipeline's standing destruction guard
+# (MIN_FACET_REMAINING_FRACTION = 0.35).
+_PLACE_MIN_AREA_FRACTION = 0.35
+_PLACE_MAX_AREA_FRACTION = 2.50
+# A sliver cut that splits the loser into pieces is accepted
+# only when the pieces beyond the largest are true slivers.
+_PLACE_CUT_SLIVER_MAX_M2 = 0.05
+# A junction move may not collapse an incident chain below this
+# fraction of its traced chord (converging seats squish the
+# traced path between them into a bow no ruler can see).
+_PLACE_CHAIN_SPAN_FLOOR = 0.50
+
+
+def _place_emission_borders(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    step_from_index: int | None = None,
+    curved: dict[int, Any] | None = None,
+) -> list[Polygon]:
+    """Stage AN (fix59) entry point: the impl, wrapped so the
+    final-gate pass can NEVER break a measurement — any unforeseen
+    geometry returns the boundary polygons exactly as they arrived
+    (the post-AM behaviour) and traces the failure (the Stage AM
+    wrapper precedent)."""
+    try:
+        return _place_emission_borders_impl(
+            polygons, plane_models, pitches, points,
+            step_from_index=step_from_index, curved=curved,
+        )
+    except Exception as exc:  # noqa: BLE001 — never break emission
+        _attempt_trace(
+            "emission placement stood down: unexpected "
+            f"failure ({exc!r}); boundary polygons unchanged"
+        )
+        return polygons
+
+
+def _junction_solve(
+    lines: list[tuple[float, float, float]],
+) -> tuple[float, float] | None:
+    """Least-squares common point of >= 2 normalised lines
+    (la*x + lb*y + lc = 0, hypot(la, lb) == 1): the point
+    minimising the summed squared distances to every line. None
+    when the system is ill-conditioned (near-parallel lines put
+    the point anywhere along the seam — the along-line
+    displacement Stage W's off-line pre-filter cannot see is
+    only solvable when the crossing angle carries it) or when
+    the lines do not concur within the seam gate (a step
+    junction's planes may not meet near the house at all)."""
+    if len(lines) < 2:
+        return None
+    mat = np.array([[la, lb] for la, lb, _lc in lines], dtype=float)
+    rhs = np.array([-lc for _la, _lb, lc in lines], dtype=float)
+    try:
+        _u, sing, _vt = np.linalg.svd(mat, full_matrices=False)
+    except np.linalg.LinAlgError:
+        return None
+    if len(sing) < 2 or sing[-1] < _PLACE_MIN_SINGULAR:
+        return None
+    try:
+        solution, *_ = np.linalg.lstsq(mat, rhs, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    residual = mat @ solution - rhs
+    if float(np.max(np.abs(residual))) > _DRAWING_QUALITY_SEAM_GATE_M:
+        return None
+    return float(solution[0]), float(solution[1])
+
+
+def _border_vote_accuracy(
+    points: np.ndarray,
+    plane_models: list[tuple[float, float, float]],
+    facet_i: int,
+    facet_j: int,
+    a: tuple[float, float],
+    b: tuple[float, float],
+    side_point: tuple[float, float],
+) -> tuple[float | None, int]:
+    """Point-side support for placing the (i, j) border on the
+    line through a -> b: the share of corridor points whose
+    best-fit plane (of ALL facets' planes, within the crease
+    residual bar) is i or j AND that lie on their own plane's
+    side of the line. The corridor is the segment's own span
+    (foot of perpendicular inside it) at _PLACE_SUPPORT_CORRIDOR_M
+    half-width — the _support_boundary_line vote discipline,
+    scored as a separation accuracy so a current chord and a
+    candidate line can be compared on the same points. Returns
+    (accuracy, informative votes); accuracy None when the
+    geometry cannot be judged (degenerate segment, or facet i's
+    own centroid on the line, so its side is undefined)."""
+    ex, ey = b[0] - a[0], b[1] - a[1]
+    seg_len = math.hypot(ex, ey)
+    if seg_len < 1e-9 or points is None or len(points) == 0:
+        return None, 0
+    ux, uy = ex / seg_len, ey / seg_len
+    rel = points[:, :2] - np.array(a, dtype=float)
+    along = rel @ np.array([ux, uy])
+    perp = rel @ np.array([-uy, ux])
+    mask = (
+        (along >= 0.0)
+        & (along <= seg_len)
+        & (np.abs(perp) <= _PLACE_SUPPORT_CORRIDOR_M)
+        & (np.abs(perp) > 0.02)
+    )
+    if not bool(mask.any()):
+        return None, 0
+    sel = points[mask]
+    sel_perp = perp[mask]
+    planes = np.asarray(plane_models, dtype=float)
+    resid = np.abs(
+        sel[:, 2:3]
+        - (sel[:, :2] @ planes[:, :2].T + planes[:, 2])
+    )
+    best = np.argmin(resid, axis=1)
+    best_resid = resid[np.arange(len(sel)), best]
+    votes = (
+        ((best == facet_i) | (best == facet_j))
+        & (best_resid <= _CREASE_POINT_RESID_M)
+    )
+    if int(votes.sum()) == 0:
+        return None, 0
+    side_i = (side_point[0] - a[0]) * (-uy) + (side_point[1] - a[1]) * ux
+    if abs(side_i) < 0.05:
+        return None, int(votes.sum())
+    sign_i = 1.0 if side_i > 0 else -1.0
+    v_perp = sel_perp[votes]
+    v_best = best[votes]
+    correct = (
+        ((v_best == facet_i) & (np.sign(v_perp) == sign_i))
+        | ((v_best == facet_j) & (np.sign(v_perp) == -sign_i))
+    )
+    return float(correct.mean()), int(votes.sum())
+
+
+def _place_emission_borders_impl(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    step_from_index: int | None = None,
+    curved: dict[int, Any] | None = None,
+) -> list[Polygon]:
+    """Stage AN (fix59): final-gate seam / junction placement.
+
+    Runs on the boundary polygons after Stage AM's straightening
+    — the last geometry pass before serialization. Every shared
+    border is re-placed onto the intersection line of its two
+    facets' fitted planes and every junction onto the
+    least-squares intersection of its incident borders' lines
+    (the perimeter's own line constraining outline junctions),
+    under the guard stack every emission rebuild answers to:
+
+    * the input must be an exact partition (valid plain
+      polygons, pairwise disjoint) — anything else keeps its
+      geometry and is traced, because chain-graph ownership is
+      meaningless on overlapping rings (Stage AM's entry rule;
+      Weston's and Hialeah839's live boundary sets overlap
+      upstream and stand down here exactly as they did there);
+    * a junction moves only when its incident lines concur
+      within the seam gate under a conditioned solve, the move
+      sits inside the reseat caps, and the seat stays on the
+      incident facets' own ground (buffered union, the Stage W
+      home check) — otherwise the junction keeps its Stage AM
+      position and the decline is named;
+    * a border ships as the single straight segment between its
+      (possibly moved) junctions only when the planes' line
+      actually passes along the border (the Dz precedent: a
+      border whose planes' line never comes within 1.0 m is not
+      that pair's border), the traced path does not bend away
+      from the candidate segment (a bowed border wraps a facet
+      the chord would amputate), and the corridor points'
+      best-plane votes separate at least as well on the
+      candidate line as on the current chord — otherwise the
+      border keeps its Stage AM geometry between the moved
+      junctions, and the decline is named;
+    * rings are stitched from the edited shared graph exactly
+      as Stage AM stitches (covering judged on the pre-edit
+      snapshot, edited geometry emitted), arbitrated by
+      validity, the per-facet area bands and the input tiling's
+      ownership of contested slivers; a component that cannot
+      arbitrate keeps its Stage AM rings, and shipped facets
+      neighbouring a stood-down edited component keep theirs
+      too (the border-coherence rule);
+    * the certifier's seam ruler (_tiling_seam_pair_scores)
+      judges the result: a pair whose worst chain CROSSES the
+      0.30 m gate under placement has its chains and junctions
+      reverted to Stage AM geometry and the component is
+      re-assembled; a crossing that survives a full revert
+      refuses the whole pass.
+
+    Classifications are not re-opened and no facet changes
+    hands: the pass moves positions on the frozen graph only.
+    Kill-switch: ROOF_NO_PLACE_EMISSION (the caller checks it)."""
+    from shapely.ops import unary_union
+
+    if os.getenv("ROOF_AN_DUMP_DIR"):
+        # Stage AN diagnosis: capture the pass's exact inputs so
+        # a refusal can be replayed offline in seconds instead of
+        # through a full server run (the Stage AM dump precedent).
+        # JSON, not pickle: the replay must load it without
+        # executing anything.
+        try:
+            import json
+
+            dump_dir = os.environ["ROOF_AN_DUMP_DIR"]
+            os.makedirs(dump_dir, exist_ok=True)
+            tag = f"{len(os.listdir(dump_dir)):03d}"
+            pts = points
+            if pts is not None and hasattr(pts, "tolist"):
+                pts = pts.tolist()
+            with open(os.path.join(dump_dir, f"an-input-{tag}.json"), "w") as fh:
+                json.dump(
+                    {
+                        "polygons_wkt": [
+                            p.wkt if p is not None else None
+                            for p in polygons
+                        ],
+                        "plane_models": [
+                            list(p) if p is not None else None
+                            for p in plane_models
+                        ],
+                        "pitches": list(pitches),
+                        "points": pts,
+                        "step_from_index": step_from_index,
+                        "curved": (
+                            sorted(curved) if curved is not None else None
+                        ),
+                    },
+                    fh,
+                )
+        except Exception:  # noqa: BLE001 — diagnosis never breaks emission
+            pass
+    if not polygons:
+        return polygons
+    originals = list(polygons)
+    if len(plane_models) != len(originals) or len(pitches) != len(originals):
+        _attempt_trace(
+            "emission placement stood down: plane/pitch context "
+            "does not match the boundary set"
+        )
+        return originals
+    if any(
+        p is None or p.is_empty or p.geom_type != "Polygon" or not p.is_valid
+        for p in originals
+    ):
+        _attempt_trace(
+            "emission placement stood down: a facet is empty, "
+            "invalid or not a plain polygon"
+        )
+        return originals
+    for i in range(len(originals)):
+        for j in range(i + 1, len(originals)):
+            if originals[i].intersection(originals[j]).area > 1e-6:
+                _attempt_trace(
+                    "emission placement stood down: the boundary "
+                    "set is not an exact partition "
+                    f"(facets {i} and {j} overlap)"
+                )
+                return originals
+
+    stats = {
+        "junctions_moved": 0,
+        "junctions_declined": 0,
+        "junction_max_move": 0.0,
+        "borders_placed": 0,
+        "borders_declined": 0,
+    }
+    decline_reasons: dict[str, int] = {}
+
+    def declined(reason: str) -> None:
+        decline_reasons[reason] = decline_reasons.get(reason, 0) + 1
+
+    components = _tiling_components(originals)
+    states: list[dict[str, Any]] = []
+
+    def derive_chains(state: dict[str, Any]) -> list[list]:
+        """The component's edited chain geometry, derived from
+        the snapshot, the junction map and the declined set —
+        re-derived after every revert so a junction reset
+        re-seats every chain that touches it, on both facets."""
+        edited: list[list] = []
+        jf = state["junction_final"]
+        for ci, snap in enumerate(state["snapshot"]):
+            if ci in state["accepted"]:
+                edited.append(
+                    [jf.get(snap[0], snap[0]), jf.get(snap[-1], snap[-1])]
+                )
+            else:
+                verts = list(snap)
+                if len(verts) >= 2:
+                    verts[0] = jf.get(verts[0], verts[0])
+                    verts[-1] = jf.get(verts[-1], verts[-1])
+                edited.append(verts)
+        return edited
+
+    def stitch_facet(
+        state: dict[str, Any],
+        edited: list[list],
+        original: Polygon,
+    ) -> Polygon | None:
+        """One facet's rings, rebuilt stretch by stretch from the
+        component's edited chains — Stage AM's stitch, with the
+        orientation read from the SNAPSHOT chain (placement moves
+        a chain's endpoints, so the edited list no longer starts
+        where the ring's stretch starts; the snapshot is the
+        shared frame both live in). A stretch no chain sequence
+        covers keeps its traced geometry with its endpoints
+        carried to their final junction positions."""
+        from shapely.geometry import LineString, Point
+
+        chains = state["chains"]
+        snapshot = state["snapshot"]
+        jf = state["junction_final"]
+        starts: dict[tuple, list[tuple[int, list]]] = {}
+        closed_snaps: list[tuple[int, list]] = []
+        boundary_pts: set[tuple[float, float]] = set()
+        for ci, snap in enumerate(snapshot):
+            if snap[0] == snap[-1]:
+                closed_snaps.append((ci, snap))
+                boundary_pts.update(snap)
+            else:
+                boundary_pts.add(snap[0])
+                boundary_pts.add(snap[-1])
+                starts.setdefault(snap[0], []).append((ci, snap))
+                starts.setdefault(snap[-1], []).append(
+                    (ci, snap[::-1])
+                )
+
+        def follow(u, v, stretch):
+            if len(stretch) < 2:
+                return None
+            line = LineString(stretch)
+            stretch_set = set(stretch)
+            corridor = _SURGERY_MICRO_SEGMENT_M + 0.01
+
+            def rec(p, acc_geom, acc_trace, used, depth):
+                if p == v and (depth > 0 or u != v):
+                    present = [w for w in acc_trace if w in stretch_set]
+                    expect = [
+                        s for s in stretch if s in set(acc_trace)
+                    ]
+                    if present != expect:
+                        return None
+                    acc_line = LineString(acc_trace)
+                    if any(
+                        acc_line.distance(Point(s)) > corridor
+                        for s in stretch
+                    ):
+                        return None
+                    return acc_geom
+                if depth > 6:
+                    return None
+                for ci, sseq in starts.get(p, []):
+                    if ci in used:
+                        continue
+                    if any(
+                        line.distance(Point(w)) > corridor
+                        for w in sseq[1:-1]
+                    ):
+                        continue
+                    snap = snapshot[ci]
+                    everts = edited[ci]
+                    eseq = (
+                        everts if sseq[0] == snap[0] else everts[::-1]
+                    )
+                    got = rec(
+                        sseq[-1],
+                        acc_geom + eseq[1:],
+                        acc_trace + sseq[1:],
+                        used | {ci},
+                        depth + 1,
+                    )
+                    if got is not None:
+                        return got
+                return None
+
+            return rec(u, [jf.get(u, u)], [u], set(), 0)
+
+        def rebuild_ring(ring):
+            if not ring:
+                return ring
+            quantized: list = []
+            for x, y in ring:
+                vertex = _graph_vertex(x, y)
+                if not quantized or quantized[-1] != vertex:
+                    quantized.append(vertex)
+            if len(quantized) > 1 and quantized[0] == quantized[-1]:
+                quantized.pop()
+            ring = quantized
+            corridor = _SURGERY_MICRO_SEGMENT_M + 0.01
+            ring_line = LineString(ring + [ring[0]])
+            for ci, snap in closed_snaps:
+                if len(set(snap)) < 3:
+                    continue
+                snap_line = LineString(snap)
+                if all(
+                    ring_line.distance(Point(w)) <= corridor
+                    for w in snap
+                ) and all(
+                    snap_line.distance(Point(w)) <= corridor
+                    for w in ring
+                ):
+                    return list(edited[ci])
+            marks = [i for i, vtx in enumerate(ring) if vtx in boundary_pts]
+            if not marks:
+                return list(ring)
+            out: list = []
+            n = len(ring)
+            for k, i0 in enumerate(marks):
+                i1 = marks[(k + 1) % len(marks)]
+                stretch = [ring[i0]]
+                i = i0
+                while True:
+                    i = (i + 1) % n
+                    stretch.append(ring[i])
+                    if i == i1:
+                        break
+                seq = follow(stretch[0], stretch[-1], stretch)
+                if seq is None:
+                    if len(stretch) >= 2:
+                        seq = (
+                            [jf.get(stretch[0], stretch[0])]
+                            + list(stretch[1:-1])
+                            + [jf.get(stretch[-1], stretch[-1])]
+                        )
+                    else:
+                        seq = list(stretch)
+                out.extend(seq[:-1])
+            return out
+
+        rings = [_ring_coords(original)] + [
+            [(float(x), float(y)) for x, y in interior.coords][:-1]
+            for interior in original.interiors
+        ]
+        rebuilt = [rebuild_ring(ring) for ring in rings]
+        if any(len(ring) < 3 for ring in rebuilt):
+            _attempt_trace(
+                "emission placement stitch: a ring collapsed "
+                f"below 3 vertices (facet area {original.area:.2f} m^2, "
+                f"ring sizes {[len(r) for r in rings]} -> "
+                f"{[len(r) for r in rebuilt]})"
+            )
+            return None
+        polygon = Polygon(rebuilt[0], holes=rebuilt[1:])
+        if polygon.is_empty:
+            _attempt_trace(
+                "emission placement stitch: rebuilt ring encloses "
+                f"no area (facet area {original.area:.2f} m^2)"
+            )
+            return None
+        if not polygon.is_valid:
+            polygon = _repaired_polygon(polygon)
+        if (
+            polygon.is_empty
+            or polygon.geom_type != "Polygon"
+            or not polygon.is_valid
+            or polygon.area
+            < _PLACE_MIN_AREA_FRACTION * original.area - 1e-9
+            or polygon.area > _PLACE_MAX_AREA_FRACTION * original.area + 1e-9
+        ):
+            _attempt_trace(
+                "emission placement stitch: facet failed "
+                f"arbitration (area {polygon.area:.2f} vs original "
+                f"{original.area:.2f} m^2, valid={polygon.is_valid}, "
+                f"type={polygon.geom_type})"
+            )
+            return None
+        return polygon
+
+    def stitch_component(state: dict[str, Any]) -> None:
+        edited = derive_chains(state)
+        built: list[Polygon] = []
+        for local, original in enumerate(state["polys"]):
+            polygon = stitch_facet(state, edited, original)
+            if polygon is None:
+                _attempt_trace(
+                    "emission placement stitch: facet "
+                    f"{state['idxs'][local]} keeps its Stage AM ring "
+                    "inside a placed component"
+                )
+                polygon = original
+            built.append(_strip_ring_excursions(polygon))
+        for local, (candidate, original) in enumerate(
+            zip(built, state["polys"])
+        ):
+            if (
+                candidate.is_empty
+                or not candidate.is_valid
+                or candidate.geom_type != "Polygon"
+                or candidate.area
+                < MIN_FACET_REMAINING_FRACTION * original.area - 1e-9
+                or candidate.area > _PLACE_MAX_AREA_FRACTION * original.area + 1e-9
+            ):
+                _attempt_trace(
+                    "emission placement stitch: facet "
+                    f"{state['idxs'][local]} failed the post-"
+                    f"arbitration band (area {candidate.area:.2f} "
+                    f"vs original {original.area:.2f} m^2)"
+                )
+                state["assembled"] = None
+                return
+        for i in range(len(built)):
+            for j in range(i + 1, len(built)):
+                overlap = built[i].intersection(built[j])
+                if overlap.area <= 1e-6:
+                    continue
+                if overlap.area > 1.0:
+                    _attempt_trace(
+                        "emission placement stitch: facets "
+                        f"{state['idxs'][i]} and {state['idxs'][j]} "
+                        f"overlap by {overlap.area:.2f} m^2 after "
+                        "placement (over the sliver cap)"
+                    )
+                    state["assembled"] = None
+                    return
+                probe = overlap.representative_point()
+                owners = [
+                    k
+                    for k in (i, j)
+                    if state["polys"][k].covers(probe)
+                ]
+                if len(owners) != 1:
+                    _attempt_trace(
+                        "emission placement stitch: contested "
+                        f"sliver between facets {state['idxs'][i]} "
+                        f"and {state['idxs'][j]} has {len(owners)} "
+                        "owners in the input tiling"
+                    )
+                    state["assembled"] = None
+                    return
+                winner = owners[0]
+                loser = j if winner == i else i
+                cut = built[loser].difference(built[winner])
+                if cut.geom_type not in ("Polygon",) and not cut.is_empty:
+                    # A hairline overlap can nick the loser's ring
+                    # into pieces; keep the piece that carries the
+                    # facet when the rest are true slivers only.
+                    parts = [
+                        part for part in _polygon_parts(cut)
+                        if part.geom_type == "Polygon" and not part.is_empty
+                    ]
+                    if parts:
+                        parts.sort(key=lambda part: part.area, reverse=True)
+                        rest = sum(part.area for part in parts[1:])
+                        if rest <= _PLACE_CUT_SLIVER_MAX_M2:
+                            _attempt_trace(
+                                "emission placement stitch: sliver "
+                                f"cut for facet {state['idxs'][loser]} "
+                                f"split off {rest:.3f} m^2 of slivers; "
+                                "keeping the main piece"
+                            )
+                            cut = parts[0]
+                if (
+                    cut.is_empty
+                    or not cut.is_valid
+                    or cut.geom_type != "Polygon"
+                    or cut.area
+                    < MIN_FACET_REMAINING_FRACTION
+                    * state["polys"][loser].area
+                    - 1e-9
+                    or cut.area > _PLACE_MAX_AREA_FRACTION * state["polys"][loser].area + 1e-9
+                ):
+                    _attempt_trace(
+                        "emission placement stitch: sliver cut "
+                        f"for facet {state['idxs'][loser]} failed "
+                        f"(overlap {overlap.area:.2f} m^2 with facet "
+                        f"{state['idxs'][winner]}; cut type="
+                        f"{cut.geom_type}, area "
+                        f"{0.0 if cut.is_empty else cut.area:.2f} vs "
+                        f"original {state['polys'][loser].area:.2f} m^2)"
+                    )
+                    state["assembled"] = None
+                    return
+                built[loser] = cut
+        state["assembled"] = built
+
+    for comp in components:
+        polys_c = [originals[i] for i in comp]
+        outline = _largest_polygon_part(unary_union(polys_c))
+        state: dict[str, Any] = {
+            "idxs": comp, "polys": polys_c, "outline": outline,
+            "chains": [], "snapshot": [],
+            "junction_final": {}, "accepted": set(),
+            "assembled": None, "edited": False,
+        }
+        states.append(state)
+        if outline is None or len(comp) < 2:
+            continue
+        try:
+            graph = _boundary_chains(polys_c, outline)
+        except Exception:  # noqa: BLE001 — the graph never breaks emission
+            continue
+        chains = graph["chains"]
+        state["chains"] = chains
+        state["snapshot"] = [list(c["verts"]) for c in chains]
+        junctions = graph["junctions"]
+        jf: dict[tuple[float, float], tuple[float, float]] = {}
+        state["junction_final"] = jf
+        comp_moves: list = []
+        comp_support_declines: list[str] = []
+        comp_declines_before = dict(decline_reasons)
+        comp_stats_before = dict(stats)
+        # Incident chains per junction.
+        incident: dict[tuple[float, float], list[int]] = {}
+        for ci, chain in enumerate(chains):
+            verts = chain["verts"]
+            if len(verts) < 2:
+                continue
+            incident.setdefault(tuple(verts[0]), []).append(ci)
+            if verts[-1] != verts[0]:
+                incident.setdefault(tuple(verts[-1]), []).append(ci)
+        # ---- Junction solving ----------------------------------
+        for vertex in sorted(junctions):
+            chain_idxs = incident.get(vertex, [])
+            if not chain_idxs:
+                continue
+            lines: list[tuple[float, float, float]] = []
+            interior_pairs: set[tuple[int, int]] = set()
+            facets_here: set[int] = set()
+            has_perimeter = False
+            for ci in chain_idxs:
+                pair = tuple(sorted(chains[ci]["pair"]))
+                if len(pair) != 2:
+                    continue
+                lo, hi = pair
+                if lo == -1 and hi >= 0:
+                    # The perimeter constrains WHERE a border ends,
+                    # but the traced outline's local segment direction
+                    # is not plane evidence: it never enters the
+                    # concurrence solve (the Stage W crossing
+                    # construction below handles that case instead).
+                    has_perimeter = True
+                    facets_here.add(hi)
+                elif lo >= 0:
+                    facets_here.add(lo)
+                    facets_here.add(hi)
+                    if pair in interior_pairs:
+                        continue
+                    interior_pairs.add(pair)
+                    line = _plane_intersection_line(
+                        plane_models[comp[lo]], plane_models[comp[hi]]
+                    )
+                    if line is not None:
+                        la, lb, lc = line
+                        norm = math.hypot(la, lb)
+                        lines.append((la / norm, lb / norm, lc / norm))
+            if not interior_pairs:
+                continue
+            if any(
+                curved and comp[k] in curved for k in facets_here
+            ):
+                declined("junction incident to a curved facet")
+                stats["junctions_declined"] += 1
+                continue
+            if has_perimeter and len(interior_pairs) == 1:
+                # A border meeting the roof edge: the seat is where
+                # the pair's own line crosses the pair's OWN
+                # perimeter, nearest the traced junction (Stage W's
+                # construction) — not an LSQ against a traced
+                # outline segment, whose direction is not evidence
+                # and whose crossing can land metres away.
+                (plo, phi) = next(iter(interior_pairs))
+                candidate = _pair_line_perimeter_crossing(
+                    plane_models[comp[plo]], plane_models[comp[phi]],
+                    plo, phi, chains, vertex,
+                )
+                if candidate is None:
+                    declined(
+                        "pair line never crosses the pair's perimeter"
+                    )
+                    stats["junctions_declined"] += 1
+                    continue
+            else:
+                candidate = _junction_solve(lines)
+                if candidate is None:
+                    declined(
+                        "junction lines do not concur / ill-conditioned"
+                    )
+                    stats["junctions_declined"] += 1
+                    continue
+            move = math.hypot(
+                candidate[0] - vertex[0], candidate[1] - vertex[1]
+            )
+            if move < _JUNCTION_RESEAT_MIN_MOVE_M:
+                continue
+            if move > _JUNCTION_RESEAT_MAX_MOVE_M:
+                declined("junction move over the reseat cap")
+                stats["junctions_declined"] += 1
+                continue
+            try:
+                home = unary_union([polys_c[k] for k in sorted(facets_here)])
+            except Exception:  # noqa: BLE001
+                continue
+            if not home.buffer(_PLACE_HOME_BUFFER_M).covers(Point(candidate)):
+                declined("junction seat off its facets' ground")
+                stats["junctions_declined"] += 1
+                continue
+            if has_perimeter and not outline.buffer(
+                _PLACE_HOME_BUFFER_M
+            ).covers(Point(candidate)):
+                declined("perimeter junction seat off the outline")
+                stats["junctions_declined"] += 1
+                continue
+            jf[vertex] = candidate
+            stats["junctions_moved"] += 1
+            stats["junction_max_move"] = max(stats["junction_max_move"], move)
+            comp_moves.append((
+                vertex,
+                f"({vertex[0]:.1f},{vertex[1]:.1f})->"
+                f"({candidate[0]:.1f},{candidate[1]:.1f}) {move:.2f} m",
+            ))
+        # ---- Chain-span guard ----------------------------------
+        # A seat is only as good as the chains it leaves behind:
+        # when two junctions' seats converge, every traced chain
+        # between them is squished into a bow the seam ruler
+        # cannot even see (its segments re-attribute to other
+        # pairs). Decline the larger move at a collapsed chain's
+        # ends, re-check, until the map is stable.
+        for _round in range(6):
+            collapsed = None
+            for ci, chain in enumerate(chains):
+                verts = state["snapshot"][ci]
+                if len(verts) < 2:
+                    continue
+                a, b = verts[0], verts[-1]
+                if a == b:
+                    continue
+                chord = math.hypot(b[0] - a[0], b[1] - a[1])
+                if chord < 0.30:
+                    continue
+                a2 = jf.get(a, a)
+                b2 = jf.get(b, b)
+                if a2 == a and b2 == b:
+                    continue
+                new_chord = math.hypot(
+                    b2[0] - a2[0], b2[1] - a2[1]
+                )
+                if new_chord < _PLACE_CHAIN_SPAN_FLOOR * chord:
+                    collapsed = (a, b)
+                    break
+            if collapsed is None:
+                break
+            a, b = collapsed
+            cand_ends = []
+            for vtx in (a, b):
+                if vtx in jf:
+                    cand_ends.append((
+                        math.hypot(
+                            jf[vtx][0] - vtx[0], jf[vtx][1] - vtx[1]
+                        ),
+                        vtx,
+                    ))
+            if not cand_ends:
+                break
+            cand_ends.sort(key=lambda item: item[0], reverse=True)
+            victim = cand_ends[0][1]
+            del jf[victim]
+            stats["junctions_moved"] -= 1
+            declined("junction move collapses an incident chain")
+            stats["junctions_declined"] += 1
+            comp_moves = [
+                entry for entry in comp_moves if entry[0] != victim
+            ]
+        # ---- Junction point-support guard ----------------------
+        # A seat is plane geometry; the points are the ground
+        # truth (the charter's point-adjudicated partition, and
+        # the Dec-12 consultation's caution against a gate that
+        # goes tautological on the planes alone). A junction move
+        # is vetoed only when it DESTROYS an incident border's
+        # point support (the re-seated segment no longer
+        # separates the pair's points at all); a marginal support
+        # drop is the border stage's own business — it declines
+        # the border, which keeps its traced path between the
+        # moved junctions, while the seat the other incident
+        # borders concur on stands. Where the planes' lines and
+        # the points disagree outright — Miramar's (0,4) corner,
+        # whose crossing seat drops the border's support from
+        # 0.84 to 0.09 — the points win and the junction keeps
+        # its Stage AM seat.
+        if points is not None and len(points):
+            for _round in range(4):
+                victim = None
+                for vertex in sorted(jf):
+                    seat = jf[vertex]
+                    for ci in incident.get(vertex, []):
+                        pair = tuple(sorted(chains[ci]["pair"]))
+                        if len(pair) != 2 or pair[0] < 0:
+                            continue
+                        lo, hi = pair
+                        snap = state["snapshot"][ci]
+                        a, b = snap[0], snap[-1]
+                        a2 = jf.get(a, a)
+                        b2 = jf.get(b, b)
+                        if a2 == a and b2 == b:
+                            continue
+                        gi, gj = comp[lo], comp[hi]
+                        centroid_i = polys_c[lo].centroid
+                        cur_acc, votes = _border_vote_accuracy(
+                            points, plane_models, gi, gj, a, b,
+                            (float(centroid_i.x), float(centroid_i.y)),
+                        )
+                        if votes < _PLACE_SUPPORT_MIN_VOTES:
+                            continue
+                        cand_acc, _v2 = _border_vote_accuracy(
+                            points, plane_models, gi, gj, a2, b2,
+                            (float(centroid_i.x), float(centroid_i.y)),
+                        )
+                        if (
+                            cand_acc is None
+                            or cand_acc < _PLACE_SUPPORT_FLOOR
+                        ):
+                            victim = (vertex, gi, gj, cur_acc, cand_acc)
+                            break
+                    if victim is not None:
+                        break
+                if victim is None:
+                    break
+                vertex, vgi, vgj, vcur, vcand = victim
+                del jf[vertex]
+                stats["junctions_moved"] -= 1
+                declined("junction move fails point support")
+                stats["junctions_declined"] += 1
+                comp_moves = [
+                    entry for entry in comp_moves if entry[0] != vertex
+                ]
+                comp_support_declines.append(
+                    f"({vertex[0]:.1f},{vertex[1]:.1f}) on pair "
+                    f"({vgi},{vgj}): support {vcur} -> {vcand}"
+                )
+        # ---- Border placement ----------------------------------
+        for ci, chain in enumerate(chains):
+            pair = tuple(sorted(chain["pair"]))
+            if len(pair) != 2:
+                continue
+            lo, hi = pair
+            if lo < 0:
+                continue
+            snap = state["snapshot"][ci]
+            if len(snap) < 2:
+                continue
+            a, b = snap[0], snap[-1]
+            a2 = jf.get(a, a)
+            b2 = jf.get(b, b)
+            if a2 == a and b2 == b:
+                continue  # neither junction moved: nothing to place
+            if a == b:
+                declined("closed chain")
+                stats["borders_declined"] += 1
+                continue
+            gi, gj = comp[lo], comp[hi]
+            if curved and (gi in curved or gj in curved):
+                declined("border incident to a curved facet")
+                stats["borders_declined"] += 1
+                continue
+            line = _plane_intersection_line(
+                plane_models[gi], plane_models[gj]
+            )
+            if line is None:
+                declined("parallel planes")
+                stats["borders_declined"] += 1
+                continue
+            if _min_line_distance(line, snap) >= _DZ_STEP_LINE_MIN_DIST_M:
+                declined("planes' line never approaches the border")
+                stats["borders_declined"] += 1
+                continue
+            seg_len = math.hypot(b2[0] - a2[0], b2[1] - a2[1])
+            if seg_len < 0.30:
+                declined("degenerate candidate segment")
+                stats["borders_declined"] += 1
+                continue
+            chord = (b[0] - a[0], b[1] - a[1])
+            cand = (b2[0] - a2[0], b2[1] - a2[1])
+            if chord[0] * cand[0] + chord[1] * cand[1] <= 0:
+                declined("candidate segment reverses the border")
+                stats["borders_declined"] += 1
+                continue
+            # Bend test: the traced path must not bow away from
+            # the candidate segment — a bow wraps a facet the
+            # chord would cut across.
+            worst_dev = 0.0
+            ux, uy = cand[0] / seg_len, cand[1] / seg_len
+            for vx, vy in snap:
+                rx, ry = vx - a2[0], vy - a2[1]
+                t = rx * ux + ry * uy
+                t = max(0.0, min(seg_len, t))
+                px, py = a2[0] + t * ux, a2[1] + t * uy
+                worst_dev = max(worst_dev, math.hypot(vx - px, vy - py))
+            if worst_dev > _SURGERY_STRAIGHTEN_MAX_DEV_M:
+                declined(f"bent chain (dev {worst_dev:.2f} m)")
+                stats["borders_declined"] += 1
+                continue
+            if points is not None and len(points):
+                centroid_i = polys_c[lo].centroid
+                cur_acc, votes = _border_vote_accuracy(
+                    points, plane_models, gi, gj, a, b,
+                    (float(centroid_i.x), float(centroid_i.y)),
+                )
+                cand_acc, _votes2 = _border_vote_accuracy(
+                    points, plane_models, gi, gj, a2, b2,
+                    (float(centroid_i.x), float(centroid_i.y)),
+                )
+                if votes < _PLACE_SUPPORT_MIN_VOTES or cand_acc is None:
+                    declined(f"thin point evidence ({votes} votes)")
+                    stats["borders_declined"] += 1
+                    continue
+                if (
+                    cand_acc < _PLACE_SUPPORT_FLOOR
+                    or (cur_acc is not None and cand_acc < cur_acc - _PLACE_SUPPORT_TOLERANCE)
+                ):
+                    declined(
+                        "point support does not carry the move "
+                        f"({cur_acc} -> {cand_acc})"
+                    )
+                    stats["borders_declined"] += 1
+                    continue
+            state["accepted"].add(ci)
+            stats["borders_placed"] += 1
+        state["edited"] = bool(jf) or bool(state["accepted"])
+        if not state["edited"]:
+            continue
+        stitch_component(state)
+        if state["assembled"] is None and len(comp) > 1:
+            # One retry with the smallest facet's chains and
+            # junctions restored to Stage AM geometry (Stage AM's
+            # retry, carried to placement: the usual cause is a
+            # placed border sweeping across a sliver facet).
+            smallest = min(
+                range(len(comp)), key=lambda k: polys_c[k].area
+            )
+            restored = False
+            for ci, chain in enumerate(chains):
+                if smallest in chain["pair"]:
+                    if ci in state["accepted"]:
+                        state["accepted"].discard(ci)
+                        restored = True
+                    for vtx in (
+                        state["snapshot"][ci][0],
+                        state["snapshot"][ci][-1],
+                    ):
+                        if vtx in jf:
+                            del jf[vtx]
+                            restored = True
+            if restored:
+                _attempt_trace(
+                    "emission placement stitch: retrying component "
+                    f"with facet {comp[smallest]}'s chains and "
+                    "junctions restored to Stage AM geometry"
+                )
+                stitch_component(state)
+        _comp_new_declines = {
+            reason: count - comp_declines_before.get(reason, 0)
+            for reason, count in decline_reasons.items()
+            if count - comp_declines_before.get(reason, 0) > 0
+        }
+        _attempt_trace(
+            "emission placement component "
+            f"{comp}: junctions moved "
+            f"{stats['junctions_moved'] - comp_stats_before['junctions_moved']} "
+            f"[{'; '.join(text for _v, text in comp_moves)}], declined "
+            f"{stats['junctions_declined'] - comp_stats_before['junctions_declined']}; "
+            "borders placed "
+            f"{stats['borders_placed'] - comp_stats_before['borders_placed']}, "
+            "declined "
+            f"{stats['borders_declined'] - comp_stats_before['borders_declined']}; "
+            f"declines {_comp_new_declines}; assembled="
+            f"{state['assembled'] is not None}; support declines: "
+            f"{comp_support_declines}"
+        )
+
+    def current_result() -> list[Polygon]:
+        result = list(originals)
+        for state in states:
+            if state["assembled"] is not None:
+                for local, polygon in enumerate(state["assembled"]):
+                    result[state["idxs"][local]] = polygon
+        return result
+
+    if all(state["assembled"] is None for state in states):
+        _attempt_trace(
+            "emission placement stood down: no component stitched "
+            f"(edited {sum(1 for s in states if s['edited'])}/"
+            f"{len(states)} components)"
+        )
+        return originals
+    # Border-coherence fallback (Stage AM's rule, same reason):
+    # a shipped facet neighbouring an edited-but-stood-down facet
+    # keeps its Stage AM ring — a border neighbourhood ships
+    # together or not at all.
+    down_polys = [
+        originals[state["idxs"][local]]
+        for state in states
+        if state["assembled"] is None and state["edited"]
+        for local in range(len(state["idxs"]))
+    ]
+    if down_polys:
+        for state in states:
+            if state["assembled"] is None:
+                continue
+            for local, gi in enumerate(state["idxs"]):
+                poly = originals[gi]
+                if any(
+                    poly.distance(dp) <= 0.05 for dp in down_polys
+                ):
+                    _attempt_trace(
+                        "emission placement stitch: facet "
+                        f"{gi} keeps its Stage AM ring for border "
+                        "coherence with a stood-down neighbour"
+                    )
+                    state["assembled"][local] = poly
+    result = current_result()
+    total_before = sum(p.area for p in originals)
+    total_after = sum(p.area for p in result)
+    if total_before <= 0 or abs(total_after - total_before) > 0.02 * total_before:
+        _attempt_trace(
+            "emission placement refused: total ring area moved "
+            f"{total_before:.2f} -> {total_after:.2f} m^2 (over 2%)"
+        )
+        return originals
+    for polygon in result:
+        ring = _ring_coords(polygon)
+        if len(ring) > EMISSION_MAX_RING_POINTS:
+            _attempt_trace(
+                "emission placement refused: a ring exceeds the "
+                "emission vertex cap"
+            )
+            return originals
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            if math.hypot(a[0] - b[0], a[1] - b[1]) == 0.0:
+                _attempt_trace(
+                    "emission placement refused: a ring carries a "
+                    "zero-length segment"
+                )
+                return originals
+
+    # The certifier's ruler, with per-pair revert of gate
+    # crossings in escalating levels: a crossed pair first loses
+    # only its placed chains (its junctions keep their seats, so
+    # neighbouring pairs keep the placement they earned); then
+    # its junctions; then both facets' whole placement (the
+    # ruler's chain attribution is frame-sensitive — Miramar's
+    # (8,11) bowed traced chain is absorbed into a fused chain
+    # in Stage AM's frame and only re-emerges, over the gate,
+    # once its facets' other borders straighten — so a crossing
+    # can survive the pair's own full revert and must be chased
+    # into the neighbourhood that changed the frame); finally
+    # the whole component stands down to Stage AM geometry, in
+    # which frame the crossing cannot exist.
+    if points is not None and len(points):
+        try:
+            before = _tiling_seam_pair_scores(
+                originals, plane_models, pitches, points,
+                step_from_index=step_from_index, curved=curved,
+            )
+        except Exception as exc:  # noqa: BLE001 — the ruler never breaks emission
+            _attempt_trace(
+                f"emission placement score guard stood down ({exc!r})"
+            )
+            before = None
+        if before is not None:
+            gate = _DRAWING_QUALITY_SEAM_GATE_M
+
+            def crossings(after: dict[tuple[int, int], float]) -> list:
+                return [
+                    pair
+                    for pair in sorted(after)
+                    if after[pair] > gate
+                    and (pair not in before or before[pair] <= gate)
+                ]
+
+            pair_levels: dict[tuple[int, int], int] = {}
+            for _round in range(5):
+                try:
+                    after = _tiling_seam_pair_scores(
+                        result, plane_models, pitches, points,
+                        step_from_index=step_from_index, curved=curved,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _attempt_trace(
+                        "emission placement score guard stood "
+                        f"down mid-pass ({exc!r})"
+                    )
+                    after = None
+                    break
+                if after is None:
+                    break
+                crossed = crossings(after)
+                if not crossed:
+                    break
+                crossed_set = {tuple(sorted(pair)) for pair in crossed}
+                reverted = False
+                for state in states:
+                    if state["assembled"] is None:
+                        continue
+                    idxs = state["idxs"]
+                    touched = False
+                    stood_down = False
+                    for pair in sorted(crossed_set):
+                        if pair[0] not in idxs or pair[1] not in idxs:
+                            continue
+                        # The level action itself is the progress
+                        # (levels are idempotent and escalate each
+                        # round), even when the pair's own chains
+                        # and junctions are already fully reverted
+                        # and only the wider levels remain.
+                        touched = True
+                        level = pair_levels.get(pair, 0)
+                        if level >= 3:
+                            # The whole component stands down to
+                            # Stage AM geometry.
+                            state["assembled"] = [
+                                originals[g] for g in idxs
+                            ]
+                            touched = True
+                            stood_down = True
+                            continue
+                        local_pair = {
+                            idxs.index(pair[0]), idxs.index(pair[1])
+                        }
+                        for ci, chain in enumerate(state["chains"]):
+                            chain_locals = set(chain["pair"])
+                            if level <= 1:
+                                hit = chain_locals == local_pair
+                            else:  # level 2: both facets' placement
+                                hit = bool(chain_locals & local_pair)
+                            if not hit:
+                                continue
+                            chain_was_placed = ci in state["accepted"]
+                            if chain_was_placed:
+                                state["accepted"].discard(ci)
+                                touched = True
+                            if level >= 1 or not chain_was_placed:
+                                # Level 1+, or a level-0 crossing
+                                # carried by the junctions alone
+                                # (the pair's chain was never
+                                # placed): the seats go too.
+                                for vtx in (
+                                    state["snapshot"][ci][0],
+                                    state["snapshot"][ci][-1],
+                                ):
+                                    if vtx in state["junction_final"]:
+                                        del state["junction_final"][vtx]
+                                        touched = True
+                    if touched:
+                        reverted = True
+                        if not stood_down:
+                            stitch_component(state)
+                for pair in crossed_set:
+                    pair_levels[pair] = pair_levels.get(pair, 0) + 1
+                if not reverted:
+                    _attempt_trace(
+                        "emission placement refused: gate "
+                        f"crossings {crossed} could not be reverted"
+                    )
+                    return originals
+                _attempt_trace(
+                    "emission placement: seam-gate revert of "
+                    f"pairs {crossed} (levels {pair_levels})"
+                )
+                result = current_result()
+            else:
+                try:
+                    after = _tiling_seam_pair_scores(
+                        result, plane_models, pitches, points,
+                        step_from_index=step_from_index, curved=curved,
+                    )
+                except Exception:  # noqa: BLE001
+                    after = None
+                if after is not None and crossings(after):
+                    _attempt_trace(
+                        "emission placement refused: gate "
+                        f"crossings {crossings(after)} survived the "
+                        "per-pair revert"
+                    )
+                    return originals
+    _attempt_trace(
+        "emission placement shipped: "
+        f"junctions moved {stats['junctions_moved']} "
+        f"(max {stats['junction_max_move']:.2f} m), declined "
+        f"{stats['junctions_declined']}; borders placed "
+        f"{stats['borders_placed']}, declined "
+        f"{stats['borders_declined']}; declines: "
+        + ", ".join(
+            f"{reason} x{count}"
+            for reason, count in sorted(decline_reasons.items())
+        )
+    )
+    return result
+
 def _condition_tiling_component(
     repaired: list[Polygon],
     originals: list[Polygon],
@@ -33807,6 +35032,35 @@ def _facets_from_local_points(
             unique_points,
             step_from_index=n_fitted_facets,
             curved=_am_curved,
+        )
+    # Stage AN (fix59): seam / junction placement — the straightened
+    # borders are re-placed onto the fitted planes' own intersection
+    # lines and the junctions onto those lines' intersections,
+    # evidence-bound and ruler-guarded (see _place_emission_borders).
+    # Fredy's order (2026-12-13): keep working until the drawing
+    # looks like the actual roof — lines straight AND sitting on
+    # the roof's real features, on every house.
+    # ROOF_NO_PLACE_EMISSION=1 is the bisection kill-switch.
+    if not os.getenv("ROOF_NO_PLACE_EMISSION"):
+        _an_planes = [
+            tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
+            for facet in raw_facets
+        ]
+        _an_pitches = [
+            float(facet["pitch_degrees"]) for facet in raw_facets
+        ]
+        _an_curved = {
+            index: True
+            for index, facet in enumerate(raw_facets)
+            if facet.get("_surface") is not None
+        } or None
+        boundary_polygons = _place_emission_borders(
+            boundary_polygons,
+            _an_planes,
+            _an_pitches,
+            unique_points,
+            step_from_index=n_fitted_facets,
+            curved=_an_curved,
         )
     # Phase 5j: _serialize_facet_boundaries pops each facet's
     # curved surface; the emitted-totals engine still needs them
