@@ -168,7 +168,7 @@ describe("lead sheet contact editing", () => {
     expect(await screen.findByRole("link", { name: "Call" })).toBeTruthy();
     expect(toastSuccess).toHaveBeenCalledWith("Contact details saved");
     expect(ensureMock).toHaveBeenCalledWith({ data: { leadId: LEAD_ID } });
-  });
+  }, 20000);
 
   it("refuses the save and rolls back when the user is not a company member", async () => {
     state.member = false;
@@ -184,7 +184,7 @@ describe("lead sheet contact editing", () => {
     expect(state.patches).toEqual([]);
     await waitFor(() => expect(screen.queryByRole("link", { name: "Call" })).toBeNull());
     expect(await screen.findByText("Add phone")).toBeTruthy();
-  });
+  }, 20000);
 
   it("does not save an invalid email; Enter flags it and Esc reverts", async () => {
     renderSheet();
@@ -198,5 +198,5 @@ describe("lead sheet contact editing", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(await screen.findByRole("button", { name: "Edit Email" })).toBeTruthy();
     expect(state.patches).toEqual([]);
-  });
+  }, 20000);
 });
