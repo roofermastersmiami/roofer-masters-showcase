@@ -121,9 +121,9 @@ export function DaySheet({ leads }: { leads: Lead[] }) {
         </p>
       ) : !sheet.totalJobs ? (
         <p className="text-muted-foreground">
-          No jobs start on this day. A job lands here when its start date is set to this date —
-          open Jobs, pick the job, set the start date, and it shows up here with its address,
-          materials and permit status.
+          No jobs start on this day. A job lands here when its start date is set to this date — open
+          Jobs, pick the job, set the start date, and it shows up here with its address, materials
+          and permit status.
         </p>
       ) : (
         sheet.groups.map((group) => (

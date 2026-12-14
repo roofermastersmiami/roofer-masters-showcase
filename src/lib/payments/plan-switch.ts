@@ -56,11 +56,7 @@ export interface PlanSwitchFacts {
 
 /** GoCardless mandate statuses from which no mandate can ever
  * collect again — the payer must authorise a new one. */
-const DEAD_MANDATE_STATUSES: ReadonlySet<string> = new Set([
-  "cancelled",
-  "failed",
-  "expired",
-]);
+const DEAD_MANDATE_STATUSES: ReadonlySet<string> = new Set(["cancelled", "failed", "expired"]);
 
 export function decidePlanSwitchAction(facts: PlanSwitchFacts): PlanSwitchAction {
   if (!facts.pendingPlanId) return "none";

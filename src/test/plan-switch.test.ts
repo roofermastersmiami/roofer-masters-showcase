@@ -27,7 +27,12 @@ describe("decidePlanSwitchAction", () => {
   });
 
   it("waits while the mandate is not active yet", () => {
-    for (const mandateStatus of [null, "pending_submission", "submitted", "pending_customer_approval"]) {
+    for (const mandateStatus of [
+      null,
+      "pending_submission",
+      "submitted",
+      "pending_customer_approval",
+    ]) {
       expect(decidePlanSwitchAction(facts({ mandateStatus }))).toBe("wait");
     }
   });
@@ -52,17 +57,13 @@ describe("decidePlanSwitchAction", () => {
 
   it("only records the flip when the subscription already bills the pending plan", () => {
     expect(
-      decidePlanSwitchAction(
-        facts({ hasSubscription: true, existingSubscriptionPlanId: "scale" }),
-      ),
+      decidePlanSwitchAction(facts({ hasSubscription: true, existingSubscriptionPlanId: "scale" })),
     ).toBe("flip");
   });
 
   it("replaces a subscription that bills a different plan", () => {
     expect(
-      decidePlanSwitchAction(
-        facts({ hasSubscription: true, existingSubscriptionPlanId: "pro" }),
-      ),
+      decidePlanSwitchAction(facts({ hasSubscription: true, existingSubscriptionPlanId: "pro" })),
     ).toBe("replace");
     // An amount no catalog plan matches is replaced too — never trusted.
     expect(

@@ -13,11 +13,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { BILLING_LIVE, PLAN_CATALOG, planDefinition } from "@/lib/subscription";
 import { GOCARDLESS_API, type GoCardlessConnectRecord } from "./gocardless";
-import {
-  addOneMonthClamped,
-  decidePlanSwitchAction,
-  type PlanSwitchAction,
-} from "./plan-switch";
+import { addOneMonthClamped, decidePlanSwitchAction, type PlanSwitchAction } from "./plan-switch";
 import { GOCARDLESS_CONNECT, type PaymentEnvironment } from "./provider";
 
 const admin = supabaseAdmin as unknown as SupabaseClient;
@@ -665,9 +661,7 @@ export async function advancePlatformPlanSwitch(
   now: Date = new Date(),
 ): Promise<PlanSwitchAdvance> {
   if (!BILLING_LIVE && environment !== "sandbox")
-    throw new Error(
-      "Plan switching runs in test (sandbox) mode only while billing isn't live.",
-    );
+    throw new Error("Plan switching runs in test (sandbox) mode only while billing isn't live.");
   const [link, subscription] = await Promise.all([
     loadPlatformGcBillingLink(companyId, environment),
     loadCompanySubscriptionRecord(companyId),

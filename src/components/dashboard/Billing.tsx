@@ -242,9 +242,7 @@ export function Billing() {
       await refreshMandateStatus({ data: { environment: "sandbox" } });
       await refreshBillingViews();
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "The status check failed. Try again.",
-      );
+      toast.error(error instanceof Error ? error.message : "The status check failed. Try again.");
     } finally {
       setCheckingSwitch(false);
     }
@@ -326,9 +324,9 @@ export function Billing() {
                 Switching to {pendingDefinition?.name ?? pendingPlanId} — still completing
               </p>
               <p className="mt-2 text-sm text-muted-foreground">
-                Your plan hasn't changed yet. The switch finishes as soon as your test bank
-                mandate is active — if you closed the GoCardless tab, pick the plan again below
-                to restart the authorisation.
+                Your plan hasn't changed yet. The switch finishes as soon as your test bank mandate
+                is active — if you closed the GoCardless tab, pick the plan again below to restart
+                the authorisation.
               </p>
               <Button
                 type="button"
@@ -369,9 +367,7 @@ export function Billing() {
                       Your plan
                     </p>
                   ) : !platformOwner ? (
-                    <p className="mt-3 text-sm font-semibold text-primary">
-                      Switch to {plan.name}
-                    </p>
+                    <p className="mt-3 text-sm font-semibold text-primary">Switch to {plan.name}</p>
                   ) : null}
                 </>
               );
@@ -404,9 +400,9 @@ export function Billing() {
             </p>
           ) : (
             <p className="mt-4 max-w-2xl text-sm text-muted-foreground">
-              Plan changes run in test (sandbox) mode while billing isn't live: pick a plan,
-              confirm it, and authorise a test bank mandate — no real money moves. You'll always
-              pick and confirm a plan before anything is ever charged.
+              Plan changes run in test (sandbox) mode while billing isn't live: pick a plan, confirm
+              it, and authorise a test bank mandate — no real money moves. You'll always pick and
+              confirm a plan before anything is ever charged.
             </p>
           )}
 
@@ -426,8 +422,8 @@ export function Billing() {
                 </DialogTitle>
                 <DialogDescription>
                   This runs in TEST (sandbox) mode — plan billing isn't live yet, so you'll
-                  authorise a test bank mandate with GoCardless and no real money moves. Nothing
-                  is charged today.
+                  authorise a test bank mandate with GoCardless and no real money moves. Nothing is
+                  charged today.
                 </DialogDescription>
               </DialogHeader>
               {selectedPlan && (
