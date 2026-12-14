@@ -72,13 +72,20 @@ export const createRoofOrder = createServerFn({ method: "POST" })
         }
       }
     }
+    // The four-argument overload on purpose: it never writes client
+    // contact fields. The six-argument overload syncs its title/phone/
+    // email onto the linked customer and lead records, which made the
+    // order form's typed values overwrite the customer record (and
+    // would stamp the address in as the customer's name now that the
+    // form no longer collects a client name). This overload creates a
+    // placeholder lead only when the address has no property yet and
+    // otherwise leaves the customer record untouched; the order's
+    // customer_phone/customer_email columns take their '' defaults.
     const { data: id, error } = await context.supabase.rpc("create_roof_report_request", {
       p_address: data.address,
       p_title: data.title,
       p_provider: data.provider,
       p_notes: data.notes,
-      p_customer_phone: data.customer_phone,
-      p_customer_email: data.customer_email,
     });
     if (error) {
       // The migration 0115 trial triggers refuse the insert inside the

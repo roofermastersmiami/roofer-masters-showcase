@@ -6,7 +6,6 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
@@ -105,11 +104,7 @@ export function RoofMeasurementsTab({
   const [addressError, setAddressError] = useState("");
   const [form, setForm] = useState({
     address: initialAddress,
-    title: "",
-    customer_phone: "",
-    customer_email: "",
     provider: "manual" as const,
-    notes: "",
   });
   const initialRequestHandled = useRef<string | null>(null);
 
@@ -157,11 +152,7 @@ export function RoofMeasurementsTab({
   function openOrderDialog() {
     setForm({
       address: "",
-      title: "",
-      customer_phone: "",
-      customer_email: "",
       provider: "manual",
-      notes: "",
     });
     setOriginalCrmAddress("");
     setLocatedAddress(null);
@@ -346,9 +337,9 @@ export function RoofMeasurementsTab({
       );
       return;
     }
-    // Client name is optional in the form: the report is titled by
-    // its address until a client is linked.
-    const baseTitle = form.title.trim() || locatedAddress.matchedAddress;
+    // The form collects no client details: the report is always
+    // titled by its address until a client is linked.
+    const baseTitle = locatedAddress.matchedAddress;
     setBusy(true);
     const createdIds: string[] = [];
     try {
@@ -361,11 +352,14 @@ export function RoofMeasurementsTab({
           title: pins.length > 1 ? `${baseTitle.slice(0, 165)} · Building ${index + 1}` : baseTitle,
           // Preserve the exact saved CRM address so the server reuses its property record.
           address: originalCrmAddress || locatedAddress.matchedAddress,
+          // No free-text notes are collected anymore; the composed
+          // notes carry only the structured header lines (building
+          // type, outbuilding flag, measurement pin).
           notes: composeRoofOrderNotes({
             buildingType,
             includeOutbuilding,
             pin: pins[index]!,
-            notes: form.notes,
+            notes: "",
           }),
         });
         if (!parsed.success) {
@@ -880,42 +874,6 @@ export function RoofMeasurementsTab({
               />
               Include outbuilding
             </label>
-            <Field label="Client name (optional)">
-              <Input
-                maxLength={180}
-                placeholder="Leave blank to title the report by its address"
-                value={form.title}
-                onChange={(event) => setForm({ ...form, title: event.target.value })}
-              />
-            </Field>
-            <Field label="Client phone number">
-              <Input
-                type="tel"
-                autoComplete="tel"
-                maxLength={30}
-                placeholder="(305) 555-0123"
-                value={form.customer_phone}
-                onChange={(event) => setForm({ ...form, customer_phone: event.target.value })}
-              />
-            </Field>
-            <Field label="Client email address">
-              <Input
-                type="email"
-                autoComplete="email"
-                maxLength={255}
-                placeholder="client@example.com"
-                value={form.customer_email}
-                onChange={(event) => setForm({ ...form, customer_email: event.target.value })}
-              />
-            </Field>
-            <Field label="Notes (Optional)">
-              <Textarea
-                value={form.notes}
-                maxLength={4000}
-                placeholder="(i.e. dormer pitch 6/12, include detached shed, do not include metal awnings, flat section only, etc.)"
-                onChange={(event) => setForm({ ...form, notes: event.target.value })}
-              />
-            </Field>
             <Button
               disabled={
                 busy ||
