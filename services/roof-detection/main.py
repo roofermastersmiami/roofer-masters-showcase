@@ -5304,6 +5304,17 @@ def _site_stamp_totals(
         # reclassification applies to the shipped totals only
         # and must not re-select the tiling it classifies.
         dz_split=False,
+        # Stage AQ: the same decoupling for the step/wall
+        # split's per-surface re-base — judged on the pre-AQ
+        # average-gradient reading. The re-base DOES change
+        # this function's judging totals (the step/wall split
+        # feeds the per-class excess), so the pin is what makes
+        # the geometry decision independent of the
+        # classification stage by construction; measured on the
+        # validation set, the choice's winners — and with them
+        # every house's geometry and readiness — are the same
+        # with the pin on or off.
+        step_pair_legacy_average=True,
     )
     pair_classes_t = {
         tuple(sorted(pair)): cls for pair, cls in pair_classes.items()
@@ -13842,14 +13853,16 @@ def _step_pair_class(
     plane_i: tuple[float, float, float],
     geom_j: Polygon,
     plane_j: tuple[float, float, float],
+    legacy_average: bool = False,
 ) -> str:
     """Step vs wall for a pair _pair_step_signature condemns as a
     step: the shared border's slope along its longest straight
-    component, read with the two planes' average gradient. A
-    border that climbs (slope along it past
-    _STEP_WALL_LEVEL_SLOPE_MAX) is a `step`; a level border is a
-    `wall`. Falls back to "step" — the signature's own name —
-    when the pair shares no measurable border line."""
+    component, read on each plane's own gradient (Stage AQ: the
+    stronger of the two readings — see below). A border that
+    climbs (slope along it past _STEP_WALL_LEVEL_SLOPE_MAX) is a
+    `step`; a level border is a `wall`. Falls back to "step" —
+    the signature's own name — when the pair shares no
+    measurable border line."""
     shared = geom_i.boundary.intersection(geom_j.boundary)
     components = _line_components(shared) if not shared.is_empty else []
     if not components:
@@ -13863,10 +13876,36 @@ def _step_pair_class(
     if plan <= 1e-9:
         return "step"
     ux, uy = (x1 - x0) / plan, (y1 - y0) / plan
-    slope_along = abs(
-        ((plane_i[0] + plane_j[0]) / 2.0) * ux
-        + ((plane_i[1] + plane_j[1]) / 2.0) * uy
-    )
+    # Stage AQ (fix61): the climb is read on EACH surface's own
+    # gradient and the stronger reading decides. The pre-AQ
+    # average-gradient reading cancels on opposing-gradient
+    # pairs: Miramar's fan pair (average gradient (0.018, 0.016))
+    # read a border slope of 0.02 — "level", hence wall —
+    # although on each surface's own slope the same border
+    # climbs 0.16 / 0.19, past the same bar. An offset junction
+    # has two edges, one on each surface; the junction ramps
+    # when either edge climbs, and the average of two opposing
+    # climbs describes neither edge. The re-base is
+    # one-directional by construction (max(|a|, |b|) >=
+    # |(a + b) / 2| for the two surfaces' along-border slopes
+    # a and b), so it can only move a wall reading to step,
+    # never the reverse; the bar itself is unchanged.
+    # `legacy_average` pins the pre-AQ average reading for the
+    # chain choice (see _site_stamp_totals): a GEOMETRY decision
+    # is judged on the classification that predates this stage,
+    # exactly as AP judged it on pre-dz-split totals — the
+    # re-base classifies the shipped drawing, it does not
+    # re-select the tiling it classifies.
+    if legacy_average:
+        slope_along = abs(
+            ((plane_i[0] + plane_j[0]) / 2.0) * ux
+            + ((plane_i[1] + plane_j[1]) / 2.0) * uy
+        )
+    else:
+        slope_along = max(
+            abs(plane_i[0] * ux + plane_i[1] * uy),
+            abs(plane_j[0] * ux + plane_j[1] * uy),
+        )
     return "wall" if slope_along <= _STEP_WALL_LEVEL_SLOPE_MAX else "step"
 
 
@@ -16371,6 +16410,7 @@ def _classify_emitted_pair(
     pitch_j: float,
     allow_step: bool = True,
     anchor: tuple[float, float] | None = None,
+    legacy_step_average: bool = False,
 ) -> str | None:
     """The single geometric classifier for a SHIPPED seam (5j/P3).
 
@@ -16399,7 +16439,10 @@ def _classify_emitted_pair(
     No Phase-3 gate constant is read or moved here; this is
     classification of geometry that already shipped."""
     if allow_step and _pair_step_signature(geom_i, plane_i, geom_j, plane_j):
-        return _step_pair_class(geom_i, plane_i, geom_j, plane_j)
+        return _step_pair_class(
+            geom_i, plane_i, geom_j, plane_j,
+            legacy_average=legacy_step_average,
+        )
     base = _classify_pair_local_chord(
         geom_i, plane_i, pitch_i, geom_j, plane_j, pitch_j,
         allow_step=False,
@@ -16708,6 +16751,7 @@ def _emitted_edge_totals(
     points: np.ndarray | None = None,
     segment_overrides_out: list | None = None,
     dz_split: bool = True,
+    step_pair_legacy_average: bool = False,
 ) -> tuple[dict[str, float], dict[frozenset, str]]:
     """Edge totals measured on the EMITTED rings (Phase 5j).
 
@@ -16773,6 +16817,7 @@ def _emitted_edge_totals(
                 polygons[i], plane_models[i], pitches[i],
                 polygons[j], plane_models[j], pitches[j],
                 allow_step=True,
+                legacy_step_average=step_pair_legacy_average,
             )
             # Stage H (phantom precedence): the hull-phantom
             # verdict is checked FIRST. Where the corridor points
@@ -16833,6 +16878,7 @@ def _emitted_edge_totals(
                 classification = _step_pair_class(
                     polygons[i], plane_models[i],
                     polygons[j], plane_models[j],
+                    legacy_average=step_pair_legacy_average,
                 )
         if classification is not None:
             pair_classes[pair] = classification
@@ -16970,6 +17016,7 @@ def _emitted_edge_totals(
                     run_classes[(pair, run_idx)] = _step_pair_class(
                         polygons[i], plane_models[i],
                         polygons[j], plane_models[j],
+                        legacy_average=step_pair_legacy_average,
                     )
                 elif (
                     pair_mixed
@@ -24677,6 +24724,364 @@ def _place_emission_borders_impl(
         )
     )
     return result
+
+
+# Stage AQ (fix61): a dz crossing must sit at least this far from
+# the endpoints of the ring segment it splits — comfortably above
+# the boundary graph's micro-segment contraction
+# (_SURGERY_MICRO_SEGMENT_M, 0.15 m), so the inserted vertex can
+# never be contracted away on the graph the totals engine reads,
+# and the piece it bounds stays verdict-scale. A crossing closer
+# than this to an existing vertex is declined: the totals frame
+# already apportions that stretch by projected overlap, and the
+# stamp boundary then sits at the vertex, within this distance of
+# the truth.
+_AQ_CROSSING_ENDPOINT_MIN_M = 0.20
+# Two crossings closer than this on one chain bound a piece too
+# short to carry a run verdict (the run machinery's own floor is
+# _GRAPH_MIN_SEAM_M); the later one is declined.
+_AQ_CROSSING_SPACING_M = 0.30
+# A crossing is "on" a ring segment when it lies within this
+# distance of it — the chain the crossing was computed on is
+# noded from these very rings, so the agreement is at float
+# scale; the inserted point is the crossing's exact projection
+# onto the segment, so the ring stays collinear by construction.
+_AQ_CROSSING_ON_SEGMENT_TOL_M = 1e-6
+
+
+def _insert_dz_crossing_vertices(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    step_from_index: int | None = None,
+    curved: dict[int, Any] | None = None,
+) -> list[Polygon]:
+    """Stage AQ (fix61) entry point: the impl, wrapped so the
+    final-gate pass can NEVER break a measurement — any unforeseen
+    failure returns the boundary polygons exactly as they arrived
+    (the post-AN behaviour) and traces the failure (the Stage
+    AM/AN wrapper precedent)."""
+    try:
+        return _insert_dz_crossing_vertices_impl(
+            polygons, plane_models, pitches, points,
+            step_from_index=step_from_index, curved=curved,
+        )
+    except Exception as exc:  # noqa: BLE001 — never break emission
+        _attempt_trace(
+            "dz-crossing vertices stood down: unexpected "
+            f"failure ({exc!r}); boundary polygons unchanged"
+        )
+        return polygons
+
+
+def _insert_dz_crossing_vertices_impl(
+    polygons: list[Polygon],
+    plane_models: list[tuple[float, float, float]],
+    pitches: list[float],
+    points: np.ndarray | None,
+    step_from_index: int | None = None,
+    curved: dict[int, Any] | None = None,
+) -> list[Polygon]:
+    """Stage AQ (fix61): collinear vertices at dz crossings.
+
+    Stage AP split mixed borders at the crossings of the pair's
+    |dz| profile in the TOTALS frame — but the shipped totals are
+    stamp sums, a stamp is one class per ring segment, and the
+    placed border can be a single straight ring segment (Miramar's
+    (3,11): one 5.98 m segment whose meeting piece judges valley
+    8.1 ft in the totals frame and cannot ship). This pass runs
+    after AM straightening and AN placement, on the exact
+    polygons about to be serialized: for every pair the totals
+    engine itself classes as a seam pair, each chain that
+    _dz_split_run splits contributes its crossing points, and a
+    crossing that falls strictly inside one ring segment of BOTH
+    facets is inserted into both rings at its exact projection
+    on the segment — the same point object in both rings, so the
+    shared-vertex discipline holds and the ring's shape is
+    unchanged (the vertex is collinear by construction). The two
+    sub-segments then stamp with their own runs' verdicts, and
+    the totals attribution, which already apportions the segment
+    across the pieces, sums the same lengths from the stamps.
+
+    Eligibility is deliberately narrow, and the narrowness is
+    measured, not cautious: a pair qualifies only when its whole
+    border is ONE boundary-graph chain of exactly two vertices —
+    one straight segment. On such a chain the insertion is
+    provably neutral for the D6 seam ruler: the ruler scores the
+    chain's polyline (unchanged by a collinear vertex), and its
+    per-segment rescue, which a second segment newly engages,
+    can only acquit the chain or leave its whole-chain score
+    standing. On a multi-segment chain there is no such
+    guarantee — the rescue's per-segment support fits are
+    length-sensitive, and splitting a rescued segment can break
+    its rescue: measured at Weston (1,2) and SW302 (1,2)/(1,4),
+    where insertions on staircase borders flipped drawing_ready
+    off with the geometry (areas, symdiff) unchanged. Those
+    borders keep AP's single-stamp booking; their mixed runs
+    still split in the totals frame only.
+
+    Facets carrying interior rings (an island facet's host) are
+    in scope: only the exterior ring is rewritten and the
+    interiors are carried across untouched. A facet that is not
+    a Polygon at all stands the whole pass down — the chains
+    machinery reads Polygons.
+
+    Declines (each traced): a pair whose border is not a single
+    straight segment (above); a crossing within
+    _AQ_CROSSING_ENDPOINT_MIN_M of the split segment's endpoints
+    (the vertex there already carries the split, to that
+    accuracy); a crossing within _AQ_CROSSING_SPACING_M of an
+    accepted one on the same chain; a crossing that does not lie
+    on a ring segment of both facets (the rings disagree about
+    the border there — not this pass's to force); and any
+    insertion whose rebuilt polygon is invalid or moves the
+    facet's area (a collinear point cannot — the check is the
+    arbitration, as in AM). Kill-switch:
+    ROOF_NO_DZ_CROSSING_VERTICES=1 (checked by the caller too)."""
+    from shapely.geometry import LineString as _LineString
+    from shapely.geometry import Point as _Point
+    from shapely.ops import unary_union
+
+    if os.getenv("ROOF_NO_DZ_CROSSING_VERTICES") == "1":
+        return polygons
+    if not polygons:
+        return polygons
+    if any(
+        p is None or p.is_empty or p.geom_type != "Polygon"
+        for p in polygons
+    ):
+        _attempt_trace(
+            "dz-crossing vertices stood down: input is not a set "
+            "of polygons"
+        )
+        return polygons
+    union = unary_union([p for p in polygons if not p.is_empty])
+    outline = _largest_polygon_part(union)
+    if outline is None or outline.is_empty:
+        return polygons
+    if outline.interiors:
+        outline = Polygon(outline.exterior)
+    # Eligibility is the totals engine's own pair classification
+    # on these very polygons — the same set the run machinery
+    # judges (Stage H/AP). Curved pairs are excluded: their
+    # borders are judged on the surfaces, not the planes, so a
+    # plane-profile crossing means nothing there.
+    _totals, pair_classes = _emitted_edge_totals(
+        polygons, plane_models, pitches, outline,
+        curved=curved, step_from_index=step_from_index,
+        points=points,
+    )
+    seam_classes = (
+        "valley", "hip", "ridge", "pitch_change", "cover_junction",
+    )
+    eligible = {
+        pair for pair, cls in pair_classes.items() if cls in seam_classes
+    }
+    if curved:
+        eligible = {
+            pair for pair in eligible
+            if not any(f in curved for f in pair)
+        }
+    if not eligible:
+        _attempt_trace(
+            "dz-crossing vertices: no seam-class pair in scope"
+        )
+        return polygons
+    graph = _boundary_chains(polygons, outline)
+    by_pair: dict[frozenset, list[Any]] = {}
+    for chain in graph["chains"]:
+        if len(chain["pair"]) == 2:
+            by_pair.setdefault(chain["pair"], []).append(chain)
+
+    rings: dict[int, list[tuple[float, float]]] = {
+        f: [tuple(c) for c in poly.exterior.coords][:-1]
+        for f, poly in enumerate(polygons)
+    }
+    touched: set[int] = set()
+    inserted: list[tuple[tuple[int, int], tuple[float, float]]] = []
+    declines: dict[str, int] = {}
+
+    def _decline(reason: str) -> None:
+        declines[reason] = declines.get(reason, 0) + 1
+
+    for pair in sorted(eligible, key=lambda p: sorted(p)):
+        i, j = sorted(pair)
+        pair_chains = by_pair.get(pair, [])
+        if len(pair_chains) != 1 or len(pair_chains[0]["verts"]) != 2:
+            if pair_chains:
+                _decline("border not a single straight segment")
+            continue
+        for chain in pair_chains:
+            verts = [tuple(v) for v in chain["verts"]]
+            if len(verts) < 2:
+                continue
+            pieces = _dz_split_run(
+                _LineString(verts), plane_models[i], plane_models[j],
+            )
+            if len(pieces) < 2:
+                continue
+            chain_line = _LineString(verts)
+            accepted_arcs: list[float] = []
+            crossings = [
+                tuple(pieces[k][0].coords[-1])
+                for k in range(len(pieces) - 1)
+            ]
+            for cx in crossings:
+                arc = chain_line.project(_Point(cx))
+                if any(
+                    abs(arc - a) < _AQ_CROSSING_SPACING_M
+                    for a in accepted_arcs
+                ):
+                    _decline("crossing spacing")
+                    continue
+                # Per-facet candidates: the ring segment the
+                # crossing falls inside, and the crossing's exact
+                # projection on it.
+                candidates: dict[int, tuple[int, tuple[float, float]]] = {}
+                already: set[int] = set()
+                blocked = False
+                for f in (i, j):
+                    ring = rings[f]
+                    found: tuple[int, tuple[float, float]] | None = None
+                    for k, (x0, y0) in enumerate(ring):
+                        if math.hypot(cx[0] - x0, cx[1] - y0) <= (
+                            _AQ_CROSSING_ON_SEGMENT_TOL_M
+                        ):
+                            already.add(f)
+                            found = None
+                            break
+                        x1, y1 = ring[(k + 1) % len(ring)]
+                        seg = _LineString([(x0, y0), (x1, y1)])
+                        if seg.length <= 1e-9:
+                            continue
+                        probe = _Point(cx)
+                        if seg.distance(probe) > (
+                            _AQ_CROSSING_ON_SEGMENT_TOL_M
+                        ):
+                            continue
+                        t = seg.project(probe) / seg.length
+                        if t <= 0.0 or t >= 1.0:
+                            continue
+                        if min(t, 1.0 - t) * seg.length < (
+                            _AQ_CROSSING_ENDPOINT_MIN_M
+                        ):
+                            _decline("crossing near vertex")
+                            blocked = True
+                        else:
+                            found = (
+                                k,
+                                (
+                                    x0 + t * (x1 - x0),
+                                    y0 + t * (y1 - y0),
+                                ),
+                            )
+                        break
+                    if blocked:
+                        break
+                    if f in already:
+                        continue
+                    if found is None:
+                        _decline("crossing not on both rings")
+                        blocked = True
+                        break
+                    candidates[f] = found
+                if blocked:
+                    continue
+                targets = [f for f in (i, j) if f in candidates]
+                if not targets:
+                    # Both facets already carry the crossing as a
+                    # vertex; the split is already in the rings.
+                    accepted_arcs.append(arc)
+                    continue
+                if len(targets) == 2:
+                    pi_pt = candidates[i][1]
+                    pj_pt = candidates[j][1]
+                    if math.hypot(
+                        pi_pt[0] - pj_pt[0], pi_pt[1] - pj_pt[1]
+                    ) > _AQ_CROSSING_ON_SEGMENT_TOL_M:
+                        _decline("ring projections disagree")
+                        continue
+                point = candidates[targets[0]][1]
+                # Apply to working rings; arbitrate per crossing:
+                # both facets' rebuilt polygons must stay valid
+                # with their areas unmoved, else the crossing is
+                # rolled back on both sides.
+                saved = {f: rings[f] for f in targets}
+                for f in targets:
+                    k = candidates[f][0]
+                    ring = list(rings[f])
+                    # The segment index was read on the working
+                    # ring; earlier insertions into OTHER segments
+                    # do not move it, and an earlier insertion into
+                    # THIS segment would have split it — in that
+                    # case the scan above already found the
+                    # sub-segment, whose index is what was read.
+                    ring.insert(k + 1, point)
+                    rings[f] = ring
+                ok = True
+                for f in targets:
+                    rebuilt = Polygon(
+                        rings[f],
+                        [
+                            [tuple(c) for c in hole.coords][:-1]
+                            for hole in polygons[f].interiors
+                        ],
+                    )
+                    if not rebuilt.is_valid or abs(
+                        rebuilt.area - polygons[f].area
+                    ) > 1e-4:
+                        ok = False
+                        break
+                if not ok:
+                    for f in targets:
+                        rings[f] = saved[f]
+                    _decline("rebuilt ring refused")
+                    continue
+                for f in targets:
+                    touched.add(f)
+                inserted.append(((i, j), point))
+                accepted_arcs.append(arc)
+    if not inserted:
+        _attempt_trace(
+            "dz-crossing vertices: no crossing inserted"
+            + (
+                "; declines: "
+                + ", ".join(
+                    f"{r} x{c}" for r, c in sorted(declines.items())
+                )
+                if declines
+                else ""
+            )
+        )
+        return polygons
+    result = list(polygons)
+    for f in touched:
+        result[f] = Polygon(
+            rings[f],
+            [
+                [tuple(c) for c in hole.coords][:-1]
+                for hole in polygons[f].interiors
+            ],
+        )
+    _attempt_trace(
+        "dz-crossing vertices shipped: "
+        f"{len(inserted)} inserted on pairs "
+        + ", ".join(
+            f"{pair} @{pt[0]:.2f},{pt[1]:.2f}"
+            for pair, pt in inserted
+        )
+        + (
+            "; declines: "
+            + ", ".join(
+                f"{r} x{c}" for r, c in sorted(declines.items())
+            )
+            if declines
+            else ""
+        )
+    )
+    return result
+
 
 def _condition_tiling_component(
     repaired: list[Polygon],
@@ -35362,6 +35767,35 @@ def _facets_from_local_points(
             unique_points,
             step_from_index=n_fitted_facets,
             curved=_an_curved,
+        )
+    # Stage AQ (fix61): collinear vertices at dz crossings — a
+    # mixed border's two stretches can only stamp their own
+    # classes when the crossing between them is a vertex of both
+    # rings (see _insert_dz_crossing_vertices). Runs after AM and
+    # AN, on the polygons about to be serialized, so neither
+    # upstream pass can remove the vertices; the insertion moves
+    # no geometry. ROOF_NO_DZ_CROSSING_VERTICES=1 is the
+    # bisection kill-switch.
+    if not os.getenv("ROOF_NO_DZ_CROSSING_VERTICES"):
+        _aq_planes = [
+            tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
+            for facet in raw_facets
+        ]
+        _aq_pitches = [
+            float(facet["pitch_degrees"]) for facet in raw_facets
+        ]
+        _aq_curved = {
+            index: facet["_surface"]
+            for index, facet in enumerate(raw_facets)
+            if facet.get("_surface") is not None
+        } or None
+        boundary_polygons = _insert_dz_crossing_vertices(
+            boundary_polygons,
+            _aq_planes,
+            _aq_pitches,
+            unique_points,
+            step_from_index=n_fitted_facets,
+            curved=_aq_curved,
         )
     # Phase 5j: _serialize_facet_boundaries pops each facet's
     # curved surface; the emitted-totals engine still needs them
