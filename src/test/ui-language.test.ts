@@ -87,6 +87,11 @@ describe("UI language table (WS5)", () => {
     expect(uiText("en", "refreshedToast")).toBe("Refreshed — everything is up to date.");
   });
 
+  it("labels the day sheet tab plainly — it is a sheet you read, not one you create", () => {
+    expect(uiText("en", "navDaySheet")).toBe("Day Sheet");
+    expect(uiText("es", "navDaySheet")).toBe("Hoja del día");
+  });
+
   it("parses only the exact value 'es' as Spanish", () => {
     expect(parseUiLanguage("es")).toBe("es");
     expect(parseUiLanguage("en")).toBe("en");
