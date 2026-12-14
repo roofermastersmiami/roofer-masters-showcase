@@ -405,9 +405,8 @@ export async function pollAnalysisJob(
   }
   if (!response.ok) return { status: response.status, job: null };
   const body: unknown = await response.json().catch(() => null);
-  const { roofAnalysisJobEnvelopeSchema, roofDetectionResponseSchema } = await import(
-    "@/lib/roof-detection"
-  );
+  const { roofAnalysisJobEnvelopeSchema, roofDetectionResponseSchema } =
+    await import("@/lib/roof-detection");
   const envelope = roofAnalysisJobEnvelopeSchema.safeParse(body);
   if (!envelope.success) return { status: response.status, job: null };
   const { result: rawResult, ...jobFields } = envelope.data;
