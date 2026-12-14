@@ -633,6 +633,17 @@ export async function roofDrawingPdf(
   const coverPhoto =
     photos.find((photo) => /aerial|exterior|property/i.test(photo.category)) ?? photos[0];
   const visualBox = { x: 0, y: 348, width: PAGE_W, height: 444 };
+  // The caption band owns the bottom 92 pt of the visual area
+  // (drawn over the picture lower down). The no-photo sketch must
+  // frame ABOVE the band: before Stage AO its box ran the full
+  // visual height, so the band sliced across the drawing — on the
+  // AU Miramar cover the drawing's southern 79 pt (the whole fan)
+  // printed dimmed behind the band and the rest sat 13 pt from
+  // the page's top edge. The photo path is unchanged: the picture
+  // itself is meant to run under the band (the title block lives
+  // on the photo by design), and the roof's placement inside the
+  // photo is roofCoverFraming's job, not this frame's.
+  const bandTop = visualBox.y + 92;
   let drewPhoto = false;
   let coverFrame: AerialOverlayFrame | null = null;
   if (coverPhoto) {
@@ -705,11 +716,15 @@ export async function roofDrawingPdf(
   }
   if (!drewPhoto) {
     // No photo: the house sketch fills the visual area, RoofSnap-diagram style.
+    // Frame: the visual area above the caption band, with a 14 pt
+    // margin on every side (26 pt at the page edges, matching the
+    // cover's other blocks) — the whole drawing inside its frame,
+    // nothing under the band.
     const sketchMap = makeMapPoint({
       x: 26,
-      y: visualBox.y + 14,
+      y: bandTop + 14,
       width: PAGE_W - 52,
-      height: visualBox.height - 28,
+      height: PAGE_H - 14 - (bandTop + 14),
     });
     drawFacetOutlines(firstPage, sketchMap, { fill: true, edgeWidth: 1.4 });
     d.planes.forEach((plane) => {
@@ -752,7 +767,6 @@ export async function roofDrawingPdf(
   // 2026-11-30): the sketch-report title, the project date, and the
   // property address live ON the picture, not below it. The address
   // appears here and nowhere else on page 1.
-  const bandTop = visualBox.y + 92;
   firstPage.drawRectangle({
     x: 0,
     y: visualBox.y,
@@ -1007,6 +1021,16 @@ export async function roofDrawingPdf(
         ridge: serviceEdges.ridge,
         hip: serviceEdges.hip,
         valley: serviceEdges.valley,
+        // Step/Wall print the service's D3 totals when it measured
+        // them. A pre-D3 drawing carries none (the schema marks the
+        // keys optional for exactly that case), so its own seam
+        // classification — the same source the diagrams draw —
+        // supplies the rows. Before Stage AO both rows were
+        // hardcoded to 0.0 ft even when the payload carried real
+        // totals (Miramar AU: step 34.3 ft in edge_lengths_lf,
+        // printed as 0.0 ft).
+        step: serviceEdges.step ?? m.edges.step,
+        wall: serviceEdges.wall ?? m.edges.wall,
       }
     : m.edges;
   const pitchChangeLf = serviceEdges ? serviceEdges.pitch_change : 0;
@@ -1152,8 +1176,8 @@ export async function roofDrawingPdf(
       ["Ridges", ft(edges.ridge)],
       ["Hips", ft(edges.hip)],
       ["Valleys", ft(edges.valley)],
-      ["Step", ft(0)],
-      ["Wall", ft(0)],
+      ["Step", ft(edges.step)],
+      ["Wall", ft(edges.wall)],
       ["Pitch change", ft(pitchChangeLf)],
       ...(coverJunctionLf > 0
         ? ([["Cover junction", ft(coverJunctionLf)]] as Array<[string, string]>)

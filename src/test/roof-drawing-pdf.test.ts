@@ -4,6 +4,7 @@ import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { detectedFacetsToDrawing, type RoofDetectionResponse } from "@/lib/roof-detection";
 import { ROOF_REPORT_THEMES, roofDrawingPdf, type RoofReportThemeId } from "@/lib/roof-drawing-pdf";
+import type { RoofDrawing } from "@/lib/roof-geometry";
 
 const origin = { lat: 25.998, lon: -80.3995 };
 const lonScale = 111320 * Math.cos((origin.lat * Math.PI) / 180) * (1 / 0.3048);
@@ -557,4 +558,215 @@ describe("diagram orientation is north-up (Fredy, 2026-12-01)", () => {
     expect(yOf("24'8\"")).toBeGreaterThan(southEaveY);
     expect(yOf("16'11\"")).toBeGreaterThan(southEaveY);
   });
+});
+
+describe("stage AO report fixes (step/wall rows, cover frame)", () => {
+  const pageItems = async (bytes: Uint8Array) => {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({
+      data: bytes,
+      isEvalSupported: false,
+    } as never).promise;
+    const pages: { str: string; x: number; y: number }[][] = [];
+    for (let index = 1; index <= doc.numPages; index++) {
+      const page = await doc.getPage(index);
+      const content = await page.getTextContent();
+      pages.push(
+        content.items.map((item) => {
+          const typed = item as { str: string; transform: number[] };
+          return { str: typed.str, x: typed.transform[4]!, y: typed.transform[5]! };
+        }),
+      );
+    }
+    return pages;
+  };
+  const renderVariant = async (edgeLengths: Record<string, number>) => {
+    const variant = {
+      ...response,
+      roof: { ...response.roof, edge_lengths_lf: edgeLengths },
+    } as unknown as RoofDetectionResponse;
+    const drawing = detectedFacetsToDrawing(variant, "Metal Roof");
+    const bytes = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      "3062 Southwest 189th Avenue, Miramar, FL 33029",
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    return { drawing, pages: await pageItems(bytes) };
+  };
+  const allText = (pages: { str: string }[][]) =>
+    pages.map((items) => items.map((item) => item.str).join(" ")).join("\n");
+
+  it("prints the service Step and Wall totals instead of the hardcoded 0.0 ft", async () => {
+    const { drawing, pages } = await renderVariant({
+      ridge: 14,
+      hip: 108,
+      valley: 0,
+      eave: 172,
+      rake: 0,
+      pitch_change: 0,
+      step: 34.3,
+      wall: 12.5,
+    });
+    expect(drawing.service_edge_lengths_lf?.step).toBe(34.3);
+    expect(drawing.service_edge_lengths_lf?.wall).toBe(12.5);
+    const text = allText(pages);
+    expect(text).toContain("Step");
+    expect(text).toContain("34.3 ft.");
+    expect(text).toContain("Wall");
+    expect(text).toContain("12.5 ft.");
+  }, 60000);
+
+  it("falls back to the drawing's own step/wall when the totals predate D3", async () => {
+    // One flat plane whose perimeter carries a 30 ft step edge and
+    // a 30 ft wall edge. With pre-D3 service totals (no step/wall
+    // keys) — and with no service totals at all — the rows must
+    // print the drawing's own 30.0 ft, not the old hardcoded 0.0.
+    const base: RoofDrawing = {
+      planes: [
+        {
+          id: "plane-1",
+          name: "Main roof",
+          points: [
+            { x: 0, y: 10, z: 0 },
+            { x: 40, y: 10, z: 0 },
+            { x: 40, y: 10, z: 30 },
+            { x: 0, y: 10, z: 30 },
+          ],
+          edges: ["eave", "step", "rake", "wall"],
+        },
+      ],
+      penetrations: [],
+      waste: 10,
+      roof_type: "Flat Roof",
+      notes: "",
+      condition: "",
+      verified: false,
+    };
+    const preD3: RoofDrawing = {
+      ...base,
+      service_edge_lengths_lf: {
+        ridge: 0,
+        hip: 0,
+        valley: 0,
+        eave: 70,
+        rake: 40,
+        pitch_change: 0,
+      },
+    };
+    for (const drawing of [preD3, base]) {
+      const bytes = await roofDrawingPdf(
+        "Sketch Report",
+        drawing,
+        "Test Customer",
+        "1 Main Street",
+        [],
+        {},
+        { theme: "roofsnap" },
+      );
+      const text = allText(await pageItems(bytes));
+      expect(text).toContain("Step");
+      expect(text).toContain("Wall");
+      // Step and Wall are both 30.0 ft of the drawing's own edges;
+      // the eave row prints the service total (70.0) when present,
+      // so count at least the two step/wall occurrences.
+      expect(text.split("30.0 ft.").length - 1).toBeGreaterThanOrEqual(2);
+    }
+  }, 60000);
+
+  it("frames the no-photo cover sketch above the caption band, in the diagrams' orientation", async () => {
+    // Per-facet pitches, so the pitch labels print in the decimal
+    // form the label matcher below looks for (the shared fixture's
+    // uniform 6/12 prints as a bare "6", indistinguishable from a
+    // page number). The converter reads ring elevations as metres
+    // over this fixture's 18 ft run, so a facet's ridge elevation
+    // is E + pitch * 0.4572, and its pitch_degrees /
+    // pitch_rise_per_12 must agree with that geometry or the
+    // converter rejects the facet as inconsistent.
+    const pitches = [5.3, 5.6, 6.2, 4.8];
+    const pitched = {
+      ...response,
+      roof: {
+        ...response.roof,
+        facets: response.roof.facets.map((f, i) => {
+          const pitch = pitches[i]!;
+          return {
+            ...f,
+            pitch_degrees: (Math.atan(pitch / 12) * 180) / Math.PI,
+            pitch_rise_per_12: pitch,
+            boundary_latlon: f.boundary_latlon.map(
+              ([lat, lon, elev]) =>
+                [lat, lon, elev === R ? E + pitch * 0.4572 : elev] as [number, number, number],
+            ),
+          };
+        }),
+      },
+    } as unknown as RoofDetectionResponse;
+    const drawing = detectedFacetsToDrawing(pitched, "Metal Roof");
+    const bytes = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      "3062 Southwest 189th Avenue, Miramar, FL 33029",
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    const pages = await pageItems(bytes);
+    const pitchLabels = (items: { str: string; x: number; y: number }[]) =>
+      items.filter((item) => /^\d\.\d$/.test(item.str));
+    const cover = pitchLabels(pages[0]!);
+    const diagram = pitchLabels(pages[1]!);
+    expect(cover.length).toBe(4);
+    expect(diagram.length).toBe(cover.length);
+    // The frame: 26 pt side margins, bottom edge 14 pt above the
+    // caption band's top (440), top edge 14 pt below the page top
+    // (792). Before Stage AO the box ran y 362..778 and this
+    // fixture's southern label printed at y ~436 — under the band.
+    for (const label of cover) {
+      expect(label.x).toBeGreaterThanOrEqual(26);
+      expect(label.x).toBeLessThanOrEqual(586);
+      expect(label.y).toBeGreaterThanOrEqual(454);
+      expect(label.y).toBeLessThanOrEqual(778);
+    }
+    // Orientation: the cover labels must be the diagram labels
+    // under a pure similarity (uniform scale, no rotation, no
+    // mirror) — the same north-up frame the aerial and the
+    // diagram pages use. Fit by facet order (both pages draw the
+    // labels in plane order).
+    const centroid = (pts: { x: number; y: number }[]) => ({
+      x: pts.reduce((sum, p) => sum + p.x, 0) / pts.length,
+      y: pts.reduce((sum, p) => sum + p.y, 0) / pts.length,
+    });
+    const ca = centroid(cover);
+    const cb = centroid(diagram);
+    let dot = 0;
+    let cross = 0;
+    let den = 0;
+    cover.forEach((p, i) => {
+      const ax = p.x - ca.x;
+      const ay = p.y - ca.y;
+      const bx = diagram[i]!.x - cb.x;
+      const by = diagram[i]!.y - cb.y;
+      dot += ax * bx + ay * by;
+      cross += ax * by - ay * bx;
+      den += ax * ax + ay * ay;
+    });
+    const rotationDeg = (Math.atan2(cross, dot) * 180) / Math.PI;
+    const scale = Math.hypot(dot, cross) / den;
+    expect(Math.abs(rotationDeg)).toBeLessThan(1);
+    expect(scale).toBeGreaterThan(0);
+    const cos = Math.cos((rotationDeg * Math.PI) / 180);
+    const sin = Math.sin((rotationDeg * Math.PI) / 180);
+    for (let i = 0; i < cover.length; i++) {
+      const ax = cover[i]!.x - ca.x;
+      const ay = cover[i]!.y - ca.y;
+      const px = cb.x + scale * (cos * ax - sin * ay);
+      const py = cb.y + scale * (sin * ax + cos * ay);
+      expect(Math.hypot(px - diagram[i]!.x, py - diagram[i]!.y)).toBeLessThan(2);
+    }
+  }, 60000);
 });
