@@ -24856,20 +24856,29 @@ def _insert_dz_crossing_vertices_impl(
 
     Eligibility is deliberately narrow, and the narrowness is
     measured, not cautious: a pair qualifies only when its whole
-    border is ONE boundary-graph chain of exactly two vertices —
-    one straight segment. On such a chain the insertion is
-    provably neutral for the D6 seam ruler: the ruler scores the
-    chain's polyline (unchanged by a collinear vertex), and its
-    per-segment rescue, which a second segment newly engages,
-    can only acquit the chain or leave its whole-chain score
-    standing. On a multi-segment chain there is no such
-    guarantee — the rescue's per-segment support fits are
-    length-sensitive, and splitting a rescued segment can break
-    its rescue: measured at Weston (1,2) and SW302 (1,2)/(1,4),
-    where insertions on staircase borders flipped drawing_ready
-    off with the geometry (areas, symdiff) unchanged. Those
-    borders keep AP's single-stamp booking; their mixed runs
-    still split in the totals frame only.
+    border is ONE boundary-graph chain. At Stage AQ the chain
+    also had to be exactly two vertices — one straight segment —
+    because the D6 ruler's per-segment rescue was
+    length-sensitive and splitting a rescued segment broke its
+    rescue (Weston (1,2) and SW302 (1,2)/(1,4) flipped
+    drawing_ready off with the geometry unchanged). Stage AS
+    (fix63) removed that sensitivity at the ruler: the
+    whole-chain score samples the chain's path (unchanged by a
+    collinear vertex), the Stage E rescue scores the chain by
+    its maximal straight legs — a partition of the path a
+    collinear vertex can neither split nor merge (see
+    _seam_chain_legs) — with each leg's support evidence
+    gathered over the leg's whole stretch, and
+    _support_boundary_line's pre-fit outlier retry removed the
+    TLS isotropy cliff that made a leg's fit a coin flip on the
+    payload's rounding. The vertex-count restriction is
+    therefore lifted: a single chain of any length qualifies.
+    Multi-CHAIN pairs still decline — the crossings are
+    arbitrated per chain against both rings, and a pair whose
+    border runs in several stretches is judged jointly in the
+    totals frame; that conservatism is AQ's, unchanged.
+    Kill-switch: ROOF_DZ_CROSSING_SINGLE_SEGMENT_ONLY=1 restores
+    AQ's two-vertex restriction.
 
     Facets carrying interior rings (an island facet's host) are
     in scope: only the exterior ring is rewritten and the
@@ -24878,7 +24887,7 @@ def _insert_dz_crossing_vertices_impl(
     machinery reads Polygons.
 
     Declines (each traced): a pair whose border is not a single
-    straight segment (above); a crossing within
+    chain (above); a crossing within
     _AQ_CROSSING_ENDPOINT_MIN_M of the split segment's endpoints
     (the vertex there already carries the split, to that
     accuracy); a crossing within _AQ_CROSSING_SPACING_M of an
@@ -24958,9 +24967,15 @@ def _insert_dz_crossing_vertices_impl(
     for pair in sorted(eligible, key=lambda p: sorted(p)):
         i, j = sorted(pair)
         pair_chains = by_pair.get(pair, [])
-        if len(pair_chains) != 1 or len(pair_chains[0]["verts"]) != 2:
+        if len(pair_chains) != 1 or len(pair_chains[0]["verts"]) < 2:
             if pair_chains:
-                _decline("border not a single straight segment")
+                _decline("border not a single chain")
+            continue
+        if (
+            os.getenv("ROOF_DZ_CROSSING_SINGLE_SEGMENT_ONLY") == "1"
+            and len(pair_chains[0]["verts"]) != 2
+        ):
+            _decline("border not a single straight segment")
             continue
         for chain in pair_chains:
             verts = [tuple(v) for v in chain["verts"]]
@@ -32683,6 +32698,19 @@ _DRAWING_QUALITY_PAIR_MAJORITY_MIN = 0.8  # a chain is re-paired to
 # its length-majority adjacency pair only when that pair separates
 # it along at least this share of its length (see the pairing
 # resolution in _drawing_quality_measured)
+_SEG_RESCUE_LEG_JOIN_MAX_DEG = 5.0  # Stage AS (fix63): the Stage E
+# segment rescue scores a bent chain by its maximal straight LEGS
+# (see _seam_chain_legs); two consecutive segments belong to one
+# leg when the direction change at their shared vertex is within
+# this angle. The bound is set by the payload serialization, not
+# by any house: a vertex inserted on a segment in the local frame
+# ships rounded to 7 dp lat/lon (~0.75 cm worst-case round-trip)
+# and Stage AQ's endpoint floor keeps the pieces it bounds at
+# >= 0.20 m, so a shipped collinear vertex's direction change
+# stays under ~4.3 degrees; 5 degrees clears it with margin,
+# while the genuine bends on the validation set's named chains
+# measure 15.6 degrees and up (Stage AS chain census,
+# pro-comparison-fix63).
 
 
 def _drawing_quality(
@@ -33179,7 +33207,47 @@ def _support_boundary_line(
             pts = kept
     line = _tls_line(pts)
     if line is None:
-        return None
+        # Stage AS (fix63): the TLS isotropy refusal is a cliff,
+        # and a crease set carrying genuine outliers can sit
+        # within a millimetre of it — so the same seam, its
+        # support fit recomputed from a subdivided polyline
+        # (identical evidence; the crease points shift by the
+        # payload's rounding), can fall on the far side and lose
+        # its support line outright. Measured at SW302's (1, 4):
+        # the un-subdivided set's contaminated first fit passes
+        # the guard and the outlier trim below cleans it to the
+        # seam's line, while the subdivided set's first fit
+        # refuses and nothing is rescued. Give that same outlier
+        # discipline a pre-fit form: drop the crease point
+        # farthest from the median axis (the pre-trim's own
+        # fit-independent reference — the line through the
+        # points' component-wise median parallel to the drawn
+        # chain's chord) and retry, down to the minimum bin
+        # count. The isotropy guard itself is untouched: a
+        # genuinely bent or blob-like crease set still refuses,
+        # because the retries only ever remove the points the
+        # median axis already condemns, and what survives must
+        # still determine a line under the same guard.
+        chord_x = verts[-1][0] - verts[0][0]
+        chord_y = verts[-1][1] - verts[0][1]
+        chord_n = math.hypot(chord_x, chord_y)
+        while line is None and len(pts) > _FUSED_SUPPORT_MIN_BINS:
+            if chord_n <= 1e-9:
+                break
+            med_x = float(np.median([p[0] for p in pts]))
+            med_y = float(np.median([p[1] for p in pts]))
+            anx, any_ = -chord_y / chord_n, chord_x / chord_n
+            dists = [
+                abs((p[0] - med_x) * anx + (p[1] - med_y) * any_)
+                for p in pts
+            ]
+            worst = int(np.argmax(dists))
+            if dists[worst] <= 1e-12:
+                break
+            pts = pts[:worst] + pts[worst + 1:]
+            line = _tls_line(pts)
+        if line is None:
+            return None
     # Outlier trim (Stage G): with corner leverage removed above,
     # drop any remaining worst point while it sits beyond the D6
     # gate from the fit and refit; the line must still be carried
@@ -33517,6 +33585,145 @@ def _phantom_border_verdict(
         if both_sides:
             return True
     return False
+
+
+def _seam_chain_legs(
+    verts: list[tuple[float, float]],
+) -> list[list[tuple[float, float]]]:
+    """Maximal straight legs of a seam chain (Stage AS, fix63):
+    consecutive segments joined at a vertex belong to one leg
+    when the direction change at the vertex is within
+    _SEG_RESCUE_LEG_JOIN_MAX_DEG. The partition is a property of
+    the chain's PATH, not of its vertex placement: a vertex
+    inserted exactly on a segment has direction change zero
+    there and leaves every other vertex's direction change
+    unchanged, so subdividing a segment can neither split nor
+    merge a leg. (The Stage E rescue it feeds used to score each
+    segment against a support line fit to that segment alone —
+    and _support_boundary_line is anchored at its polyline's own
+    start: its bins, its vote floor and its fits are computed
+    from the stretch it is handed, so a split segment's pieces
+    drew different evidence from the same seam and a rescued
+    chain could lose its rescue to a collinear vertex. Measured
+    at Stage AQ: Weston's (1, 2) pair score 0.210 -> 1.081 under
+    subdivision, SW302's (0, 2) 0.263 -> 0.354 and (1, 4)
+    0.222 -> 0.624, rescues lost, geometry unchanged.)"""
+    if len(verts) <= 2:
+        return [list(verts)]
+    cos_min = math.cos(math.radians(_SEG_RESCUE_LEG_JOIN_MAX_DEG))
+    legs: list[list[tuple[float, float]]] = [[verts[0], verts[1]]]
+    for k in range(1, len(verts) - 1):
+        ax = verts[k][0] - verts[k - 1][0]
+        ay = verts[k][1] - verts[k - 1][1]
+        bx = verts[k + 1][0] - verts[k][0]
+        by = verts[k + 1][1] - verts[k][1]
+        na = math.hypot(ax, ay)
+        nb = math.hypot(bx, by)
+        if na <= 1e-9 or nb <= 1e-9:
+            # A degenerate segment carries no direction; the
+            # vertex rides with the current leg.
+            legs[-1].append(verts[k + 1])
+            continue
+        if (ax * bx + ay * by) / (na * nb) >= cos_min:
+            legs[-1].append(verts[k + 1])
+        else:
+            legs.append([verts[k], verts[k + 1]])
+    return legs
+
+
+def _segment_rescue(
+    line: tuple[float, float, float],
+    verts: list[tuple[float, float]],
+    points: np.ndarray,
+    polygons: list[Polygon],
+    planes: list[tuple[float, float, float]],
+    i: int,
+    j: int,
+    per_segment: bool = False,
+) -> tuple[float, float] | None:
+    """Stage E's bent-chain rescue, scored per straight LEG
+    (Stage AS, fix63): each unit — a leg, or a single segment
+    under the per-segment A/B form — is scored against the raw
+    intersection line, then against its own support line's fused
+    reference under the whole-chain rescue's engagement rules
+    (the support line must first beat the raw line on the unit;
+    the blend must exist; the support-only fallback needs the
+    two rulers irreconcilable and the unit within the gate of
+    the support line), and a unit no support line can be fit to
+    that sits at least _DZ_STEP_LINE_MIN_DIST_M from the line at
+    every sample is a junction stretch, excluded from the score
+    (Stage U). Returns the worst unit's (mean, max) when every
+    non-excluded unit passes the 0.30 m gate, else None. The
+    gate value and every engagement rule are Stage E's; what
+    Stage AS changes is only the unit the support evidence is
+    gathered over — a leg's fit is computed once, from the leg's
+    whole stretch, so the same physical seam draws the same
+    bins, the same vote floor and the same fit however its
+    vertices are placed."""
+    units = (
+        [[a, b] for a, b in zip(verts, verts[1:])]
+        if per_segment
+        else _seam_chain_legs(verts)
+    )
+    worst_mean = 0.0
+    worst_max = 0.0
+    for unit in units:
+        if LineString(unit).length <= 1e-9:
+            continue
+        s_mean, s_max = _line_deviation(line, unit)
+        if s_mean > _DRAWING_QUALITY_SEAM_GATE_M:
+            s_support = _support_boundary_line(
+                points, polygons, planes, i, j, unit
+            )
+            if s_support is not None:
+                sup_mean, sup_max = _line_deviation(s_support[0], unit)
+                _ctrace("dq seg rescue", (i, j),
+                        "raw", round(s_mean, 3),
+                        "sup", round(sup_mean, 3))
+                if sup_mean < s_mean:
+                    s_fused = _fused_seam_reference(
+                        planes[i], planes[j], line, s_support[0]
+                    )
+                    _ctrace("dq seg fused", (i, j),
+                            "None" if s_fused is None else
+                            round(_line_deviation(
+                                s_fused, unit)[0], 3))
+                    if s_fused is not None:
+                        s_mean, s_max = _line_deviation(
+                            s_fused, unit
+                        )
+                    elif (
+                        sup_mean <= _DRAWING_QUALITY_SEAM_GATE_M
+                        and _seam_lines_irreconcilable(
+                            line, s_support[0]
+                        )
+                    ):
+                        # Support-only fallback (Stage G): see
+                        # the whole-chain site in
+                        # _drawing_quality_measured.
+                        s_mean, s_max = sup_mean, sup_max
+                        _ctrace("dq seg sup-only", (i, j),
+                                round(s_mean, 3))
+            elif (
+                _min_line_distance(line, unit)
+                >= _DZ_STEP_LINE_MIN_DIST_M
+            ):
+                # Stage U junction stretch, unit form: not a
+                # seam stretch of this pair (see the Stage E
+                # note in _drawing_quality_measured) — excluded
+                # from the chain's seam score, neither acquitting
+                # nor vetoing.
+                _ctrace("dq seg junction", (i, j), unit,
+                        "min-dist",
+                        round(_min_line_distance(line, unit), 3))
+                continue
+        _ctrace("dq seg", (i, j), unit,
+                "mean", round(s_mean, 3))
+        if s_mean > _DRAWING_QUALITY_SEAM_GATE_M:
+            return None
+        worst_mean = max(worst_mean, s_mean)
+        worst_max = max(worst_max, s_max)
+    return worst_mean, worst_max
 
 
 def _line_deviation(
@@ -33957,108 +34164,36 @@ def _drawing_quality_measured(
         # support fit refuses by its own isotropy guard, so no single
         # support line can exist and the fused rescue can never engage.
         # When the whole-chain score still fails and the chain has an
-        # interior vertex, score each straight segment against its own
-        # reference — the same raw line, the same per-segment fused
-        # rescue under the same engagement rules, the same 0.30 m gate.
-        # The chain is acquitted only when EVERY segment passes; the
-        # recorded deviation is the worst segment's. A chain the
-        # one-line rulers already acquit is never rescored, so this
-        # can only acquit bent chains whose every leg sits on its own
-        # seam evidence — it cannot loosen any straight chain's score.
+        # interior vertex, score each straight leg against its own
+        # reference — the same raw line, the same fused rescue under
+        # the same engagement rules, the same 0.30 m gate (see
+        # _segment_rescue). The chain is acquitted only when EVERY leg
+        # passes; the recorded deviation is the worst leg's. A chain
+        # the one-line rulers already acquit is never rescored, so
+        # this can only acquit bent chains whose every leg sits on its
+        # own seam evidence — it cannot loosen any straight chain's
+        # score.
+        # Stage AS (fix63): the rescue's unit is the LEG, not the
+        # segment — the per-segment support fits Stage E shipped were
+        # length-sensitive, and a collinear vertex inserted at a dz
+        # crossing (Stage AQ) broke rescues on geometry provably
+        # unchanged (Weston (1,2): pair score 0.210 -> 1.081 under
+        # subdivision). ROOF_SEG_RESCUE_PER_SEGMENT=1 restores the
+        # per-segment unit for A/B attribution.
         if (
             mean_dev > _DRAWING_QUALITY_SEAM_GATE_M
             and len(verts) > 2
             and points is not None
             and len(points)
         ):
-            seg_worst_mean = 0.0
-            seg_worst_max = 0.0
-            seg_ok = True
-            for v0, v1 in zip(verts, verts[1:]):
-                seg_verts = [v0, v1]
-                if LineString(seg_verts).length <= 1e-9:
-                    continue
-                s_mean, s_max = _line_deviation(line, seg_verts)
-                if s_mean > _DRAWING_QUALITY_SEAM_GATE_M:
-                    s_support = _support_boundary_line(
-                        points, polygons, planes, i, j, seg_verts
-                    )
-                    if s_support is not None:
-                        sup_mean, sup_max = _line_deviation(
-                            s_support[0], seg_verts
-                        )
-                        _ctrace("dq seg rescue", (i, j),
-                                "raw", round(s_mean, 3),
-                                "sup", round(sup_mean, 3))
-                        if sup_mean < s_mean:
-                            s_fused = _fused_seam_reference(
-                                planes[i], planes[j], line, s_support[0]
-                            )
-                            _ctrace("dq seg fused", (i, j),
-                                    "None" if s_fused is None else
-                                    round(_line_deviation(
-                                        s_fused, seg_verts)[0], 3))
-                            if s_fused is not None:
-                                s_mean, s_max = _line_deviation(
-                                    s_fused, seg_verts
-                                )
-                            elif (
-                                sup_mean
-                                <= _DRAWING_QUALITY_SEAM_GATE_M
-                                and _seam_lines_irreconcilable(
-                                    line, s_support[0]
-                                )
-                            ):
-                                # Support-only fallback (Stage G):
-                                # see the whole-chain site above.
-                                s_mean, s_max = sup_mean, sup_max
-                                _ctrace("dq seg sup-only", (i, j),
-                                        round(s_mean, 3))
-                    elif (
-                        _min_line_distance(line, seg_verts)
-                        >= _DZ_STEP_LINE_MIN_DIST_M
-                    ):
-                        # Stage U (fix40): a JUNCTION STRETCH is
-                        # not a seam segment of this pair. The
-                        # segment sits at least
-                        # _DZ_STEP_LINE_MIN_DIST_M from the pair's
-                        # intersection line at EVERY sample — the
-                        # Dz verdict's own premise that the two
-                        # planes never meet along it — and no
-                        # support line can be fit to it (the
-                        # points mark no crease there). It entered
-                        # the chain only because a ring rebuild
-                        # re-derived this facet's border through
-                        # the junction vertex, absorbing a stretch
-                        # the tiling's own graph keeps as a
-                        # separate singleton chain. Measured at
-                        # SW302's (0,2): the closing segment
-                        # (6.94,-1.05)->(6.19,-1.26) sits
-                        # 1.127-1.523 m from the line with no
-                        # support line, while the genuine seam
-                        # segment beside it comes within 0.589 m
-                        # AND carries a support line — both tests
-                        # separate them. The stretch is excluded
-                        # from the chain's seam score (it neither
-                        # acquits nor vetoes); the gate, the
-                        # rulers and every other segment's scoring
-                        # are untouched.
-                        _ctrace("dq seg junction", (i, j), seg_verts,
-                                "min-dist",
-                                round(_min_line_distance(
-                                    line, seg_verts), 3))
-                        continue
-                _ctrace("dq seg", (i, j), seg_verts,
-                        "mean", round(s_mean, 3))
-                if s_mean > _DRAWING_QUALITY_SEAM_GATE_M:
-                    seg_ok = False
-                    seg_worst_mean = max(seg_worst_mean, s_mean)
-                    break
-                seg_worst_mean = max(seg_worst_mean, s_mean)
-                seg_worst_max = max(seg_worst_max, s_max)
-            if seg_ok:
-                mean_dev = seg_worst_mean
-                max_dev = seg_worst_max
+            _rescued = _segment_rescue(
+                line, verts, points, polygons, planes, i, j,
+                per_segment=(
+                    os.getenv("ROOF_SEG_RESCUE_PER_SEGMENT") == "1"
+                ),
+            )
+            if _rescued is not None:
+                mean_dev, max_dev = _rescued
                 segment_rescued_chains += 1
         if (
             mean_dev > _DRAWING_QUALITY_SEAM_GATE_M
