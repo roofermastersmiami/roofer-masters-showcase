@@ -5075,6 +5075,36 @@ def _compose_conditioned_tiling_inner(
     current_scores = after
     for _round in range(10):
         worse = _seam_pair_worsenings(before, current_scores)
+        # Stage AR: a pair whose border the conditioned rebuild
+        # erased entirely never appears in the rebuild's score
+        # map, and _seam_pair_worsenings iterates the rebuild's
+        # pairs — so an erased border is invisible here and its
+        # contested ground ships re-dealt unjudged (Miramar
+        # (3,12): the rebuild erased the pair's border and dealt
+        # a strip of facet 12's corridor points to facet 3; the
+        # pair was condemned by nobody because it was scored by
+        # nobody). A vanished pair that stood over the seam
+        # gate in the input is condemned like any other
+        # worsened pair — its contested strips revert to the
+        # input assignment with the rest, and the pair re-enters
+        # the score map at its input reading, which is not a
+        # worsening. Vanished pairs at or under the gate stay
+        # the rebuild's business: their frontages are judged
+        # through the surviving pairs, as before. A vanished
+        # pair is condemned once — after its strips revert it
+        # leaves this set (the `reverted` test below), so it
+        # never climbs the splice/facet ladder on the scorer's
+        # blindness alone.
+        worse = sorted(set(worse) | {
+            pair
+            for pair, score in before.items()
+            if pair not in current_scores
+            and score > _DRAWING_QUALITY_SEAM_GATE_M
+            and pair not in reverted
+            and pair[0] not in reverted_facets
+            and pair[1] not in reverted_facets
+            and (pair in inter or (pair[1], pair[0]) in inter)
+        })
         new_pairs = {
             pair
             for pair in worse
@@ -6285,10 +6315,30 @@ def _condition_polygons_for_emission(
                         curved=seam_guard.get("curved"),
                     )
                     _worse = _seam_pair_worsenings(_before, _after)
-                    if not _worse:
+                    # Stage AR: a pair whose border the rebuild
+                    # erased entirely is absent from _after, so
+                    # the worsenings test cannot see it. An
+                    # erased pair that stood over the gate in the
+                    # input is a refusal on the same terms — its
+                    # frontage was re-dealt unjudged — and the
+                    # composition below arbitrates it (see the
+                    # vanished-pair condemnation there).
+                    _vanished = [
+                        _p for _p, _s in _before.items()
+                        if _p not in _after
+                        and _s > _DRAWING_QUALITY_SEAM_GATE_M
+                    ]
+                    if not _worse and not _vanished:
                         return (
                             _shared_edge_extract_verified(tiling)
                             or tiling
+                        )
+                    if _vanished:
+                        _attempt_trace(
+                            "emission conditioning erased "
+                            "over-gate pair borders (pairs "
+                            f"{[(p, round(_before[p], 3)) for p in _vanished]}); "
+                            "the composition arbitrates them"
                         )
                     _attempt_trace(
                         "emission conditioning refused by the "
