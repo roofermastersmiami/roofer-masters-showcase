@@ -5299,6 +5299,11 @@ def _site_stamp_totals(
         polygons, planes, pitches, outline, curved=curved,
         step_from_index=step_from_index, points=points,
         segment_overrides_out=segment_overrides,
+        # Stage AP: the chain choice is a GEOMETRY decision,
+        # judged on the pre-AP totals; AP's mixed-border
+        # reclassification applies to the shipped totals only
+        # and must not re-select the tiling it classifies.
+        dz_split=False,
     )
     pair_classes_t = {
         tuple(sorted(pair)): cls for pair, cls in pair_classes.items()
@@ -15518,6 +15523,7 @@ def _classify_pair_local_chord(
     plane_j: tuple[float, float, float],
     pitch_j: float,
     allow_step: bool = True,
+    anchor: tuple[float, float] | None = None,
 ) -> str | None:
     """Classify a facet pair's shared edge with a LOCAL chord test
     (the Phase 1 prototype's classify_pair_local): the seam itself
@@ -15572,6 +15578,17 @@ def _classify_pair_local_chord(
     nx, ny = la / norm, lb / norm
     (x0, y0), (x1, y1) = seam.coords[0], seam.coords[-1]
     mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    if anchor is not None:
+        # Stage AP: judge the chord AT the anchor's stretch of
+        # the intersection line instead of the span midpoint.
+        # The span midpoint of a MIXED border (part meeting, part
+        # offset — the surfaces only touch along part of it) can
+        # sit on the offset stretch, where the probes step into
+        # air and the verdict collapses to pitch_change by
+        # construction; the anchor (projected onto the line)
+        # evaluates the stretch the caller is actually judging.
+        _d = (anchor[0] - mx) * nx + (anchor[1] - my) * ny
+        mx, my = anchor[0] - _d * nx, anchor[1] - _d * ny
     edge_z = plane_i[0] * mx + plane_i[1] * my + plane_i[2]
     chord = 0.0
     for geom, plane in ((geom_i, plane_i), (geom_j, plane_j)):
@@ -16353,6 +16370,7 @@ def _classify_emitted_pair(
     plane_j: tuple[float, float, float],
     pitch_j: float,
     allow_step: bool = True,
+    anchor: tuple[float, float] | None = None,
 ) -> str | None:
     """The single geometric classifier for a SHIPPED seam (5j/P3).
 
@@ -16385,6 +16403,7 @@ def _classify_emitted_pair(
     base = _classify_pair_local_chord(
         geom_i, plane_i, pitch_i, geom_j, plane_j, pitch_j,
         allow_step=False,
+        anchor=anchor,
     )
     if base != "valley":
         return base
@@ -16403,6 +16422,12 @@ def _classify_emitted_pair(
     la, lb, lc = line
     norm = math.hypot(la, lb)
     nx, ny = la / norm, lb / norm
+    if anchor is not None:
+        # Stage AP: judge the drainage at the anchored stretch
+        # (see _classify_pair_local_chord); the slope-along peak
+        # test below still spans the whole seam.
+        _d = (anchor[0] - mx) * nx + (anchor[1] - my) * ny
+        mx, my = anchor[0] - _d * nx, anchor[1] - _d * ny
     flows: list[float] = []
     for geom, plane in ((geom_i, plane_i), (geom_j, plane_j)):
         inside = _facet_side_sign(geom, mx, my, nx, ny)
@@ -16682,6 +16707,7 @@ def _emitted_edge_totals(
     step_from_index: int | None = None,
     points: np.ndarray | None = None,
     segment_overrides_out: list | None = None,
+    dz_split: bool = True,
 ) -> tuple[dict[str, float], dict[frozenset, str]]:
     """Edge totals measured on the EMITTED rings (Phase 5j).
 
@@ -16846,8 +16872,10 @@ def _emitted_edge_totals(
     # classified segments' sums.
     run_classes: dict[tuple[frozenset, int], str] = {}
     pair_runs: dict[frozenset, list[Any]] = {}
+    dz_mixed_pairs: set[frozenset] = set()
     if points is not None:
         from shapely.geometry import LineString as _LineString
+        from shapely.geometry import Point as _Point
 
         for pair, chains in by_pair.items():
             if pair_classes.get(pair) not in (
@@ -16856,45 +16884,77 @@ def _emitted_edge_totals(
             ):
                 continue
             i, j = sorted(pair)
-            runs: list[Any] = []
+            # Stage AP (fix60): each chain is FIRST split at the
+            # crossings of the pair's |dz| profile (see
+            # _dz_split_run) — a border can pinch from offset to
+            # meeting along a single straight stretch, with no
+            # corner for the Stage H split below to find — and
+            # each resulting piece is then corner-split exactly
+            # as Stage H splits chains. A chain whose profile
+            # never straddles the bar yields one "uniform" piece
+            # whose corner-split is byte-identical to the
+            # pre-AP runs. Kill-switch: ROOF_NO_DZ_SPLIT_RUNS=1.
+            sub_runs: list[tuple[Any, str, Any]] = []
             for chain in chains:
-                verts = [tuple(v) for v in chain["verts"]]
-                # Split at corners, measured against the RUN's
-                # heading, not the previous segment: the shipped
-                # rings are densified, so a corner is rounded over
-                # several vertices that each turn a few degrees —
-                # a per-vertex bend test never fires and the whole
-                # chain judges as one run (Weston's V shipped that
-                # way: leg verdicts diluted below the run rule).
-                # A vertex whose outgoing segment deviates more
-                # than 20 degrees from the run's first-segment
-                # heading ends the run there.
-                start = 0
-                ref: tuple[float, float] | None = None
-                for vi in range(1, len(verts) - 1):
-                    if ref is None:
-                        rx = verts[start + 1][0] - verts[start][0]
-                        ry = verts[start + 1][1] - verts[start][1]
-                        rl = math.hypot(rx, ry)
-                        if rl <= 1e-9:
-                            continue
-                        ref = (rx / rl, ry / rl)
-                    bx = verts[vi + 1][0] - verts[vi][0]
-                    by = verts[vi + 1][1] - verts[vi][1]
-                    lb_ = math.hypot(bx, by)
-                    if lb_ <= 1e-9:
-                        continue
-                    cosang = max(
-                        -1.0,
-                        min(1.0, (ref[0] * bx + ref[1] * by) / lb_),
+                chain_verts = [tuple(v) for v in chain["verts"]]
+                if not dz_split or os.environ.get(
+                    "ROOF_NO_DZ_SPLIT_RUNS"
+                ) == "1":
+                    chain_pieces = [
+                        (_LineString(chain_verts), "uniform", None)
+                    ]
+                else:
+                    chain_pieces = _dz_split_run(
+                        _LineString(chain_verts),
+                        plane_models[i], plane_models[j],
                     )
-                    if math.degrees(math.acos(cosang)) > 20.0:
-                        runs.append(_LineString(verts[start:vi + 1]))
-                        start = vi
-                        ref = None
-                runs.append(_LineString(verts[start:]))
-            pair_runs[pair] = runs
-            for run_idx, run in enumerate(runs):
+                for piece_geom, piece_tag, piece_anchor in chain_pieces:
+                    verts = [tuple(c) for c in piece_geom.coords]
+                    # Split at corners, measured against the RUN's
+                    # heading, not the previous segment: the shipped
+                    # rings are densified, so a corner is rounded over
+                    # several vertices that each turn a few degrees —
+                    # a per-vertex bend test never fires and the whole
+                    # chain judges as one run (Weston's V shipped that
+                    # way: leg verdicts diluted below the run rule).
+                    # A vertex whose outgoing segment deviates more
+                    # than 20 degrees from the run's first-segment
+                    # heading ends the run there.
+                    start = 0
+                    ref: tuple[float, float] | None = None
+                    for vi in range(1, len(verts) - 1):
+                        if ref is None:
+                            rx = verts[start + 1][0] - verts[start][0]
+                            ry = verts[start + 1][1] - verts[start][1]
+                            rl = math.hypot(rx, ry)
+                            if rl <= 1e-9:
+                                continue
+                            ref = (rx / rl, ry / rl)
+                        bx = verts[vi + 1][0] - verts[vi][0]
+                        by = verts[vi + 1][1] - verts[vi][1]
+                        lb_ = math.hypot(bx, by)
+                        if lb_ <= 1e-9:
+                            continue
+                        cosang = max(
+                            -1.0,
+                            min(1.0, (ref[0] * bx + ref[1] * by) / lb_),
+                        )
+                        if math.degrees(math.acos(cosang)) > 20.0:
+                            sub_runs.append((
+                                _LineString(verts[start:vi + 1]),
+                                piece_tag, piece_anchor,
+                            ))
+                            start = vi
+                            ref = None
+                    sub_runs.append((
+                        _LineString(verts[start:]),
+                        piece_tag, piece_anchor,
+                    ))
+            pair_mixed = any(tag != "uniform" for _g, tag, _a in sub_runs)
+            if pair_mixed:
+                dz_mixed_pairs.add(pair)
+            pair_runs[pair] = [geom for geom, _tag, _a in sub_runs]
+            for run_idx, (run, run_tag, run_anchor) in enumerate(sub_runs):
                 if run.length < _GRAPH_MIN_SEAM_M:
                     continue
                 if _phantom_border_verdict(
@@ -16905,11 +16965,45 @@ def _emitted_edge_totals(
                 elif _dz_step_verdict(
                     polygons[i], plane_models[i],
                     polygons[j], plane_models[j], points, border=run,
+                    dz_bounded=(run_tag == "offset"),
                 ):
                     run_classes[(pair, run_idx)] = _step_pair_class(
                         polygons[i], plane_models[i],
                         polygons[j], plane_models[j],
                     )
+                elif (
+                    pair_mixed
+                    and run_tag == "meeting"
+                    and run_anchor is not None
+                    and pair_classes[pair]
+                    in ("pitch_change", "cover_junction")
+                    and run.distance(_Point(run_anchor[0], run_anchor[1]))
+                    <= 0.05
+                ):
+                    # Stage AP: the meeting stretch of a mixed
+                    # border whose pair verdict collapsed to
+                    # pitch_change / cover_junction — the collapse
+                    # the span-midpoint pathology produces when the
+                    # midpoint sits on the offset stretch. The
+                    # stretch is re-judged where the border and
+                    # the crease agree (the piece's own closest-
+                    # approach anchor). A pair that already read a
+                    # crease class (hip/ridge/valley) at its span
+                    # midpoint is NOT re-judged: its probes found
+                    # the crease, and the pair verdict stands.
+                    # Abstention (None) keeps the pair class.
+                    anchored = _classify_emitted_pair(
+                        polygons[i], plane_models[i], pitches[i],
+                        polygons[j], plane_models[j], pitches[j],
+                        allow_step=False,
+                        anchor=run_anchor,
+                    )
+                    if anchored is not None and anchored != pair_classes[pair]:
+                        run_classes[(pair, run_idx)] = anchored
+                        _ctrace(
+                            "ap anchored run", tuple(sorted(pair)),
+                            run_idx, pair_classes[pair], "->", anchored,
+                        )
             if segment_overrides_out is not None:
                 for (p, run_idx), cls in run_classes.items():
                     if p == pair and cls != pair_classes[pair]:
@@ -16967,6 +17061,48 @@ def _emitted_edge_totals(
                 + _side_dz(j, surf_j, x0, y0, x1, y1)
             ) / 2.0
             length_m = math.hypot(math.hypot(x1 - x0, y1 - y0), dz)
+            if pair in dz_mixed_pairs and pair_runs.get(pair):
+                # Stage AP: a dz-split point is not a ring
+                # vertex, so a ring segment can SPAN two pieces
+                # of a mixed pair; the midpoint probe in
+                # _run_index would hand the whole segment to the
+                # piece holding its midpoint. Apportion the
+                # segment's length across the pieces by projected
+                # overlap instead: each piece's share is the
+                # length of the segment's projection interval on
+                # that piece (the 3D length scales with the plan
+                # fraction — dz is linear along the segment for
+                # planar facets). The split points are properties
+                # of the pair's border, so both facets' sides
+                # apportion identically and the min-side seam
+                # rule conserves the border's length. Falls back
+                # to the midpoint attribution when the pieces do
+                # not cover the segment (geometry mismatch).
+                # (Projected intervals, not line intersection:
+                # two nearly-collinear lines intersect at points
+                # under exact predicates even when they overlap
+                # for metres.)
+                from shapely.geometry import LineString as _SegLine
+                from shapely.geometry import Point as _SegPoint
+
+                seg_line = _SegLine([(x0, y0), (x1, y1)])
+                seg_len = seg_line.length
+                shares: list[tuple[int, float]] = []
+                if seg_len > 1e-9:
+                    for r_idx, r_geom in enumerate(pair_runs[pair]):
+                        if r_geom.distance(seg_line) > 0.05:
+                            continue
+                        pa = r_geom.project(_SegPoint(x0, y0))
+                        pb = r_geom.project(_SegPoint(x1, y1))
+                        lo, hi = min(pa, pb), max(pa, pb)
+                        ov = min(hi, r_geom.length) - max(lo, 0.0)
+                        if ov > 0.01 * seg_len:
+                            shares.append((r_idx, ov / seg_len))
+                if shares and sum(f for _r, f in shares) >= 0.9:
+                    for r_idx, frac in shares:
+                        sides = side_lengths.setdefault((pair, r_idx), {})
+                        sides[i] = sides.get(i, 0.0) + length_m * frac
+                    continue
             group = (pair, _run_index(pair, x0, y0, x1, y1))
             sides = side_lengths.setdefault(group, {})
             sides[i] = sides.get(i, 0.0) + length_m
@@ -17555,6 +17691,46 @@ def _emitted_totals_and_classes(
         curved = {
             i: surf for i, surf in enumerate(surfaces) if surf is not None
         } or None
+        if os.getenv("ROOF_TOTALS_DUMP_DIR"):
+            # Stage AP diagnosis: capture the shipped totals'
+            # exact inputs (post-straighten, post-placement
+            # polygons) so a classification can be replayed
+            # offline (the Stage AM/AN dump precedents). JSON,
+            # not pickle: the replay must load it without
+            # executing anything.
+            try:
+                import json
+
+                dump_dir = os.environ["ROOF_TOTALS_DUMP_DIR"]
+                os.makedirs(dump_dir, exist_ok=True)
+                tag = f"{len(os.listdir(dump_dir)):03d}"
+                pts = points
+                if pts is not None and hasattr(pts, "tolist"):
+                    pts = pts.tolist()
+                with open(
+                    os.path.join(dump_dir, f"totals-input-{tag}.json"), "w"
+                ) as fh:
+                    json.dump(
+                        {
+                            "polygons_wkt": [
+                                p.wkt if p is not None else None
+                                for p in polygons
+                            ],
+                            "plane_models": [
+                                list(p) if p is not None else None
+                                for p in plane_models
+                            ],
+                            "pitches": list(pitches),
+                            "points": pts,
+                            "step_from_index": step_from_index,
+                            "curved": (
+                                sorted(curved) if curved is not None else None
+                            ),
+                        },
+                        fh,
+                    )
+            except Exception:  # noqa: BLE001 — diagnosis never breaks emission
+                pass
         segment_overrides: list = []
         totals, pair_classes = _emitted_edge_totals(
             polygons, plane_models, pitches, outline,
@@ -32251,6 +32427,110 @@ _DZ_STEP_OWN_RESID_MAX_M = 0.15
 _DZ_STEP_CROSS_MIN_M = 0.25
 _DZ_STEP_MIN_SIDE_POINTS = 5
 
+# Stage AP (fix60): a pair's border can be MIXED along its own
+# length — the two surfaces meet (a true crease) along one stretch
+# and stand vertically offset (a riser) along another, pinching
+# from one regime to the other with no corner between them
+# (Miramar's (3,11): |dz| 0.88 m at one end, 0.09 m at the other,
+# along a single straight chain). Stage H splits runs at CORNERS
+# only, so a mixed border keeps one verdict for its whole length:
+# the pair-level Dz verdict refuses it (its every-sample rule
+# fails at the pinch), and the pair-level chord verdict reads it
+# at the span midpoint, which can sit on the offset stretch where
+# the probes step into air. The hysteresis band below keeps a run
+# whose profile merely hovers near the verdict bar unsplit; only
+# a run that clearly visits BOTH regimes is split, at the
+# crossings of the bar itself.
+_DZ_SPLIT_MEETING_MAX_M = 0.15
+_DZ_SPLIT_OFFSET_MIN_M = 0.45
+
+
+def _dz_split_run(
+    run: Any,
+    plane_i: tuple[float, float, float],
+    plane_j: tuple[float, float, float],
+) -> list[tuple[Any, str, tuple[float, float] | None]]:
+    """Split one chain run at the crossings of the pair's |dz|
+    profile with _DZ_STEP_MIN_OFFSET_M. Returns [(sub_run, tag,
+    anchor)] with tag "meeting" / "offset" / "mixed" per piece (a
+    piece is tagged by the supermajority discipline the Dz run
+    form uses: >= 60% of its samples on its side of the bar AND
+    its median on that side). A MEETING piece's anchor is its own
+    sample closest to the pair's intersection line (smallest
+    |dz|): the stretch where the tiling's border and the crease
+    agree, which is where an anchored chord verdict is read. A
+    run whose profile never clearly straddles the bar returns
+    [(run, "uniform", None)] unchanged — the caller then judges
+    it exactly as before Stage AP."""
+    from shapely.geometry import LineString as _LineString
+
+    coords = [tuple(c) for c in run.coords]
+    if len(coords) < 2:
+        return [(run, "uniform", None)]
+    # Densify to <= 0.25 m so the profile is sampled along the
+    # whole run even when the chain itself is a single segment.
+    dense: list[tuple[float, float]] = []
+    for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
+        seg = math.hypot(x1 - x0, y1 - y0)
+        steps = max(1, int(math.ceil(seg / 0.25)))
+        for s in range(steps):
+            t = s / steps
+            dense.append((x0 + t * (x1 - x0), y0 + t * (y1 - y0)))
+    dense.append(coords[-1])
+    dzs = [
+        abs(
+            (plane_i[0] - plane_j[0]) * x
+            + (plane_i[1] - plane_j[1]) * y
+            + (plane_i[2] - plane_j[2])
+        )
+        for (x, y) in dense
+    ]
+    if not (
+        min(dzs) <= _DZ_SPLIT_MEETING_MAX_M
+        and max(dzs) >= _DZ_SPLIT_OFFSET_MIN_M
+    ):
+        return [(run, "uniform", None)]
+    bar = _DZ_STEP_MIN_OFFSET_M
+    pieces: list[tuple[Any, str, tuple[float, float] | None]] = []
+    start = 0
+    for k in range(1, len(dense)):
+        d0, d1 = dzs[k - 1] - bar, dzs[k] - bar
+        if d0 == 0.0 or d0 * d1 >= 0.0:
+            continue
+        t = d0 / (d0 - d1)
+        cx = dense[k - 1][0] + t * (dense[k][0] - dense[k - 1][0])
+        cy = dense[k - 1][1] + t * (dense[k][1] - dense[k - 1][1])
+        piece = dense[start:k] + [(cx, cy)]
+        _dz_append_piece(pieces, piece, dzs[start:k] + [bar], _LineString)
+        dense[k - 1] = (cx, cy)
+        start = k - 1
+        dzs[k - 1] = bar
+    _dz_append_piece(pieces, dense[start:], dzs[start:], _LineString)
+    if len(pieces) < 2:
+        return [(run, "uniform", None)]
+    return pieces
+
+
+def _dz_append_piece(pieces, pts, dzs, line_string) -> None:
+    if len(pts) < 2:
+        return
+    geom = line_string(pts)
+    if geom.length <= 1e-9:
+        return
+    vals = sorted(dzs)
+    median = vals[len(vals) // 2] if vals else 0.0
+    below = sum(1 for v in dzs if v < _DZ_STEP_MIN_OFFSET_M)
+    above = len(dzs) - below
+    anchor = None
+    if median < _DZ_STEP_MIN_OFFSET_M and below >= 0.6 * len(dzs):
+        tag = "meeting"
+        anchor = pts[min(range(len(dzs)), key=lambda n: dzs[n])]
+    elif median >= _DZ_STEP_MIN_OFFSET_M and above >= 0.6 * len(dzs):
+        tag = "offset"
+    else:
+        tag = "mixed"
+    pieces.append((geom, tag, anchor))
+
 
 def _support_boundary_line(
     points: np.ndarray,
@@ -32559,6 +32839,7 @@ def _dz_step_verdict(
     plane_j: tuple[float, float, float],
     points: np.ndarray | None,
     border: Any = None,
+    dz_bounded: bool = False,
 ) -> bool:
     """The point-corroborated Dz wall/step verdict (see the Stage C
     note above). True only when the two planes stay offset by at
@@ -32591,7 +32872,27 @@ def _dz_step_verdict(
         if border is not None
         else _shared_border_samples(geom_i, geom_j)
     )
-    if border is not None:
+    if border is not None and dz_bounded:
+        # Stage AP (fix60): the border is a dz-split OFFSET piece
+        # — by construction the planes stay at or above the
+        # offset bar along its whole length (re-verified here
+        # from the samples). The line-distance leg of the run
+        # form is not applied: dz and line distance are the same
+        # separation read two ways (dz = line distance x
+        # |delta-grad|), so the 1.0 m plan floor silently raises
+        # the effective vertical bar to |delta-grad| metres —
+        # ~0.94 m for a steep-opposing pair — a property of the
+        # planes' mutual angle, not of the border's evidence.
+        # The corridor legs below remain the verdict's point
+        # evidence, unchanged: both sides' points hug their own
+        # plane and sit at the cross offset from the other.
+        # (The 0.01 tolerance is for the piece's constructed
+        # endpoint, which sits ON the bar by construction; the
+        # piece's interior samples clear the bar outright.)
+        for x, y in samples:
+            if abs(la * x + lb * y + lc) < _DZ_STEP_MIN_OFFSET_M - 0.01:
+                return False
+    elif border is not None:
         # Per-segment form: a run ENDS at junctions, where three
         # planes meet and the pair's dz/line-distance evidence is
         # meaningless by construction (Weston's (1,2) vertical leg
