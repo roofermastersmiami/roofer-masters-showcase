@@ -21,12 +21,12 @@ describe("user preferences migration 0114", () => {
     expect(entry).toMatchObject({ idx: 113, tag: "0114_user_preferences" });
     expect(previous).toMatchObject({ idx: 112, tag: "0113_stripe_connect" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(122);
-    expect(replayWorkflow).toContain("journal.entries.length !== 122");
-    expect(replayWorkflow).toContain("Expected 122 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 122");
+    expect(journal.entries).toHaveLength(123);
+    expect(replayWorkflow).toContain("journal.entries.length !== 123");
+    expect(replayWorkflow).toContain("Expected 123 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 123");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 122",
+      "max(sequence_no) FROM public.migration_replay_history) <> 123",
     );
     expect(replayWorkflow).toContain("Verify user preferences own-row table (0114)");
   });

@@ -11,7 +11,13 @@
 // metadata it doesn't verify against the API).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { BILLING_LIVE, PLAN_CATALOG, planDefinition } from "@/lib/subscription";
 import { GOCARDLESS_API, type GoCardlessConnectRecord } from "./gocardless";
+import {
+  addOneMonthClamped,
+  decidePlanSwitchAction,
+  type PlanSwitchAction,
+} from "./plan-switch";
 import { GOCARDLESS_CONNECT, type PaymentEnvironment } from "./provider";
 
 const admin = supabaseAdmin as unknown as SupabaseClient;
@@ -458,6 +464,9 @@ export interface PlatformGcBillingLink {
   mandateId: string | null;
   subscriptionId: string | null;
   mandateStatus: string | null;
+  /** The plan a plan switch is moving this company to, while the
+   * switch is in flight (migration 0123); null when none is. */
+  pendingPlanId: string | null;
 }
 
 export async function loadPlatformGcBillingLink(
@@ -468,7 +477,7 @@ export async function loadPlatformGcBillingLink(
     const { data, error } = await admin
       .from("crm_platform_gc_billing")
       .select(
-        "gocardless_customer_id,gocardless_mandate_id,gocardless_subscription_id,mandate_status",
+        "gocardless_customer_id,gocardless_mandate_id,gocardless_subscription_id,mandate_status,pending_plan_id",
       )
       .eq("company_id", companyId)
       .eq("environment", environment)
@@ -479,12 +488,14 @@ export async function loadPlatformGcBillingLink(
       gocardless_mandate_id: string | null;
       gocardless_subscription_id: string | null;
       mandate_status: string | null;
+      pending_plan_id: string | null;
     };
     return {
       customerId: row.gocardless_customer_id,
       mandateId: row.gocardless_mandate_id,
       subscriptionId: row.gocardless_subscription_id,
       mandateStatus: row.mandate_status,
+      pendingPlanId: row.pending_plan_id,
     };
   } catch {
     return null;
@@ -504,6 +515,7 @@ export async function savePlatformGcBillingLink(
       gocardless_mandate_id: link.mandateId,
       gocardless_subscription_id: link.subscriptionId,
       mandate_status: link.mandateStatus,
+      pending_plan_id: link.pendingPlanId,
       updated_at: new Date().toISOString(),
     },
     { onConflict: "company_id,environment" },
@@ -530,6 +542,240 @@ export async function findPlatformGcBillingByMandate(
   } catch {
     return null;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Plan switching — role (a) advance step                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Cancel a GoCardless subscription (the provider action; a cancelled
+ * subscription collects nothing further). Used by the plan-switch
+ * advance when a switch replaces an existing subscription —
+ * GoCardless subscriptions cannot change amount in place.
+ */
+export async function cancelGoCardlessSubscription(
+  client: GoCardlessClient,
+  subscriptionId: string,
+): Promise<void> {
+  await client.post(`/subscriptions/${subscriptionId}/actions/cancel`, {});
+}
+
+export interface CompanySubscriptionRecord {
+  planId: string;
+  status: string;
+  trialEndsAt: string | null;
+  currentPeriodStart: string | null;
+  currentPeriodEnd: string | null;
+}
+
+/** The company's subscription row, read with the service role —
+ * crm_company_subscriptions is SELECT-only for authenticated and
+ * fulfilment writes are server-side by design (migration 0100). */
+export async function loadCompanySubscriptionRecord(
+  companyId: string,
+): Promise<CompanySubscriptionRecord | null> {
+  const { data, error } = await admin
+    .from("crm_company_subscriptions")
+    .select("plan_id,status,trial_ends_at,current_period_start,current_period_end")
+    .eq("company_id", companyId)
+    .maybeSingle();
+  if (error) throw new Error("Could not read the company subscription");
+  if (!data) return null;
+  const row = data as {
+    plan_id: string;
+    status: string;
+    trial_ends_at: string | null;
+    current_period_start: string | null;
+    current_period_end: string | null;
+  };
+  return {
+    planId: row.plan_id,
+    status: row.status,
+    trialEndsAt: row.trial_ends_at,
+    currentPeriodStart: row.current_period_start,
+    currentPeriodEnd: row.current_period_end,
+  };
+}
+
+/** Write the company's plan state (the flip). Upsert on the company
+ * key: a company always has exactly one subscription row. */
+export async function saveCompanySubscriptionRecord(
+  companyId: string,
+  record: CompanySubscriptionRecord,
+): Promise<void> {
+  const { error } = await admin.from("crm_company_subscriptions").upsert(
+    {
+      company_id: companyId,
+      plan_id: record.planId,
+      status: record.status,
+      trial_ends_at: record.trialEndsAt,
+      current_period_start: record.currentPeriodStart,
+      current_period_end: record.currentPeriodEnd,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "company_id" },
+  );
+  if (error) throw new Error("Could not save the company subscription");
+}
+
+/** The company's slug (the platform-company refusal in the plan
+ * switch functions keys on it), read with the service role. */
+export async function loadCompanySlug(companyId: string): Promise<string | null> {
+  const { data, error } = await admin
+    .from("crm_companies")
+    .select("slug")
+    .eq("id", companyId)
+    .maybeSingle();
+  if (error || !data) return null;
+  return (data as { slug?: string | null }).slug ?? null;
+}
+
+export interface PlanSwitchAdvance {
+  action: PlanSwitchAction;
+  /** The plan the company's row records after the step. */
+  currentPlanId: string | null;
+  /** The plan still waiting after the step (null once flipped). */
+  pendingPlanId: string | null;
+}
+
+/**
+ * Advance a company's pending plan switch as far as the recorded
+ * facts allow. Every trigger — the payer returning from GoCardless,
+ * a status refresh, the partner webhook — calls this one step, and
+ * the pure decision in plan-switch.ts says what it may do.
+ *
+ * While BILLING_LIVE is false this refuses every non-sandbox
+ * environment up front, in code: the sandbox flow is provable
+ * end-to-end with test details and the live door stays shut. The
+ * guarded collection entry points (createPlatformSubscriptionFor
+ * Company / collectPlatformPaymentForCompany) are NOT used here and
+ * stay refused until billing activates as its own deliberate change.
+ *
+ * On an active mandate the step creates the sandbox subscription
+ * for the pending plan (cancelling + recreating when one bills a
+ * different plan — GoCardless subscriptions can't change amount),
+ * then flips crm_company_subscriptions: new plan, status active,
+ * trial ended, a fresh monthly period from now. The pending plan
+ * clears in the same step, so a second call is a no-op.
+ */
+export async function advancePlatformPlanSwitch(
+  companyId: string,
+  environment: PaymentEnvironment,
+  now: Date = new Date(),
+): Promise<PlanSwitchAdvance> {
+  if (!BILLING_LIVE && environment !== "sandbox")
+    throw new Error(
+      "Plan switching runs in test (sandbox) mode only while billing isn't live.",
+    );
+  const [link, subscription] = await Promise.all([
+    loadPlatformGcBillingLink(companyId, environment),
+    loadCompanySubscriptionRecord(companyId),
+  ]);
+  const currentPlanId = subscription?.planId ?? null;
+  const pendingPlanId = link?.pendingPlanId ?? null;
+  if (!link || !pendingPlanId) return { action: "none", currentPlanId, pendingPlanId };
+  const pendingDefinition = planDefinition(pendingPlanId);
+  if (!pendingDefinition) {
+    // A pending plan the catalog no longer knows can never flip —
+    // clear it rather than wedge the company's billing link forever.
+    await savePlatformGcBillingLink(companyId, environment, { ...link, pendingPlanId: null });
+    return { action: "blocked", currentPlanId, pendingPlanId: null };
+  }
+  const client = createPlatformGoCardlessClient(environment);
+  if (!client) throw new Error("GoCardless plan billing isn't configured on the platform yet.");
+
+  // Re-read the mandate and any existing subscription from
+  // GoCardless — recorded statuses can lag the provider's truth.
+  let mandateStatus = link.mandateStatus;
+  if (link.mandateId) {
+    const mandate = await getGoCardlessMandate(client, link.mandateId);
+    mandateStatus = mandate.status ?? mandateStatus;
+  }
+  let subscriptionId = link.subscriptionId;
+  let existingSubscriptionPlanId: string | null = null;
+  if (subscriptionId) {
+    const existing = await getGoCardlessSubscription(client, subscriptionId);
+    if (!existing.id || existing.status === "cancelled") {
+      subscriptionId = null;
+    } else {
+      existingSubscriptionPlanId =
+        PLAN_CATALOG.find((plan) => plan.monthlyPriceCents === existing.amount)?.id ?? null;
+    }
+  }
+
+  const action = decidePlanSwitchAction({
+    currentPlanId,
+    pendingPlanId,
+    mandateStatus,
+    hasSubscription: subscriptionId !== null,
+    existingSubscriptionPlanId,
+  });
+
+  if (action === "none" || action === "wait" || action === "blocked") {
+    // Persist any fresher mandate truth the re-read produced.
+    if (mandateStatus !== link.mandateStatus || subscriptionId !== link.subscriptionId) {
+      await savePlatformGcBillingLink(companyId, environment, {
+        ...link,
+        mandateStatus,
+        subscriptionId,
+      });
+    }
+    return { action, currentPlanId, pendingPlanId };
+  }
+
+  if (!link.mandateId) {
+    // decidePlanSwitchAction only reaches create/replace/flip on an
+    // active mandate — an active status with no mandate id is a
+    // corrupt link; refuse rather than guess.
+    throw new Error("The company's billing link records an active mandate with no mandate id.");
+  }
+
+  if (action === "replace" && subscriptionId) {
+    await cancelGoCardlessSubscription(client, subscriptionId);
+    subscriptionId = null;
+  }
+  if (action === "create" || action === "replace") {
+    const created = await client.post<{ subscriptions: { id: string } }>(
+      "/subscriptions",
+      {
+        amount: pendingDefinition.monthlyPriceCents,
+        currency: "USD",
+        interval_unit: "monthly",
+        name: `${pendingDefinition.name} plan — Roofer Masters CRM`,
+        links: { mandate: link.mandateId },
+        metadata: {
+          company_id: companyId,
+          purpose: "crm_subscription",
+          plan_id: pendingPlanId,
+        },
+      },
+      {
+        idempotencyKey: `plan-switch-${companyId}-${environment}-${pendingPlanId}-${link.mandateId}`,
+      },
+    );
+    subscriptionId = created.subscriptions?.id ?? null;
+    if (!subscriptionId) throw new Error("GoCardless did not return a subscription");
+  }
+
+  // The flip: provider side bills the pending plan, so the record
+  // follows — new plan, active, trial over, fresh monthly period.
+  const periodStart = now.toISOString();
+  const periodEnd = addOneMonthClamped(now).toISOString();
+  await saveCompanySubscriptionRecord(companyId, {
+    planId: pendingPlanId,
+    status: "active",
+    trialEndsAt: null,
+    currentPeriodStart: periodStart,
+    currentPeriodEnd: periodEnd,
+  });
+  await savePlatformGcBillingLink(companyId, environment, {
+    ...link,
+    mandateStatus,
+    subscriptionId,
+    pendingPlanId: null,
+  });
+  return { action, currentPlanId: pendingPlanId, pendingPlanId: null };
 }
 
 /* ------------------------------------------------------------------ */

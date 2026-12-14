@@ -855,6 +855,13 @@
       "when": 1798056000026,
       "tag": "0122_gocardless_partner",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1798056000027,
+      "tag": "0123_plan_switch_pending_plan",
+      "breakpoints": true
     }
   ]
 }

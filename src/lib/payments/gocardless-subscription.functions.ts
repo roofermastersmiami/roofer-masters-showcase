@@ -9,16 +9,22 @@
 // false: the mandate link is offered in sandbox/test contexts
 // only, and EVERY collection entry point refuses while
 // BILLING_LIVE is false — nothing in this module can charge
-// anyone today.
+// anyone today. Plan switching (startMyPlanSwitch) rides the same
+// mandate: it records the picked plan as the link's pending plan
+// and advances through advancePlatformPlanSwitch, which refuses
+// every non-sandbox environment while BILLING_LIVE is false — the
+// full flow is provable in sandbox and no live charge path opens.
 import { createServerFn } from "@tanstack/react-start";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { resolveCompanyContext } from "@/lib/company-context";
 import { BILLING_LIVE } from "@/lib/subscription";
+import { PLATFORM_COMPANY_SLUG } from "@/lib/suggestions";
 import type { PaymentEnvironment } from "./provider";
 import { isGoCardlessHostedUrl } from "./gocardless";
 import {
+  advancePlatformPlanSwitch,
   createPlatformGoCardlessClient,
   getGoCardlessErrorMessage,
   getGoCardlessMandate,
@@ -87,10 +93,102 @@ export const getMySubscriptionMandateStatus = createServerFn({ method: "GET" })
     return statusView(companyId);
   });
 
+/** The plan ids a switch can target — the PLAN_CATALOG ids in
+ * subscription.ts, which a test pins to the crm_subscription_plans
+ * seed. */
+const planIdSchema = z.enum(["starter", "pro", "scale"]);
+
 const linkSchema = z.object({
   environment: z.enum(["sandbox", "live"]),
   origin: z.string().url(),
+  planId: planIdSchema.optional(),
 });
+
+/**
+ * The platform's own company never switches plans: its subscription
+ * row is the open-ended owner comp, and the creditor subscribing to
+ * itself makes no sense. Refused server-side so no client can talk
+ * its way past it.
+ */
+async function refusePlatformCompany(
+  context: { supabase: SupabaseClient },
+  companyId: string,
+): Promise<void> {
+  const { data } = await context.supabase
+    .from("crm_companies")
+    .select("slug")
+    .eq("id", companyId)
+    .maybeSingle();
+  if ((data as { slug?: string | null } | null)?.slug === PLATFORM_COMPANY_SLUG)
+    throw new Error(
+      "Your company is the platform's own — it's carried on the owner plan and doesn't switch plans.",
+    );
+}
+
+/**
+ * Mint the Billing Request flow for a mandate to ROOFER MASTERS.
+ * When a plan switch is starting, the picked plan is saved as the
+ * link's pending plan BEFORE the payer leaves for GoCardless: the
+ * partner webhook can fulfil the mandate before the payer returns,
+ * and the advance step needs the pending plan recorded to flip.
+ */
+async function mintSubscriptionMandateLink(input: {
+  companyId: string;
+  environment: PaymentEnvironment;
+  origin: string;
+  planId?: string | undefined;
+}): Promise<string> {
+  const client = createPlatformGoCardlessClient(input.environment);
+  if (!client) throw new Error("GoCardless plan billing isn't configured on the platform yet.");
+  if (input.planId) {
+    const existing = await loadPlatformGcBillingLink(input.companyId, input.environment);
+    await savePlatformGcBillingLink(input.companyId, input.environment, {
+      customerId: existing?.customerId ?? null,
+      mandateId: existing?.mandateId ?? null,
+      subscriptionId: existing?.subscriptionId ?? null,
+      mandateStatus: existing?.mandateStatus ?? null,
+      pendingPlanId: input.planId,
+    });
+  }
+  try {
+    const billingRequest = await client.post<{ billing_requests: { id: string } }>(
+      "/billing_requests",
+      {
+        mandate_request: {
+          currency: "USD",
+          metadata: {
+            company_id: input.companyId,
+            environment: input.environment,
+            purpose: "crm_subscription",
+            ...(input.planId ? { plan_id: input.planId } : {}),
+          },
+        },
+      },
+      {
+        idempotencyKey: `subscription-mandate-${input.companyId}-${input.environment}-${input.planId ?? "mandate-only"}`,
+      },
+    );
+    const billingRequestId = billingRequest.billing_requests?.id;
+    if (!billingRequestId) throw new Error("GoCardless did not return a billing request");
+    const billingPageUrl = `${input.origin}/dashboard/billing`;
+    const flow = await client.post<{ billing_request_flows: { authorisation_url?: string } }>(
+      "/billing_request_flows",
+      {
+        redirect_uri: billingPageUrl,
+        exit_uri: billingPageUrl,
+        links: { billing_request: billingRequestId },
+      },
+    );
+    const url = flow.billing_request_flows?.authorisation_url;
+    if (!isGoCardlessHostedUrl(url))
+      throw new Error(
+        "GoCardless didn't return a usable link. Try again — if it keeps happening, note the time and contact support.",
+      );
+    return url;
+  } catch (error) {
+    throw new Error(getGoCardlessErrorMessage(error));
+  }
+}
 
 /**
  * Create the Billing Request flow that lets the signed-in company
@@ -111,43 +209,74 @@ export const createMySubscriptionMandateLink = createServerFn({ method: "POST" }
       throw new Error(
         "Plan billing isn't live yet — the GoCardless mandate can only be set up in test (sandbox) mode right now.",
       );
-    const client = createPlatformGoCardlessClient(data.environment);
-    if (!client) throw new Error("GoCardless plan billing isn't configured on the platform yet.");
-    try {
-      const billingRequest = await client.post<{ billing_requests: { id: string } }>(
-        "/billing_requests",
-        {
-          mandate_request: {
-            currency: "USD",
-            metadata: {
-              company_id: companyId,
-              environment: data.environment,
-              purpose: "crm_subscription",
-            },
-          },
-        },
-        { idempotencyKey: `subscription-mandate-${companyId}-${data.environment}` },
+    if (data.planId) await refusePlatformCompany(context, companyId);
+    const url = await mintSubscriptionMandateLink({
+      companyId,
+      environment: data.environment,
+      origin: data.origin,
+      planId: data.planId,
+    });
+    return { url };
+  });
+
+const planSwitchSchema = z.object({
+  environment: z.enum(["sandbox", "live"]),
+  origin: z.string().url(),
+  planId: planIdSchema,
+});
+
+export interface PlanSwitchStart {
+  /** The GoCardless authorisation URL when the payer must set up a
+   * mandate first; null when the switch advanced on the spot. */
+  url: string | null;
+  /** "switched" once the plan has flipped; "pending" while the
+   * switch still waits on the mandate. */
+  outcome: "switched" | "pending";
+  view: SubscriptionMandateStatusView;
+}
+
+/**
+ * Start (or continue) a plan switch for the signed-in company. With
+ * an active mandate already on file the switch advances immediately
+ * — the sandbox subscription is created/replaced and the plan flips
+ * in this call. Without one, the pending plan is recorded and the
+ * payer is handed the mandate authorisation flow; the flip then
+ * lands on return (refresh) or on the partner webhook.
+ */
+export const startMyPlanSwitch = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => planSwitchSchema.parse(input))
+  .handler(async ({ data, context }): Promise<PlanSwitchStart> => {
+    const { companyId } = await callerCompany(context, true);
+    await refusePlatformCompany(context, companyId);
+    if (!BILLING_LIVE && data.environment !== "sandbox")
+      throw new Error(
+        "Plan switching isn't live yet — it can only run in test (sandbox) mode right now.",
       );
-      const billingRequestId = billingRequest.billing_requests?.id;
-      if (!billingRequestId) throw new Error("GoCardless did not return a billing request");
-      const billingPageUrl = `${data.origin}/dashboard/billing`;
-      const flow = await client.post<{ billing_request_flows: { authorisation_url?: string } }>(
-        "/billing_request_flows",
-        {
-          redirect_uri: billingPageUrl,
-          exit_uri: billingPageUrl,
-          links: { billing_request: billingRequestId },
-        },
-      );
-      const url = flow.billing_request_flows?.authorisation_url;
-      if (!isGoCardlessHostedUrl(url))
-        throw new Error(
-          "GoCardless didn't return a usable link. Try again — if it keeps happening, note the time and contact support.",
-        );
-      return { url };
-    } catch (error) {
-      throw new Error(getGoCardlessErrorMessage(error));
+    const link = await loadPlatformGcBillingLink(companyId, data.environment);
+    if (link?.mandateId && link.mandateStatus === "active") {
+      await savePlatformGcBillingLink(companyId, data.environment, {
+        ...link,
+        pendingPlanId: data.planId,
+      });
+      try {
+        const advance = await advancePlatformPlanSwitch(companyId, data.environment);
+        return {
+          url: null,
+          outcome: advance.pendingPlanId ? "pending" : "switched",
+          view: await statusView(companyId),
+        };
+      } catch (error) {
+        throw new Error(getGoCardlessErrorMessage(error));
+      }
     }
+    const url = await mintSubscriptionMandateLink({
+      companyId,
+      environment: data.environment,
+      origin: data.origin,
+      planId: data.planId,
+    });
+    return { url, outcome: "pending", view: await statusView(companyId) };
   });
 
 const environmentSchema = z.object({ environment: z.enum(["sandbox", "live"]) });
@@ -177,6 +306,15 @@ export const refreshMySubscriptionMandateStatus = createServerFn({ method: "POST
       } catch (error) {
         throw new Error(getGoCardlessErrorMessage(error));
       }
+    }
+    // A pending plan switch advances on the same refresh — returning
+    // from GoCardless is the moment the mandate usually turns
+    // active, and the payer should see the flip, not hunt for it.
+    // With no switch in flight the step is a no-op.
+    try {
+      await advancePlatformPlanSwitch(companyId, data.environment);
+    } catch (error) {
+      throw new Error(getGoCardlessErrorMessage(error));
     }
     return statusView(companyId);
   });
