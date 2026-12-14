@@ -80,13 +80,29 @@ export const chatAttentionQuery = queryOptions({
   refetchInterval: 30_000,
 });
 
+export type LeadContactPatch = {
+  name?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  service?: string;
+};
+
 export function useUpdateLead() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (vars: { id: string; status?: LeadStatus; notes?: string }) => {
-      const patch: { status?: LeadStatus; notes?: string } = {};
+    mutationFn: async (vars: { id: string; status?: LeadStatus; notes?: string } & LeadContactPatch) => {
+      const patch: { status?: LeadStatus; notes?: string } & LeadContactPatch = {};
       if (vars.status) patch.status = vars.status;
       if (vars.notes !== undefined) patch.notes = vars.notes;
+      // Contact details are patchable in place from the lead sheet so a
+      // lead that arrived with only an address (e.g. auto-created by a
+      // measurement order) can be completed where the roofer reads it.
+      if (vars.name !== undefined) patch.name = vars.name;
+      if (vars.phone !== undefined) patch.phone = vars.phone;
+      if (vars.email !== undefined) patch.email = vars.email;
+      if (vars.address !== undefined) patch.address = vars.address;
+      if (vars.service !== undefined) patch.service = vars.service;
       const { data: auth, error: authError } = await supabase.auth.getUser();
       if (authError || !auth.user) throw new Error("Sign in to update this customer");
       const { data: lead, error: leadError } = await supabase
