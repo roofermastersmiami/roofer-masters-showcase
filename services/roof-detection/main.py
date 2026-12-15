@@ -18773,7 +18773,18 @@ def _supported_ring_area_sqft(
 #     joins the house above the house's far-side eave by
 #     construction, so the section's top must be read against
 #     the junction height, never against the touched facets'
-#     global height band.
+#     global height band; and
+#   * its surface descends below the low end of its own
+#     junction with the house (Stage BC, fix74): a cover is a
+#     sheet that leaves its fastening line and falls — over any
+#     real span its free edge drops measurably below the
+#     junction's lowest point — while a house flat section is a
+#     deck whose low edge is its own eave on the same wall-plate
+#     line as the foot of the slope it joins, so it cannot fall
+#     meaningfully below that line. Measured on the drawn rings:
+#     the corroborated covers drop 0.057-0.185 m below their
+#     junctions' low ends; Heron's house flat section drops
+#     0.022 m. The bar is 0.04 m, mid-gap.
 # The known cases check out on this evidence: Hialeah 2602's
 # patio cover (cover-junction seams only, top at 4.13 m vs a
 # 4.11-4.30 m junction) splits; Francisco's cover (top 4.94 m,
@@ -18854,6 +18865,19 @@ _DETACHABLE_JUNCTION_BAND_MIN_RISE_M = 0.25
 # ratio above, whole-component, exactly as the tagger's other
 # height readings fall back to the rings.
 _DETACHABLE_JUNCTION_SUPPORT_SHARE_MAX = 0.25
+# Stage BC (fix74): junction descent — how far a component's
+# lowest drawn point must fall below the lowest point of its own
+# junction with the house before the split believes it is a
+# sheet that leaves the fastening and drops (an appended cover)
+# rather than a deck whose low edge is the same wall-plate line
+# as the junction's low end (the house's own flat roof). The bar
+# sits in the middle of the measured gap, the way the band bars
+# above were set: the corroborated covers descend 0.057 m
+# (Francisco — the smallest and shallowest of the three),
+# 0.179 m (Hialeah 839) and 0.185 m (SW302, across its moat);
+# Heron's house flat section descends 0.022 m. See the descent
+# test in _tag_detachable_sections.
+_DETACHABLE_JUNCTION_DESCENT_MIN_M = 0.04
 # Seam classes a flat section's junction with the house can
 # carry. The pair classifier reads a cover dying into a slope as
 # cover_junction when the flow crosses, but the SAME physical
@@ -19293,6 +19317,7 @@ def _gap_seam_entries(
             ring_j = facets[j].get("boundary_latlon") or []
             found_classes: set = set()
             zmax: dict[int, float] = {}
+            zmin: dict[int, float] = {}
             for ki in range(len(rings_xy[i]) - 1):
                 ax, ay = rings_xy[i][ki]
                 bx, by = rings_xy[i][ki + 1]
@@ -19342,12 +19367,16 @@ def _gap_seam_entries(
                             zmax[side] = max(
                                 zmax.get(side, max(zs)), max(zs)
                             )
+                            zmin[side] = min(
+                                zmin.get(side, min(zs)), min(zs)
+                            )
             if len(found_classes) > 1:
                 found_classes.discard("other")
             if found_classes:
                 entries[(i, j)] = {
                     "classes": found_classes,
                     "zmax": zmax,
+                    "zmin": zmin,
                 }
     return entries
 
@@ -19410,7 +19439,18 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     on the same fitted plane are evaluated as ONE component even
     when the tiling leaves them in separate pieces — they are one
     physical surface, and judging the pieces apart let a
-    reclassed seam hide a piece of a cover from evaluation."""
+    reclassed seam hide a piece of a cover from evaluation.
+
+    Stage BC (fix74): a fourth corroboration joins the split
+    conjunction — junction descent (see
+    _DETACHABLE_JUNCTION_DESCENT_MIN_M): the component's lowest
+    drawn point must fall measurably below the low end of its
+    own junction (the member side's low z along the junction
+    seams). It is the first test that reads the component's LOW
+    edge; the top-and-junction tests all passed for Heron's
+    house flat section once Stage BB's seating attached real
+    point evidence to it, and its low edge is what separates it
+    from the three corroborated covers."""
     for facet in facets:
         facet["structure"] = "main_house"
         facet["section_id"] = "main"
@@ -19420,12 +19460,15 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     ):
         return
     keys_per_facet = [_facet_segment_keys(facet) for facet in facets]
-    # Physical line -> [(facet index, class, segment top z)] for
-    # shared lines. The z is THIS facet's own height at the segment
-    # (the higher endpoint of its side of the line): the junction
-    # test below reads the house side of a cover junction, and the
-    # two sides' planes disagree slightly along the same line.
-    shared: dict[tuple, list[tuple[int, str, float | None]]] = {}
+    # Physical line -> [(facet index, class, segment top z,
+    # segment low z)] for shared lines. The z is THIS facet's own
+    # height at the segment: the junction tests below read the
+    # house side's top of a cover junction (and, Stage BC, the
+    # member side's low end), and the two sides' planes disagree
+    # slightly along the same line.
+    shared: dict[
+        tuple, list[tuple[int, str, float | None, float | None]]
+    ] = {}
     for i, keys in enumerate(keys_per_facet):
         classes = facets[i].get("edge_classes") or []
         ring = facets[i].get("boundary_latlon") or []
@@ -19437,26 +19480,37 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                     if len(p) > 2
                 ]
                 shared.setdefault(key, []).append(
-                    (i, classes[k], max(zs) if zs else None)
+                    (
+                        i,
+                        classes[k],
+                        max(zs) if zs else None,
+                        min(zs) if zs else None,
+                    )
                 )
     # Facet pair -> {"classes": seam classes, "zmax": per-facet
-    # segment top z} for every shared physical line.
+    # segment top z, "zmin": per-facet segment low z} for every
+    # shared physical line.
     seams: dict[tuple[int, int], dict[str, Any]] = {}
     for members in shared.values():
-        ids = sorted({i for i, _cls, _z in members})
+        ids = sorted({i for i, _cls, _z, _zn in members})
         if len(ids) < 2:
             continue
         for a in range(len(ids)):
             for b in range(a + 1, len(ids)):
                 entry = seams.setdefault(
-                    (ids[a], ids[b]), {"classes": set(), "zmax": {}}
+                    (ids[a], ids[b]),
+                    {"classes": set(), "zmax": {}, "zmin": {}},
                 )
-                for i, cls, zmax in members:
+                for i, cls, zmax, zmin in members:
                     if i in (ids[a], ids[b]):
                         entry["classes"].add(cls)
                         if zmax is not None:
                             entry["zmax"][i] = max(
                                 zmax, entry["zmax"].get(i, zmax)
+                            )
+                        if zmin is not None:
+                            entry["zmin"][i] = min(
+                                zmin, entry["zmin"].get(i, zmin)
                             )
     # Stage U (fix40): gap seams — pairs whose facing borders
     # run across an unassigned moat share no serialized segment,
@@ -19466,12 +19520,16 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
     # still replaces a ring reading on any seam that has one.
     for (gi, gj), gap_entry in _gap_seam_entries(facets).items():
         entry = seams.setdefault(
-            (gi, gj), {"classes": set(), "zmax": {}}
+            (gi, gj), {"classes": set(), "zmax": {}, "zmin": {}}
         )
         entry["classes"] |= gap_entry["classes"]
         for side, z in gap_entry["zmax"].items():
             entry["zmax"][side] = max(
                 z, entry["zmax"].get(side, z)
+            )
+        for side, z in gap_entry.get("zmin", {}).items():
+            entry["zmin"][side] = min(
+                z, entry["zmin"].get(side, z)
             )
     # Round 10, item 2: where the point population measured a
     # seam's per-side top, it replaces the ring-vertex reading in
@@ -19569,6 +19627,7 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
         )
         external: dict[int, set[str]] = {}
         junction_max_z: float | None = None
+        junction_member_low_z: float | None = None
         junction_zmax_by_outside: dict[int, float] = {}
         junction_source_by_outside: dict[int, str] = {}
         for (i, j), seam in seams.items():
@@ -19592,6 +19651,17 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                 # stamps, so a reclassed border cannot make the
                 # junction evidence vanish (the component is then
                 # judged on the evidence as a set, below).
+                # Stage BC: the member side's own low end along
+                # the same junction seams — the descent test
+                # reads the component's low edge against it.
+                member_side = j if outside == i else i
+                zmin = seam.get("zmin", {}).get(member_side)
+                if zmin is not None:
+                    junction_member_low_z = (
+                        zmin
+                        if junction_member_low_z is None
+                        else min(junction_member_low_z, zmin)
+                    )
                 zmax = seam["zmax"].get(outside)
                 if zmax is not None:
                     junction_max_z = (
@@ -19692,6 +19762,49 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             junction_band_worst is not None
             and junction_band_worst <= band_bar
         )
+        # Stage BC (fix74): junction descent — a fourth
+        # corroboration, junction-local like the tests above but
+        # read on the component's LOW edge instead of its top.
+        # An appended cover is a sheet that leaves its fastening
+        # line and falls: over any real span its free edge drops
+        # measurably BELOW the lowest point of the junction
+        # itself. A flat section of the house is a deck whose low
+        # edge is its own eave, sitting on the same wall-plate
+        # line as the foot of the slope it joins — the junction's
+        # low end and the deck's low corner are the same building
+        # line, so the deck cannot fall meaningfully below it.
+        # Measured on the drawn rings (both quantities are the
+        # shipped geometry's own readings — the point assignment's
+        # tolerance band admits off-territory returns below a
+        # section's drawn edge, which would manufacture descent
+        # the drawing does not have): the corroborated covers
+        # drop 0.057 m (Francisco), 0.179 m (Hialeah 839) and
+        # 0.185 m (SW302, across its moat) below their junctions'
+        # low ends, while Heron's flat section — the pro's own
+        # main-house facet, seated at Stage BB — drops 0.022 m.
+        # The bar sits mid-gap at 0.04 m. Heron's seated run is
+        # why this test
+        # exists: it passed the class gate, the below-eaves test
+        # and the band on real point evidence, and only its low
+        # edge betrays that it is the house's own flat roof. A
+        # component that fails the test falls to the doubt rule
+        # (stays in the house, scope_review flag), never to a
+        # silent merge.
+        comp_ring_low_z = min(
+            (min(zs) for i in members if (zs := _ring_zs(i))),
+            default=None,
+        )
+        descent_below_junction_m = (
+            junction_member_low_z - comp_ring_low_z
+            if junction_member_low_z is not None
+            and comp_ring_low_z is not None
+            else None
+        )
+        descends_below_junction = (
+            descent_below_junction_m is not None
+            and descent_below_junction_m
+            > _DETACHABLE_JUNCTION_DESCENT_MIN_M
+        )
         # Round 6, item 1: for an appendage component, perimeter
         # stamps (rake/eave) on seams the seam table records as
         # shared are hugging artefacts, not roof-system ties (see
@@ -19731,6 +19844,7 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
             and only_cover_junctions
             and below_eaves
             and junction_at_eave
+            and descends_below_junction
         )
         has_cover_junction = bool(
             effective_classes & _DETACHABLE_JUNCTION_CLASSES
@@ -19787,6 +19901,21 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                             "at the eave line, so the junction reading "
                             "alone does not make it an appendage"
                         )
+                if (
+                    not descends_below_junction
+                    and comp_ring_low_z is not None
+                    and junction_member_low_z is not None
+                ):
+                    reasons.append(
+                        f"its lowest surface ({comp_ring_low_z:.2f} m) "
+                        f"sits at the level of its junction's own "
+                        f"low end ({junction_member_low_z:.2f} m) — "
+                        "an appended cover slopes away and down "
+                        "from its fastening, dropping below the "
+                        "junction's low end, so a section whose low "
+                        "edge stays at its junction's level reads "
+                        "as the house's flat roof"
+                    )
                 facet["section_label"] = "Main house — flat section"
                 facet["section_reason"] = (
                     "Near-flat section kept in the main house: it "
@@ -19885,6 +20014,21 @@ def _tag_detachable_sections(facets: list[dict[str, Any]]) -> None:
                     3,
                 )
                 if comp_max_z is not None and junction_max_z is not None
+                else None
+            ),
+            "component_low_m": (
+                round(comp_ring_low_z, 3)
+                if comp_ring_low_z is not None
+                else None
+            ),
+            "junction_low_m": (
+                round(junction_member_low_z, 3)
+                if junction_member_low_z is not None
+                else None
+            ),
+            "descent_below_junction_m": (
+                round(descent_below_junction_m, 3)
+                if descent_below_junction_m is not None
                 else None
             ),
             "component_top_m": (
@@ -24822,6 +24966,38 @@ def _two_leg_vote_accuracy(
     return cur, cand, total_votes
 
 
+def _candidate_segment_inside_pair(
+    a2: tuple[float, float],
+    b2: tuple[float, float],
+    polys_c: list[Polygon],
+    lo: int,
+    hi: int,
+) -> bool:
+    """Stage BB (fix73): the amputation test for a bowed border's
+    candidate segment. The segment may re-deal ground only between
+    the pair it joins: it must stay within the pair's own union at
+    the 0.05 m moat tolerance (the proximity scale Stage BA's
+    coherence detection uses for traced borders — a seated junction
+    can sit a few centimetres off the traced rings it joins), and
+    it must not cross any other facet of the component with
+    positive length. A segment that leaves the pair's territory or
+    crosses a third facet is exactly the wrap the bend test exists
+    to refuse, and this returns False for it."""
+    seg = LineString([a2, b2])
+    if seg.length < 1e-9:
+        return False
+    pair_union = polys_c[lo].union(polys_c[hi])
+    if not pair_union.buffer(0.05).covers(seg):
+        return False
+    for k, other in enumerate(polys_c):
+        if k in (lo, hi) or other is None or other.is_empty:
+            continue
+        inter = seg.intersection(other)
+        if not inter.is_empty and inter.length > 1e-6:
+            return False
+    return True
+
+
 def _place_emission_borders_impl(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -24863,6 +25039,14 @@ def _place_emission_borders_impl(
       candidate line as on the current chord — otherwise the
       border keeps its Stage AM geometry between the moved
       junctions, and the decline is named;
+    * Stage BB (fix73): the bend decline is the amputation guard,
+      not a bow-size verdict — a bowed border whose candidate
+      segment measurably cannot amputate anything (it stays
+      inside the pair's own union at the moat tolerance and
+      crosses no other facet: _candidate_segment_inside_pair) is
+      carried to the same point-support vote a straight border
+      answers to, and the vote decides. A bow that wraps
+      territory keeps the bend decline untouched;
     * rings are stitched from the edited shared graph exactly
       as Stage AM stitches (covering judged on the pre-edit
       snapshot, edited geometry emitted), arbitrated by
@@ -25803,9 +25987,43 @@ def _place_emission_borders_impl(
                     ):
                         bend = cand_bend
                 if bend is None:
-                    declined(f"bent chain (dev {worst_dev:.2f} m)")
-                    stats["borders_declined"] += 1
-                    continue
+                    # Stage BB (fix73): the bend test's own stated
+                    # fear is amputation — the candidate chord
+                    # cutting across territory the bow wraps: a
+                    # third facet, or ground outside the pair.
+                    # Where that condition is measurably ABSENT —
+                    # the candidate segment stays inside the pair's
+                    # own union (moat tolerance) and crosses no
+                    # other facet of the component — the bow is a
+                    # support-boundary wander, not a wrap, and the
+                    # bow's size alone is the wrong arbiter: the
+                    # point-support vote below decides, exactly as
+                    # it does for a straight border (same floor,
+                    # same tolerance, same minimum votes; a vote
+                    # decline stands the border down as today).
+                    # Heron's (0,2) is the measured case: a
+                    # shallow crease (gradient difference 0.18)
+                    # whose traced border wanders up to 0.93 m
+                    # around the crease while the corridor points
+                    # flip on the crease itself — the segment
+                    # between the seated junctions never leaves
+                    # the pair's union (0.06 m of 17.4 m outside,
+                    # max stray 0.04 m) and the vote carries the
+                    # seating 0.73 against the traced chord's
+                    # 0.66. A bow that DOES wrap territory keeps
+                    # its decline: the union test fails first.
+                    if not _candidate_segment_inside_pair(
+                        a2, b2, polys_c, lo, hi
+                    ):
+                        declined(f"bent chain (dev {worst_dev:.2f} m)")
+                        stats["borders_declined"] += 1
+                        continue
+                    _attempt_trace(
+                        "emission placement: bent chain carried to "
+                        "the point-support vote (candidate segment "
+                        "stays inside the pair's union, "
+                        f"dev {worst_dev:.2f} m)"
+                    )
             if points is not None and len(points):
                 centroid_i = polys_c[lo].centroid
                 side = (float(centroid_i.x), float(centroid_i.y))
