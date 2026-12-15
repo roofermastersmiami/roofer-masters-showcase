@@ -3000,6 +3000,290 @@ def _support_adjudicate_territory(
     records[:] = survivors
 
 
+def _borrowed_plane_children(
+    record: dict[str, Any],
+    pool: np.ndarray,
+    footprint: Polygon | None,
+    fit_clip_m: float,
+) -> list[dict[str, Any]]:
+    """Stage AY (fix70): the two-plane reading of one borrowed-plane
+    record's ring population. The machinery is the compromise
+    fission's, unchanged — normals partition at the small-facet
+    floor, tight per-side refits, the null-inclusive MDL gain
+    against the _SPLIT_LABEL_COST_POINTS bar, the discovery
+    signature legs (both sub-gradients real slopes; azimuth
+    divergence or a pitch-break separation), children built by
+    _candidate_from_points and judged by _sub_candidate_acceptable
+    under the fission's fringe doctrine. The one leg NOT applied
+    is the fission's parent-gradient floor: it exists to protect
+    a real flat facet whose pool catches its neighbours' edge
+    points, and the caller's gates have already established that
+    this record's plane is borrowed — there is no flat surface
+    here to protect. The parent's polygon is tessellated among
+    the children by their own plane lines (_leaf_cells), and each
+    child's stats are recomputed from its own points inside its
+    own cell — the opposite of the duplication's bookkeeping.
+    Returns the child records, or [] (the record stands)."""
+    a, b, c = float(record["a"]), float(record["b"]), float(record["c"])
+    parent_resid = np.abs(pool[:, 2] - (a * pool[:, 0] + b * pool[:, 1] + c))
+    normals = _local_normals(pool, np.arange(len(pool)))
+    left = _split_by_normals(normals, floor=_LAB_SMALL_MIN_POINTS)
+    if left is None:
+        return []
+    sides: list[tuple[Any, np.ndarray]] = []
+    for mask in (left, ~left):
+        fitted = _proposal_plane_fit(pool[mask], floor=_LAB_SMALL_MIN_POINTS)
+        if fitted is None:
+            return []
+        model, inlier_mask = fitted
+        sides.append((model, pool[mask][inlier_mask]))
+    tau = PROPOSAL_COST_TAU_M
+
+    def pair_gain(pair: list[tuple[Any, np.ndarray]]) -> float:
+        own_resid = parent_resid.copy()
+        for model, _inliers in pair:
+            own_resid = np.minimum(
+                own_resid, np.abs(pool[:, 2] - model.predict(pool[:, :2]))
+            )
+        return float(
+            np.sum(
+                np.minimum(1.0, (parent_resid / tau) ** 2)
+                - np.minimum(1.0, (own_resid / tau) ** 2)
+            )
+        )
+
+    gain = pair_gain(sides)
+    if gain <= _SPLIT_LABEL_COST_POINTS:
+        return []
+    (m1, _), (m2, _) = sides
+    g1 = (float(m1.coef_[0]), float(m1.coef_[1]))
+    g2 = (float(m2.coef_[0]), float(m2.coef_[1]))
+    n1, n2 = math.hypot(*g1), math.hypot(*g2)
+    if min(n1, n2) < _DISCOVERY_MIN_SUB_GRADIENT:
+        _attempt_trace(
+            "borrowed-plane recall refused: a sub-plane is too "
+            f"flat to be a real slope (sub-gradients {n1:.3f}/{n2:.3f})"
+        )
+        return []
+    cos_az = (g1[0] * g2[0] + g1[1] * g2[1]) / (n1 * n2)
+    az_diff = math.degrees(math.acos(max(-1.0, min(1.0, cos_az))))
+    if (
+        az_diff < _DISCOVERY_MIN_AZIMUTH_DIFF_DEG
+        and abs(n1 - n2) < _FISSION_MIN_GRAD_SEPARATION
+    ):
+        _attempt_trace(
+            "borrowed-plane recall refused: sub-plane azimuths "
+            f"{az_diff:.1f} deg apart and gradients only "
+            f"{abs(n1 - n2):.3f} apart — one surface, not two"
+        )
+        return []
+    built_all: list[tuple[dict[str, Any], np.ndarray, Any]] = []
+    for model, inliers in sides:
+        built_side = _candidate_from_points(inliers, model, footprint, fit_clip_m)
+        if not built_side:
+            # Fringe when the side's support is under the
+            # small-facet floor; a real surface the builder
+            # dropped refuses the recall (the fission's doctrine).
+            if len(inliers) >= _LAB_SMALL_MIN_POINTS:
+                return []
+            continue
+        for built in built_side:
+            built_all.append((built, inliers, model))
+    children: list[tuple[dict[str, Any], np.ndarray, Any]] = []
+    for built, inliers, model in built_all:
+        _acc = _sub_candidate_acceptable(built, inliers, model)
+        if _acc:
+            children.append((built, inliers, model))
+        elif int(built["point_count"]) < _LAB_SMALL_MIN_POINTS:
+            continue  # fringe: not a facet, not a refusal ground
+        else:
+            return []
+    if len(children) < 2:
+        return []
+    group = (
+        round(a, 6),
+        round(b, 6),
+        round(c, 4),
+        int(record["point_count"]),
+    )
+    leaves = []
+    for built, _inliers, _model in children:
+        built["_split_group"] = group
+        leaves.append(built)
+    cells = _leaf_cells(record["polygon"], leaves)
+    out: list[dict[str, Any]] = []
+    for built, inliers, model in children:
+        cell = cells.get(id(built))
+        if cell is None or cell.is_empty:
+            return []
+        part = max(_polygon_parts(cell), key=lambda p: p.area)
+        # The cell floor is the small-facet evidence floor, NOT
+        # the adjudication survivor floor (MIN_FACET_AREA_SQFT):
+        # that floor judges transfer pieces at adjudication,
+        # whose ground the completion passes then re-tile. A
+        # recalled child is a seed of the same kind — the
+        # completion passes below grow or absorb it by the same
+        # tessellation that grew the borrower's own piece
+        # (Hialeah: the 33 sq ft adjudicated piece ships at
+        # 93 sq ft). What the recall must guarantee is only that
+        # the seed itself is evidenced ground, which
+        # _sub_candidate_acceptable's small tier already judged
+        # on the child's hull; the cell must carry the same
+        # minimum area in the parent's ring.
+        if float(part.area) < _LAB_SMALL_MIN_AREA_M2:
+            return []
+        buffered = part.buffer(0.02)
+        cell_points = np.array([
+            point
+            for point in inliers
+            if buffered.covers(Point(float(point[0]), float(point[1])))
+        ])
+        if len(cell_points) < _LAB_SMALL_MIN_POINTS:
+            return []
+        resid = cell_points[:, 2] - model.predict(cell_points[:, :2])
+        child = dict(record)
+        child.update({
+            "polygon": part,
+            "point_count": int(len(cell_points)),
+            "fit_rmse_m": round(
+                float(np.sqrt(np.mean(np.square(resid)))), 4
+            ),
+            "pitch": float(built["pitch"]),
+            "pitch_rise": float(built["pitch_rise"]),
+            "azimuth": float(built["azimuth"]),
+            "a": float(built["a"]),
+            "b": float(built["b"]),
+            "c": float(model.intercept_),
+            "_split_group": group,
+        })
+        out.append(child)
+    if len(out) < 2:
+        return []
+    _attempt_trace(
+        "borrowed-plane recall: a duplicate record's ring splits "
+        f"into {len(out)} facets (pool {len(pool)} pts, MDL gain "
+        f"{gain:.1f} > {_SPLIT_LABEL_COST_POINTS}, azimuths "
+        f"{az_diff:.1f} deg apart)"
+    )
+    return out
+
+
+def _recall_borrowed_plane_records(
+    records: list[dict[str, Any]],
+    points: np.ndarray | None,
+    footprint: Polygon | None,
+    fit_clip_m: float,
+) -> None:
+    """Stage AY (fix70): small cross-gable recall for facets the
+    tiling never emitted. The adjudication's survivor rule stamps
+    a cut record's identity — plane, point count and RMSE,
+    bit-for-bit — onto every surviving piece (Stage AV). When a
+    piece's territory is a different physical structure, the copy
+    is a borrowed plane: the record claims a surface its ring's
+    points do not lie on, and every downstream instrument that
+    trusts the record's plane (the seam audit above all) scores
+    against a fiction. Measured at Hialeah839 (Stage AX): the
+    cross-gable bump's off-slope territory is held by such a copy
+    of the flat cover's record; the bump's own planes are never
+    fitted anywhere upstream (its points are shredded among the
+    cover plane's inliers, a near-flat plane's inliers and the
+    orphan pool, and the one candidate whose hull covers the
+    ground dies at the resolution fraction bar), so no
+    generation- or resolution-side recall can seat it.
+
+    The recall therefore sits here, on the adjudicated set, and
+    fires only on the conjunction:
+
+    * DUPLICATION — another record in the set carries the same
+      plane AND the same reported stats bit-for-bit. Two
+      independently fitted records never do; the signature is
+      manufactured copies only (Stage AV's census: Miramar,
+      Ave148, Hialeah839, nowhere else).
+    * OWNERSHIP — at least one member of the duplicate group
+      genuinely owns the plane: its own ring population is
+      >= _RECALL_OWNER_TIGHT_SHARE tight on it. The plane is
+      real; the group has a borrower only alongside an owner.
+    * MISFIT — the candidate borrower's own ring population
+      median-misfits the stated plane at the fission's misfit
+      leg, with at most _RECALL_BORROWER_TIGHT_SHARE of it
+      tight. A duplicate whose territory IS the shared surface
+      (Miramar's pair: both members' populations fit the plane)
+      fails this leg and stands, as does a piece whose pool is
+      a fitted surface plus fringe (median stays low).
+    * EXPLANATION — the borrower's population must split into
+      two real slopes through the fission's unchanged MDL and
+      signature bars (see _borrowed_plane_children); a
+      population the machinery cannot read as two surfaces
+      (Ave148's third copy: the normals partition declines)
+      stands as it was.
+
+    The replacement is confined to the borrower's own polygon:
+    the children tessellate it between them, no other record's
+    ground moves, and the passes below (graft, completion,
+    classification, emission) treat the children as ordinary
+    records. Kill switch: ROOF_NO_BORROWED_RECALL."""
+    if os.getenv("ROOF_NO_BORROWED_RECALL"):
+        return
+    if len(records) < 2 or points is None or len(points) == 0:
+        return
+    groups: dict[tuple, list[int]] = {}
+    for index, record in enumerate(records):
+        key = (
+            float(record["a"]),
+            float(record["b"]),
+            float(record["c"]),
+            int(record["point_count"]),
+            float(record["fit_rmse_m"]),
+        )
+        groups.setdefault(key, []).append(index)
+    replacements: dict[int, list[dict[str, Any]]] = {}
+    for (a, b, c, _n, _rmse), members in groups.items():
+        if len(members) < 2:
+            continue
+        pools: dict[int, np.ndarray] = {}
+        shares: dict[int, tuple[float, float]] = {}
+        for index in members:
+            buffered = records[index]["polygon"].buffer(0.02)
+            pool = np.array([
+                point
+                for point in points
+                if buffered.covers(Point(float(point[0]), float(point[1])))
+            ])
+            pools[index] = pool
+            if len(pool) == 0:
+                shares[index] = (0.0, math.inf)
+                continue
+            resid = np.abs(pool[:, 2] - (a * pool[:, 0] + b * pool[:, 1] + c))
+            shares[index] = (
+                float((resid <= RANSAC_RESIDUAL_THRESHOLD_M).mean()),
+                float(np.median(resid)),
+            )
+        if not any(
+            share >= _RECALL_OWNER_TIGHT_SHARE for share, _med in shares.values()
+        ):
+            continue
+        for index in members:
+            share, median = shares[index]
+            pool = pools[index]
+            if len(pool) < 2 * _LAB_SMALL_MIN_POINTS:
+                continue
+            if median < _FISSION_PARENT_RESID_MED_M:
+                continue
+            if share > _RECALL_BORROWER_TIGHT_SHARE:
+                continue
+            children = _borrowed_plane_children(
+                records[index], pool, footprint, fit_clip_m
+            )
+            if children:
+                replacements[index] = children
+    if not replacements:
+        return
+    spliced: list[dict[str, Any]] = []
+    for index, record in enumerate(records):
+        spliced.extend(replacements.get(index, [record]))
+    records[:] = spliced
+
+
 def _contest_proposals_against_claims(
     records: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
@@ -8072,6 +8356,22 @@ _FISSION_DEEP_PARTITION_FLOOR = 8
 # separates by 0.294. The leg therefore fires on nothing in
 # the depth-0 population and on exactly that mixture.
 _FISSION_MIN_GRAD_SEPARATION = 0.20
+# Stage AY (fix70): borrowed-plane recall (see
+# _recall_borrowed_plane_records). A duplicate group's plane is
+# REAL for the group when at least one member's own ring
+# population is explained by it at this tight share (residual
+# <= the RANSAC band) — measured on the validation population:
+# the genuine owners read 0.898 (Hialeah cover) and 0.968 /
+# 0.975 / 0.987 (Ave148, Hialeah sheet, Miramar sliver).
+_RECALL_OWNER_TIGHT_SHARE = 0.85
+# A member is a BORROWER when its own population's median
+# residual clears the fission misfit leg
+# (_FISSION_PARENT_RESID_MED_M) AND at most this share of it is
+# tight on the stated plane — measured: the one borrower in the
+# population (Hialeah's bump piece) reads median 0.074 m /
+# tight 0.56; every other duplicate member reads median
+# <= 0.028 or tight >= 0.76.
+_RECALL_BORROWER_TIGHT_SHARE = 0.65
 
 
 def _sub_candidate_acceptable(
@@ -9971,6 +10271,13 @@ def _fit_facets(
         contest_won = _contest_proposals_against_claims(
             resolved, proposal_candidates, points
         )
+    # Stage AY (fix70): borrowed-plane recall — a duplicate
+    # record whose own ring population belongs to a structure
+    # its borrowed plane does not describe is replaced by that
+    # structure's own facets, tessellated inside its polygon,
+    # before the snapshot and the completion passes read the
+    # set (see _recall_borrowed_plane_records).
+    _recall_borrowed_plane_records(resolved, points, footprint, fit_clip_m)
     _stage_trace("adjudicated", resolved)
 
     # Stage F graft (re-sited by the recovery continuation): a
