@@ -23801,6 +23801,260 @@ def _resolve_incoherent_pair(
     return candidate
 
 
+# Stage BD (fix75): moat-pair chain labelling. Two traces closer
+# than this are already one border for every downstream purpose;
+# the close exists for traces measurably apart.
+_MOAT_MIN_SEPARATION_M = 0.002
+# The close's re-deal band around the larger facet's shipped
+# border. BA's 0.5 m band was sized for traces 0.45 m apart (the
+# chord-vs-staircase divergence); a moat pair's shipped traces are
+# at most _COHERENCE_SEPARATION_M apart by detection, so the band
+# only needs the separation plus the join margin — a narrower band
+# keeps the re-deal border-local on small facets.
+_MOAT_CLOSE_BAND_M = 0.25
+# The input slit lies within the pair's input separation of both
+# input rings; the reach sits a hair above the proximity ceiling
+# that defines a moat pair (0.05 m).
+_MOAT_SLIT_REACH_M = 0.06
+# The slit search is bounded to this neighbourhood of the pair's
+# shared input border — bridges to third facets or ground outside
+# the pair are not the pair's slit.
+_MOAT_SLIT_ZONE_PAD_M = 0.25
+# A slit is a hairline: its area cannot exceed this width times
+# the shared extent. A fatter "slit" is territory, and closing it
+# would re-deal ground, not label a border.
+_MOAT_SLIT_MAX_WIDTH_M = 0.10
+# The close is a border operation: the smaller facet must keep at
+# least this fraction of its shipped area outside the band, or
+# the re-deal would swallow the facet whole and re-draw its far
+# borders from input authority as a side effect.
+_MOAT_CLOSE_MIN_KEPT_FRACTION = 0.50
+# After a close the pair's shipped traces must coincide to this
+# tolerance along their shared border — a partial close leaves a
+# doubled border in a worse state than the moat it replaced.
+_MOAT_COINCIDENCE_M = 0.005
+
+
+def _input_moat_slit(
+    inputs: list[Polygon], i: int, j: int
+) -> Polygon | None:
+    """The pair's slit in the INPUT tiling: the hairline of
+    unassigned ground between two moat-separated input traces.
+    The conditioning tiling covers the roof except for these
+    slits, so within the shared border's neighbourhood the ground
+    no input ring covers — that also lies within reach of BOTH
+    rings and touches both — is exactly the slit. Pieces touching
+    only one ring (ground outside the outline near a corner, a
+    third facet's gap) are not the pair's slit and are excluded
+    by the touch test."""
+    from shapely.ops import unary_union
+
+    try:
+        shared = inputs[i].boundary.intersection(
+            inputs[j].boundary.buffer(_COHERENCE_PROXIMITY_M)
+        )
+        if shared.is_empty:
+            return None
+        zone = shared.buffer(_MOAT_SLIT_ZONE_PAD_M)
+        all_union = unary_union(
+            [p for p in inputs if p is not None and not p.is_empty]
+        )
+        free = (
+            zone.intersection(inputs[i].buffer(_MOAT_SLIT_REACH_M))
+            .intersection(inputs[j].buffer(_MOAT_SLIT_REACH_M))
+            .difference(all_union)
+        )
+    except Exception:  # noqa: BLE001 — detection never breaks emission
+        return None
+    kept = [
+        part
+        for part in _polygon_parts(free)
+        if part.geom_type == "Polygon"
+        and not part.is_empty
+        and part.distance(inputs[i]) < 1e-9
+        and part.distance(inputs[j]) < 1e-9
+    ]
+    if not kept:
+        return None
+    try:
+        return unary_union(kept)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _moat_pairs(
+    inputs: list[Polygon],
+    shipped: list[Polygon],
+) -> list[tuple[int, int]]:
+    """Pairs the conditioning moat keeps in separate components
+    whose borders are nevertheless ONE border: they share a
+    traced input border of material extent, their INPUT traces
+    run parallel across a hairline (separation above coincidence,
+    at or below the moat proximity scale — a coincident input pair
+    that shipped apart is two independent straightenings, Stage
+    BA's tolerated cross-component state, not a moat), and their
+    SHIPPED traces still describe the same border (separation at
+    or below the coherence bar — beyond it the traces diverged
+    and Stage BA's incoherence discipline owns the pair). Such a
+    pair has no shared chain anywhere downstream: the tiling
+    components split it, the boundary graph labels each side's
+    trace a perimeter chain of its own component, and placement
+    (Stage AN) can neither seat the border nor even see it as a
+    pair — NW60's (0,1) ridge booking its jogged chain-path
+    length (84.5 ft against the pro's 71.2) is the measured cost.
+    Labelling the pair — making the two traces one trace — is
+    what _close_moat_pair does."""
+    comp_of: dict[int, int] = {}
+    for ci, comp in enumerate(_tiling_components(inputs)):
+        for k in comp:
+            comp_of[k] = ci
+    found: list[tuple[int, int]] = []
+    for i in range(len(inputs)):
+        for j in range(i + 1, len(inputs)):
+            if comp_of.get(i) == comp_of.get(j):
+                continue
+            if (
+                inputs[i] is None
+                or inputs[j] is None
+                or shipped[i] is None
+                or shipped[j] is None
+            ):
+                continue
+            extent = max(
+                _border_extent_within_m(
+                    inputs[i], inputs[j], _COHERENCE_PROXIMITY_M
+                ),
+                _border_extent_within_m(
+                    inputs[j], inputs[i], _COHERENCE_PROXIMITY_M
+                ),
+            )
+            if extent < _COHERENCE_MIN_EXTENT_M:
+                continue
+            input_sep = _trace_separation_m(
+                inputs[i], inputs[j], inputs[i], inputs[j]
+            )
+            if not (
+                _MOAT_MIN_SEPARATION_M
+                < input_sep
+                <= _COHERENCE_PROXIMITY_M
+            ):
+                continue
+            shipped_sep = _trace_separation_m(
+                inputs[i], inputs[j], shipped[i], shipped[j]
+            )
+            if not (
+                _MOAT_MIN_SEPARATION_M
+                < shipped_sep
+                <= _COHERENCE_SEPARATION_M
+            ):
+                continue
+            found.append((i, j))
+    return found
+
+
+def _close_moat_pair(
+    inputs: list[Polygon],
+    shipped: list[Polygon],
+    i: int,
+    j: int,
+) -> Polygon | None:
+    """Seat a moat pair's border on ONE trace: Stage BA's band
+    re-deal with the territory authority widened by the pair's
+    input slit, so the smaller facet's border becomes the larger
+    facet's SHIPPED trace along the whole shared stretch (BA's
+    authority — the input union alone — stops at the smaller
+    facet's input trace and leaves the 0.02 m moat standing,
+    which is why BA's resolved pair still shipped two traces).
+    The coherent region is also cut against every OTHER facet's
+    shipped ring: the close may re-deal only ground the pair's
+    own evidence (input rings plus their slit) claims and no
+    shipped neighbour already holds. The candidate answers to
+    the standing guards — valid plain polygon, the per-facet
+    area band against its input ring, the ring vertex cap, no
+    zero-length segments, disjoint from every other shipped
+    ring — plus the close's own: the slit must be a hairline,
+    the smaller facet must keep at least half its area outside
+    the band, and the pair must actually coincide afterwards.
+    None declines."""
+    from shapely.ops import unary_union
+
+    s, l = (i, j) if shipped[i].area <= shipped[j].area else (j, i)
+    big = shipped[l]
+    slit = _input_moat_slit(inputs, i, j)
+    if slit is None:
+        return None
+    extent = max(
+        _border_extent_within_m(
+            inputs[i], inputs[j], _COHERENCE_PROXIMITY_M
+        ),
+        _border_extent_within_m(
+            inputs[j], inputs[i], _COHERENCE_PROXIMITY_M
+        ),
+    )
+    if slit.area > extent * _MOAT_SLIT_MAX_WIDTH_M:
+        return None
+    try:
+        band = big.boundary.buffer(_MOAT_CLOSE_BAND_M)
+        kept = shipped[s].difference(band)
+        if (
+            kept.is_empty
+            or kept.area
+            < _MOAT_CLOSE_MIN_KEPT_FRACTION * shipped[s].area
+        ):
+            return None
+        others = unary_union(
+            [
+                shipped[k]
+                for k in range(len(shipped))
+                if k not in (i, j) and shipped[k] is not None
+            ]
+        )
+        coherent = (
+            inputs[i]
+            .union(inputs[j])
+            .union(slit)
+            .difference(big)
+            .difference(others)
+        )
+        candidate = kept.union(coherent.intersection(band))
+    except Exception:  # noqa: BLE001 — decline rather than break
+        return None
+    candidate = _largest_polygon_part(candidate)
+    if (
+        candidate is None
+        or candidate.is_empty
+        or not candidate.is_valid
+        or candidate.geom_type != "Polygon"
+    ):
+        return None
+    if (
+        candidate.area
+        < EMISSION_STRAIGHTEN_MIN_AREA_FRACTION * inputs[s].area - 1e-9
+        or candidate.area
+        > EMISSION_STRAIGHTEN_MAX_AREA_FRACTION * inputs[s].area + 1e-9
+    ):
+        return None
+    ring = _ring_coords(candidate)
+    if len(ring) > EMISSION_MAX_RING_POINTS:
+        return None
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        if math.hypot(a[0] - b[0], a[1] - b[1]) == 0.0:
+            return None
+    for k, other in enumerate(shipped):
+        if k == s or other is None:
+            continue
+        if _coherence_overlap(candidate, other) > _COHERENCE_OVERLAP_M2:
+            return None
+    trial = list(shipped)
+    trial[s] = candidate
+    if (
+        _trace_separation_m(inputs[i], inputs[j], trial[s], trial[l])
+        > _MOAT_COINCIDENCE_M
+    ):
+        return None
+    return candidate
+
+
 def _straighten_emission_polygons(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -23808,6 +24062,8 @@ def _straighten_emission_polygons(
     points: np.ndarray | None,
     step_from_index: int | None = None,
     curved: dict[int, Any] | None = None,
+    moat_suppress: set[tuple[int, int]] | None = None,
+    moat_closed_out: list | None = None,
 ) -> list[Polygon]:
     """Stage AM (fix58) entry point: the impl, wrapped so the
     final-gate pass can NEVER break a measurement — any unforeseen
@@ -23816,11 +24072,16 @@ def _straighten_emission_polygons(
     lesson: a degenerate single-mark ring threw inside the stitch
     and the job runner swallowed it into an empty payload on four
     houses; the pass is cosmetic next to a measurement existing
-    at all.)"""
+    at all.) Stage BF (fix77): moat_suppress / moat_closed_out are
+    the chain-scoped placement protocol's channels — the caller
+    suppresses moat closes that placement declined to seat, and
+    learns which closes this run actually shipped."""
     try:
         return _straighten_emission_polygons_impl(
             polygons, plane_models, pitches, points,
             step_from_index=step_from_index, curved=curved,
+            moat_suppress=moat_suppress,
+            moat_closed_out=moat_closed_out,
         )
     except Exception as exc:  # noqa: BLE001 — never break emission
         _attempt_trace(
@@ -23837,6 +24098,8 @@ def _straighten_emission_polygons_impl(
     points: np.ndarray | None,
     step_from_index: int | None = None,
     curved: dict[int, Any] | None = None,
+    moat_suppress: set[tuple[int, int]] | None = None,
+    moat_closed_out: list | None = None,
 ) -> list[Polygon]:
     """Stage AM (fix58): final-gate straight-line emission.
 
@@ -23889,6 +24152,16 @@ def _straighten_emission_polygons_impl(
       trace, fall back to the pair's traced rings, or refuse the
       pass; the seam ruler arbitrates the resolved geometry
       (see _incoherent_cross_pairs / _resolve_incoherent_pair);
+    * Stage BD (fix75): a cross-component pair whose input
+      traces run parallel across the conditioning moat is ONE
+      border shipped as two traces — no shared chain exists for
+      placement to seat, so the border books its jogged
+      chain-path length (NW60's (0,1) ridge). Each such moat
+      pair is closed onto the larger facet's shipped trace (the
+      smaller facet re-dealt under BA's construction, its
+      territory authority widened by the pair's input slit),
+      under the same verification as BA's resolutions
+      (see _moat_pairs / _close_moat_pair);
     * the certifier's seam ruler (_tiling_seam_pair_scores, the
       Stage R measuring stick) judges the result: a pair whose
       worst chain CROSSES the 0.30 m gate under straightening has
@@ -24581,6 +24854,7 @@ def _straighten_emission_polygons_impl(
     # than ship a non-partition silently. The seam ruler then
     # arbitrates the resolved geometry as it does any rebuild's.
     incoherent = _incoherent_cross_pairs(repaired, result)
+    coherence_changed = bool(incoherent)
     if incoherent:
         _attempt_trace(
             "emission straightening: cross-component incoherence "
@@ -24623,6 +24897,55 @@ def _straighten_emission_polygons_impl(
                 "restores the partition"
             )
             return originals
+    # Stage BD (fix75): moat-pair chain labelling. A pair the
+    # conditioning moat keeps in separate components ships two
+    # parallel traces of one border; no downstream machinery can
+    # seat a border it cannot see as a pair (Stage BA §8: NW60's
+    # (0,1) ridge booked its jogged chain-path length because
+    # placement had no shared chain to place). Close each moat
+    # pair onto the larger facet's shipped trace — the smaller
+    # facet re-dealt under BA's construction with the pair's
+    # input slit widening the territory authority — so the pair
+    # enters placement as one chain on one trace. The closes
+    # answer to the same verification as BA's resolutions below:
+    # the final partition guard, the total-area band, and the
+    # seam ruler, with the whole pass refused on a new crossing.
+    # Stage BF (fix77): the closes this run ships are collected
+    # and reported to the caller ONLY on the success return below
+    # (moat_closed_out) — a pass that later refuses itself shipped
+    # nothing. moat_suppress carries the caller's verdicts from a
+    # previous run of this same emission: pairs whose close the
+    # chain-scoped placement declined to seat are not closed
+    # again (Stage BD §6 change condition 1: a close that cannot
+    # be seated by placement is not a close — the pair keeps its
+    # parallel traces and the partition that certifies).
+    moat_closed_here: list[tuple[int, int]] = []
+    for i, j in _moat_pairs(repaired, result):
+        if moat_suppress and (i, j) in moat_suppress:
+            _attempt_trace(
+                "emission coherence: moat pair "
+                f"({i}, {j}) close suppressed — placement "
+                "declined to seat the pair in this emission"
+            )
+            continue
+        candidate = _close_moat_pair(repaired, result, i, j)
+        if candidate is None:
+            _attempt_trace(
+                "emission coherence: moat pair "
+                f"({i}, {j}) close declined; the pair keeps "
+                "its parallel traces"
+            )
+            continue
+        s = i if result[i].area <= result[j].area else j
+        result[s] = candidate
+        coherence_changed = True
+        moat_closed_here.append((i, j))
+        _attempt_trace(
+            "emission coherence: moat pair "
+            f"({i}, {j}) closed — facet {s}'s border seated on "
+            f"facet {j if s == i else i}'s shipped trace"
+        )
+    if coherence_changed:
         worst_pair, worst = _worst_pair_overlap(result)
         if worst > _COHERENCE_OVERLAP_M2:
             _attempt_trace(
@@ -24704,6 +25027,8 @@ def _straighten_emission_polygons_impl(
         f"{sum(1 for s in states if s['assembled'] is not None)}"
         f"/{len(states)}"
     )
+    if moat_closed_out is not None:
+        moat_closed_out.extend(moat_closed_here)
     return result
 
 
@@ -24775,16 +25100,23 @@ def _place_emission_borders(
     points: np.ndarray | None,
     step_from_index: int | None = None,
     curved: dict[int, Any] | None = None,
+    scoped_pairs: set[tuple[int, int]] | None = None,
+    scoped_placed_out: list | None = None,
 ) -> list[Polygon]:
     """Stage AN (fix59) entry point: the impl, wrapped so the
     final-gate pass can NEVER break a measurement — any unforeseen
     geometry returns the boundary polygons exactly as they arrived
     (the post-AM behaviour) and traces the failure (the Stage AM
-    wrapper precedent)."""
+    wrapper precedent). Stage BF (fix77): scoped_pairs restricts
+    placement inside any component that carries one of those pairs
+    to the pairs' own chains (see the impl); scoped_placed_out
+    reports which scoped pairs' chains this run actually seated."""
     try:
         return _place_emission_borders_impl(
             polygons, plane_models, pitches, points,
             step_from_index=step_from_index, curved=curved,
+            scoped_pairs=scoped_pairs,
+            scoped_placed_out=scoped_placed_out,
         )
     except Exception as exc:  # noqa: BLE001 — never break emission
         _attempt_trace(
@@ -25005,6 +25337,8 @@ def _place_emission_borders_impl(
     points: np.ndarray | None,
     step_from_index: int | None = None,
     curved: dict[int, Any] | None = None,
+    scoped_pairs: set[tuple[int, int]] | None = None,
+    scoped_placed_out: list | None = None,
 ) -> list[Polygon]:
     """Stage AN (fix59): final-gate seam / junction placement.
 
@@ -25086,7 +25420,25 @@ def _place_emission_borders_impl(
       0.30 m gate under placement has its chains and junctions
       reverted to Stage AM geometry and the component is
       re-assembled; a crossing that survives a full revert
-      refuses the whole pass.
+      refuses the whole pass;
+    * Stage BF (fix77): chain-scoped placement — when the
+      caller names scoped pairs (the moat pairs Stage AM just
+      closed), a component carrying one of them is placed in
+      restricted mode: only the scoped pairs' own chains are
+      placement candidates and only junctions incident to those
+      chains are solved; every other junction keeps its Stage
+      AM position and every other border keeps its traced
+      geometry between its (frozen or endpoint-carried)
+      junctions. Stage BD measured why: closing NW60's (0,1)
+      moat pair merged the tiling component, and an unrestricted
+      run then re-solved every junction in it — eave
+      169.5 -> 198.1 ft, valley 11.3 -> 3.2, rake 62.8 -> 47.5
+      with no other input change — a seating tax on borders the
+      close never touched. Components carrying no scoped pair
+      place exactly as before. The pairs whose chains this run
+      seats (accepted, and surviving the stitch, the coherence
+      fallback and the ruler revert) are reported through
+      scoped_placed_out; the caller un-closes the rest.
 
     Classifications are not re-opened and no facet changes
     hands: the pass moves positions on the frozen graph only.
@@ -25654,6 +26006,32 @@ def _place_emission_borders_impl(
         chains = graph["chains"]
         state["chains"] = chains
         state["snapshot"] = [list(c["verts"]) for c in chains]
+        # Stage BF (fix77): chain scoping for this component.
+        # A chain's global pair is its facet pair in the caller's
+        # indexing; the component is restricted when any of its
+        # chains is a scoped (just-closed moat) pair.
+        def _chain_global_pair(chain) -> tuple[int, int] | None:
+            pair = tuple(sorted(chain["pair"]))
+            if len(pair) != 2 or pair[0] < 0:
+                return None
+            return tuple(sorted((comp[pair[0]], comp[pair[1]])))
+
+        state["chain_global_pairs"] = [
+            _chain_global_pair(c) for c in chains
+        ]
+        state["scoped_chains"] = {
+            ci
+            for ci, gp in enumerate(state["chain_global_pairs"])
+            if scoped_pairs and gp in scoped_pairs
+        }
+        state["restricted"] = bool(state["scoped_chains"])
+        if state["restricted"]:
+            _attempt_trace(
+                "emission placement: component "
+                f"{comp} is chain-scoped to pairs "
+                f"{sorted(state['chain_global_pairs'][ci] for ci in state['scoped_chains'])}"
+                " — non-incident junctions and borders frozen"
+            )
         junctions = graph["junctions"]
         jf: dict[tuple[float, float], tuple[float, float]] = {}
         state["junction_final"] = jf
@@ -25674,6 +26052,14 @@ def _place_emission_borders_impl(
         for vertex in sorted(junctions):
             chain_idxs = incident.get(vertex, [])
             if not chain_idxs:
+                continue
+            if state["restricted"] and not (
+                set(chain_idxs) & state["scoped_chains"]
+            ):
+                # Stage BF: a junction no scoped chain touches
+                # keeps its Stage AM seat — the close must not
+                # re-solve the merged component's unrelated
+                # junctions (BD §6 change condition 1).
                 continue
             lines: list[tuple[float, float, float]] = []
             interior_pairs: set[tuple[int, int]] = set()
@@ -25895,6 +26281,13 @@ def _place_emission_borders_impl(
                 continue
             lo, hi = pair
             if lo < 0:
+                continue
+            if state["restricted"] and ci not in state["scoped_chains"]:
+                # Stage BF: only the scoped pairs' chains are
+                # placement candidates in a restricted component;
+                # every other border keeps its traced geometry
+                # (its endpoints still ride any seat its junctions
+                # earned as scoped-chain junctions).
                 continue
             snap = state["snapshot"][ci]
             if len(snap) < 2:
@@ -26299,6 +26692,57 @@ def _place_emission_borders_impl(
             f"{_final_overlap:.4f} m^2)"
         )
         return originals
+    if scoped_placed_out is not None and scoped_pairs:
+        # Stage BF: report the scoped pairs this run actually
+        # seated — the chain accepted and surviving every revert,
+        # in a component that assembled, with both facets' rings
+        # shipped from the stitch (a ring the border-coherence
+        # fallback restored to its Stage AM original means the
+        # pair's border did not ship as placed on that side) —
+        # AND the shipped rings must actually SHARE the placed
+        # border. The close's whole claim is one trace shared by
+        # both rings; a stitch that emits the placed segment on
+        # one side and a traced path on the other ships a wedge
+        # of ground between two divergent borders (measured at
+        # NW60: shared border 20.56 m in, 3.45 m out, facet 0
+        # short 4.0 m^2 — the seam ruler sees no overlap in a
+        # gap, so no existing guard names it). The coherence
+        # floor is definitional, not fitted: a placed pair
+        # ships the segment on both sides (~0.9 of the input
+        # shared length — the segment is shorter than the
+        # traced path it replaces); a one-sided stitch ships
+        # a fraction of it (~0.2). Half the input shared length
+        # separates the two outcomes by a wide margin.
+        for state in states:
+            if state["assembled"] is None:
+                continue
+            idxs = state["idxs"]
+            for ci in state["accepted"]:
+                gp = state["chain_global_pairs"][ci]
+                if gp is None or gp not in scoped_pairs:
+                    continue
+                locals_ = (idxs.index(gp[0]), idxs.index(gp[1]))
+                if not all(
+                    state["assembled"][k] is not originals[idxs[k]]
+                    for k in locals_
+                ):
+                    continue
+                in_shared = originals[gp[0]].boundary.intersection(
+                    originals[gp[1]].boundary
+                ).length
+                out_shared = result[gp[0]].boundary.intersection(
+                    result[gp[1]].boundary
+                ).length
+                if in_shared <= 0.0 or out_shared < 0.5 * in_shared:
+                    _attempt_trace(
+                        "emission placement: scoped pair "
+                        f"{gp} placed on one side only — shipped "
+                        f"rings share {out_shared:.2f} m of the "
+                        f"{in_shared:.2f} m border; the close is "
+                        "not seated"
+                    )
+                    continue
+                scoped_placed_out.append(gp)
     _attempt_trace(
         "emission placement shipped: "
         f"junctions moved {stats['junctions_moved']} "
@@ -37441,6 +37885,8 @@ def _facets_from_local_points(
     # straightened here, on the shared graph, under the area and
     # seam-gate guards. ROOF_NO_STRAIGHTEN_EMISSION=1 is the
     # bisection kill-switch (diagnosability precedent, Stage W).
+    _bf_pre_am = boundary_polygons
+    _bf_closed: list = []
     if not os.getenv("ROOF_NO_STRAIGHTEN_EMISSION"):
         _am_planes = [
             tuple(facet["plane_model"]["z_equals_ax_plus_by_plus_c"])
@@ -37461,6 +37907,7 @@ def _facets_from_local_points(
             unique_points,
             step_from_index=n_fitted_facets,
             curved=_am_curved,
+            moat_closed_out=_bf_closed,
         )
     # Stage AN (fix59): seam / junction placement — the straightened
     # borders are re-placed onto the fitted planes' own intersection
@@ -37483,14 +37930,98 @@ def _facets_from_local_points(
             for index, facet in enumerate(raw_facets)
             if facet.get("_surface") is not None
         } or None
-        boundary_polygons = _place_emission_borders(
-            boundary_polygons,
-            _an_planes,
-            _an_pitches,
-            unique_points,
-            step_from_index=n_fitted_facets,
-            curved=_an_curved,
-        )
+        if _bf_closed:
+            # Stage BF (fix77): chain-scoped placement protocol.
+            # Stage AM closed one or more moat pairs; those pairs
+            # enter placement scoped to their own chains (BD §6
+            # change condition 1), and a close survives only if
+            # the scoped placement actually seats its chain
+            # (condition 2: a close whose chain placement
+            # declines would ship the authority facet's traced
+            # staircase as the smaller facet's new ring — BD's
+            # NW60 facet 2, 6 -> 18 verts, wiggle 1.436 ->
+            # 3.022 m). A rejected close is suppressed and Stage
+            # AM re-runs from its own input without it; when no
+            # closes remain, placement runs exactly as it did
+            # before Stage BD. Each round suppresses at least
+            # one pair, so the loop terminates.
+            _bf_suppressed: set[tuple[int, int]] = set()
+            _bf_live = [tuple(sorted(p)) for p in _bf_closed]
+            _bf_result = None
+            for _bf_round in range(len(_bf_closed) + 1):
+                _bf_placed: list = []
+                _bf_candidate = _place_emission_borders(
+                    boundary_polygons,
+                    _an_planes,
+                    _an_pitches,
+                    unique_points,
+                    step_from_index=n_fitted_facets,
+                    curved=_an_curved,
+                    scoped_pairs=set(_bf_live),
+                    scoped_placed_out=_bf_placed,
+                )
+                _bf_placed_set = {
+                    tuple(sorted(p)) for p in _bf_placed
+                }
+                _bf_rejected = [
+                    p for p in _bf_live if p not in _bf_placed_set
+                ]
+                if not _bf_rejected:
+                    _bf_result = _bf_candidate
+                    break
+                _bf_suppressed |= set(_bf_rejected)
+                _attempt_trace(
+                    "emission placement: moat closes "
+                    f"{_bf_rejected} not seated by chain-scoped "
+                    "placement; un-closing and re-running Stage "
+                    "AM without them"
+                )
+                _bf_reclosed: list = []
+                boundary_polygons = _straighten_emission_polygons(
+                    _bf_pre_am,
+                    _am_planes,
+                    _am_pitches,
+                    unique_points,
+                    step_from_index=n_fitted_facets,
+                    curved=_am_curved,
+                    moat_suppress=set(_bf_suppressed),
+                    moat_closed_out=_bf_reclosed,
+                )
+                _bf_live = [tuple(sorted(p)) for p in _bf_reclosed]
+                if not _bf_live:
+                    _bf_result = _place_emission_borders(
+                        boundary_polygons,
+                        _an_planes,
+                        _an_pitches,
+                        unique_points,
+                        step_from_index=n_fitted_facets,
+                        curved=_an_curved,
+                    )
+                    break
+            if _bf_result is None:
+                # Unreachable by the loop's construction (every
+                # round seats everything left or suppresses at
+                # least one pair); fall back to the unscoped run
+                # on the current polygons rather than ship the
+                # unplaced set.
+                _bf_result = _place_emission_borders(
+                    boundary_polygons,
+                    _an_planes,
+                    _an_pitches,
+                    unique_points,
+                    step_from_index=n_fitted_facets,
+                    curved=_an_curved,
+                )
+            boundary_polygons = _bf_result
+        else:
+            boundary_polygons = _place_emission_borders(
+                boundary_polygons,
+                _an_planes,
+                _an_pitches,
+                unique_points,
+                step_from_index=n_fitted_facets,
+                curved=_an_curved,
+            )
     # Stage AQ (fix61): collinear vertices at dz crossings — a
     # mixed border's two stretches can only stamp their own
     # classes when the crossing between them is a vertex of both
