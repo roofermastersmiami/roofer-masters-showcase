@@ -628,4 +628,109 @@ describe("sketch placement audit (Fredy, 2026-11-30)", () => {
     const audit = auditDrawingPlacement(drawing);
     expect(audit.flags).toEqual([]);
   });
+
+  // A mixed seam: one pair's shared border carrying a crease stretch
+  // and a vertical-offset stretch. West slope y = 20 + 0.5x, east
+  // slope y = 20 − 0.5x; they meet along x = 0. The south stretch of
+  // the seam sits on that line (a true crease, heights agree). The
+  // north stretch jogs to x = 4, where each ring carries its own
+  // surface's height (22 on the west slope, 18 on the east): the
+  // surfaces are 4 ft apart there — an offset junction in plan, not
+  // a crease — so its 4.47 ft distance to the crease line is not a
+  // placement error. The jog segment between them is scored (its
+  // height disagreement vanishes at the crease end).
+  const mixedSeamDrawing = (eastNorthHeight: number) => {
+    const template = roofPreset("flat", 40, 30, 0).planes[0]!;
+    const west = {
+      ...template,
+      id: "west",
+      name: "West",
+      points: [
+        { x: -20, y: 10, z: -15 },
+        { x: 0, y: 20, z: -15 },
+        { x: 0, y: 20, z: 0 },
+        { x: 4, y: 22, z: 0 },
+        { x: 4, y: 22, z: 15 },
+        { x: -20, y: 10, z: 15 },
+      ],
+      edges: ["eave", "ridge", "ridge", "ridge", "eave", "rake"] as typeof template.edges,
+    };
+    const east = {
+      ...template,
+      id: "east",
+      name: "East",
+      points: [
+        { x: 0, y: 20, z: -15 },
+        { x: 20, y: 10, z: -15 },
+        { x: 20, y: 10, z: 15 },
+        { x: 4, y: eastNorthHeight, z: 15 },
+        { x: 4, y: eastNorthHeight, z: 0 },
+        { x: 0, y: 20, z: 0 },
+      ],
+      edges: ["eave", "rake", "eave", "ridge", "ridge", "ridge"] as typeof template.edges,
+    };
+    return { ...roofPreset("flat", 40, 30, 0), planes: [west, east] };
+  };
+
+  it("scores a mixed seam on its crease stretch only", () => {
+    // East ring on its own plane (y = 18 at x = 4): the north
+    // stretch is an offset junction and must not be flagged, however
+    // far its plan path sits from the crease line. Only the jog
+    // segment (4 ft) is scored and flagged.
+    const audit = auditDrawingPlacement(mixedSeamDrawing(18));
+    expect(audit.checkedPairs).toBe(1);
+    expect(audit.flags).toHaveLength(1);
+    const flag = audit.flags[0]!;
+    expect(flag.totalLengthFt).toBeCloseTo(34, 0);
+    expect(flag.flaggedLengthFt).toBeCloseTo(4, 0);
+    expect(flag.maxDevFt).toBeCloseTo(4.47, 1);
+  });
+
+  it("still flags the displaced stretch when the heights agree", () => {
+    // Same plan geometry, but the east ring carries the west
+    // surface's heights along the north stretch (y = 22): now the
+    // stretch is a shared crease drawn 4 ft off its line, and it
+    // must be flagged — the skip is driven by the height evidence,
+    // not by the plan displacement.
+    const audit = auditDrawingPlacement(mixedSeamDrawing(22));
+    expect(audit.flags).toHaveLength(1);
+    expect(audit.flags[0]!.flaggedLengthFt).toBeGreaterThan(14);
+  });
+
+  it("skips a wholly offset seam between non-parallel planes", () => {
+    // Two pitched planes (gradient difference 0.75 — far outside the
+    // step-border signature, so the pair-level skip cannot see it)
+    // whose shared border is offset by 2 ft along its whole length:
+    // the surfaces never meet there, and the border's 2.67 ft
+    // distance to the intersection line is not a placement error.
+    const template = roofPreset("flat", 40, 30, 0).planes[0]!;
+    const lower = {
+      ...template,
+      id: "lower2",
+      name: "Lower",
+      points: [
+        { x: -20, y: 10, z: -15 },
+        { x: 0, y: 20, z: -15 },
+        { x: 0, y: 20, z: 15 },
+        { x: -20, y: 10, z: 15 },
+      ],
+      edges: ["eave", "ridge", "eave", "rake"] as typeof template.edges,
+    };
+    const upper = {
+      ...template,
+      id: "upper2",
+      name: "Upper",
+      points: [
+        { x: 0, y: 22, z: -15 },
+        { x: 20, y: 17, z: -15 },
+        { x: 20, y: 17, z: 15 },
+        { x: 0, y: 22, z: 15 },
+      ],
+      edges: ["ridge", "eave", "rake", "eave"] as typeof template.edges,
+    };
+    const drawing = { ...roofPreset("flat", 40, 30, 0), planes: [lower, upper] };
+    const audit = auditDrawingPlacement(drawing);
+    expect(audit.checkedPairs).toBe(1);
+    expect(audit.flags).toEqual([]);
+  });
 });
