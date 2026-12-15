@@ -811,7 +811,12 @@ function isStepBorder(
  * endpoints sit more than ~0.3 m off that line is flagged, grouped
  * by facet pair so one bad chain is one flag, not dozens. Parallel
  * planes have no intersection line (a step/flat seam) and are not
- * flaggable by this test — they are skipped, not passed.
+ * flaggable by this test — they are skipped, not passed. The same
+ * holds per segment: a shared segment whose endpoints sit at
+ * materially different heights on the two facets is a vertical-
+ * offset junction, not a crease, and is not scored against the
+ * pair's line — a mixed seam is scored on its crease stretches
+ * only.
  */
 export function auditDrawingPlacement(raw: RoofDrawing): DrawingPlacementAudit {
   const d = drawingSchema.parse(raw);
@@ -897,21 +902,24 @@ export function auditDrawingPlacement(raw: RoofDrawing): DrawingPlacementAudit {
       const db = pa.b - pb.b;
       const dc = pa.c - pb.c;
       // Shared segments between the two facets, in plane a's edge order.
-      const shared: Array<{ p0: Point; p1: Point; edgeIndex: number }> = [];
+      // q0/q1 are plane b's endpoints for the same segment, aligned to
+      // p0/p1 (b's ring may run in either direction).
+      const shared: Array<{ p0: Point; p1: Point; q0: Point; q1: Point; edgeIndex: number }> = [];
       for (let k = 0; k < a.points.length; k++) {
         const p0 = a.points[k]!;
         const p1 = a.points[(k + 1) % a.points.length]!;
         // The matching segment on plane j (either direction).
-        let matched = false;
+        let match: { q0: Point; q1: Point } | null = null;
         for (let m = 0; m < b.points.length; m++) {
           const q0 = b.points[m]!;
           const q1 = b.points[(m + 1) % b.points.length]!;
           if (sameSegment(p0, p1, q0, q1)) {
-            matched = true;
+            match =
+              planDistance(p0, q0) <= planDistance(p0, q1) ? { q0, q1 } : { q0: q1, q1: q0 };
             break;
           }
         }
-        if (matched) shared.push({ p0, p1, edgeIndex: k });
+        if (match) shared.push({ p0, p1, q0: match.q0, q1: match.q1, edgeIndex: k });
       }
       // A step border is not a seam: the surfaces never meet along
       // it, so there is no intersection line to be off from.
@@ -919,9 +927,31 @@ export function auditDrawingPlacement(raw: RoofDrawing): DrawingPlacementAudit {
       let flag: DrawingPlacementFlag | null = null;
       let pairLength = 0;
       checkedPairs++;
-      for (const { p0, p1, edgeIndex } of shared) {
+      for (const { p0, p1, q0, q1, edgeIndex } of shared) {
         const segLen = distance(p0, p1);
         pairLength += segLen;
+        // A shared segment whose endpoints sit at materially
+        // different heights on the two facets is a vertical-offset
+        // junction (a step / pitch-change riser), not a crease: the
+        // surfaces never meet along it, so there is no intersection
+        // line for the drawn segment to be off from, and it is not
+        // scored — the per-segment form of the step-border skip
+        // above. A pair's seam can carry both kinds of stretch (a
+        // crease stretch and an offset stretch, e.g. where the
+        // drawing consolidates two coplanar facets into one plane);
+        // scoring the offset stretch against the crease's line
+        // flags metres of phantom deviation over the crease's real
+        // sub-metre residual. The offset must hold at BOTH endpoints
+        // with the same sign: a segment whose height disagreement
+        // changes sign, or vanishes at either end, is one the
+        // surfaces meet inside or at the end of, and it is scored.
+        const dy0 = p0.y - q0.y;
+        const dy1 = p1.y - q1.y;
+        if (
+          (dy0 >= STEP_OFFSET_MIN_FT && dy1 >= STEP_OFFSET_MIN_FT) ||
+          (dy0 <= -STEP_OFFSET_MIN_FT && dy1 <= -STEP_OFFSET_MIN_FT)
+        )
+          continue;
         const midX = (p0.x + p1.x) / 2;
         const midZ = (p0.z + p1.z) / 2;
         let linePoint: Point;
