@@ -23393,6 +23393,270 @@ def _condition_tiling_for_emission(
     return _assembled
 
 
+# ------------------------------------------------------------------
+# Stage BA (fix72): cross-component border coherence + the final
+# partition guard for the final-gate emission passes.
+#
+# Stage AZ (fix71) proved the hole: _tiling_components groups
+# facets by boundary INTERSECTION, so two facets whose borders run
+# parallel across the emission moat (~0.02 m) without touching land
+# in DIFFERENT components — and every disjointness / contested-lens
+# arbitration in AM and AN runs only INSIDE a component. At NW60
+# facet 1 stitches as a singleton and its entire 17.06 m east
+# border collapses to one chord while facet 0, stitching inside
+# its component, keeps its staircase trace: the shipped set
+# overlaps by 0.6663 m^2, the pair's union loses 2.26 m^2, 7.22 m
+# of shared border books zero ridge — and no guard sees any of it
+# (the 2% total-area band and the seam ruler both pass a ~1%
+# loss). The helpers below close the hole at the pass boundary:
+# detect incoherent cross-component pairs on the final rings,
+# resolve them by re-drawing the smaller facet's border onto the
+# larger facet's shipped trace (the AZ report §5 prescription),
+# and verify the whole emitted set pairwise before it ships.
+
+# An overlap above this is territory, not residue: it is Stage
+# AU's placement arbitration noise floor, four orders of magnitude
+# above the 1e-6 disjointness bar the stitches arbitrate to and
+# well below NW60's 0.6663 m^2 lens.
+_COHERENCE_OVERLAP_M2 = 1e-4
+# Two input borders running within this distance share a traced
+# border across the moat — the proximity the border-coherence
+# fallback already judges neighbourhoods by (Maria, Stage AM).
+_COHERENCE_PROXIMITY_M = 0.05
+# Shipped traces whose median separation along their shared
+# border exceeds this no longer describe one border. The bar sits
+# well above the moat (0.02 m) and above the ~0.05 m disagreement
+# two independent straightenings of one border normally ship with
+# across a moat (NW60's (1,2) pair) — AZ's defect read
+# 0.08–0.45 m, median ~0.25 m.
+_COHERENCE_SEPARATION_M = 0.10
+# A shared border shorter than this is a corner touch, not a
+# border: coherence is a border discipline.
+_COHERENCE_MIN_EXTENT_M = 0.5
+# The pair re-deal applies inside this band around the larger
+# facet's shipped border — wide enough to contain the traces'
+# separation, narrow enough that the smaller facet's straightened
+# perimeter (and the pair's perimeter shrink, the staircase bias
+# leaving) is never re-dealt by mistake.
+_COHERENCE_GAP_BUFFER_M = 0.5
+
+
+def _coherence_overlap(a: Polygon, b: Polygon) -> float:
+    try:
+        return a.intersection(b).area
+    except Exception:  # noqa: BLE001 — the guard never breaks emission
+        return 0.0
+
+
+def _worst_pair_overlap(
+    polys: list[Polygon],
+) -> tuple[tuple[int, int] | None, float]:
+    worst_pair: tuple[int, int] | None = None
+    worst = 0.0
+    for i in range(len(polys)):
+        if polys[i] is None:
+            continue
+        for j in range(i + 1, len(polys)):
+            if polys[j] is None:
+                continue
+            area = _coherence_overlap(polys[i], polys[j])
+            if area > worst:
+                worst = area
+                worst_pair = (i, j)
+    return worst_pair, worst
+
+
+def _border_extent_within_m(
+    a: Polygon, b: Polygon, proximity: float
+) -> float:
+    """Length of a's boundary lying within `proximity` of b's
+    boundary — the shared-border extent of a moat pair."""
+    try:
+        return a.boundary.intersection(
+            b.boundary.buffer(proximity)
+        ).length
+    except Exception:  # noqa: BLE001 — detection never breaks emission
+        return 0.0
+
+
+def _trace_separation_m(
+    a_in: Polygon,
+    b_in: Polygon,
+    a: Polygon,
+    b: Polygon,
+) -> float:
+    """Median separation of the two SHIPPED traces along the pair's
+    shared border: at each sample of the shared INPUT border, the
+    distance between the two shipped boundaries' nearest points to
+    the sample. Traces that moved together under straightening —
+    or sit at the standard moat — read ~0.02 m however far they
+    travelled; traces that fell apart (AZ's chord against the
+    staircase: 0.08–0.45 m) read their divergence. (Two earlier
+    metrics were measured wrong in this stage's first replay: one
+    summed both traces' distances to the input border, firing when
+    both traces moved together; one sampled whole shipped rings,
+    catching perimeter stretches that merely pass near the other
+    facet's input ring.)"""
+    try:
+        shared = a_in.boundary.intersection(
+            b_in.boundary.buffer(_COHERENCE_PROXIMITY_M)
+        )
+    except Exception:  # noqa: BLE001
+        return 0.0
+    lines: list[Any] = []
+
+    def collect(geom: Any) -> None:
+        if geom is None or geom.is_empty:
+            return
+        if geom.geom_type == "LineString":
+            lines.append(geom)
+        elif geom.geom_type in ("MultiLineString", "GeometryCollection"):
+            for part in geom.geoms:
+                collect(part)
+
+    collect(shared)
+    from shapely.ops import nearest_points
+
+    samples: list[float] = []
+    for line in lines:
+        steps = max(2, int(line.length / 0.25) + 1)
+        for k in range(steps):
+            point = line.interpolate(k / (steps - 1), normalized=True)
+            qa = nearest_points(point, a.boundary)[1]
+            qb = nearest_points(point, b.boundary)[1]
+            samples.append(qa.distance(qb))
+    if not samples:
+        return 0.0
+    samples.sort()
+    return samples[len(samples) // 2]
+
+
+def _incoherent_cross_pairs(
+    inputs: list[Polygon],
+    shipped: list[Polygon],
+) -> list[tuple[int, int, str]]:
+    """Cross-component pairs whose shipped rings are not one
+    coherent border: they overlap beyond the noise floor, or they
+    shared a traced border in the input (parallel across the moat
+    over a material extent) whose shipped traces have separated.
+    Pairs inside one input component are the stitches' own
+    arbitration and are not re-judged here."""
+    comp_of: dict[int, int] = {}
+    for ci, comp in enumerate(_tiling_components(inputs)):
+        for i in comp:
+            comp_of[i] = ci
+    found: list[tuple[int, int, str]] = []
+    for i in range(len(inputs)):
+        for j in range(i + 1, len(inputs)):
+            if comp_of.get(i) == comp_of.get(j):
+                continue
+            if (
+                inputs[i] is None
+                or inputs[j] is None
+                or shipped[i] is None
+                or shipped[j] is None
+            ):
+                continue
+            overlap = _coherence_overlap(shipped[i], shipped[j])
+            if overlap > _COHERENCE_OVERLAP_M2:
+                found.append(
+                    (i, j, f"overlap {overlap:.4f} m^2")
+                )
+                continue
+            extent = max(
+                _border_extent_within_m(
+                    inputs[i], inputs[j], _COHERENCE_PROXIMITY_M
+                ),
+                _border_extent_within_m(
+                    inputs[j], inputs[i], _COHERENCE_PROXIMITY_M
+                ),
+            )
+            if extent < _COHERENCE_MIN_EXTENT_M:
+                continue
+            separation = _trace_separation_m(
+                inputs[i], inputs[j], shipped[i], shipped[j]
+            )
+            if separation > _COHERENCE_SEPARATION_M:
+                found.append(
+                    (
+                        i,
+                        j,
+                        f"shipped traces separated {separation:.2f} m "
+                        f"over a {extent:.1f} m shared border",
+                    )
+                )
+    return found
+
+
+def _resolve_incoherent_pair(
+    inputs: list[Polygon],
+    shipped: list[Polygon],
+    i: int,
+    j: int,
+) -> Polygon | None:
+    """Re-draw the smaller facet's incoherent border onto the
+    larger facet's shipped trace (Stage AZ §5): inside a band
+    around the larger's shipped border the pair is re-dealt from
+    the input tiling — the smaller facet's territory there is the
+    input pair's union minus the larger's shipped ring — so the
+    smaller facet's border becomes the larger's shipped trace
+    along the whole shared stretch, while outside the band it
+    keeps its shipped geometry. The new ring answers to the
+    standing guards: valid plain polygon inside the pass's
+    per-facet area band against its input ring, inside the ring
+    vertex cap, and disjoint from every other shipped ring.
+    None declines."""
+    s, l = (i, j) if shipped[i].area <= shipped[j].area else (j, i)
+    big = shipped[l]
+    try:
+        # Inside a band around the larger facet's shipped border,
+        # the pair is re-dealt outright: the smaller facet's
+        # territory there is exactly the input pair's union minus
+        # the larger's shipped ring, so its border becomes the
+        # larger's shipped trace along the WHOLE shared stretch —
+        # not only where the two traces happened to overlap or gap
+        # (a first version that patched only the overlap/gap
+        # stretches left chord remnants between them, and the seam
+        # ruler crossed the gate on the mixed chain). Outside the
+        # band the smaller facet keeps its shipped geometry, so
+        # its straightened perimeter is untouched. The band must
+        # exceed the traces' separation (NW60: 0.45 m).
+        band = big.boundary.buffer(_COHERENCE_GAP_BUFFER_M)
+        coherent = inputs[i].union(inputs[j]).difference(big)
+        candidate = shipped[s].difference(band).union(
+            coherent.intersection(band)
+        )
+    except Exception:  # noqa: BLE001 — decline rather than break
+        return None
+    candidate = _largest_polygon_part(candidate)
+    if (
+        candidate is None
+        or candidate.is_empty
+        or not candidate.is_valid
+        or candidate.geom_type != "Polygon"
+    ):
+        return None
+    if (
+        candidate.area
+        < EMISSION_STRAIGHTEN_MIN_AREA_FRACTION * inputs[s].area - 1e-9
+        or candidate.area
+        > EMISSION_STRAIGHTEN_MAX_AREA_FRACTION * inputs[s].area + 1e-9
+    ):
+        return None
+    ring = _ring_coords(candidate)
+    if len(ring) > EMISSION_MAX_RING_POINTS:
+        return None
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        if math.hypot(a[0] - b[0], a[1] - b[1]) == 0.0:
+            return None
+    for k, other in enumerate(shipped):
+        if k == s or other is None:
+            continue
+        if _coherence_overlap(candidate, other) > _COHERENCE_OVERLAP_M2:
+            return None
+    return candidate
+
+
 def _straighten_emission_polygons(
     polygons: list[Polygon],
     plane_models: list[tuple[float, float, float]],
@@ -23471,6 +23735,16 @@ def _straighten_emission_polygons_impl(
       ring area inside 2% (the traced silhouette bulges outward
       from the fitted borders, so straightening shrinks the rings
       systematically by ~1-1.5% — the staircase bias leaving);
+    * Stage BA (fix72): the final set is verified ACROSS
+      components — the stitches above arbitrate disjointness only
+      inside a component, and Stage AZ proved a moat-separated
+      singleton can ship a chord against its neighbour's trace
+      (NW60: 0.6663 m^2 overlap, no guard watching). Incoherent
+      cross-component pairs are resolved by re-drawing the
+      smaller facet's border onto the larger facet's shipped
+      trace, fall back to the pair's traced rings, or refuse the
+      pass; the seam ruler arbitrates the resolved geometry
+      (see _incoherent_cross_pairs / _resolve_incoherent_pair);
     * the certifier's seam ruler (_tiling_seam_pair_scores, the
       Stage R measuring stick) judges the result: a pair whose
       worst chain CROSSES the 0.30 m gate under straightening has
@@ -24146,6 +24420,134 @@ def _straighten_emission_polygons_impl(
                         "emission straightening refused: gate "
                         f"crossings {crossings(after)} survived the "
                         "per-pair revert"
+                    )
+                    return originals
+    # Stage BA (fix72): cross-component coherence + the final
+    # partition guard. The stitches arbitrate disjointness only
+    # inside a component; two facets the moat keeps in separate
+    # components can still ship divergent traces — or an outright
+    # overlap — across their shared border (Stage AZ: NW60's
+    # singleton facet 1 collapsed its border to a chord against
+    # facet 0's staircase, shipping a 0.6663 m^2 overlap no guard
+    # saw). Detect on the final rings, resolve per AZ §5 (the
+    # smaller facet's border re-drawn onto the larger facet's
+    # shipped trace), fall back to the pair's traced rings where
+    # resolution declines (partition restored at the stated
+    # drawing-quality cost), and refuse the pass outright rather
+    # than ship a non-partition silently. The seam ruler then
+    # arbitrates the resolved geometry as it does any rebuild's.
+    incoherent = _incoherent_cross_pairs(repaired, result)
+    if incoherent:
+        _attempt_trace(
+            "emission straightening: cross-component incoherence "
+            "detected: "
+            + "; ".join(
+                f"facets {i} and {j}: {why}"
+                for i, j, why in incoherent
+            )
+        )
+        resolved_pairs: list[tuple[int, int]] = []
+        for i, j, why in incoherent:
+            candidate = _resolve_incoherent_pair(repaired, result, i, j)
+            s = i if result[i].area <= result[j].area else j
+            if candidate is not None:
+                result[s] = candidate
+                resolved_pairs.append((i, j))
+                _attempt_trace(
+                    "emission coherence: facet "
+                    f"{s}'s border re-drawn onto facet "
+                    f"{j if s == i else i}'s shipped trace "
+                    f"(pair {i}, {j}: {why})"
+                )
+                continue
+            trial = list(result)
+            trial[i] = repaired[i]
+            trial[j] = repaired[j]
+            if _worst_pair_overlap(trial)[1] <= _COHERENCE_OVERLAP_M2:
+                result = trial
+                _attempt_trace(
+                    "emission coherence: pair "
+                    f"({i}, {j}) keeps its traced rings — the "
+                    "partition is restored at the drawing-quality "
+                    "cost of traced borders on that pair"
+                )
+                continue
+            _attempt_trace(
+                "emission straightening refused: cross-component "
+                f"pair ({i}, {j}) is incoherent ({why}) and "
+                "neither resolution nor the traced fallback "
+                "restores the partition"
+            )
+            return originals
+        worst_pair, worst = _worst_pair_overlap(result)
+        if worst > _COHERENCE_OVERLAP_M2:
+            _attempt_trace(
+                "emission straightening refused: the final set "
+                f"is not a partition (facets {worst_pair} overlap "
+                f"{worst:.4f} m^2)"
+            )
+            return originals
+        total_after = sum(p.area for p in result)
+        if abs(total_after - total_before) > 0.02 * total_before:
+            _attempt_trace(
+                "emission straightening refused: coherence "
+                "resolution moved total ring area "
+                f"{total_before:.2f} -> {total_after:.2f} m^2 "
+                "(over 2%)"
+            )
+            return originals
+        if (
+            points is not None
+            and len(plane_models) == len(originals)
+            and len(pitches) == len(originals)
+        ):
+            try:
+                base_scores = _tiling_seam_pair_scores(
+                    repaired, plane_models, pitches, points,
+                    step_from_index=step_from_index, curved=curved,
+                )
+                after_scores = _tiling_seam_pair_scores(
+                    result, plane_models, pitches, points,
+                    step_from_index=step_from_index, curved=curved,
+                )
+            except Exception as exc:  # noqa: BLE001 — ruler never breaks emission
+                _attempt_trace(
+                    "emission coherence: seam arbitration stood "
+                    f"down ({exc!r})"
+                )
+                base_scores = None
+                after_scores = None
+            if base_scores is not None and after_scores is not None:
+                gate = _DRAWING_QUALITY_SEAM_GATE_M
+
+                def _new_crossings(
+                    scores: dict[tuple[int, int], float],
+                ) -> list:
+                    return [
+                        pair
+                        for pair in sorted(scores)
+                        if scores[pair] > gate
+                        and (
+                            pair not in base_scores
+                            or base_scores[pair] <= gate
+                        )
+                    ]
+
+                crossed = _new_crossings(after_scores)
+                if crossed:
+                    # The ruler arbitrates the resolved geometry
+                    # as it does any rebuild's: a resolution that
+                    # crosses the gate is not shipped. Partial
+                    # undos are not attempted — reverting one pair
+                    # to traced rings against neighbours that were
+                    # arbitrated against the resolved rings can
+                    # itself break the partition (measured in this
+                    # stage's first replay) — so the pass declines
+                    # whole, the pre-BA stand-down.
+                    _attempt_trace(
+                        "emission straightening refused: coherence "
+                        "resolution crossed the seam gate "
+                        f"({crossed})"
                     )
                     return originals
     verts_before = sum(len(_ring_coords(p)) for p in repaired)
@@ -25666,6 +26068,19 @@ def _place_emission_borders_impl(
                         "per-pair revert"
                     )
                     return originals
+    # Stage BA (fix72): the final partition guard, placement side.
+    # The placement stitch arbitrates disjointness inside a
+    # component; the emitted set is verified pairwise across ALL
+    # facets before it ships, so a cross-component overlap can
+    # never leave this pass silently (Stage AZ's defect class).
+    _final_pair, _final_overlap = _worst_pair_overlap(result)
+    if _final_overlap > _COHERENCE_OVERLAP_M2:
+        _attempt_trace(
+            "emission placement refused: the final set is not a "
+            f"partition (facets {_final_pair} overlap "
+            f"{_final_overlap:.4f} m^2)"
+        )
+        return originals
     _attempt_trace(
         "emission placement shipped: "
         f"junctions moved {stats['junctions_moved']} "
