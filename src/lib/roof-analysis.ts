@@ -169,7 +169,10 @@ export type LocatedBuilding = {
    * own Nominatim point sits 8.0 m outside the (correct, long
    * validated) Miramar footprint and 8.4 m outside West Park's, so
    * callers must treat inside=false as "unverified — say so and
-   * let a person confirm", never as "wrong building". */
+   * let a person confirm", never as "wrong building". The one
+   * refinement lives in evaluatePinVerification: a county
+   * address-point provenance can corroborate a footprint the
+   * point sits just outside of. */
   inside: boolean;
   /** Distance from the asked-about point to the selected footprint
    * in metres (0 when inside), or null when the service did not
@@ -186,7 +189,119 @@ export type LocatedAddress = {
   /** The footprint the service selected for its own geocoded point,
    * or null when no outline was found near it. */
   footprint: LocatedBuilding | null;
+  /** Which geocoder produced the point, exactly as the service
+   * reports it in `geocode_source` (Stage BP): "Miami-Dade County
+   * Address Points", "Broward County Address Points",
+   * "OpenStreetMap Nominatim", "US Census Geocoder", or
+   * "User-provided coordinates". Null when the service predates the
+   * field. Verification is provenance-aware — see
+   * evaluatePinVerification. */
+  geocodeSource: string | null;
+  /** The geocoder's own record id for the point (county ADDRESSID /
+   * folio, Nominatim place_id), or null when it has none — Census
+   * and user-supplied points never carry one. */
+  geocodeSourceId: string | number | null;
 };
+
+/** Geocoder provenance strings the detection service reports in
+ * /locate's `geocode_source` field. The two county address-point
+ * resolvers are the only rooftop-grade sources: each accepts only
+ * an exact normalized-address match against the county's official
+ * situs record, so their point belongs to the addressed parcel by
+ * construction. */
+export const COUNTY_ADDRESS_POINT_SOURCES: ReadonlySet<string> = new Set([
+  "Miami-Dade County Address Points",
+  "Broward County Address Points",
+]);
+
+/** The service's Census leg — and the CRM's own backup lookup,
+ * which is Census-only — produce TIGER street-range interpolations:
+ * the point is placed along the street, not on the building. */
+export const CENSUS_GEOCODE_SOURCE = "US Census Geocoder";
+
+export function isCountyAddressPointSource(source: string | null): boolean {
+  return source != null && COUNTY_ADDRESS_POINT_SOURCES.has(source);
+}
+
+export function isCensusGeocodeSource(source: string | null): boolean {
+  return source === CENSUS_GEOCODE_SOURCE;
+}
+
+/** Corroboration bound for a county address point that lands just
+ * OUTSIDE its selected footprint: the pin still verifies when the
+ * point is within this distance of the footprint. Justification,
+ * from Stage BP's live replay (Dec 16) of every county-resolved
+ * validation address: all county points sat inside their footprint
+ * at 0.0 m except NW60 (2280 NW 60th St), whose county situs point
+ * sits 1.58 m outside the correctly selected footprint 166603 —
+ * the worst observed county offset. 5 m is ~3× that worst case,
+ * and stays below every documented wrong-building distance
+ * (7.92 m for the Census point at 15020 SW 302nd Ter, 8.67 m for
+ * the 2875 NW 4th St Census point to the neighbour's outline,
+ * 33.5 m for the street-point probe's neighbour selection) — and
+ * distance is never trusted alone here: the rule fires only for a
+ * county address point, i.e. an exact county-record match for the
+ * very address entered, with a footprint selected for it. */
+export const COUNTY_POINT_CORROBORATION_MAX_DISTANCE_M = 5;
+
+export type PinVerification = {
+  verified: boolean;
+  /** How the pin verified: "inside-footprint" (the point lies in
+   * the selected footprint) or "county-point-corroborated" (a
+   * county situs point just outside its footprint, within the
+   * bound above). Null when unverified. */
+  basis: "inside-footprint" | "county-point-corroborated" | null;
+};
+
+/** Decide whether a located pin may be trusted on the selected
+ * footprint without a person confirming it. Provenance-aware:
+ *
+ * - No selected footprint → never verified.
+ * - Census provenance → NEVER verified, even when the point falls
+ *   inside a footprint: a TIGER interpolation can land inside the
+ *   WRONG building (Census points for the validation addresses sat
+ *   17–170 m from the true house), so an inside hit proves nothing.
+ * - County address-point provenance + a selected footprint →
+ *   verified: inside, or within the corroboration bound outside
+ *   it. The /locate response carries no folio link between the
+ *   address point and the footprint, so the bounded-distance rule
+ *   is the corroboration; the county record's exact address match
+ *   is what makes the bound safe.
+ * - Nominatim + inside → verified (the long-standing healthy
+ *   behaviour: OSM building points for the validation addresses
+ *   sit 0–2 m from the footprint centroid). Nominatim outside →
+ *   unverified: its street-edge points sit 8+ m outside even the
+ *   correct footprint (Miramar, West Park), and with no PROP_ADDR
+ *   / parcel corroboration in the response, distance alone must
+ *   not verify — 2875 is the standing counterexample.
+ * - Unknown/absent provenance (a service predating Stage BP) →
+ *   the pre-BP rule: verified only when inside. */
+export function evaluatePinVerification(input: {
+  geocodeSource: string | null;
+  footprint: LocatedBuilding | null;
+}): PinVerification {
+  const { geocodeSource, footprint } = input;
+  if (!footprint) return { verified: false, basis: null };
+  if (isCensusGeocodeSource(geocodeSource)) return { verified: false, basis: null };
+  if (footprint.inside) return { verified: true, basis: "inside-footprint" };
+  if (
+    isCountyAddressPointSource(geocodeSource) &&
+    footprint.distanceM != null &&
+    footprint.distanceM <= COUNTY_POINT_CORROBORATION_MAX_DISTANCE_M
+  ) {
+    return { verified: true, basis: "county-point-corroborated" };
+  }
+  return { verified: false, basis: null };
+}
+
+/** Client-side budget for one /locate call. The service's own
+ * locate deadline is 25 s once it is awake, but a cold free-tier
+ * instance can take most of a minute to start answering; 90 s
+ * covers a cold start plus the full locate, and bounds the wait so
+ * a hung connection surfaces as a failure (with a retry) instead
+ * of spinning forever — the Dec 14 staging incident hung exactly
+ * this way before the form silently demoted to Census. */
+export const LOCATE_FETCH_TIMEOUT_MS = 90_000;
 
 /** Resolve a street address through the detection service itself
  * (POST /v1/roof/locate with only `street_address`): the service
@@ -197,22 +312,32 @@ export type LocatedAddress = {
  * the Census API directly, whose TIGER range interpolation can land
  * tens of metres off (2875 NW 4th St → 73 m east, in front of
  * 2831), and then snapped that wrong point onto the neighbour.
- * Returns null when the service cannot be reached or answers
- * without a usable location; the caller then falls back to the
- * Census lookup and must apply the stricter unverified-pin rules. */
+ * Returns null when the service cannot be reached, times out, or
+ * answers without a usable location. A null is a FAILURE the
+ * caller must surface to the user (with a retry) — never a silent
+ * cue to substitute the Census lookup: that silent demotion is how
+ * Fredy's 18100 SW 139th Ct staging test got a Census street pin
+ * four houses away while the service was merely cold. The Census
+ * lookup may only run when the user, having seen the failure,
+ * explicitly chooses it, and its pins are never verified. */
 export async function locateAddressByService(
   base: string,
   streetAddress: string,
 ): Promise<LocatedAddress | null> {
   let response: Response;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOCATE_FETCH_TIMEOUT_MS);
   try {
     response = await fetch(`${base}/v1/roof/locate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ street_address: streetAddress }),
+      signal: controller.signal,
     });
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
   if (!response.ok) return null;
   const body: unknown = await response.json().catch(() => null);
@@ -224,6 +349,8 @@ export async function locateAddressByService(
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
   const matchedAddress = (body as { matched_address?: unknown }).matched_address;
+  const geocodeSource = (body as { geocode_source?: unknown }).geocode_source;
+  const geocodeSourceId = (body as { geocode_source_id?: unknown }).geocode_source_id;
   return {
     matchedAddress:
       typeof matchedAddress === "string" && matchedAddress.trim()
@@ -234,6 +361,11 @@ export async function locateAddressByService(
     footprint:
       (body as { status?: unknown }).status === "found"
         ? parseLocatedFootprint((body as { footprint?: unknown }).footprint)
+        : null,
+    geocodeSource: typeof geocodeSource === "string" && geocodeSource ? geocodeSource : null,
+    geocodeSourceId:
+      typeof geocodeSourceId === "string" || typeof geocodeSourceId === "number"
+        ? geocodeSourceId
         : null,
   };
 }
