@@ -341,6 +341,167 @@ describe("suggested waste step term (Stage BK)", () => {
   }, 60000);
 });
 
+describe("wall row in the report (Stage BL)", () => {
+  const pageTexts = async (bytes: Uint8Array) => {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({
+      data: bytes,
+      isEvalSupported: false,
+    } as never).promise;
+    const texts: string[] = [];
+    for (let index = 1; index <= doc.numPages; index++) {
+      const page = await doc.getPage(index);
+      const content = await page.getTextContent();
+      texts.push(content.items.map((item) => (item as { str: string }).str).join(" "));
+    }
+    return texts.join("\n");
+  };
+  const render = async (edgeLengths: Record<string, number>) => {
+    const variant = {
+      ...response,
+      roof: { ...response.roof, edge_lengths_lf: edgeLengths },
+    } as unknown as RoofDetectionResponse;
+    const drawing = detectedFacetsToDrawing(variant, "Metal Roof");
+    const bytes = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      "3062 Southwest 189th Avenue, Miramar, FL 33029",
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    return { drawing, text: await pageTexts(bytes) };
+  };
+
+  it("prints NW60's service wall total instead of the hardcoded 0.0 ft", async () => {
+    // NW60 is the validation set's wall-bearing house: the service
+    // measures 3.5 ft of wall, but the report printed "Wall 0.0 ft."
+    // because the row was hardcoded (Stage AO found the pair of
+    // hardcoded rows; Stage BK fixed Step, this stage fixes Wall).
+    const { drawing, text } = await render({
+      ridge: 71.3,
+      hip: 0,
+      valley: 12.4,
+      eave: 172,
+      rake: 62.8,
+      pitch_change: 0,
+      step: 0,
+      wall: 3.5,
+    });
+    expect(drawing.service_edge_lengths_lf?.wall).toBe(3.5);
+    expect(text).toContain("Wall");
+    expect(text).toContain("3.5 ft.");
+  }, 60000);
+
+  it("still prints 0.0 ft for Miramar, whose wall is genuinely zero", async () => {
+    // Miramar's service wall total is 0.0 in every validation batch —
+    // verified, not assumed — so its row must keep reading 0.0 ft.
+    const { drawing, text } = await render({
+      ridge: 76.6,
+      hip: 245.2,
+      valley: 80.1,
+      eave: 345.9,
+      rake: 21.3,
+      pitch_change: 27.8,
+      step: 34.3,
+      wall: 0,
+    });
+    expect(drawing.service_edge_lengths_lf?.wall).toBe(0);
+    expect(text).toContain("Wall");
+    expect(text).toContain("0.0 ft.");
+  }, 60000);
+
+  it("falls back to the drawing's own wall edges when the totals predate D3", async () => {
+    // One flat plane whose perimeter carries a 30 ft step edge and a
+    // ~20.6 ft wall edge (distinct lengths, so the two rows cannot be
+    // confused). With pre-D3 service totals (no wall key) — and with
+    // no service totals at all — the Wall row must print the
+    // drawing's own wall length, not the old hardcoded 0.0 ft.
+    const wallLength = Math.hypot(10, 18);
+    const base: RoofDrawing = {
+      planes: [
+        {
+          id: "plane-1",
+          name: "Main roof",
+          points: [
+            { x: 0, y: 10, z: 0 },
+            { x: 40, y: 10, z: 0 },
+            { x: 40, y: 10, z: 30 },
+            { x: 10, y: 10, z: 30 },
+            { x: 0, y: 10, z: 12 },
+          ],
+          edges: ["eave", "step", "rake", "wall", "eave"],
+        },
+      ],
+      penetrations: [],
+      waste: 10,
+      roof_type: "Flat Roof",
+      notes: "",
+      condition: "",
+      verified: false,
+    };
+    const preD3: RoofDrawing = {
+      ...base,
+      service_edge_lengths_lf: {
+        ridge: 0,
+        hip: 0,
+        valley: 0,
+        eave: 70,
+        rake: 40,
+        pitch_change: 0,
+      },
+    };
+    for (const drawing of [preD3, base]) {
+      const measured = measureDrawing(drawing);
+      expect(measured.edges.wall).toBeCloseTo(wallLength, 6);
+      expect(measured.edges.step).toBeCloseTo(30, 6);
+      const bytes = await roofDrawingPdf(
+        "Sketch Report",
+        drawing,
+        "Test Customer",
+        "1 Main Street",
+        [],
+        {},
+        { theme: "roofsnap" },
+      );
+      const text = await pageTexts(bytes);
+      expect(text).toContain("Wall");
+      expect(text).toContain(`${wallLength.toFixed(1)} ft.`);
+      expect(text).toContain("Step");
+      expect(text).toContain("30.0 ft.");
+    }
+  }, 60000);
+
+  it("leaves a zero-wall roof's report unchanged", async () => {
+    // The base response carries no wall total and its drawing
+    // measures no wall edges: the row prints 0.0 ft exactly as the
+    // legacy hardcoded row did, and the page count is unchanged.
+    const { drawing, text } = await render({
+      ridge: 14,
+      hip: 108,
+      valley: 0,
+      eave: 172,
+      rake: 0,
+      pitch_change: 0,
+    });
+    expect(drawing.service_edge_lengths_lf?.wall).toBeUndefined();
+    expect(measureDrawing(drawing).edges.wall).toBe(0);
+    expect(text).toContain("Wall");
+    expect(text).toContain("0.0 ft.");
+    const bytes = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      "3062 Southwest 189th Avenue, Miramar, FL 33029",
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    expect((await PDFDocument.load(bytes)).getPageCount()).toBeGreaterThanOrEqual(5);
+  }, 60000);
+});
+
 describe("report polish (step 10)", () => {
   it("renders the filled pages when facet seam traces are offset by a hairline", async () => {
     // Two slopes whose traces of the shared seam sit 0.06 ft apart
