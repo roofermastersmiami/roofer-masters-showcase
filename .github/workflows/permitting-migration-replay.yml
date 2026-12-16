@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 124) throw new Error(`Expected 124 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 125) throw new Error(`Expected 125 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/124: ${item.tag}`);
+            console.log(`Applying ${item.index}/125: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/124: ${item.tag}`);
+            console.log(`Applying ${item.index}/125: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 124 migrations and Permitting schema/security
+      - name: Verify all 125 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 124 THEN
-              RAISE EXCEPTION 'Expected 124 applied migrations, found %', applied_count;
+            IF applied_count <> 125 THEN
+              RAISE EXCEPTION 'Expected 125 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 124 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 125 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 124 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 125 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -1807,6 +1807,52 @@ jobs:
                     END
                     $verify_branding_outsider$;
                     ROLLBACK;
+          SQL
+
+      - name: Verify owner-role trigger removed (0125)
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_owner_trigger$
+          BEGIN
+            -- The 0000 bootstrap trigger must be gone: no trigger on
+            -- auth.users may grant roles by email any more.
+            IF EXISTS (
+              SELECT 1 FROM pg_trigger
+              WHERE tgname = 'on_auth_user_owner_role'
+                AND tgrelid = 'auth.users'::regclass
+            ) THEN
+              RAISE EXCEPTION 'on_auth_user_owner_role trigger survived (0125)';
+            END IF;
+            -- And the function it ran is dropped with it.
+            IF EXISTS (
+              SELECT 1 FROM pg_proc
+              WHERE proname = 'grant_owner_role'
+                AND pronamespace = 'public'::regnamespace
+            ) THEN
+              RAISE EXCEPTION 'grant_owner_role() function survived (0125)';
+            END IF;
+            -- The supported grant path is untouched: the signup RPC that
+            -- grants the owner membership and the legacy admin role itself
+            -- still exists, and the role table it maintains is still there.
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_proc
+              WHERE proname = 'create_crm_company_with_setup'
+                AND pronamespace = 'public'::regnamespace
+            ) THEN
+              RAISE EXCEPTION 'create_crm_company_with_setup missing (0125)';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM information_schema.tables
+              WHERE table_schema = 'public'
+                AND table_name = 'user_roles'
+            ) THEN
+              RAISE EXCEPTION 'user_roles table missing (0125)';
+            END IF;
+            RAISE NOTICE 'Verified owner-role trigger removed (0125): trigger and function gone, signup RPC and user_roles intact.';
+          END
+          $verify_owner_trigger$;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline

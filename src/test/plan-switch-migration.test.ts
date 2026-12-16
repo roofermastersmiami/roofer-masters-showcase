@@ -26,12 +26,12 @@ describe("plan switch pending plan migration 0123", () => {
     expect(previous).toBeDefined();
     expect(entry.idx).toBe(previous.idx + 1);
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(124);
-    expect(replayWorkflow).toContain("journal.entries.length !== 124");
-    expect(replayWorkflow).toContain("Expected 124 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 124");
+    expect(journal.entries).toHaveLength(125);
+    expect(replayWorkflow).toContain("journal.entries.length !== 125");
+    expect(replayWorkflow).toContain("Expected 125 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 125");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 124",
+      "max(sequence_no) FROM public.migration_replay_history) <> 125",
     );
     expect(replayWorkflow).toContain("Verify plan switch pending plan (0123)");
   });

@@ -21,12 +21,12 @@ describe("supplier price watch migration 0097", () => {
     expect(entry).toMatchObject({ idx: 97, tag: "0097_supplier_price_watch" });
     expect(previous).toMatchObject({ idx: 96, tag: "0096_storm_followups" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(124);
-    expect(replayWorkflow).toContain("journal.entries.length !== 124");
-    expect(replayWorkflow).toContain("Expected 124 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 124");
+    expect(journal.entries).toHaveLength(125);
+    expect(replayWorkflow).toContain("journal.entries.length !== 125");
+    expect(replayWorkflow).toContain("Expected 125 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 125");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 124",
+      "max(sequence_no) FROM public.migration_replay_history) <> 125",
     );
   });
 

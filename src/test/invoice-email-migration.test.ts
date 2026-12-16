@@ -21,10 +21,10 @@ describe("invoice email automation migration 0104", () => {
     expect(entry).toMatchObject({ idx: 104, tag: "0104_invoice_email_automation" });
     expect(previous).toMatchObject({ idx: 103, tag: "0103_invoice_draw_schedules" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(124);
-    expect(replayWorkflow).toContain("journal.entries.length !== 124");
-    expect(replayWorkflow).toContain("Expected 124 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 124");
+    expect(journal.entries).toHaveLength(125);
+    expect(replayWorkflow).toContain("journal.entries.length !== 125");
+    expect(replayWorkflow).toContain("Expected 125 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 125");
   });
 
   it("creates the email event log with the dedupe constraint", () => {
