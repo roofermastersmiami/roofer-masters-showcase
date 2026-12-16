@@ -27,7 +27,12 @@ import {
   type RoofDrawing,
 } from "@/lib/roof-geometry";
 import { calculateRoofSummary, measuredEdgeTotalsToInputs } from "@/lib/roof-calculations";
-import { housePhotoCenter, localPointToLatLon, roofCoverFraming } from "@/lib/aerial-photo";
+import {
+  aerialGroundPlaneSizeFt,
+  housePhotoCenter,
+  localPointToLatLon,
+  roofCoverFraming,
+} from "@/lib/aerial-photo";
 import { saveRoofDrawing } from "@/lib/roof-drawing.functions";
 import {
   deleteDrawingSample,
@@ -234,14 +239,19 @@ export function RoofMeasurements({
   }, [media]);
   // House photo view: the workspace opens on the property's actual
   // aerial photo — the same photo the automatic flow prints on the
-  // report PDF cover. Resolution mirrors the cover's own priority:
-  // a stored aerial saved with the drawing first, then the cover
-  // photo cached with the report, then a fresh fetch through the
-  // same server function + framing the PDF export uses (client
-  // stitch as fallback). A photo fetched fresh is cached next to
-  // the report PDF so reopening the report shows it instantly.
-  // View-only: nothing here saves a drawing or touches the
-  // automatic measurement chain.
+  // report PDF cover. Resolution follows the cover's own chain:
+  // the cover photo cached with the report first, then a fresh
+  // fetch through the same server function + framing the PDF
+  // export uses (client stitch as fallback). A stored aerial
+  // saved with the drawing is the LAST resort, not the first: the
+  // stored items are legacy USGS NAIP imports (~1 m/px, no
+  // recorded window, so no pin or framing can be drawn on them),
+  // and letting one pre-empt the chain showed Fredy a blurry
+  // photo while the sharp cover photo sat unused (Dec 14). A
+  // photo fetched fresh is cached next to the report PDF so
+  // reopening the report shows it instantly. View-only: nothing
+  // here saves a drawing or touches the automatic measurement
+  // chain.
   const [photo, setPhoto] = useState<HousePhotoState>({ status: "loading" });
   const viewPicked = useRef(false);
   // In-flight 2D Plan rotate drag: the pointer's angle around the
@@ -330,19 +340,6 @@ export function RoofMeasurements({
     };
     setPhoto({ status: "loading" });
     void (async () => {
-      if (storedAerialItem) {
-        const { data, error } = await supabase.storage
-          .from("roof-job-photos")
-          .createSignedUrl(storedAerialItem.path, 300);
-        if (active && !error && data?.signedUrl) {
-          setPhoto({
-            status: "ready",
-            url: data.signedUrl,
-            source: storedAerialItem.source ?? "Aerial photo",
-          });
-          return;
-        }
-      }
       const cachePath = report?.id ? `roof-report/${report.id}/aerial-cover.jpg` : null;
       if (cachePath) {
         const { data: cached, error } = await supabase.storage
@@ -407,6 +404,24 @@ export function RoofMeasurements({
           return;
         }
       }
+      // Last resort: a stored aerial saved with the drawing (the
+      // legacy USGS NAIP imports). It carries no recorded window,
+      // so it shows plain — no pin, no framing — exactly as it
+      // always has; it only reaches the screen when the cover
+      // chain produced nothing.
+      if (storedAerialItem) {
+        const { data, error } = await supabase.storage
+          .from("roof-job-photos")
+          .createSignedUrl(storedAerialItem.path, 300);
+        if (active && !error && data?.signedUrl) {
+          setPhoto({
+            status: "ready",
+            url: data.signedUrl,
+            source: storedAerialItem.source ?? "Aerial photo",
+          });
+          return;
+        }
+      }
       if (active) setPhoto({ status: "unavailable" });
     })();
     return () => {
@@ -422,6 +437,29 @@ export function RoofMeasurements({
   useEffect(() => {
     if (photo.status === "unavailable" && !viewPicked.current) setView("3d");
   }, [photo.status]);
+  // The 3D/2D scene's ground: the same resolved photo the House
+  // photo view shows, whenever that photo carries its geographic
+  // window (the cached-cover and fresh-fetch resolutions). The
+  // ground plane is sized to the window and centred on it, so the
+  // house sits on the photo in the scene exactly as the pin sits
+  // on it in the photo view — before this, the scene's only ground
+  // was the stored NAIP import on a fixed 120 m plane. A photo
+  // resolved from a stored aerial item carries no window, so the
+  // scene keeps that item's own ground path (its recorded centre,
+  // the historical plane) for those drawings.
+  const coverGround =
+    photo.status === "ready" && photo.overlay && d.geo_reference
+      ? {
+          url: photo.url,
+          center: addressPinPosition({
+            addressLatitude: photo.overlay.centerLatitude,
+            addressLongitude: photo.overlay.centerLongitude,
+            originLatitude: d.geo_reference.originLatitude,
+            originLongitude: d.geo_reference.originLongitude,
+          }),
+          sizeFt: aerialGroundPlaneSizeFt(photo.overlay.halfExtentMeters),
+        }
+      : null;
   function edit(next: RoofDrawing) {
     userEditedDrawing.current = true;
     setHasMeasurement(true);
@@ -931,16 +969,27 @@ export function RoofMeasurements({
               >
                 <Scene
                   drawing={displayDrawing}
-                  aerialImageUrl={aerialGroundImage ? aerialImageUrl : ""}
-                  {...(aerialImageCenter
+                  aerialImageUrl={
+                    coverGround ? coverGround.url : aerialGroundImage ? aerialImageUrl : ""
+                  }
+                  {...(coverGround
                     ? {
-                        aerialImageCenter: [aerialImageCenter.x, 0.05, aerialImageCenter.z] as [
+                        aerialImageCenter: [coverGround.center.x, 0.05, coverGround.center.z] as [
                           number,
                           number,
                           number,
                         ],
+                        aerialImageSizeFt: coverGround.sizeFt,
                       }
-                    : {})}
+                    : aerialImageCenter
+                      ? {
+                          aerialImageCenter: [aerialImageCenter.x, 0.05, aerialImageCenter.z] as [
+                            number,
+                            number,
+                            number,
+                          ],
+                        }
+                      : {})}
                   {...(scenePin ? { pinPosition: scenePin } : {})}
                   selected={selected}
                   onSelect={setSelected}

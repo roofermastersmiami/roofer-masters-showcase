@@ -149,12 +149,27 @@ function Plane({
     </group>
   );
 }
-function AerialGround({ url, position }: { url: string; position: [number, number, number] }) {
+function AerialGround({
+  url,
+  position,
+  sizeFt = 393.7,
+}: {
+  url: string;
+  position: [number, number, number];
+  /** Side of the ground square in drawing feet. The default is
+   * the 120 m window the legacy USGS NAIP imports were framed
+   * on — the only size a stored aerial item can honestly claim,
+   * since it records no window of its own. A photo whose window
+   * is known (the workspace's cover-chain photo) passes its true
+   * size via aerialGroundPlaneSizeFt, so the house sits on the
+   * photo at the same scale the photo view's pin uses. */
+  sizeFt?: number;
+}) {
   const texture = useTexture(url);
   texture.colorSpace = SRGBColorSpace;
   return (
     <mesh rotation-x={-Math.PI / 2} position={position} receiveShadow>
-      <planeGeometry args={[393.7, 393.7]} />
+      <planeGeometry args={[sizeFt, sizeFt]} />
       <meshBasicMaterial map={texture} side={DoubleSide} depthWrite={false} />
     </mesh>
   );
@@ -239,6 +254,7 @@ export default function RoofScene({
   edgeSuggestions = [],
   aerialImageUrl,
   aerialImageCenter,
+  aerialImageSizeFt,
   pinPosition,
   selected,
   onSelect,
@@ -254,6 +270,9 @@ export default function RoofScene({
   edgeSuggestions?: SharedEdgeSuggestion[];
   aerialImageUrl?: string;
   aerialImageCenter?: [number, number, number];
+  /** Ground-plane size for the aerial texture, in drawing feet —
+   * see AerialGround. Absent = the legacy 120 m default. */
+  aerialImageSizeFt?: number;
   /** The order's confirmed measurement pin in drawing-local feet
    * (roof-geometry's measurementPinPosition), when the report
    * recorded one. It supersedes the centroid address marker: the
@@ -385,6 +404,7 @@ export default function RoofScene({
                   aerialImageCenter ??
                   (geocodedPin ? [geocodedPin.x, 0.05, geocodedPin.z] : [0, 0.05, 0])
                 }
+                {...(aerialImageSizeFt !== undefined ? { sizeFt: aerialImageSizeFt } : {})}
               />
             )}
             <Walls drawing={drawing} color={colors.ground} />

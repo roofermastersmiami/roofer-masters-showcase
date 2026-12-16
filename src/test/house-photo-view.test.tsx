@@ -9,7 +9,8 @@ import {
   type WorkspaceView,
 } from "@/components/dashboard/HousePhotoView";
 import { RoofMeasurements } from "@/components/dashboard/RoofMeasurements";
-import { roofPreset, type RoofDrawing } from "@/lib/roof-geometry";
+import { addressPinPosition, roofPreset, type RoofDrawing } from "@/lib/roof-geometry";
+import { aerialGroundPlaneSizeFt, roofCoverFraming } from "@/lib/aerial-photo";
 import type { RoofOrder } from "@/components/dashboard/roof-orders-data";
 import type { Database } from "@/integrations/supabase/types";
 
@@ -17,6 +18,7 @@ const aerialFetchMock = vi.fn();
 const signedUrlMock = vi.fn();
 const downloadMock = vi.fn();
 const uploadMock = vi.fn();
+const scenePropsMock = vi.fn();
 
 vi.mock("@tanstack/react-start", () => ({
   useServerFn: (fn: unknown) => fn,
@@ -71,7 +73,10 @@ vi.mock("@/components/dashboard/AutomatedRoofReport", () => ({
 }));
 
 vi.mock("@/components/dashboard/RoofScene", () => ({
-  default: ({ view }: { view: string }) => <div data-testid="roof-scene">scene-{view}</div>,
+  default: (props: { view: string }) => {
+    scenePropsMock(props);
+    return <div data-testid="roof-scene">scene-{props.view}</div>;
+  },
 }));
 
 vi.mock("sonner", () => ({
@@ -127,6 +132,7 @@ beforeEach(() => {
   signedUrlMock.mockReset();
   downloadMock.mockReset();
   uploadMock.mockReset();
+  scenePropsMock.mockReset();
   downloadMock.mockResolvedValue({ data: null, error: new Error("not cached") });
   uploadMock.mockResolvedValue({ error: null });
   signedUrlMock.mockResolvedValue({
@@ -518,22 +524,105 @@ describe("RoofMeasurements workspace views", () => {
     }
   });
 
-  it("prefers a stored aerial saved with the drawing over a fresh fetch", async () => {
-    renderWorkspace(
-      drawingWithGeo([
-        {
-          path: "roof-media/property-1/aerial.png",
-          name: "Property aerial",
-          category: "aerial",
-          source: "USGS National Map NAIP imagery",
-          latitude: GEO.originLatitude,
-          longitude: GEO.originLongitude,
-        },
-      ]),
+  const storedNaipMedia = [
+    {
+      path: "roof-media/property-1/aerial.png",
+      name: "Property aerial",
+      category: "aerial",
+      source: "USGS National Map NAIP imagery",
+      latitude: GEO.originLatitude,
+      longitude: GEO.originLongitude,
+    },
+  ];
+
+  it("shows the cover-chain photo, not a stored NAIP aerial, when the fetch succeeds", async () => {
+    aerialFetchMock.mockResolvedValue({
+      imageBase64: btoa("fake-jpeg-bytes"),
+      mime: "image/jpeg",
+      source: "Miami-Dade County GIS",
+      latitude: GEO.originLatitude,
+      longitude: GEO.originLongitude,
+    });
+    renderWorkspace(drawingWithGeo(storedNaipMedia));
+    const img = (await screen.findByAltText("Aerial photo of this property")) as HTMLImageElement;
+    // The sharp cover photo wins over the stored legacy import —
+    // the stored item is the fallback now, not the first choice.
+    expect(img.src).toContain("blob:aerial-photo");
+    expect(aerialFetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Miami-Dade County GIS/)).toBeTruthy();
+  });
+
+  it("serves the cached report cover before fetching or showing the stored aerial", async () => {
+    downloadMock.mockResolvedValue({ data: new Blob(["cached-cover"]), error: null });
+    renderWorkspace(drawingWithGeo(storedNaipMedia));
+    const img = (await screen.findByAltText("Aerial photo of this property")) as HTMLImageElement;
+    expect(img.src).toContain("blob:aerial-photo");
+    expect(aerialFetchMock).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the stored aerial when the cover chain yields nothing", async () => {
+    aerialFetchMock.mockResolvedValue({
+      error: "USGS NAIP imagery returned HTTP 404.",
+      stage: "imagery",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("offline");
+      }),
     );
+    renderWorkspace(drawingWithGeo(storedNaipMedia));
     const img = (await screen.findByAltText("Aerial photo of this property")) as HTMLImageElement;
     expect(img.src).toBe("https://signed.example/aerial.jpg");
-    expect(aerialFetchMock).not.toHaveBeenCalled();
+    // …and the 3D scene keeps the stored item's own ground path:
+    // its recorded centre on the historical plane (no size passed).
+    fireEvent.click(screen.getByRole("button", { name: "3D House" }));
+    expect(await screen.findByTestId("roof-scene")).toBeTruthy();
+    const props = scenePropsMock.mock.calls.at(-1)?.[0] as {
+      aerialImageUrl?: string;
+      aerialImageCenter?: [number, number, number];
+      aerialImageSizeFt?: number;
+    };
+    expect(props.aerialImageUrl).toBe("https://signed.example/aerial.jpg");
+    expect(props.aerialImageSizeFt).toBeUndefined();
+    expect(props.aerialImageCenter?.[1]).toBe(0.05);
+  });
+
+  it("grounds the 3D scene on the resolved cover photo, sized to its window", async () => {
+    aerialFetchMock.mockResolvedValue({
+      imageBase64: btoa("fake-jpeg-bytes"),
+      mime: "image/jpeg",
+      source: NAIP_AERIAL_SOURCE_LABEL,
+      latitude: GEO.originLatitude,
+      longitude: GEO.originLongitude,
+    });
+    renderWorkspace(drawingWithGeo());
+    const img = (await screen.findByAltText("Aerial photo of this property")) as HTMLImageElement;
+    expect(img.src).toContain("blob:aerial-photo");
+    fireEvent.click(screen.getByRole("button", { name: "3D House" }));
+    expect(await screen.findByTestId("roof-scene")).toBeTruthy();
+    const geometry: RoofDrawing = { ...roofPreset("gable"), geo_reference: GEO };
+    const framing = roofCoverFraming(geometry);
+    expect(framing).not.toBeNull();
+    const center = addressPinPosition({
+      addressLatitude: framing!.latitude,
+      addressLongitude: framing!.longitude,
+      originLatitude: GEO.originLatitude,
+      originLongitude: GEO.originLongitude,
+    });
+    const props = scenePropsMock.mock.calls.at(-1)?.[0] as {
+      aerialImageUrl?: string;
+      aerialImageCenter?: [number, number, number];
+      aerialImageSizeFt?: number;
+    };
+    expect(props.aerialImageUrl).toBe("blob:aerial-photo");
+    expect(props.aerialImageSizeFt).toBeCloseTo(
+      aerialGroundPlaneSizeFt(framing!.halfExtentMeters),
+      6,
+    );
+    expect(props.aerialImageCenter?.[0]).toBeCloseTo(center.x, 6);
+    expect(props.aerialImageCenter?.[1]).toBe(0.05);
+    expect(props.aerialImageCenter?.[2]).toBeCloseTo(center.z, 6);
   });
 
   it("falls back to the 3D house when no aerial photo is available, and says so on the photo tab", async () => {

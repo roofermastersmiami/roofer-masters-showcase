@@ -164,6 +164,19 @@ export function roofCoverFraming(drawing: {
   };
 }
 
+/** Side of the square ground plane the 3D/2D scene draws a photo
+ * on, in drawing feet, for a photo whose geographic window is
+ * known: the plane must span exactly the photo's window
+ * (centre ± half extent) or the house drifts against the ground
+ * as the view moves. The historical plane was a fixed 393.7 ft —
+ * the 120 m window the legacy USGS NAIP imports were framed on —
+ * which is only honest for those stored imports; a cover-chain
+ * photo (24–42 m half extent) on that plane would sit at barely
+ * half scale under the house. */
+export function aerialGroundPlaneSizeFt(halfExtentMeters: number): number {
+  return (2 * halfExtentMeters) / 0.3048;
+}
+
 export type HousePhotoCenter = {
   latitude: number;
   longitude: number;
