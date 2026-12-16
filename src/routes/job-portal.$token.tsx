@@ -9,10 +9,10 @@ import {
   CreditCard,
   FileText,
   HardHat,
-  Phone,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CompanyBrand } from "@/components/site/CompanyBrand";
+import { CompanyCallButton, CompanyContactFooter } from "@/components/site/CompanyContact";
 import { brandedPageTitle } from "@/lib/company-branding";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { getHomeownerPortal } from "@/lib/homeowner-portal.functions";
@@ -69,11 +69,6 @@ function HomeownerPortal() {
       <main className="mx-auto max-w-xl px-5 py-20 text-center">
         <h1 className="text-3xl font-bold">{docText("en", "portalUnavailableTitle")}</h1>
         <p className="mt-4 text-muted-foreground">{docText("en", "portalUnavailableBody")}</p>
-        <Button asChild className="mt-6">
-          <a href="tel:3059423093">
-            <Phone /> 305-942-3093
-          </a>
-        </Button>
       </main>
     );
   const language = portal.language as DocumentLanguage;
@@ -92,11 +87,7 @@ function HomeownerPortal() {
       <header className="border-b border-border">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8">
           <CompanyBrand branding={portal.company} className="h-20" />
-          <Button asChild variant="outline">
-            <a href="tel:3059423093">
-              <Phone /> 305-942-3093
-            </a>
-          </Button>
+          <CompanyCallButton company={portal.company} />
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
@@ -261,12 +252,10 @@ function HomeownerPortal() {
             })}
           </div>
         </section>
-        <footer className="mt-6 border-t border-border py-6 text-sm text-muted-foreground">
-          <a href="mailto:roofermasters@gmail.com" className="break-all text-primary">
-            roofermasters@gmail.com
-          </a>
-          <p className="mt-2">Miami-Dade & Broward · Hablamos español</p>
-        </footer>
+        <CompanyContactFooter
+          company={portal.company}
+          className="mt-6 border-t border-border py-6 text-sm text-muted-foreground"
+        />
       </main>
     </div>
   );
