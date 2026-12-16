@@ -1068,6 +1068,243 @@ def test_geocode_prefers_exact_broward_county_address_point(monkeypatch):
     assert result == (25.9804, -80.3995, "3062 SW 189TH AVE")
 
 
+def _miami_dade_feature(**overrides):
+    attrs = {
+        "OBJECTID": 67557,
+        "ADDRESSID": 432136,
+        "FOLIO": "3059340190260",
+        "HSE_NUM": 18100,
+        "PRE_DIR": "SW",
+        "ST_NAME": "139TH",
+        "ST_TYPE": "CT",
+        "SUF_DIR": None,
+        "ZIP": 33177,
+        "MUNIC_NAME": "UNINCORPORATED MIAMI-DADE",
+        # State Plane feet — must never be read as lon/lat.
+        "POINT_X": 847932.625,
+        "POINT_Y": 460415.75,
+    }
+    attrs.update(overrides)
+    return {"attributes": attrs, "geometry": {"x": -80.4181188, "y": 25.5991315}}
+
+
+def _miami_dade_client(payload):
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return payload
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, params=None):
+            assert "GeoAddress_gdb/FeatureServer/0/query" in url
+            assert "HSE_NUM = 18100" in params["where"]
+            assert "ST_NAME LIKE '%139%'" in params["where"]
+            return FakeResponse()
+
+    return FakeClient
+
+
+def test_miami_dade_address_point_requires_one_exact_normalized_match(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _miami_dade_client({"features": [_miami_dade_feature()]}),
+    )
+    match = asyncio.run(
+        roof_service.resolve_miami_dade_address_point(
+            "18100 SW 139th Ct, Miami, FL 33177"
+        )
+    )
+    assert match is not None
+    lat, lon, address, provenance = match
+    # Coordinates come from the EPSG:4326 geometry, never POINT_X/POINT_Y.
+    assert (lat, lon) == pytest.approx((25.5991315, -80.4181188))
+    assert address == "18100 SW 139TH CT"
+    assert provenance["source"] == "Miami-Dade County Address Points"
+    assert provenance["source_id"] == 432136
+    assert provenance["folio_number"] == "3059340190260"
+
+
+def test_miami_dade_address_point_ignores_record_zip_like_broward(monkeypatch):
+    # Broward parity: the record ZIP is provenance, never an
+    # acceptance condition — the county carries 2875 NW 4th St as
+    # ZIP 33125 against the address's 33142, and a ZIP check would
+    # refuse that true match. The normalized street line plus a
+    # unique record is the whole acceptance test.
+    import asyncio
+
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _miami_dade_client({"features": [_miami_dade_feature(ZIP=33196)]}),
+    )
+    match = asyncio.run(
+        roof_service.resolve_miami_dade_address_point(
+            "18100 SW 139th Ct, Miami, FL 33177"
+        )
+    )
+    assert match is not None
+    assert match[3]["zip_code"] == 33196
+
+
+def test_miami_dade_address_point_rejects_multiple_exact_records(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(
+        roof_service.httpx, "AsyncClient",
+        _miami_dade_client({"features": [_miami_dade_feature(), _miami_dade_feature()]}),
+    )
+    assert asyncio.run(
+        roof_service.resolve_miami_dade_address_point(
+            "18100 SW 139th Ct, Miami, FL 33177"
+        )
+    ) is None
+
+
+def test_geocode_prefers_miami_dade_county_point_over_nominatim(monkeypatch):
+    import asyncio
+
+    async def no_broward_match(_address):
+        return None
+
+    async def fake_miami_dade(_address):
+        return (
+            25.5991315,
+            -80.4181188,
+            "18100 SW 139TH CT",
+            {"source": "Miami-Dade County Address Points", "source_id": 432136},
+        )
+
+    async def forbidden_census(_address):
+        raise AssertionError("Census should not run after exact county match")
+
+    monkeypatch.setattr(roof_service, "resolve_broward_address_point", no_broward_match)
+    monkeypatch.setattr(roof_service, "resolve_miami_dade_address_point", fake_miami_dade)
+    monkeypatch.setattr(roof_service, "_geocode_census", forbidden_census)
+    monkeypatch.setattr(roof_service.httpx, "AsyncClient", lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("Nominatim should not run after exact county match")
+    ))
+    result = asyncio.run(
+        roof_service.geocode_with_provenance("18100 SW 139th Ct, Miami, FL 33177")
+    )
+    assert result == (
+        25.5991315,
+        -80.4181188,
+        "18100 SW 139TH CT",
+        {"source": "Miami-Dade County Address Points", "source_id": 432136},
+    )
+
+
+def test_geocode_falls_through_to_nominatim_with_place_id(monkeypatch):
+    import asyncio
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return [{
+                "lat": "25.98",
+                "lon": "-80.39",
+                "display_name": "Matched address",
+                "place_id": 297522341,
+            }]
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, *args, **kwargs):
+            return FakeResponse()
+
+    async def no_county_match(_address):
+        return None
+
+    monkeypatch.setattr(roof_service, "resolve_broward_address_point", no_county_match)
+    monkeypatch.setattr(roof_service, "resolve_miami_dade_address_point", no_county_match)
+    monkeypatch.setattr(roof_service.httpx, "AsyncClient", FakeClient)
+    assert asyncio.run(roof_service.geocode_with_provenance("100 Main Street")) == (
+        25.98,
+        -80.39,
+        "Matched address",
+        {"source": "OpenStreetMap Nominatim", "source_id": 297522341},
+    )
+
+
+def test_locate_response_carries_geocode_provenance(monkeypatch):
+    from fastapi import HTTPException
+    from fastapi.testclient import TestClient
+    from shapely.geometry import Polygon
+
+    polygon = Polygon([
+        (-80.0, 25.0),
+        (-79.9999, 25.0),
+        (-79.9999, 25.0001),
+        (-80.0, 25.0001),
+    ])
+
+    async def fake_geocode(_address):
+        return 25.5991315, -80.4181188, "18100 SW 139TH CT", {
+            "source": "Miami-Dade County Address Points",
+            "source_id": 432136,
+            "folio_number": "3059340190260",
+        }
+
+    async def fake_get_footprint(_lat, _lon, _street_address=None, _selected_candidate_id=None, overall_deadline_s=None):
+        return polygon, {
+            "provider": "Miami-Dade County Building Footprints",
+            "source_id": 423240,
+            "area_sqft": 2359.5,
+            "centroid": {"lat": 25.5991, "lon": -80.41812},
+            "address_point_inside_footprint": True,
+            "address_to_footprint_distance_m": 0.0,
+        }
+
+    monkeypatch.setattr(roof_service, "geocode_with_provenance", fake_geocode)
+    monkeypatch.setattr(roof_service, "get_footprint", fake_get_footprint)
+
+    response = TestClient(roof_service.app).post(
+        "/v1/roof/locate",
+        json={"street_address": "18100 SW 139th Ct, Miami, FL 33177"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "found"
+    assert payload["geocode_source"] == "Miami-Dade County Address Points"
+    assert payload["geocode_source_id"] == 432136
+
+    async def missing_get_footprint(_lat, _lon, _street_address=None, _selected_candidate_id=None, overall_deadline_s=None):
+        raise HTTPException(404, {"code": "building_footprint_not_found", "message": "none"})
+
+    monkeypatch.setattr(roof_service, "get_footprint", missing_get_footprint)
+    response = TestClient(roof_service.app).post(
+        "/v1/roof/locate",
+        json={"street_address": "18100 SW 139th Ct, Miami, FL 33177"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "not_found"
+    assert payload["geocode_source"] == "Miami-Dade County Address Points"
+    assert payload["geocode_source_id"] == 432136
+
+
 def test_vertical_unit_to_meters_reads_metric_vertical_crs():
     from pyproj import CRS
     from types import SimpleNamespace

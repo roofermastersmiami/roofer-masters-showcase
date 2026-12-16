@@ -1044,11 +1044,131 @@ async def resolve_broward_address_point(address: str) -> tuple[float, float, str
         return None
 
 
+async def resolve_miami_dade_address_point(address: str) -> tuple[float, float, str, dict[str, Any]] | None:
+    """Resolve a street address against Miami-Dade County's official address points.
+
+    The county publishes its situs address points as the GeoAddress
+    layer on the same county ArcGIS org that already serves this
+    service's Miami-Dade parcel and building-footprint layers. The
+    layout differs from Broward's in three ways, each handled below:
+
+    - The address is stored in components (HSE_NUM, PRE_DIR, ST_NAME,
+      ST_TYPE, SUF_DIR), not one string, so the candidate street line
+      is reassembled from the components before the normalized
+      comparison.
+    - POINT_X / POINT_Y are State Plane feet, NOT lon/lat (Broward's
+      X_COORD / Y_COORD are lon/lat), so coordinates come only from
+      the returned geometry, requested in EPSG:4326.
+    - The county spells numbered streets WITH their ordinal suffix
+      ("139TH"); the shared normalizer strips ordinals on both sides,
+      so the spellings still compare equal.
+
+    The acceptance discipline is Broward's, unchanged: a coarse
+    server-side filter (house number + one distinctive street
+    token), then local normalized-address equality, a South Florida
+    sanity box, and a unique exact record or no answer. Like
+    Broward's, the record's ZIP is reported in the provenance but
+    never checked: the county's ZIP field is mailing-grade data and
+    demonstrably disagrees with the situs ZIP on real records
+    (2875 NW 4th St is carried as 33125 against the address's
+    33142), so a ZIP check would refuse true matches.
+    """
+    street_line = address.split(",", 1)[0].strip()
+    tokens = re.findall(r"[A-Za-z0-9]+", street_line.upper())
+    if len(tokens) < 3 or not tokens[0].isdigit():
+        return None
+    tokens = [_strip_ordinal_suffix(token) for token in tokens]
+
+    house_number = tokens[0]
+    # Use a distinctive street-name token as a coarse server-side filter;
+    # full normalized-address equality is the actual acceptance condition.
+    street_tokens = [token for token in tokens[1:] if token not in {
+        "N", "S", "E", "W", "NE", "NW", "SE", "SW",
+        "NORTH", "SOUTH", "EAST", "WEST", "NORTHEAST",
+        "NORTHWEST", "SOUTHEAST", "SOUTHWEST",
+        "ST", "STREET", "AVE", "AVENUE", "RD", "ROAD",
+        "DR", "DRIVE", "BLVD", "BOULEVARD", "CT", "COURT",
+        "LN", "LANE", "PL", "PLACE", "TRL", "TRAIL",
+        "PKWY", "PARKWAY", "HWY", "HIGHWAY",
+    }]
+    if not street_tokens:
+        return None
+    street_token = street_tokens[0].replace("'", "''")
+    url = (
+        "https://services.arcgis.com/8Pc9XBTAsYuxx9Ny/"
+        "ArcGIS/rest/services/GeoAddress_gdb/FeatureServer/0/query"
+    )
+    params = {
+        "where": (
+            f"HSE_NUM = {house_number} "
+            f"AND ST_NAME LIKE '%{street_token}%'"
+        ),
+        "outFields": "OBJECTID,ADDRESSID,FOLIO,HSE_NUM,PRE_DIR,ST_NAME,ST_TYPE,SUF_DIR,ZIP,MUNIC_NAME",
+        "returnGeometry": "true",
+        "outSR": "4326",
+        "resultRecordCount": "10",
+        "f": "json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0), headers={"User-Agent": USER_AGENT}) as client:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+            payload = response.json()
+        if not isinstance(payload, dict) or payload.get("error"):
+            return None
+        requested = _normalize_street_address(street_line)
+        matches = []
+        for feature in payload.get("features", []):
+            attrs = feature.get("attributes") or {}
+            candidate_address = " ".join(
+                str(part).strip()
+                for part in (
+                    attrs.get("HSE_NUM"),
+                    attrs.get("PRE_DIR"),
+                    attrs.get("ST_NAME"),
+                    attrs.get("ST_TYPE"),
+                    attrs.get("SUF_DIR"),
+                )
+                if part is not None and str(part).strip()
+            )
+            if _normalize_street_address(candidate_address) != requested:
+                continue
+            geometry = feature.get("geometry") or {}
+            x = geometry.get("x")
+            y = geometry.get("y")
+            if x is None or y is None:
+                continue
+            try:
+                lon, lat = float(x), float(y)
+            except (TypeError, ValueError):
+                continue
+            if not (-80.95 <= lon <= -80.05 and 25.0 <= lat <= 26.5):
+                continue
+            matches.append((lat, lon, candidate_address, {
+                "source": "Miami-Dade County Address Points",
+                "source_id": attrs.get("ADDRESSID") or attrs.get("OBJECTID"),
+                "folio_number": attrs.get("FOLIO"),
+                "city": attrs.get("MUNIC_NAME"),
+                "zip_code": attrs.get("ZIP"),
+            }))
+        # Multiple exact records (for example, unit/address duplicates) are
+        # not silently collapsed into one coordinate.
+        return matches[0] if len(matches) == 1 else None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        # County GIS is an enhancement, never a single point of failure.
+        return None
+
+
 async def geocode_with_provenance(address: str) -> tuple[float, float, str, dict[str, Any]]:
     """Resolve an address once and retain the provider evidence for diagnostics."""
     county_match = await resolve_broward_address_point(address)
     if county_match:
         lat, lon, matched_address, provenance = county_match
+        return lat, lon, matched_address, dict(provenance)
+
+    miami_dade_match = await resolve_miami_dade_address_point(address)
+    if miami_dade_match:
+        lat, lon, matched_address, provenance = miami_dade_match
         return lat, lon, matched_address, dict(provenance)
 
     headers = {"User-Agent": USER_AGENT}
@@ -1059,11 +1179,14 @@ async def geocode_with_provenance(address: str) -> tuple[float, float, str, dict
             results = response.json()
         if results:
             item = results[0]
+            nominatim_provenance: dict[str, Any] = {"source": "OpenStreetMap Nominatim"}
+            if item.get("place_id") is not None:
+                nominatim_provenance["source_id"] = item["place_id"]
             return (
                 float(item["lat"]),
                 float(item["lon"]),
                 str(item.get("display_name", address)),
-                {"source": "OpenStreetMap Nominatim"},
+                nominatim_provenance,
             )
         lat, lon, matched = await _geocode_census(address)
         return lat, lon, matched, {"source": "US Census Geocoder"}
@@ -21763,6 +21886,12 @@ async def locate_building(request: LocateRequest):
     providers are queried concurrently and, if the budget runs out,
     the lookup answers from whichever providers already responded —
     it never hangs past the deadline into a proxy 502.
+
+    Both answer shapes carry the geocoder provenance
+    (`geocode_source`, `geocode_source_id`): which resolver produced
+    the point and its record id where the resolver has one, so the
+    form can distinguish a county address-point from a street-grade
+    interpolation.
     """
     # The whole lookup — geocoding plus the footprint fan-out — runs
     # against one overall deadline (LOCATE_DEADLINE_S). The geocoder
@@ -21772,12 +21901,13 @@ async def locate_building(request: LocateRequest):
     # than hanging past the proxy limit.
     deadline = monotonic() + LOCATE_DEADLINE_S
     matched_address: str | None = None
+    provenance: dict[str, Any] = {"source": "User-provided coordinates"}
     if request.lat is not None and request.lon is not None:
         lat, lon = float(request.lat), float(request.lon)
         matched_address = request.street_address
     else:
         try:
-            lat, lon, matched_address, _provenance = await asyncio.wait_for(
+            lat, lon, matched_address, provenance = await asyncio.wait_for(
                 geocode_with_provenance(str(request.street_address)),
                 timeout=max(deadline - monotonic(), 0.0),
             )
@@ -21791,6 +21921,16 @@ async def locate_building(request: LocateRequest):
                     "provider_errors": ["geocoding: overall deadline exceeded"],
                 },
             )
+    # Geocoder provenance, additive: which resolver produced the
+    # point, and that resolver's record id where it has one (county
+    # address-point folio / ADDRESSID, Nominatim place_id). The CRM
+    # form uses this to tell a rooftop-grade county point from a
+    # Nominatim result or a Census street interpolation; consumers
+    # that predate the fields ignore them.
+    geocode_fields = {
+        "geocode_source": provenance.get("source"),
+        "geocode_source_id": provenance.get("source_id") or provenance.get("folio_number"),
+    }
     try:
         polygon, metadata = await get_footprint(
             lat, lon, request.street_address,
@@ -21803,6 +21943,7 @@ async def locate_building(request: LocateRequest):
                 "status": "not_found",
                 "location": {"lat": round(lat, 7), "lon": round(lon, 7)},
                 "matched_address": matched_address,
+                **geocode_fields,
             }
         raise
     # Internal multi-structure evidence (see get_footprint); never
@@ -21812,6 +21953,7 @@ async def locate_building(request: LocateRequest):
         "status": "found",
         "location": {"lat": round(lat, 7), "lon": round(lon, 7)},
         "matched_address": matched_address,
+        **geocode_fields,
         "footprint": {
             "provider": metadata.get("provider"),
             "source_id": metadata.get("source_id"),
