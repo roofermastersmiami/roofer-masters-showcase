@@ -66,6 +66,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
+import { PLATFORM_COMPANY_SLUG } from "@/lib/suggestions";
 import { CrmContext } from "./CrmContext";
 import { LeadSheet } from "./LeadSheet";
 import { InstallAppButton } from "./InstallAppButton";
@@ -170,6 +171,29 @@ const groups: {
     ],
   },
 ];
+/**
+ * Nav entries that only make sense in the platform company's own
+ * workspace: "Website settings" edits the public Roofer Masters
+ * site text, and site_content writes are locked to the platform
+ * company in the database (migration 0120), so for any other
+ * company the entry would open an editor whose saves can only
+ * fail. The sidebar's "View website" entry is gated the same way
+ * (it opens that same public site).
+ */
+export const PLATFORM_ONLY_NAV_IDS: ReadonlySet<string> = new Set(["content"]);
+
+/** The sidebar groups a signed-in user actually sees: role access
+ * (canOpen) plus the platform-only gate above. */
+export function visibleNavGroups(roles: readonly string[], platformOwner: boolean) {
+  return groups
+    .map((g) => ({
+      ...g,
+      items: g.items.filter(
+        (i) => canOpen(roles, i.id) && (platformOwner || !PLATFORM_ONLY_NAV_IDS.has(i.id)),
+      ),
+    }))
+    .filter((g) => g.items.length);
+}
 export function CrmShell({
   children,
   email,
@@ -180,9 +204,13 @@ export function CrmShell({
   onSignOut: () => void;
 }) {
   const roles = useRoles();
-  const visibleGroups = groups
-    .map((g) => ({ ...g, items: g.items.filter((i) => canOpen(roles, i.id)) }))
-    .filter((g) => g.items.length);
+  // The signed-in company's slug, read with its branding below.
+  // Until it loads (and if it cannot be read) the platform-only
+  // surfaces stay hidden — fail closed, like Billing's platform
+  // check (companySlug === PLATFORM_COMPANY_SLUG).
+  const [companySlug, setCompanySlug] = useState<string | null>(null);
+  const platformOwner = companySlug === PLATFORM_COMPANY_SLUG;
+  const visibleGroups = visibleNavGroups(roles, platformOwner);
   // Interface language (WS5): this browser's stored choice paints
   // first; the account copy in crm_user_preferences (0114) is read in
   // the branding load below and wins unless the user has already
@@ -377,6 +405,20 @@ export function CrmShell({
           const companyId = selectedMembership.company_id as string;
           setBrandingCompanyId(companyId);
           setBrandingRole(selectedMembership.role as string);
+          // The company's slug decides the platform-only surfaces
+          // (Website settings / View website). A failed read leaves
+          // the slug unknown and those surfaces hidden; it must
+          // never break the branding load itself.
+          try {
+            const { data: companyRow } = await supabase
+              .from("crm_companies")
+              .select("slug")
+              .eq("id", companyId)
+              .maybeSingle();
+            if (!cancelled) setCompanySlug((companyRow?.slug as string | null | undefined) ?? null);
+          } catch {
+            // Platform-only surfaces stay hidden for this session.
+          }
           brandingStage = "company branding settings";
           const { data, error: loadError } = await supabase
             .from("crm_company_branding")
@@ -825,17 +867,19 @@ export function CrmShell({
             sidebarAppearance === "light" ? "border-border" : "border-primary-foreground/15",
           )}
         >
-          <Button
-            variant="ghost"
-            className={cn("w-full justify-start", sidebarMutedText, sidebarHover)}
-            asChild
-            title={t("viewWebsite")}
-          >
-            <Link to="/">
-              <ExternalLink className="size-4" />
-              {!compact && t("viewWebsite")}
-            </Link>
-          </Button>
+          {platformOwner && (
+            <Button
+              variant="ghost"
+              className={cn("w-full justify-start", sidebarMutedText, sidebarHover)}
+              asChild
+              title={t("viewWebsite")}
+            >
+              <Link to="/">
+                <ExternalLink className="size-4" />
+                {!compact && t("viewWebsite")}
+              </Link>
+            </Button>
+          )}
           <InstallAppButton
             buttonClassName={cn("w-full justify-start", sidebarMutedText, sidebarHover)}
             compact={compact}
