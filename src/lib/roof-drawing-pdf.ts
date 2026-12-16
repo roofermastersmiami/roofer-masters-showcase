@@ -251,6 +251,31 @@ const pitchRise = (pitch: number) => {
   return Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1);
 };
 
+/** Per-LF rates the suggested-waste note credits, in SF per LF —
+ * the note's own numbers (valley 2.3, hip 0.7, rake 0.25, step
+ * 0.25), plus the 5% handling allowance on area. The note and the
+ * calculation must agree term for term: Stage AO (fix66) flagged
+ * that the formula had no step term while the note credited
+ * 0.25 SF per LF of step, so a roof with real step flashing
+ * (Miramar: 34.3 ft) was suggested less extra material than the
+ * report's own note promised. Stage BK adds the missing term;
+ * the rates live with this one formula so the printed note and
+ * the calculation cannot drift apart silently again. */
+export const SUGGESTED_WASTE_STEP_SF_PER_LF = 0.25;
+
+export function suggestedWasteExtraSqFt(
+  areaSqFt: number,
+  edges: { valley: number; hip: number; rake: number; step: number },
+): number {
+  return (
+    areaSqFt * 0.05 +
+    edges.valley * 2.3 +
+    edges.hip * 0.7 +
+    edges.rake * 0.25 +
+    edges.step * SUGGESTED_WASTE_STEP_SF_PER_LF
+  );
+}
+
 export async function roofDrawingPdf(
   title: string,
   d: RoofDrawing,
@@ -1012,6 +1037,12 @@ export async function roofDrawingPdf(
         ridge: serviceEdges.ridge,
         hip: serviceEdges.hip,
         valley: serviceEdges.valley,
+        // Step prints and counts from the service's D3 total when
+        // it measured one. A pre-D3 drawing carries none (the
+        // schema marks the key optional for exactly that case), so
+        // the drawing's own seam classification — the same source
+        // the diagrams draw — supplies it (Stage AO's approach).
+        step: serviceEdges.step ?? m.edges.step,
       }
     : m.edges;
   const pitchChangeLf = serviceEdges ? serviceEdges.pitch_change : 0;
@@ -1024,8 +1055,7 @@ export async function roofDrawingPdf(
   // measured the class (> 0) — absent/pre-5j drawings and roofs
   // without a cover tie-in keep the exact legacy table.
   const coverJunctionLf = serviceEdges?.cover_junction ?? 0;
-  const suggestedExtraSqFt =
-    m.area * 0.05 + edges.valley * 2.3 + edges.hip * 0.7 + edges.rake * 0.25;
+  const suggestedExtraSqFt = suggestedWasteExtraSqFt(m.area, edges);
   const suggestedPct = m.area > 0 ? (suggestedExtraSqFt / m.area) * 100 : 0;
   const wasteColumns = [
     { label: "Actual", factor: 1 },
@@ -1157,7 +1187,7 @@ export async function roofDrawingPdf(
       ["Ridges", ft(edges.ridge)],
       ["Hips", ft(edges.hip)],
       ["Valleys", ft(edges.valley)],
-      ["Step", ft(0)],
+      ["Step", ft(edges.step)],
       ["Wall", ft(0)],
       ["Pitch change", ft(pitchChangeLf)],
       ...(coverJunctionLf > 0
