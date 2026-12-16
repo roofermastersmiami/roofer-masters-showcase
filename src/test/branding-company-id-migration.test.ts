@@ -65,7 +65,9 @@ describe("branding company_id migration 0124", () => {
   it("keeps one linked row per company so the upsert's unique key always lands", () => {
     // The newest update keeps the link; the older row is unlinked, not deleted.
     expect(migration).toMatch(/newer\.updated_at > b\.updated_at/);
-    expect(migration).toMatch(/ADD CONSTRAINT crm_company_branding_company_id_key UNIQUE \(company_id\)/);
+    expect(migration).toMatch(
+      /ADD CONSTRAINT crm_company_branding_company_id_key UNIQUE \(company_id\)/,
+    );
   });
 
   it("lets the company-keyed upsert satisfy the legacy primary key on insert", () => {
