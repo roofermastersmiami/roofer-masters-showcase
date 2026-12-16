@@ -21,12 +21,12 @@ describe("google referee migration 0099", () => {
     expect(entry).toMatchObject({ idx: 99, tag: "0099_google_referee" });
     expect(previous).toMatchObject({ idx: 98, tag: "0098_spanish_documents" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(123);
-    expect(replayWorkflow).toContain("journal.entries.length !== 123");
-    expect(replayWorkflow).toContain("Expected 123 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 123");
+    expect(journal.entries).toHaveLength(124);
+    expect(replayWorkflow).toContain("journal.entries.length !== 124");
+    expect(replayWorkflow).toContain("Expected 124 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 124");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 123",
+      "max(sequence_no) FROM public.migration_replay_history) <> 124",
     );
   });
 

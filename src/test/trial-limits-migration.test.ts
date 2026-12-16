@@ -22,12 +22,12 @@ describe("trial limits migration 0115", () => {
     expect(entry).toMatchObject({ idx: 114, tag: "0115_trial_limits" });
     expect(previous).toMatchObject({ idx: 113, tag: "0114_user_preferences" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(123);
-    expect(replayWorkflow).toContain("journal.entries.length !== 123");
-    expect(replayWorkflow).toContain("Expected 123 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 123");
+    expect(journal.entries).toHaveLength(124);
+    expect(replayWorkflow).toContain("journal.entries.length !== 124");
+    expect(replayWorkflow).toContain("Expected 124 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 124");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 123",
+      "max(sequence_no) FROM public.migration_replay_history) <> 124",
     );
     expect(replayWorkflow).toContain(
       "Verify trial limits — 3-measurement cap and trial-end pause (0115)",

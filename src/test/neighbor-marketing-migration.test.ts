@@ -21,12 +21,12 @@ describe("neighbor marketing migration 0111", () => {
     expect(entry).toMatchObject({ idx: 111, tag: "0111_neighbor_marketing" });
     expect(previous).toMatchObject({ idx: 110, tag: "0110_storm_mode" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(123);
-    expect(replayWorkflow).toContain("journal.entries.length !== 123");
-    expect(replayWorkflow).toContain("Expected 123 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 123");
+    expect(journal.entries).toHaveLength(124);
+    expect(replayWorkflow).toContain("journal.entries.length !== 124");
+    expect(replayWorkflow).toContain("Expected 124 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 124");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 123",
+      "max(sequence_no) FROM public.migration_replay_history) <> 124",
     );
     expect(replayWorkflow).toContain("Verify neighbor marketing campaigns and email events (0111)");
   });
