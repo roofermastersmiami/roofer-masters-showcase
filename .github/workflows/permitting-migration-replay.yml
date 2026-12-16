@@ -1691,7 +1691,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=<redacted>
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
                     DO $verify_branding$
                     BEGIN
                       -- The column every branding reader already queries.
