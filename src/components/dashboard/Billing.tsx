@@ -21,6 +21,7 @@ import {
   refreshMySubscriptionMandateStatus,
   startMyPlanSwitch,
 } from "@/lib/payments/gocardless-subscription.functions";
+import { GOCARDLESS_REVENUE_SHARE_DISCLOSURE } from "@/lib/payments/gocardless";
 import { PlanChecklist } from "@/components/PlanChecklist";
 import { Button } from "@/components/ui/button";
 import {
@@ -279,6 +280,9 @@ export function Billing() {
                 today.
               </p>
             )}
+            <p className="mt-3 text-sm text-muted-foreground">
+              {GOCARDLESS_REVENUE_SHARE_DISCLOSURE}
+            </p>
             {subscription?.status === "active" && subscription.currentPeriodEnd && (
               <p className="mt-2 text-sm text-muted-foreground">
                 Current period ends{" "}

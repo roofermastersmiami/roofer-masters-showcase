@@ -60,6 +60,25 @@ export const GOCARDLESS_CONNECT_STATES = [
 export type GoCardlessConnectState = (typeof GOCARDLESS_CONNECT_STATES)[number];
 
 /**
+ * The revenue-share disclosure, word for word as Fredy decided it
+ * on Dec 14, 2026: the platform earns 10% of the fees GoCardless
+ * charges on payments collected through this partner integration,
+ * and subscribing companies are told so in exactly two places —
+ * the billing terms on the Plan & billing page and this connect
+ * screen, shown before a company connects. It deliberately does
+ * NOT go in the GoCardless user guide. GoCardless's own published
+ * requirements (go-live checklist, integration guide, partner
+ * agreement) mandate no placement or wording for revenue share —
+ * the only "show your users" rule in their docs covers app fees,
+ * a different mechanism this platform does not use — so this
+ * wording and placement are the platform's own decision. Both
+ * surfaces render THIS constant so the sentence can never drift
+ * between them.
+ */
+export const GOCARDLESS_REVENUE_SHARE_DISCLOSURE =
+  "Roofer Masters CRM may receive a share of GoCardless's fees on payments processed through this integration. This does not change what you pay.";
+
+/**
  * The state machine the settings page renders. Pure: derived from
  * the stored record plus whether the platform's partner app
  * credentials for the environment are configured at all. A company

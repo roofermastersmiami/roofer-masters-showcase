@@ -19,7 +19,11 @@ import {
   refreshMyGoCardlessConnectStatus,
   type GoCardlessConnectStatusView,
 } from "@/lib/payments/gocardless-connect.functions";
-import { goCardlessVerificationLabel, isGoCardlessConnectUrl } from "@/lib/payments/gocardless";
+import {
+  GOCARDLESS_REVENUE_SHARE_DISCLOSURE,
+  goCardlessVerificationLabel,
+  isGoCardlessConnectUrl,
+} from "@/lib/payments/gocardless";
 import {
   createMyStripeConnectLink,
   getMyStripeConnectStatus,
@@ -463,6 +467,10 @@ function GoCardlessConnectSection({ onConnectionChanged }: { onConnectionChanged
           ))}
         </div>
       </div>
+
+      <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
+        {GOCARDLESS_REVENUE_SHARE_DISCLOSURE}
+      </p>
 
       {linkError && (
         <p role="alert" className="mt-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
