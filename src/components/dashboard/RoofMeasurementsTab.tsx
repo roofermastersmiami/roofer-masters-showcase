@@ -38,6 +38,9 @@ import {
 import { BUILDING_TYPES, composeRoofOrderNotes, type BuildingType } from "@/lib/roof-order-notes";
 import { formatMeasurementAddress, isSamePropertyAddress } from "@/lib/roof-address-display";
 import {
+  CENSUS_GEOCODE_SOURCE,
+  evaluatePinVerification,
+  isCensusGeocodeSource,
   locateBuildingPin,
   locateAddressByService,
   roofDetectionApiBase,
@@ -98,6 +101,14 @@ export function RoofMeasurementsTab({
   const [pinVerified, setPinVerified] = useState(false);
   const [pinMovedByUser, setPinMovedByUser] = useState(false);
   const [pinWarning, setPinWarning] = useState("");
+  // True when the detection service itself could not locate the
+  // address (unreachable, timed out, or no usable answer). The
+  // form then shows the failure with a retry and an explicit,
+  // user-chosen Census fallback — it never demotes to the Census
+  // lookup silently the way it did before Stage BQ (that silent
+  // demotion put Fredy's 18100 SW 139th Ct pin on the street,
+  // four houses away, while the service was merely cold).
+  const [locateServiceFailed, setLocateServiceFailed] = useState(false);
   const [buildingType, setBuildingType] = useState<BuildingType>("single_family");
   const [includeOutbuilding, setIncludeOutbuilding] = useState(false);
   const [originalCrmAddress, setOriginalCrmAddress] = useState(initialAddress);
@@ -138,6 +149,7 @@ export function RoofMeasurementsTab({
     setPinVerified(false);
     setPinMovedByUser(false);
     setPinWarning("");
+    setLocateServiceFailed(false);
     setAdding(true);
     onRequestHandled();
   }, [
@@ -161,6 +173,7 @@ export function RoofMeasurementsTab({
     setPinVerified(false);
     setPinMovedByUser(false);
     setPinWarning("");
+    setLocateServiceFailed(false);
     setBuildingType("single_family");
     setIncludeOutbuilding(false);
     setMapZoom(SATELLITE_DEFAULT_ZOOM);
@@ -188,12 +201,19 @@ export function RoofMeasurementsTab({
   // service-selected outline that does not contain the address point
   // can be the neighbour's roof, so the form never silently snaps
   // onto one and never lets a report be created from an unverified
-  // pin Fredy has not moved himself.
+  // pin Fredy has not moved himself. Verification is
+  // provenance-aware (evaluatePinVerification): a county
+  // address-point can corroborate a footprint its situs point sits
+  // just outside of, and a Census point never verifies — not even
+  // inside a footprint, because a street interpolation can land
+  // inside the wrong building.
   function applyLocatedPin(
     point: { lat: number; lon: number },
     snapped: Awaited<ReturnType<typeof locateBuildingPin>>,
+    geocodeSource: string | null,
   ) {
-    if (snapped && snapped.inside) {
+    const verification = evaluatePinVerification({ geocodeSource, footprint: snapped });
+    if (snapped && verification.verified) {
       setPins([{ lat: snapped.lat, lon: snapped.lon }]);
       setPinVerified(true);
       setPinWarning("");
@@ -201,7 +221,14 @@ export function RoofMeasurementsTab({
     }
     setPins([{ lat: point.lat, lon: point.lon }]);
     setPinVerified(false);
-    if (snapped) {
+    if (isCensusGeocodeSource(geocodeSource)) {
+      setPinWarning(
+        `The pin could not be verified on the building for this address — this point came ` +
+          `from the US Census street records, which place an address along the street rather ` +
+          `than on its building, so it can sit houses away from the real roof. Drag the pin ` +
+          `onto the correct roof before creating the report.`,
+      );
+    } else if (snapped) {
       const distance =
         snapped.distanceM == null ? "some metres" : `${snapped.distanceM.toFixed(1)} m`;
       setPinWarning(
@@ -229,6 +256,7 @@ export function RoofMeasurementsTab({
     setLookupBusy(true);
     locateProgress.start("geocoding");
     setAddressError("");
+    setLocateServiceFailed(false);
     setLocatedAddress(null);
     setPins([]);
     setPinVerified(false);
@@ -236,30 +264,79 @@ export function RoofMeasurementsTab({
     setPinWarning("");
     setMapCenter(null);
     try {
-      // Primary path: the detection service geocodes the address
-      // (Broward points, then Nominatim) and selects the footprint
-      // for its own point, so the pin, the map and the measurement
-      // all share one geocoder. The CRM's old Census lookup stays
-      // only as the fallback when the service cannot be reached —
-      // and on that path the pin snaps onto a footprint ONLY when
-      // the address point lies inside it, because a Census point
-      // tens of metres off snaps onto the neighbour instead.
+      // The detection service geocodes the address (county address
+      // points, then Nominatim, then its own Census leg) and
+      // selects the footprint for its own point, so the pin, the
+      // map and the measurement all share one geocoder. When the
+      // service cannot answer, the failure is SURFACED — with a
+      // retry and an explicit Census choice — never silently
+      // demoted to the CRM's Census lookup: that demotion is what
+      // put Fredy's 18100 SW 139th Ct pin on the street while the
+      // service was merely cold (Dec 14 addendum).
       const located = await locateAddressByService(roofDetectionApiBase(), address);
-      if (located) {
-        setLocatedAddress({
-          matchedAddress: located.matchedAddress,
-          lat: located.lat,
-          lon: located.lon,
-        });
-        setMapCenter({ lat: located.lat, lon: located.lon });
-        locateProgress.advance("building");
-        applyLocatedPin({ lat: located.lat, lon: located.lon }, located.footprint);
-        setMapZoom(SATELLITE_DEFAULT_ZOOM);
-        setForm((current) => ({ ...current, address: located.matchedAddress }));
-        locateProgress.complete();
-        toast.success("Property address located");
+      if (!located) {
+        locateProgress.cancel();
+        setLocateServiceFailed(true);
+        setAddressError(
+          "The roof-detection service could not locate this address — it may be starting " +
+            "up or temporarily unreachable, so no pin was placed. Try Locate again; if it " +
+            "keeps failing, you can use the Census lookup instead and confirm the pin " +
+            "yourself.",
+        );
         return;
       }
+      setLocatedAddress({
+        matchedAddress: located.matchedAddress,
+        lat: located.lat,
+        lon: located.lon,
+      });
+      setMapCenter({ lat: located.lat, lon: located.lon });
+      locateProgress.advance("building");
+      applyLocatedPin(
+        { lat: located.lat, lon: located.lon },
+        located.footprint,
+        located.geocodeSource,
+      );
+      setMapZoom(SATELLITE_DEFAULT_ZOOM);
+      setForm((current) => ({ ...current, address: located.matchedAddress }));
+      locateProgress.complete();
+      toast.success("Property address located");
+    } catch (error) {
+      locateProgress.cancel();
+      setAddressError(
+        error instanceof Error ? error.message : "Address lookup could not complete.",
+      );
+    } finally {
+      setLookupBusy(false);
+    }
+  }
+
+  // The Census fallback, reachable ONLY from the failure panel
+  // above: the user has seen that the detection service could not
+  // locate the address and explicitly chooses the weaker lookup.
+  // Its point is Census street-grade by construction, so
+  // applyLocatedPin gets the Census provenance and the pin can
+  // never verify on this path — the user always confirms it by
+  // dragging it onto the roof, exactly as the gate has required
+  // since 2875 NW 4th St.
+  async function locateAddressByCensusFallback() {
+    if (lookupBusy) return;
+    const address = form.address.trim();
+    if (address.length < 8) {
+      setAddressError("Enter the complete street address, city, state and ZIP code.");
+      return;
+    }
+    setLookupBusy(true);
+    locateProgress.start("geocoding");
+    setAddressError("");
+    setLocateServiceFailed(false);
+    setLocatedAddress(null);
+    setPins([]);
+    setPinVerified(false);
+    setPinMovedByUser(false);
+    setPinWarning("");
+    setMapCenter(null);
+    try {
       const result = await lookup({ data: { address } });
       if ("error" in result) {
         locateProgress.cancel();
@@ -269,20 +346,16 @@ export function RoofMeasurementsTab({
       setLocatedAddress(result);
       setMapCenter({ lat: result.lat, lon: result.lon });
       locateProgress.advance("building");
-      // Fallback path only: snap onto the footprint the service
-      // selects for the Census point when — and only when — that
-      // point lies inside it. Anything else keeps the geocoded
-      // point and waits for Fredy to drag the pin himself.
       const snapped = await locateBuildingPin(
         roofDetectionApiBase(),
         { lat: result.lat, lon: result.lon },
         result.matchedAddress,
       );
-      applyLocatedPin({ lat: result.lat, lon: result.lon }, snapped);
+      applyLocatedPin({ lat: result.lat, lon: result.lon }, snapped, CENSUS_GEOCODE_SOURCE);
       setMapZoom(SATELLITE_DEFAULT_ZOOM);
       setForm((current) => ({ ...current, address: result.matchedAddress }));
       locateProgress.complete();
-      toast.success("Property address located");
+      toast.success("Property address located — Census estimate, confirm the pin on the roof");
     } catch (error) {
       locateProgress.cancel();
       setAddressError(
@@ -664,6 +737,7 @@ export function RoofMeasurementsTab({
             setPinVerified(false);
             setPinMovedByUser(false);
             setPinWarning("");
+            setLocateServiceFailed(false);
             setAddressError("");
           }
         }}
@@ -735,6 +809,7 @@ export function RoofMeasurementsTab({
                       setPinVerified(false);
                       setPinMovedByUser(false);
                       setPinWarning("");
+                      setLocateServiceFailed(false);
                       setAddressError("");
                     }}
                     onKeyDown={(event) => {
@@ -809,6 +884,27 @@ export function RoofMeasurementsTab({
                 <p role="alert" className="text-sm text-destructive">
                   {addressError}
                 </p>
+              )}
+              {locateServiceFailed && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={lookupBusy}
+                    onClick={() => void locateAddress()}
+                  >
+                    Retry locate
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={lookupBusy}
+                    onClick={() => void locateAddressByCensusFallback()}
+                  >
+                    Use the Census lookup — I’ll confirm the pin myself
+                  </Button>
+                </div>
               )}
               {locatedAddress && (
                 <div className="rounded-md border border-border bg-muted/40 p-3 text-sm">
