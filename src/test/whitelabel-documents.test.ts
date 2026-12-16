@@ -174,12 +174,8 @@ describe("white-label documents under the Acme Roofing fixture", () => {
       expect(text).toContain("555-013-4477");
       expectNoOperatorIdentity(text);
     }
-    expect(onlinePaymentUnavailable("en", null)).toBe(
-      "Online payment is not yet available.",
-    );
-    expect(onlinePaymentUnavailable("es", null)).toBe(
-      "El pago en línea aún no está disponible.",
-    );
+    expect(onlinePaymentUnavailable("en", null)).toBe("Online payment is not yet available.");
+    expect(onlinePaymentUnavailable("es", null)).toBe("El pago en línea aún no está disponible.");
     expectNoOperatorIdentity(paymentSetupIncomplete("en", null));
     expectNoOperatorIdentity(paymentSetupIncomplete("es", null));
   });
@@ -187,9 +183,7 @@ describe("white-label documents under the Acme Roofing fixture", () => {
   it("WhatsApp opener and post-signing follow-up name Acme in EN and ES", () => {
     expect(whatsappInvoiceLine("en", ACME.name)).toBe("Your Acme Roofing invoice:");
     expect(whatsappInvoiceLine("es", ACME.name)).toBe("Su factura de Acme Roofing:");
-    expect(signedFollowUp("en", ACME.name)).toBe(
-      "Acme Roofing will be in touch about next steps.",
-    );
+    expect(signedFollowUp("en", ACME.name)).toBe("Acme Roofing will be in touch about next steps.");
     expect(signedFollowUp("es", ACME.name)).toBe(
       "Acme Roofing se comunicará con usted para coordinar los próximos pasos.",
     );

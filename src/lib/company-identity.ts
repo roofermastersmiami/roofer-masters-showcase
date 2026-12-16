@@ -26,10 +26,7 @@ export type CompanyIdentity = {
 
 export const EMPTY_COMPANY_IDENTITY: CompanyIdentity = { name: "", phone: null };
 
-export function normalizeCompanyIdentity(
-  name: unknown,
-  phone: unknown,
-): CompanyIdentity {
+export function normalizeCompanyIdentity(name: unknown, phone: unknown): CompanyIdentity {
   const cleanName = typeof name === "string" ? name.trim() : "";
   const cleanPhone = typeof phone === "string" ? phone.trim() : "";
   return { name: cleanName, phone: cleanPhone ? cleanPhone : null };
@@ -132,9 +129,7 @@ export async function loadCompanyIdentity(
     ]);
     if (companyResult.error) return EMPTY_COMPANY_IDENTITY;
     const company = companyResult.data as { name?: unknown } | null;
-    const profile = profileResult.error
-      ? null
-      : (profileResult.data as { phone?: unknown } | null);
+    const profile = profileResult.error ? null : (profileResult.data as { phone?: unknown } | null);
     return normalizeCompanyIdentity(company?.name, profile?.phone);
   } catch {
     return EMPTY_COMPANY_IDENTITY;

@@ -601,8 +601,7 @@ function coreDepsForOrder(ctx: TickContext, order: FinisherOrderRow): FinishCore
             const { data: blob, error: downloadError } = await db.storage
               .from("crm-company-branding")
               .download(logoPath);
-            if (!downloadError && blob)
-              logoPng = new Uint8Array(await blob.arrayBuffer());
+            if (!downloadError && blob) logoPng = new Uint8Array(await blob.arrayBuffer());
           }
         } catch {
           logoPng = undefined;

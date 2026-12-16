@@ -65,10 +65,7 @@ export const createNeighborCampaign = createServerFn({ method: "POST" })
       job_id: data.job_id,
     } as never);
     const { loadCompanyIdentity } = await import("./company-identity");
-    const identity = await loadCompanyIdentity(
-      admin as never,
-      jobRow.company_id,
-    );
+    const identity = await loadCompanyIdentity(admin as never, jobRow.company_id);
     const street = streetLabelOfAddress(jobAddress);
     const city = cityOfAddress(jobAddress);
     const message = buildNeighborMessage({

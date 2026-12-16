@@ -182,10 +182,7 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
         // never the platform operator. A missing name drops the
         // prefix cleanly.
         const { loadCompanyIdentity } = await import("../company-identity");
-        const identity = await loadCompanyIdentity(
-          supabaseAdmin as never,
-          invoice.company_id,
-        );
+        const identity = await loadCompanyIdentity(supabaseAdmin as never, invoice.company_id);
         const description = identity.name
           ? `${identity.name} invoice RM-${invoice.number} — ${invoice.title}`
           : `Invoice RM-${invoice.number} — ${invoice.title}`;

@@ -219,9 +219,10 @@ export const getSharedInvoice = createServerFn({ method: "GET" })
         const { loadCompanyBranding } = await import("./company-branding.server");
         const { loadCompanyIdentity } = await import("./company-identity");
         const branding = await loadCompanyBranding(supabaseAdmin, companyId);
-        const identity = await loadCompanyIdentity(supabaseAdmin as never, companyId).catch(
-          () => ({ name: "", phone: null as string | null }),
-        );
+        const identity = await loadCompanyIdentity(supabaseAdmin as never, companyId).catch(() => ({
+          name: "",
+          phone: null as string | null,
+        }));
         company = {
           name: branding?.name || identity.name,
           logoUrl: branding?.logoUrl ?? null,

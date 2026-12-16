@@ -21,8 +21,7 @@ export function FinancialAnalytics() {
     links = useQuery(invoiceProjectLinksQuery);
   // Exports carry the VIEWING company's own name (white-label
   // sweep) — the ledger on screen is that company's, from its rows.
-  const analyticsCompanyId =
-    invoices.data?.[0]?.company_id ?? jobs.data?.[0]?.company_id ?? null;
+  const analyticsCompanyId = invoices.data?.[0]?.company_id ?? jobs.data?.[0]?.company_id ?? null;
   const company = useQuery({
     ...companyIdentityQuery(analyticsCompanyId ?? ""),
     enabled: Boolean(analyticsCompanyId),
