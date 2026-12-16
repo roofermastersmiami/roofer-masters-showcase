@@ -3,7 +3,14 @@ import { resolve } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { detectedFacetsToDrawing, type RoofDetectionResponse } from "@/lib/roof-detection";
-import { ROOF_REPORT_THEMES, roofDrawingPdf, type RoofReportThemeId } from "@/lib/roof-drawing-pdf";
+import {
+  ROOF_REPORT_THEMES,
+  SUGGESTED_WASTE_STEP_SF_PER_LF,
+  roofDrawingPdf,
+  suggestedWasteExtraSqFt,
+  type RoofReportThemeId,
+} from "@/lib/roof-drawing-pdf";
+import { measureDrawing, type RoofDrawing } from "@/lib/roof-geometry";
 
 const origin = { lat: 25.998, lon: -80.3995 };
 const lonScale = 111320 * Math.cos((origin.lat * Math.PI) / 180) * (1 / 0.3048);
@@ -189,6 +196,149 @@ describe("cover junction row in the report (PDF-LINE-COVER-JUNCTION)", () => {
     });
     expect(zero.text).not.toContain("Cover junction");
   });
+});
+
+describe("suggested waste step term (Stage BK)", () => {
+  const pageTexts = async (bytes: Uint8Array) => {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({
+      data: bytes,
+      isEvalSupported: false,
+    } as never).promise;
+    const texts: string[] = [];
+    for (let index = 1; index <= doc.numPages; index++) {
+      const page = await doc.getPage(index);
+      const content = await page.getTextContent();
+      texts.push(content.items.map((item) => (item as { str: string }).str).join(" "));
+    }
+    return texts.join("\n");
+  };
+  const render = async (edgeLengths: Record<string, number>) => {
+    const variant = {
+      ...response,
+      roof: { ...response.roof, edge_lengths_lf: edgeLengths },
+    } as unknown as RoofDetectionResponse;
+    const drawing = detectedFacetsToDrawing(variant, "Metal Roof");
+    const bytes = await roofDrawingPdf(
+      "Sketch Report",
+      drawing,
+      "Ricardo Rodriguez",
+      "3062 Southwest 189th Avenue, Miramar, FL 33029",
+      [],
+      {},
+      { theme: "roofsnap" },
+    );
+    return { drawing, text: await pageTexts(bytes) };
+  };
+  // Miramar's AU service totals (Stage AO report): the roof whose
+  // step total exposed the missing term.
+  const miramarEdges = {
+    ridge: 76.6,
+    hip: 245.2,
+    valley: 80.1,
+    eave: 345.9,
+    rake: 21.3,
+    pitch_change: 27.8,
+  };
+
+  it("credits step at the note's rate: Miramar's 34.3 ft adds exactly 34.3 × 0.25 sq ft", () => {
+    expect(SUGGESTED_WASTE_STEP_SF_PER_LF).toBe(0.25);
+    const base = { valley: 80.1, hip: 245.2, rake: 21.3, step: 0 };
+    const withStep = { ...base, step: 34.3 };
+    const delta = suggestedWasteExtraSqFt(2012, withStep) - suggestedWasteExtraSqFt(2012, base);
+    expect(delta).toBeCloseTo(34.3 * 0.25, 10);
+    expect(delta).toBeCloseTo(8.575, 10);
+  });
+
+  it("leaves a zero-step roof on the exact legacy formula", () => {
+    expect(
+      suggestedWasteExtraSqFt(2012, { valley: 80.1, hip: 245.2, rake: 21.3, step: 0 }),
+    ).toBeCloseTo(2012 * 0.05 + 80.1 * 2.3 + 245.2 * 0.7 + 21.3 * 0.25, 10);
+  });
+
+  it("prints Miramar's step total and counts it in the suggested waste percentage", async () => {
+    const withStep = await render({ ...miramarEdges, step: 34.3, wall: 0 });
+    expect(withStep.drawing.service_edge_lengths_lf?.step).toBe(34.3);
+    expect(withStep.text).toContain("Step");
+    expect(withStep.text).toContain("34.3 ft.");
+    const area = measureDrawing(withStep.drawing).area;
+    const expectedPct =
+      (suggestedWasteExtraSqFt(area, { valley: 80.1, hip: 245.2, rake: 21.3, step: 34.3 }) / area) *
+      100;
+    expect(withStep.text).toContain(`+${expectedPct.toFixed(2)}%`);
+
+    const withoutStep = await render(miramarEdges);
+    const legacyPct =
+      (suggestedWasteExtraSqFt(area, { valley: 80.1, hip: 245.2, rake: 21.3, step: 0 }) / area) *
+      100;
+    expect(withoutStep.text).toContain(`+${legacyPct.toFixed(2)}%`);
+    expect(expectedPct).toBeGreaterThan(legacyPct);
+  }, 60000);
+
+  it("falls back to the drawing's own step edges when the totals predate D3", async () => {
+    // One flat plane whose perimeter carries a 30 ft step edge.
+    // With pre-D3 service totals (no step key) — and with no
+    // service totals at all — the suggested percentage must count
+    // the drawing's own 30.0 ft of step, not drop the term.
+    const base: RoofDrawing = {
+      planes: [
+        {
+          id: "plane-1",
+          name: "Main roof",
+          points: [
+            { x: 0, y: 10, z: 0 },
+            { x: 40, y: 10, z: 0 },
+            { x: 40, y: 10, z: 30 },
+            { x: 0, y: 10, z: 30 },
+          ],
+          edges: ["eave", "step", "rake", "wall"],
+        },
+      ],
+      penetrations: [],
+      waste: 10,
+      roof_type: "Flat Roof",
+      notes: "",
+      condition: "",
+      verified: false,
+    };
+    const preD3: RoofDrawing = {
+      ...base,
+      service_edge_lengths_lf: {
+        ridge: 0,
+        hip: 0,
+        valley: 0,
+        eave: 70,
+        rake: 40,
+        pitch_change: 0,
+      },
+    };
+    for (const drawing of [preD3, base]) {
+      const measured = measureDrawing(drawing);
+      expect(measured.edges.step).toBeCloseTo(30, 6);
+      const expectedPct =
+        (suggestedWasteExtraSqFt(measured.area, {
+          valley: 0,
+          hip: 0,
+          rake: 40,
+          step: 30,
+        }) /
+          measured.area) *
+        100;
+      const bytes = await roofDrawingPdf(
+        "Sketch Report",
+        drawing,
+        "Test Customer",
+        "1 Main Street",
+        [],
+        {},
+        { theme: "roofsnap" },
+      );
+      const text = await pageTexts(bytes);
+      expect(text).toContain("Step");
+      expect(text).toContain("30.0 ft.");
+      expect(text).toContain(`+${expectedPct.toFixed(2)}%`);
+    }
+  }, 60000);
 });
 
 describe("report polish (step 10)", () => {
