@@ -283,10 +283,20 @@ export const getHomeownerPortal = createServerFn({ method: "GET" })
     );
 
     // The portal wears the ISSUING company's brand (name + uploaded
-    // logo), resolved from the token's own company scope — never the
-    // platform's.
+    // logo) and carries that company's own phone for its call button
+    // and footer — both resolved from the token's own company scope,
+    // never the platform's.
     const { loadCompanyBranding } = await import("./company-branding.server");
-    const company = await loadCompanyBranding(supabaseAdmin, scope.companyId);
+    const { loadCompanyIdentity } = await import("./company-identity");
+    const branding = await loadCompanyBranding(supabaseAdmin, scope.companyId);
+    const identity = await loadCompanyIdentity(supabaseAdmin as never, scope.companyId).catch(
+      () => ({ name: "", phone: null as string | null }),
+    );
+    const company = {
+      name: branding?.name || identity.name,
+      logoUrl: branding?.logoUrl ?? null,
+      phone: identity.phone,
+    };
 
     return {
       name: (customer.data as { name: string } | null)?.name ?? "",

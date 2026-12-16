@@ -10,11 +10,11 @@ import {
   FileCheck2,
   FileText,
   HardHat,
-  Phone,
   RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CompanyBrand } from "@/components/site/CompanyBrand";
+import { CompanyCallButton, CompanyContactFooter } from "@/components/site/CompanyContact";
 import { brandedPageTitle } from "@/lib/company-branding";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { getClientPortal } from "@/lib/client-portal.functions";
@@ -100,11 +100,7 @@ function ClientPortal() {
       <header className="border-b border-border">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8">
           <CompanyBrand branding={portal.company} className="h-20" />
-          <Button asChild variant="outline">
-            <a href="tel:3059423093">
-              <Phone /> 305-942-3093
-            </a>
-          </Button>
+          <CompanyCallButton company={portal.company} />
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
@@ -348,12 +344,10 @@ function ClientPortal() {
             </div>
           </section>
         )}
-        <footer className="mt-6 border-t border-border py-6 text-sm text-muted-foreground">
-          <a href="mailto:roofermasters@gmail.com" className="break-all text-primary">
-            roofermasters@gmail.com
-          </a>
-          <p className="mt-2">Miami-Dade & Broward · Hablamos español</p>
-        </footer>
+        <CompanyContactFooter
+          company={portal.company}
+          className="mt-6 border-t border-border py-6 text-sm text-muted-foreground"
+        />
       </main>
     </div>
   );
