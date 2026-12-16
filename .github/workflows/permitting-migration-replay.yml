@@ -1691,122 +1691,122 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-psql "$DATABASE_URL" -v ON_ERROR_STOP=<redacted>
-          DO $verify_branding$
-          BEGIN
-            -- The column every branding reader already queries.
-            IF NOT EXISTS (
-              SELECT 1 FROM information_schema.columns
-              WHERE table_schema = 'public'
-                AND table_name = 'crm_company_branding'
-                AND column_name = 'company_id'
-            ) THEN
-              RAISE EXCEPTION 'crm_company_branding.company_id missing (0124)';
-            END IF;
-            IF NOT EXISTS (
-              SELECT 1 FROM information_schema.columns
-              WHERE table_schema = 'public'
-                AND table_name = 'crm_company_branding'
-                AND column_name = 'updated_by'
-            ) THEN
-              RAISE EXCEPTION 'crm_company_branding.updated_by missing (0124)';
-            END IF;
-            -- The shell upserts on company_id: a unique index must
-            -- back exactly that column.
-            IF NOT EXISTS (
-              SELECT 1 FROM pg_index i
-              JOIN pg_attribute a
-                ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-              WHERE i.indrelid = 'public.crm_company_branding'::regclass
-                AND i.indisunique AND i.indnatts = 1 AND a.attname = 'company_id'
-            ) THEN
-              RAISE EXCEPTION 'crm_company_branding has no unique index on company_id (0124)';
-            END IF;
-            -- The legacy primary key takes the acting user as its
-            -- default so company-keyed inserts satisfy it.
-            IF NOT EXISTS (
-              SELECT 1 FROM information_schema.columns
-              WHERE table_schema = 'public'
-                AND table_name = 'crm_company_branding'
-                AND column_name = 'owner_user_id'
-                AND column_default LIKE '%auth.uid%'
-            ) THEN
-              RAISE EXCEPTION 'crm_company_branding.owner_user_id must default to auth.uid() (0124)';
-            END IF;
-            -- Membership-scoped policies replaced the account ones.
-            IF EXISTS (
-              SELECT 1 FROM pg_policies
-              WHERE schemaname = 'public' AND tablename = 'crm_company_branding'
-                AND policyname LIKE 'Account owners % company branding'
-            ) THEN
-              RAISE EXCEPTION 'legacy account-owner branding policies survived (0124)';
-            END IF;
-            IF (SELECT count(*) FROM pg_policies
-                WHERE schemaname = 'public' AND tablename = 'crm_company_branding'
-                  AND policyname IN (
-                    'Company members read company branding',
-                    'Company admins create company branding',
-                    'Company admins update company branding'
-                  )) <> 3 THEN
-              RAISE EXCEPTION 'company-scoped branding policies missing (0124)';
-            END IF;
-            IF (SELECT count(*) FROM pg_policies
-                WHERE schemaname = 'storage' AND tablename = 'objects'
-                  AND policyname IN (
-                    'Company members read company logos',
-                    'Company admins upload company logos',
-                    'Company admins update company logos',
-                    'Company admins delete company logos'
-                  )) <> 4 THEN
-              RAISE EXCEPTION 'company-scoped logo storage policies missing (0124)';
-            END IF;
-            RAISE NOTICE 'Verified branding company_id (0124): column, unique key, owner default, membership policies, company logo storage policies.';
-          END
-          $verify_branding$;
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=<redacted>
+                    DO $verify_branding$
+                    BEGIN
+                      -- The column every branding reader already queries.
+                      IF NOT EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public'
+                          AND table_name = 'crm_company_branding'
+                          AND column_name = 'company_id'
+                      ) THEN
+                        RAISE EXCEPTION 'crm_company_branding.company_id missing (0124)';
+                      END IF;
+                      IF NOT EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public'
+                          AND table_name = 'crm_company_branding'
+                          AND column_name = 'updated_by'
+                      ) THEN
+                        RAISE EXCEPTION 'crm_company_branding.updated_by missing (0124)';
+                      END IF;
+                      -- The shell upserts on company_id: a unique index must
+                      -- back exactly that column.
+                      IF NOT EXISTS (
+                        SELECT 1 FROM pg_index i
+                        JOIN pg_attribute a
+                          ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+                        WHERE i.indrelid = 'public.crm_company_branding'::regclass
+                          AND i.indisunique AND i.indnatts = 1 AND a.attname = 'company_id'
+                      ) THEN
+                        RAISE EXCEPTION 'crm_company_branding has no unique index on company_id (0124)';
+                      END IF;
+                      -- The legacy primary key takes the acting user as its
+                      -- default so company-keyed inserts satisfy it.
+                      IF NOT EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public'
+                          AND table_name = 'crm_company_branding'
+                          AND column_name = 'owner_user_id'
+                          AND column_default LIKE '%auth.uid%'
+                      ) THEN
+                        RAISE EXCEPTION 'crm_company_branding.owner_user_id must default to auth.uid() (0124)';
+                      END IF;
+                      -- Membership-scoped policies replaced the account ones.
+                      IF EXISTS (
+                        SELECT 1 FROM pg_policies
+                        WHERE schemaname = 'public' AND tablename = 'crm_company_branding'
+                          AND policyname LIKE 'Account owners % company branding'
+                      ) THEN
+                        RAISE EXCEPTION 'legacy account-owner branding policies survived (0124)';
+                      END IF;
+                      IF (SELECT count(*) FROM pg_policies
+                          WHERE schemaname = 'public' AND tablename = 'crm_company_branding'
+                            AND policyname IN (
+                              'Company members read company branding',
+                              'Company admins create company branding',
+                              'Company admins update company branding'
+                            )) <> 3 THEN
+                        RAISE EXCEPTION 'company-scoped branding policies missing (0124)';
+                      END IF;
+                      IF (SELECT count(*) FROM pg_policies
+                          WHERE schemaname = 'storage' AND tablename = 'objects'
+                            AND policyname IN (
+                              'Company members read company logos',
+                              'Company admins upload company logos',
+                              'Company admins update company logos',
+                              'Company admins delete company logos'
+                            )) <> 4 THEN
+                        RAISE EXCEPTION 'company-scoped logo storage policies missing (0124)';
+                      END IF;
+                      RAISE NOTICE 'Verified branding company_id (0124): column, unique key, owner default, membership policies, company logo storage policies.';
+                    END
+                    $verify_branding$;
 
-          -- End to end as the fixture company's owner: a
-          -- company-keyed insert (no owner_user_id sent, exactly as
-          -- the shell upserts) succeeds, the row reads back, an
-          -- update lands, and an account with no membership in the
-          -- company sees nothing. Rolled back, so replay state is
-          -- untouched.
-          BEGIN;
-          SET LOCAL ROLE authenticated;
-          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000042', true);
-          INSERT INTO public.crm_company_branding (company_id, theme_palette)
-          VALUES ('00000000-0000-4000-8000-000000000043', 'modern-enterprise');
-          DO $verify_branding_write$
-          DECLARE
-            seen integer;
-          BEGIN
-            SELECT count(*) INTO seen FROM public.crm_company_branding
-            WHERE company_id = '00000000-0000-4000-8000-000000000043';
-            IF seen <> 1 THEN
-              RAISE EXCEPTION 'company owner cannot read back their branding row (0124), saw %', seen;
-            END IF;
-            UPDATE public.crm_company_branding
-            SET theme_palette = 'canyon-corporate'
-            WHERE company_id = '00000000-0000-4000-8000-000000000043';
-            GET DIAGNOSTICS seen = ROW_COUNT;
-            IF seen <> 1 THEN
-              RAISE EXCEPTION 'company owner cannot update their branding row (0124), updated %', seen;
-            END IF;
-          END
-          $verify_branding_write$;
-          SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000999', true);
-          DO $verify_branding_outsider$
-          DECLARE
-            seen integer;
-          BEGIN
-            SELECT count(*) INTO seen FROM public.crm_company_branding
-            WHERE company_id = '00000000-0000-4000-8000-000000000043';
-            IF seen <> 0 THEN
-              RAISE EXCEPTION 'a non-member can read another company''s branding (0124), saw %', seen;
-            END IF;
-            RAISE NOTICE 'Verified branding company_id (0124) end to end: owner writes and reads, non-member sees nothing.';
-          END
-          $verify_branding_outsider$;
-          ROLLBACK;
+                    -- End to end as the fixture company's owner: a
+                    -- company-keyed insert (no owner_user_id sent, exactly as
+                    -- the shell upserts) succeeds, the row reads back, an
+                    -- update lands, and an account with no membership in the
+                    -- company sees nothing. Rolled back, so replay state is
+                    -- untouched.
+                    BEGIN;
+                    SET LOCAL ROLE authenticated;
+                    SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000042', true);
+                    INSERT INTO public.crm_company_branding (company_id, theme_palette)
+                    VALUES ('00000000-0000-4000-8000-000000000043', 'modern-enterprise');
+                    DO $verify_branding_write$
+                    DECLARE
+                      seen integer;
+                    BEGIN
+                      SELECT count(*) INTO seen FROM public.crm_company_branding
+                      WHERE company_id = '00000000-0000-4000-8000-000000000043';
+                      IF seen <> 1 THEN
+                        RAISE EXCEPTION 'company owner cannot read back their branding row (0124), saw %', seen;
+                      END IF;
+                      UPDATE public.crm_company_branding
+                      SET theme_palette = 'canyon-corporate'
+                      WHERE company_id = '00000000-0000-4000-8000-000000000043';
+                      GET DIAGNOSTICS seen = ROW_COUNT;
+                      IF seen <> 1 THEN
+                        RAISE EXCEPTION 'company owner cannot update their branding row (0124), updated %', seen;
+                      END IF;
+                    END
+                    $verify_branding_write$;
+                    SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000999', true);
+                    DO $verify_branding_outsider$
+                    DECLARE
+                      seen integer;
+                    BEGIN
+                      SELECT count(*) INTO seen FROM public.crm_company_branding
+                      WHERE company_id = '00000000-0000-4000-8000-000000000043';
+                      IF seen <> 0 THEN
+                        RAISE EXCEPTION 'a non-member can read another company''s branding (0124), saw %', seen;
+                      END IF;
+                      RAISE NOTICE 'Verified branding company_id (0124) end to end: owner writes and reads, non-member sees nothing.';
+                    END
+                    $verify_branding_outsider$;
+                    ROLLBACK;
           SQL
 
       - name: Verify guarded production migration runner skips the reviewed baseline
