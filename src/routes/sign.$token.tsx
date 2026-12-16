@@ -330,9 +330,14 @@ function SigningWorkspace({
               ? " It will be final once the other signer signs."
               : ""}
         </p>
-        <p className="mt-3 text-sm text-muted-foreground">
-          Questions? Contact {data.company?.name ?? "the sender"}.
-        </p>
+        {(data.company?.name || data.company?.phone) && (
+          <p className="mt-3 text-sm text-muted-foreground">
+            Questions?{" "}
+            {data.company?.phone
+              ? `Call ${data.company?.name || "your roofing company"} at ${data.company.phone}.`
+              : `Contact ${data.company?.name}.`}
+          </p>
+        )}
       </div>
     );
   }
@@ -489,11 +494,13 @@ function SignDocument() {
       <header className="border-b border-border bg-card">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4">
           <CompanyBrand branding={data?.company} className="h-14" />
-          <Button asChild variant="outline">
-            <a href="tel:3059423093">
-              <Phone /> 305-942-3093
-            </a>
-          </Button>
+          {data?.company?.phone && (
+            <Button asChild variant="outline">
+              <a href={`tel:${data.company.phone.replace(/[^+\d]/g, "")}`}>
+                <Phone /> {data.company.phone}
+              </a>
+            </Button>
+          )}
         </div>
       </header>
       <main className="p-4 sm:p-6">

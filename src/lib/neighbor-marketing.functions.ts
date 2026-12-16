@@ -64,18 +64,18 @@ export const createNeighborCampaign = createServerFn({ method: "POST" })
       company_id: jobRow.company_id,
       job_id: data.job_id,
     } as never);
-    const { data: company } = await admin
-      .from("crm_companies")
-      .select("name")
-      .eq("id", jobRow.company_id)
-      .maybeSingle();
-    const companyName = (company as { name?: string } | null)?.name ?? undefined;
+    const { loadCompanyIdentity } = await import("./company-identity");
+    const identity = await loadCompanyIdentity(
+      admin as never,
+      jobRow.company_id,
+    );
     const street = streetLabelOfAddress(jobAddress);
     const city = cityOfAddress(jobAddress);
     const message = buildNeighborMessage({
       streetLabel: street,
       city,
-      ...(companyName ? { companyName } : {}),
+      ...(identity.name ? { companyName: identity.name } : {}),
+      ...(identity.phone ? { companyPhone: identity.phone } : {}),
     });
     const { data: created, error: createError } = await admin
       .from("crm_neighbor_campaigns")

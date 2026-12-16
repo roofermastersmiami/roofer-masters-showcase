@@ -21,9 +21,11 @@ import { SignaturePad } from "@/components/dashboard/SignaturePad";
 import { getSharedProposal, signSharedProposal } from "@/lib/proposals.functions";
 import type { ProposalOption, SignatureMethod } from "@/lib/proposal-signing";
 import {
+  consentLabel,
   docText,
   formatDocumentDateTime,
   parseDocumentLanguage,
+  signedFollowUp,
   type DocumentLanguage,
 } from "@/lib/document-language";
 
@@ -146,6 +148,7 @@ function SignOff({
   signedUrl,
   options,
   lang,
+  company,
 }: {
   token: string;
   signedName: string | null;
@@ -155,6 +158,7 @@ function SignOff({
   signedUrl: string | null;
   options: ProposalOption[];
   lang: DocumentLanguage;
+  company: { name: string; phone: string | null };
 }) {
   const sign = useServerFn(signSharedProposal);
   const qc = useQueryClient();
@@ -174,7 +178,7 @@ function SignOff({
         </p>
         <p className="mt-1 text-sm text-muted-foreground">
           {docText(lang, "signedOn")} {formatDocumentDateTime(signedAt, lang)}.{" "}
-          {docText(lang, "signedFollowUp")}
+          {signedFollowUp(lang, company.name)}
         </p>
         {signedOptionName && (
           <p className="mt-1 text-sm text-muted-foreground">
@@ -304,7 +308,7 @@ function SignOff({
               checked={consent}
               onChange={(e) => setConsent(e.target.checked)}
             />
-            <span>{docText(lang, "consentLabel")}</span>
+            <span>{consentLabel(lang, company.name, company.phone)}</span>
           </label>
           <Button
             onClick={() => {
@@ -332,11 +336,13 @@ function SharedProposal() {
       <header className="border-b border-border bg-card">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4">
           <CompanyBrand branding={data?.company} className="h-14" />
-          <Button asChild variant="outline">
-            <a href="tel:3059423093">
-              <Phone /> 305-942-3093
-            </a>
-          </Button>
+          {data?.company?.phone && (
+            <Button asChild variant="outline">
+              <a href={`tel:${data.company.phone.replace(/[^+\d]/g, "")}`}>
+                <Phone /> {data.company.phone}
+              </a>
+            </Button>
+          )}
         </div>
       </header>
       <main className="mx-auto max-w-6xl p-4 sm:p-6">
@@ -371,15 +377,14 @@ function SharedProposal() {
               signedUrl={data.signedUrl}
               options={data.options}
               lang={lang}
+              company={data.company ?? { name: "", phone: null }}
             />
           </>
         ) : (
           <div className="py-20 text-center">
             <FileText className="mx-auto mb-4 size-10 text-muted-foreground" />
-            <h1 className="text-2xl font-bold">Proposal link unavailable</h1>
-            <p className="mt-3 text-muted-foreground">
-              This link has expired or been revoked. Call your roofing company for a new copy.
-            </p>
+            <h1 className="text-2xl font-bold">{docText(lang, "proposalUnavailableTitle")}</h1>
+            <p className="mt-3 text-muted-foreground">{docText(lang, "proposalUnavailableBody")}</p>
           </div>
         )}
       </main>

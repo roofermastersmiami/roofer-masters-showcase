@@ -752,7 +752,17 @@ function CreateFromTemplateDialog({
         amount: amountDollars,
       });
       const id = crypto.randomUUID();
-      const path = await uploadProposalPdf(id, await generateProposalPdf(details, lead));
+      // White-label: the proposal header carries THIS company's own
+      // identity (name/phone from its records), never the platform's.
+      const { loadCompanyIdentity } = await import("@/lib/company-identity");
+      const identity = await loadCompanyIdentity(supabase as never, companyId);
+      const path = await uploadProposalPdf(
+        id,
+        await generateProposalPdf(details, lead, undefined, {
+          name: identity.name,
+          phone: identity.phone,
+        }),
+      );
       const { error } = await supabase
         .from("proposals")
         .insert({ ...details, company_id: companyId, file_path: path, id })

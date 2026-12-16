@@ -16,6 +16,7 @@ import {
   createNeighborCampaign,
   sendNeighborCampaign,
 } from "@/lib/neighbor-marketing.functions";
+import { companyIdentityQuery } from "@/lib/company-identity";
 import { customersQuery, propertiesQuery } from "./foundation-data";
 import type { Job } from "./operations-data";
 import type { Lead } from "./data";
@@ -53,19 +54,6 @@ const campaignQuery = (jobId: string) => ({
   },
 });
 
-const companyNameQuery = (companyId: string) => ({
-  queryKey: ["company-name", companyId] as const,
-  queryFn: async (): Promise<string> => {
-    const { data, error } = await supabase
-      .from("crm_companies")
-      .select("name")
-      .eq("id", companyId)
-      .maybeSingle();
-    if (error) throw error;
-    return data?.name ?? "";
-  },
-});
-
 /**
  * Neighbor Marketing for a finished job (options program item 4,
  * migration 0111). Renders only on a completed job: the owner sees
@@ -83,8 +71,8 @@ export function NeighborMarketing({ job, leads }: { job: Job; leads: Lead[] }) {
   const customers = useQuery({ ...customersQuery, enabled: job.status === "completed" });
   const properties = useQuery({ ...propertiesQuery, enabled: job.status === "completed" });
   const campaign = useQuery({ ...campaignQuery(job.id), enabled: job.status === "completed" });
-  const companyName = useQuery({
-    ...companyNameQuery(job.company_id),
+  const company = useQuery({
+    ...companyIdentityQuery(job.company_id),
     enabled: job.status === "completed",
   });
   const createCampaign = useServerFn(createNeighborCampaign);
@@ -113,7 +101,8 @@ export function NeighborMarketing({ job, leads }: { job: Job; leads: Lead[] }) {
       return buildNeighborMessage({
         streetLabel: street,
         city,
-        ...(companyName.data ? { companyName: companyName.data } : {}),
+        ...(company.data?.name ? { companyName: company.data.name } : {}),
+        ...(company.data?.phone ? { companyPhone: company.data.phone } : {}),
       });
     } catch {
       return null;
@@ -189,7 +178,8 @@ export function NeighborMarketing({ job, leads }: { job: Job; leads: Lead[] }) {
       const bytes = await neighborFlyerPdf({
         streetLabel: street,
         city,
-        ...(companyName.data ? { companyName: companyName.data } : {}),
+        ...(company.data?.name ? { companyName: company.data.name } : {}),
+        ...(company.data?.phone ? { companyPhone: company.data.phone } : {}),
       });
       const blob = new Blob([bytes as BlobPart], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);

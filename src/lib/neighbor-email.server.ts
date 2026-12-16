@@ -8,6 +8,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { missingSmtpConfig, sendSmtpMessage } from "./smtp.server";
+import { loadCompanyIdentity } from "./company-identity";
 import {
   buildNeighborMessage,
   neighborCampaignActivityBody,
@@ -207,12 +208,7 @@ export async function runNeighborCampaignSend(
     throw new Error("This campaign has not been approved — nothing was sent");
   }
 
-  const { data: company } = await db
-    .from("crm_companies")
-    .select("name")
-    .eq("id", campaign.company_id)
-    .maybeSingle();
-  const companyName = (company as { name?: string } | null)?.name ?? undefined;
+  const identity = await loadCompanyIdentity(db as never, campaign.company_id);
 
   const { jobAddress, recipients: derived } = await loadNeighborRecipients(db, campaign);
   const recipients = derived.slice(0, NEIGHBOR_CAMPAIGN_SEND_CAP);
@@ -247,7 +243,8 @@ export async function runNeighborCampaignSend(
         neighborName: recipient.name,
         streetLabel: street,
         city,
-        ...(companyName ? { companyName } : {}),
+        ...(identity.name ? { companyName: identity.name } : {}),
+        ...(identity.phone ? { companyPhone: identity.phone } : {}),
       });
     } catch (error) {
       await recordEvent(db, {

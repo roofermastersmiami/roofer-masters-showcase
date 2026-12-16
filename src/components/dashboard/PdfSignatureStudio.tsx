@@ -6,7 +6,9 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useServerFn } from "@tanstack/react-start";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { myCompanyIdentityQuery } from "@/lib/company-identity";
 import {
   CalendarDays,
   CaseSensitive,
@@ -321,6 +323,11 @@ function FieldPage({
 
 export function PdfSignatureStudio({ doc }: { doc: SourceFile | null }) {
   const source = doc;
+  // The signature-request email signs off as the SIGNED-IN user's
+  // own company (white-label sweep), from its records.
+  const company = useQuery(myCompanyIdentityQuery);
+  const companyName = company.data?.name ?? "";
+  const companyPhone = company.data?.phone ?? null;
   const createRequest = useServerFn(createSignatureRequest);
   const fetchRequests = useServerFn(listSignatureRequests);
   const fetchDownload = useServerFn(getSignatureRequestDownload);
@@ -438,8 +445,8 @@ export function PdfSignatureStudio({ doc }: { doc: SourceFile | null }) {
       const response = await sendEmail({
         data: {
           to: signer.email,
-          subject: `Please sign: ${source?.name ?? "your document"} — Roofer Masters`,
-          message: `Hi ${signer.name},\n\nPlease review and sign your document from Roofer Masters using your private signing link:\n\n${signingLink(signer.token)}\n\nThe link is just for you — please don't forward it.\n\nThank you,\nRoofer Masters\n305-942-3093`,
+          subject: `Please sign: ${source?.name ?? "your document"}${companyName ? ` — ${companyName}` : ""}`,
+          message: `Hi ${signer.name},\n\nPlease review and sign your document from ${companyName || "your roofing company"} using your private signing link:\n\n${signingLink(signer.token)}\n\nThe link is just for you — please don't forward it.\n\nThank you,\n${companyName || "Your roofing company"}${companyPhone ? `\n${companyPhone}` : ""}`,
           attachments: [],
         },
       });

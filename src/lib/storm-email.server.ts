@@ -13,6 +13,7 @@ import {
   stormFollowupActivityBody,
   STORM_FOLLOWUP_ACTIVITY_KIND,
 } from "./storm-followups";
+import { loadCompanyIdentity } from "./company-identity";
 
 /**
  * Bulk storm check-in email (Storm Mode, migration 0110), gated
@@ -113,12 +114,7 @@ export async function runStormBulkCheckIn(stormEventId: string): Promise<StormBu
   if (eventError || !event) throw new Error("Could not load the storm");
   const storm = event as { id: string; company_id: string; name: string };
 
-  const { data: company } = await admin
-    .from("crm_companies")
-    .select("name")
-    .eq("id", storm.company_id)
-    .maybeSingle();
-  const companyName = (company as { name?: string } | null)?.name ?? undefined;
+  const identity = await loadCompanyIdentity(admin as never, storm.company_id);
 
   const { data: followups, error: followupsError } = await admin
     .from("crm_storm_followups")
@@ -162,7 +158,8 @@ export async function runStormBulkCheckIn(stormEventId: string): Promise<StormBu
       message = buildStormCheckInMessage({
         customerName: recipient?.name,
         stormName: storm.name,
-        ...(companyName ? { companyName } : {}),
+        ...(identity.name ? { companyName: identity.name } : {}),
+        ...(identity.phone ? { companyPhone: identity.phone } : {}),
       });
     } catch (error) {
       await recordEvent({

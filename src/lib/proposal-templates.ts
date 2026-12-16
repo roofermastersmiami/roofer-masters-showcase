@@ -542,8 +542,12 @@ Exclusions & notes
 - This proposal is valid for [number of days — edit] days.
 - Any change order is priced and approved in writing before the extra work starts.`;
 
+// Company-neutral by design (white-label sweep, Dec 14 2026): these
+// code seeds are what a NEW company receives, so the shared bodies
+// speak in first person and never name the platform operator —
+// each company edits its own template copies afterwards.
 const CLOSEOUT_BODY =
-  "Roofer Masters obtains the building permit and schedules every required inspection. The site is kept clean daily, all debris is hauled away, a magnetic nail sweep is done at completion, and the job ends with a final walkthrough with the homeowner.";
+  "We obtain the building permit and schedule every required inspection. The site is kept clean daily, all debris is hauled away, a magnetic nail sweep is done at completion, and the job ends with a final walkthrough with the homeowner.";
 
 const TEAR_OFF_BODY =
   "Remove the existing roof covering down to the wood deck and haul away all debris. Inspect the full deck and replace water-damaged or delaminated decking at [decking unit price — edit] per sheet, documented with photos before anything is covered. Re-nail the deck to the current Florida Building Code fastening schedule where required.";

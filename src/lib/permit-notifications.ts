@@ -241,20 +241,32 @@ export function expiryNotification(
 // Customer email copy
 // ---------------------------------------------------------------------------
 
+/**
+ * The customer permit emails carry the SENDING company's own name
+ * (white-label sweep, Dec 14 2026) — the permit application belongs
+ * to that company, and its customer must see its name, never the
+ * platform operator's. An unset name reads as "your roofing
+ * company".
+ */
+const senderName = (companyName: string | null | undefined): string =>
+  (companyName ?? "").trim() || "your roofing company";
+
 export function permitStatusChangeEmail(
   application: PermitApplicationSummary,
   toStatus: string,
   customerName: string,
+  companyName?: string | null,
 ): { subject: string; message: string } {
   const label = describePermit(application);
+  const company = senderName(companyName);
   return {
     subject: `Permit update: your ${application.permit_type ?? "roofing"} permit is now ${toStatus}`,
     message:
       `Hello ${customerName},\n\n` +
-      `This is an update from Roofer Masters about the permit for your roofing project.\n\n` +
+      `This is an update from ${company} about the permit for your roofing project.\n\n` +
       `${label} — current status: ${toStatus}.\n\n` +
       `If you have any questions, just reply to this email or call us.\n\n` +
-      `Thank you,\nRoofer Masters`,
+      `Thank you,\n${company}`,
   };
 }
 
@@ -263,17 +275,19 @@ export function inspectionResultEmail(
   application: PermitApplicationSummary,
   result: "passed" | "failed",
   customerName: string,
+  companyName?: string | null,
 ): { subject: string; message: string } {
   const type = (inspection.inspection_type ?? "").trim() || "Inspection";
   const label = describePermit(application);
+  const company = senderName(companyName);
   return {
     subject: `Inspection update: ${type} ${result} for your roofing project`,
     message:
       `Hello ${customerName},\n\n` +
-      `This is an update from Roofer Masters about an inspection on your roofing project.\n\n` +
+      `This is an update from ${company} about an inspection on your roofing project.\n\n` +
       `${type} inspection for ${label} — result: ${result}.\n\n` +
       `If you have any questions, just reply to this email or call us.\n\n` +
-      `Thank you,\nRoofer Masters`,
+      `Thank you,\n${company}`,
   };
 }
 

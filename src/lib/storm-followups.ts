@@ -238,8 +238,13 @@ export function buildStormCheckInMessage(input: {
   companyName?: string;
   companyPhone?: string;
 }): StormCheckInMessage {
-  const company = (input.companyName ?? "").trim() || "Roofer Masters";
-  const phone = (input.companyPhone ?? "").trim() || "305-942-3093";
+  // White-label rule (Dec 14 2026): the check-in carries the SENDING
+  // company's own name and phone. No platform fallback — an unset
+  // name reads as "your roofing company", and an unset phone drops
+  // the call clause and the sign-off phone instead of printing
+  // another company's number.
+  const company = (input.companyName ?? "").trim() || "your roofing company";
+  const phone = (input.companyPhone ?? "").trim();
   const storm = input.stormName.trim().replace(/\s+/g, " ");
   if (!storm) throw new Error("The storm needs a name");
   const first = greetingName(input.customerName);
@@ -249,11 +254,13 @@ export function buildStormCheckInMessage(input: {
     "",
     `This is ${company}. ${storm} came through your area, and we're checking in on the roofs around you — yours included.`,
     "",
-    `If you'd like us to come take a look at your roof and make sure everything held up, just reply to this message or call us at ${phone} and we'll set up a visit.`,
+    phone
+      ? `If you'd like us to come take a look at your roof and make sure everything held up, just reply to this message or call us at ${phone} and we'll set up a visit.`
+      : `If you'd like us to come take a look at your roof and make sure everything held up, just reply to this message and we'll set up a visit.`,
     "",
     "Take care,",
     company,
-    phone,
+    ...(phone ? [phone] : []),
   ].join("\n");
   if (!stormCopyIsClean(subject) || !stormCopyIsClean(body))
     throw new Error("Storm check-in copy failed the banned-claims check");

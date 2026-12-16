@@ -15,6 +15,7 @@ import {
   type InvoiceEmailKind,
   type ReminderKind,
 } from "./invoice-email";
+import { loadCompanyIdentity, type CompanyIdentityDb } from "./company-identity";
 
 /**
  * Sending, reminders and receipts (payment build, phase 3).
@@ -127,9 +128,16 @@ export async function sendInvoiceEmailNow(input: {
     }
     return { outcome: "not-configured" };
   }
+  // The email carries the INVOICE'S company's identity (white-label
+  // sweep): its own name and profile phone, loaded from its records.
+  const company = await loadCompanyIdentity(
+    admin as unknown as CompanyIdentityDb,
+    invoice.company_id,
+  );
   const composed = composeInvoiceEmail({
     kind: input.kind,
     invoice,
+    company,
     link: `${input.origin}/invoice/${invoice.token}`,
     ...(input.amountCents !== undefined ? { amountCents: input.amountCents } : {}),
   });

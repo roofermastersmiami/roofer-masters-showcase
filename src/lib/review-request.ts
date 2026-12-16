@@ -154,8 +154,13 @@ export function buildReviewRequestMessage(input: {
   companyName?: string;
   companyPhone?: string;
 }): ReviewRequestMessage {
-  const company = (input.companyName ?? "").trim() || "Roofer Masters";
-  const phone = (input.companyPhone ?? "").trim() || "305-942-3093";
+  // White-label rule (Dec 14 2026): the request carries the SENDING
+  // company's own name and phone. No platform fallback — an unset
+  // name reads as "your roofing company", and an unset phone simply
+  // drops out of the sign-off instead of printing another company's
+  // number.
+  const company = (input.companyName ?? "").trim() || "your roofing company";
+  const phone = (input.companyPhone ?? "").trim();
   const reviewUrl = input.reviewUrl.trim();
   if (!isUsableReviewUrl(reviewUrl)) throw new Error("A valid Google review link is required");
   const first = greetingName(input.customerName);
@@ -172,7 +177,7 @@ export function buildReviewRequestMessage(input: {
     "",
     "Thanks again,",
     company,
-    phone,
+    ...(phone ? [phone] : []),
   ].join("\n");
   if (!reviewCopyIsClean(subject) || !reviewCopyIsClean(body))
     throw new Error("Review request copy failed the banned-claims check");

@@ -10,6 +10,7 @@ import { money } from "@/lib/crm-schema";
 import { getStripeEnvironment } from "@/lib/stripe";
 import { expensesQuery, invoiceProjectLinksQuery } from "./cost-data";
 import { invoicesQuery, paymentsQuery, jobsQuery } from "./operations-data";
+import { companyIdentityQuery } from "@/lib/company-identity";
 import { Field, Choice, SectionHeading } from "./CrmControls";
 import { InvoiceAllocations } from "./InvoiceAllocations";
 export function FinancialAnalytics() {
@@ -18,6 +19,15 @@ export function FinancialAnalytics() {
     payments = useQuery(paymentsQuery),
     jobs = useQuery(jobsQuery),
     links = useQuery(invoiceProjectLinksQuery);
+  // Exports carry the VIEWING company's own name (white-label
+  // sweep) — the ledger on screen is that company's, from its rows.
+  const analyticsCompanyId =
+    invoices.data?.[0]?.company_id ?? jobs.data?.[0]?.company_id ?? null;
+  const company = useQuery({
+    ...companyIdentityQuery(analyticsCompanyId ?? ""),
+    enabled: Boolean(analyticsCompanyId),
+  });
+  const companyName = company.data?.name ?? "";
   const [from, setFrom] = useState(`${new Date().getFullYear()}-01-01`),
     [to, setTo] = useState(new Date().toISOString().slice(0, 10)),
     [project, setProject] = useState("all");
@@ -79,7 +89,7 @@ export function FinancialAnalytics() {
       const { Workbook } = await import("exceljs");
       const workbook = new Workbook(),
         summary = workbook.addWorksheet("Recorded finances");
-      summary.addRow(["Roofer Masters", from, to, env]);
+      summary.addRow([companyName, from, to, env]);
       summary.addRow(["Metric", "USD"]);
       rows.forEach(([label, cents]) => summary.addRow([label, cents / 100]));
       summary.addRow([
@@ -128,7 +138,7 @@ export function FinancialAnalytics() {
       const page = doc.addPage([612, 792]);
       let y = 740;
       for (const line of [
-        "ROOFER MASTERS — RECORDED FINANCES",
+        `${companyName ? `${companyName.toUpperCase()} — ` : ""}RECORDED FINANCES`,
         `${from} to ${to} | ${env}`,
         ...rows.map(([label, cents]) => `${label}: ${money(cents)}`),
         `Net cash margin: ${profit.margin === null ? "Not available" : `${profit.margin.toFixed(2)}%`}`,
@@ -138,7 +148,7 @@ export function FinancialAnalytics() {
         y -= 30;
       }
       const { downloadPdf } = await import("./proposal-data");
-      downloadPdf(await doc.save(), "Roofer Masters financials");
+      downloadPdf(await doc.save(), companyName ? `${companyName} financials` : "Financials");
     } catch {
       toast.error("PDF export failed");
     }

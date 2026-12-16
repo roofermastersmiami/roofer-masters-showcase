@@ -177,7 +177,18 @@ export const stripeInvoicePaymentProvider: StripeInvoicePaymentProvider = {
       const reserved = parsedReservation.data;
       try {
         const origin = input.origin;
-        const description = `Roofer Masters invoice RM-${invoice.number} — ${invoice.title}`;
+        // White-label (Dec 14 2026): the charge description names the
+        // INVOICE'S company, loaded tolerantly from its own record —
+        // never the platform operator. A missing name drops the
+        // prefix cleanly.
+        const { loadCompanyIdentity } = await import("../company-identity");
+        const identity = await loadCompanyIdentity(
+          supabaseAdmin as never,
+          invoice.company_id,
+        );
+        const description = identity.name
+          ? `${identity.name} invoice RM-${invoice.number} — ${invoice.title}`
+          : `Invoice RM-${invoice.number} — ${invoice.title}`;
         // Stripe Connect routing (direct charges): a company whose
         // own Stripe account is connected and charges-enabled takes
         // this payment ON its own account — the session is created

@@ -550,7 +550,10 @@ export function PermitRecords() {
         qualifierSettingsTouched[field] ? qualifierSettings[field] : (saved?.[field] ?? "");
       return saveCompanyPermitSettings({
         data: {
-          company_name: pick("company_name") || "Roofer Masters",
+          // The company's OWN saved name (the workspace payload
+          // carries it); never a platform default (white-label
+          // sweep). Empty stays unset — the server skips the rename.
+          company_name: pick("company_name") || saved?.company_name || undefined,
           company_legal_name: pick("company_legal_name"),
           company_address_line: pick("company_address_line"),
           company_city: pick("company_city"),

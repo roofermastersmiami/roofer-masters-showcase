@@ -133,11 +133,17 @@ export function Estimates({
       if (error || !data) throw error;
       id = data.id;
       const { generateProposalPdf } = await import("@/lib/proposal-pdf");
+      // White-label: the proposal header carries THIS company's own
+      // identity (name/phone from its records), never the platform's.
+      const { loadCompanyIdentity } = await import("@/lib/company-identity");
+      const identity = await loadCompanyIdentity(supabase as never, proposalLead.company_id);
       const bytes = await generateProposalPdf(
         details,
         proposalLead
           ? { name: proposalLead.name, address: proposalLead.address, email: proposalLead.email }
           : undefined,
+        undefined,
+        { name: identity.name, phone: identity.phone },
       );
       pdfPath = await uploadProposalPdf(id, bytes);
       const { error: updateError } = await supabase

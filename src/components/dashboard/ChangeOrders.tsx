@@ -13,8 +13,12 @@ import { createChangeOrder, recordChangeOrderApproval } from "@/lib/change-order
 import { canRecordChangeOrderApproval } from "@/lib/change-orders";
 import { changeOrderSchema } from "@/lib/instant-estimate-schema";
 import { money } from "@/lib/crm-schema";
+import { companyIdentityForJobQuery } from "@/lib/company-identity";
 export function ChangeOrders({ jobId, email }: { jobId: string; email: string }) {
   const qc = useQueryClient();
+  // The change-order email subject names the JOB'S company
+  // (white-label sweep), from its own records.
+  const company = useQuery(companyIdentityForJobQuery(jobId));
   const saveFn = useServerFn(createChangeOrder);
   const approveFn = useServerFn(recordChangeOrderApproval);
   const query = useQuery({
@@ -166,7 +170,7 @@ export function ChangeOrders({ jobId, email }: { jobId: string; email: string })
               )}
               <Button asChild variant="link" size="sm" className="px-0">
                 <a
-                  href={`mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Roofer Masters change order: " + o.title)}&body=${encodeURIComponent(`${o.title}\n\n${o.scope}\n\nPrice change: ${money(o.amount_cents)}\nSchedule change: ${o.days_added} days\n\nPlease reply to confirm approval. Your existing invoice remains unchanged until we issue the adjustment.`)}`}
+                  href={`mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(`${company.data?.name ? `${company.data.name} change order: ` : "Change order: "}${o.title}`)}&body=${encodeURIComponent(`${o.title}\n\n${o.scope}\n\nPrice change: ${money(o.amount_cents)}\nSchedule change: ${o.days_added} days\n\nPlease reply to confirm approval. Your existing invoice remains unchanged until we issue the adjustment.`)}`}
                 >
                   <Mail />
                   Email draft

@@ -9,6 +9,19 @@ import {
 } from "./document-language";
 import { z } from "zod";
 import type { Json } from "@/integrations/supabase/types";
+import { companyContactLine } from "./company-identity";
+
+/**
+ * The sending company's identity for the invoice header (white-label
+ * sweep, Dec 14 2026): name/phone/email from the company's own
+ * records (src/lib/company-identity.ts). No bundled defaults — a
+ * company that has not set a value does not print it.
+ */
+export type InvoiceCompanyIdentity = {
+  name?: string | null;
+  phone?: string | null;
+  email?: string | null;
+};
 export async function generateInvoicePdf(
   invoice: {
     number: number;
@@ -34,6 +47,7 @@ export async function generateInvoicePdf(
   },
   address = "",
   language?: DocumentLanguage,
+  company?: InvoiceCompanyIdentity,
 ) {
   const lang = language ?? parseDocumentLanguage(invoice.language);
   const doc = await PDFDocument.create();
@@ -69,9 +83,13 @@ export async function generateInvoicePdf(
       y -= 21;
     }
   };
-  line("ROOFER MASTERS", true);
-  line(docText(lang, "proposalTagline"));
-  line("305-942-3093 | roofermasters@gmail.com");
+  const companyName = (company?.name ?? "").trim();
+  if (companyName) line(companyName.toUpperCase(), true);
+  const contactLine = companyContactLine({
+    phone: company?.phone ?? null,
+    email: company?.email ?? null,
+  });
+  if (contactLine) line(contactLine);
   y -= 15;
   line(`${docText(lang, "invoiceWord")} RM-${invoice.number}`, true);
   line(invoice.title);

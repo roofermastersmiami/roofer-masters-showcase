@@ -33,7 +33,7 @@ import {
   submitAnalysisJob,
   verifyPinOnBuilding,
 } from "@/lib/roof-analysis";
-import { roofLogoPngBytes } from "@/lib/roof-logo-png";
+import { loadCompanyIdentity, type CompanyIdentityDb } from "@/lib/company-identity";
 import { runGoogleReferee } from "@/lib/google-referee.server";
 import { parseIncludeOutbuilding, parseMeasurementPin } from "@/lib/roof-order-notes";
 import { drawingSchema, type RoofDrawing } from "@/lib/roof-geometry";
@@ -578,7 +578,42 @@ function coreDepsForOrder(ctx: TickContext, order: FinisherOrderRow): FinishCore
     claimRefresh: async (args) => ({ claimed: await claimRefreshOrder(db, args.data.id) }),
     claimFinish: async (args) => ({ claimed: await claimFinishOrder(db, args.data.id) }),
     collectPhotos: (drawing, media) => collectServerReportPhotos(db, drawing, media),
-    logoPng: roofLogoPngBytes(),
+    // White-label (Dec 14 2026): the report identity is the ORDER's
+    // company's own — its name and profile phone, plus its branding
+    // logo downloaded from the private branding bucket when it has
+    // uploaded one. The previous build stamped the platform
+    // operator's canonical logo bytes on every company's report.
+    // Every failure degrades to identity-without-logo, never to
+    // another company's branding.
+    loadReportIdentity: async (companyId) => {
+      const identity = await loadCompanyIdentity(db as unknown as CompanyIdentityDb, companyId);
+      let logoPng: Uint8Array | undefined;
+      if (companyId) {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const { data: branding } = await (db as any)
+            .from("crm_company_branding")
+            .select("logo_path")
+            .eq("company_id", companyId)
+            .maybeSingle();
+          const logoPath = (branding as { logo_path?: string | null } | null)?.logo_path;
+          if (logoPath) {
+            const { data: blob, error: downloadError } = await db.storage
+              .from("crm-company-branding")
+              .download(logoPath);
+            if (!downloadError && blob)
+              logoPng = new Uint8Array(await blob.arrayBuffer());
+          }
+        } catch {
+          logoPng = undefined;
+        }
+      }
+      return {
+        name: identity.name,
+        phone: identity.phone,
+        ...(logoPng ? { logoPng } : {}),
+      };
+    },
   };
 }
 

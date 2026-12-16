@@ -100,7 +100,10 @@ export async function createPdfFromText(title: string, body: string): Promise<Ui
     y -= 16;
   }
   doc.setTitle(title || "Document");
-  doc.setAuthor("Roofer Masters");
+  // No author metadata: PDF Studio is a tenant tool, and the
+  // document belongs to whichever company created it (white-label
+  // sweep, Dec 14 2026) — the platform operator's name is not
+  // stamped into other companies' files.
   return doc.save();
 }
 

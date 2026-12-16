@@ -191,11 +191,20 @@ export function AdvancedEstimator() {
       if (error || !row) throw error;
       id = row.id;
       const { generateProposalPdf } = await import("@/lib/proposal-pdf");
-      const bytes = await generateProposalPdf(details, {
-        name: customer.name,
-        address: property?.address ?? "",
-        email: customer.email,
-      });
+      // White-label: the proposal header carries THIS company's own
+      // identity (name/phone from its records), never the platform's.
+      const { loadCompanyIdentity } = await import("@/lib/company-identity");
+      const identity = await loadCompanyIdentity(supabase as never, property.company_id);
+      const bytes = await generateProposalPdf(
+        details,
+        {
+          name: customer.name,
+          address: property?.address ?? "",
+          email: customer.email,
+        },
+        undefined,
+        { name: identity.name, phone: identity.phone },
+      );
       const { uploadProposalPdf } = await import("./proposal-data");
       const file = await uploadProposalPdf(row.id, bytes);
       const { error: updated } = await supabase

@@ -318,6 +318,16 @@ export const getSharedProposal = createServerFn({ method: "GET" })
         .createSignedUrl(share.signed_file_path, 60);
       signedUrl = signedCopy?.signedUrl ?? null;
     }
+    // The sending company's identity (white-label sweep, Dec 14
+    // 2026): the share page's consent sentence, follow-up line and
+    // footer carry the PROPOSAL'S company name and phone from its
+    // own records — never the platform operator's. Tolerant like
+    // the reads above.
+    const { loadCompanyIdentity } = await import("./company-identity");
+    const company = await loadCompanyIdentity(admin as never, share.company_id).catch(() => ({
+      name: "",
+      phone: null as string | null,
+    }));
     return {
       title: proposal.title,
       url: signed.signedUrl,
@@ -333,11 +343,21 @@ export const getSharedProposal = createServerFn({ method: "GET" })
       // The company's own financing line, or null while unconfigured.
       financing,
       // The page wears the ISSUING company's brand (name + uploaded
-      // logo), resolved from the share's own company_id — never the
-      // platform's.
+      // logo) and carries that company's own phone — both resolved
+      // from the share's own company_id, never the platform's
+      // (PR #495 branding + white-label sweep, Dec 2026).
       company: await (async () => {
-        const { loadCompanyBranding } = await import("./company-branding.server");
-        return loadCompanyBranding(supabaseAdmin, share.company_id as string);
+        try {
+          const { loadCompanyBranding } = await import("./company-branding.server");
+          const branding = await loadCompanyBranding(supabaseAdmin, share.company_id as string);
+          return {
+            name: branding?.name || company.name,
+            logoUrl: branding?.logoUrl ?? null,
+            phone: company.phone,
+          };
+        } catch {
+          return { name: company.name, logoUrl: null, phone: company.phone };
+        }
       })(),
     };
   });
