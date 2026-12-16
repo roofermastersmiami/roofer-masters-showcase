@@ -22,12 +22,12 @@ describe("plan packaging updates migration 0119", () => {
     expect(entry).toMatchObject({ idx: 118, tag: "0119_plan_packaging_updates" });
     expect(previous).toMatchObject({ idx: 117, tag: "0118_drawing_samples" });
     expect(entry!.when).toBeGreaterThan(previous!.when);
-    expect(journal.entries).toHaveLength(123);
-    expect(replayWorkflow).toContain("journal.entries.length !== 123");
-    expect(replayWorkflow).toContain("Expected 123 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 123");
+    expect(journal.entries).toHaveLength(124);
+    expect(replayWorkflow).toContain("journal.entries.length !== 124");
+    expect(replayWorkflow).toContain("Expected 124 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 124");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 123",
+      "max(sequence_no) FROM public.migration_replay_history) <> 124",
     );
     expect(replayWorkflow).toContain("Verify plan packaging updates (0119)");
   });

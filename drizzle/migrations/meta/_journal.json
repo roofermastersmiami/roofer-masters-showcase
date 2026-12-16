@@ -862,6 +862,13 @@
       "when": 1798056000027,
       "tag": "0123_plan_switch_pending_plan",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1798056000028,
+      "tag": "0124_branding_company_id",
+      "breakpoints": true
     }
   ]
 }
