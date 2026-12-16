@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { CompanyBrand } from "@/components/site/CompanyBrand";
 import { CompanyCallButton, CompanyContactFooter } from "@/components/site/CompanyContact";
-import { brandedPageTitle } from "@/lib/company-branding";
+import { brandedPageTitle, companyBrandStyle } from "@/lib/company-branding";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { getHomeownerPortal } from "@/lib/homeowner-portal.functions";
 import {
@@ -83,7 +83,10 @@ function HomeownerPortal() {
     0,
   );
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div
+      className="min-h-screen bg-background text-foreground"
+      style={companyBrandStyle(portal.company)}
+    >
       <header className="border-b border-border">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8">
           <CompanyBrand branding={portal.company} className="h-20" />

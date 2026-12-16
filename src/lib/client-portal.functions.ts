@@ -125,9 +125,9 @@ export const getClientPortal = createServerFn({ method: "GET" })
       throw new Error("Could not load your project records");
     if (!customer.data) return null;
     // The portal wears the ISSUING company's brand (name + uploaded
-    // logo) and carries that company's own phone for its call button
-    // and footer — both resolved from the link's own company_id,
-    // never the platform's.
+    // logo + brand colour) and carries that company's own phone for
+    // its call button and footer — both resolved from the link's own
+    // company_id, never the platform's.
     const { loadCompanyBranding } = await import("./company-branding.server");
     const { loadCompanyIdentity } = await import("./company-identity");
     const branding = await loadCompanyBranding(supabaseAdmin, link.company_id);
@@ -137,6 +137,7 @@ export const getClientPortal = createServerFn({ method: "GET" })
     const company = {
       name: branding?.name || identity.name,
       logoUrl: branding?.logoUrl ?? null,
+      primaryColor: branding?.primaryColor ?? null,
       phone: identity.phone,
     };
     const proposalIds = (proposals.data ?? []).map((p) => p.id);

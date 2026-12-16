@@ -1,3 +1,5 @@
+import { CRM_THEME_COLORS, getCrmAccent, isCrmAccentId } from "./crm-accent";
+
 export const CRM_THEME_IDS = [
   "executive-berry",
   "modern-enterprise",
@@ -99,6 +101,25 @@ export function appearanceFromChoice(
 /** True only when an accent colour should replace the brand colours. */
 export function hasAccentOverride(theme: string, accent: string) {
   return theme === "default" && accent !== CRM_BRAND_ACCENT;
+}
+
+/**
+ * The ONE brand colour a customer-facing page wears for a company,
+ * resolved from the same stored palette + accent the shell reads: the
+ * palette's primary colour when a palette is chosen, else the accent
+ * override's colour, else null. Null is the original brand — customer
+ * pages already wear it by default, so no override is applied and the
+ * page renders exactly as it does without branding. This mirrors how
+ * the shell layers the stored values (palette class first; the accent
+ * overrides only on the default palette).
+ */
+export function resolveBrandColor(palette: unknown, accent: unknown): string | null {
+  const appearance = resolveAppearance(palette, accent, isCrmAccentId);
+  if (appearance.theme !== "default")
+    return CRM_THEME_COLORS.find(({ id }) => id === appearance.theme)?.value ?? null;
+  if (hasAccentOverride(appearance.theme, appearance.accent))
+    return getCrmAccent(appearance.accent)?.value ?? null;
+  return null;
 }
 
 export type BrandingSync = "loading" | "synced" | "load-failed" | "save-failed";
