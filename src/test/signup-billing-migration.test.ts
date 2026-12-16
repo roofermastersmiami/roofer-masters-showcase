@@ -21,12 +21,12 @@ describe("signup/onboarding/billing migration 0100", () => {
     expect(entry).toMatchObject({ idx: 100, tag: "0100_signup_onboarding_billing" });
     expect(previous).toMatchObject({ idx: 99, tag: "0099_google_referee" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(124);
-    expect(replayWorkflow).toContain("journal.entries.length !== 124");
-    expect(replayWorkflow).toContain("Expected 124 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 124");
+    expect(journal.entries).toHaveLength(125);
+    expect(replayWorkflow).toContain("journal.entries.length !== 125");
+    expect(replayWorkflow).toContain("Expected 125 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 125");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 124",
+      "max(sequence_no) FROM public.migration_replay_history) <> 125",
     );
   });
 
