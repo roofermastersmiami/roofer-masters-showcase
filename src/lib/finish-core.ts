@@ -144,6 +144,19 @@ export type FinishCoreDeps = {
    * server runtime has no canvas, so the tick passes PNG bytes
    * instead. Absent, the PDF falls back to its text header. */
   logoPng?: Uint8Array | undefined;
+  /** The report's company identity + logo, resolved per order
+   * (white-label sweep, Dec 14 2026): when supplied, its result
+   * WINS over logoPng — the report carries the ORDER's company's
+   * own name/phone and branding logo, never another company's.
+   * The server finisher implements it from the company's records;
+   * a runtime without it keeps the legacy logoPng behavior. */
+  loadReportIdentity?:
+    | ((companyId: string | null) => Promise<{
+        name: string;
+        phone: string | null;
+        logoPng?: Uint8Array;
+      }>)
+    | undefined;
   onProgress?: ((update: AutoFinishProgress) => void) | undefined;
 };
 
@@ -432,6 +445,12 @@ export async function generateAndAttachReportPdf(
     ((d: RoofDrawing, m: RoofDrawingMedia[]) => collectReportPhotos(deps, d, m));
   const photos = await collect(drawing, media);
   const { roofDrawingPdf } = await import("@/lib/roof-drawing-pdf");
+  // White-label (Dec 14 2026): the report identity comes from the
+  // ORDER's company when the runtime can resolve it; its logo wins
+  // over the static logoPng dep.
+  const reportIdentity = deps.loadReportIdentity
+    ? await deps.loadReportIdentity(order.company_id ?? null).catch(() => null)
+    : null;
   const bytes = await roofDrawingPdf(
     title,
     drawing,
@@ -441,7 +460,18 @@ export async function generateAndAttachReportPdf(
     { phone: order.customer_phone ?? "", email: order.customer_email ?? "" },
     // Same generator defaults the workspace export used (RoofSnap
     // Classic theme, medium logo).
-    { theme: "roofsnap", logoScale: 1, ...(deps.logoPng ? { logoPng: deps.logoPng } : {}) },
+    {
+      theme: "roofsnap",
+      logoScale: 1,
+      ...(reportIdentity
+        ? {
+            company: { name: reportIdentity.name, phone: reportIdentity.phone },
+            ...(reportIdentity.logoPng ? { logoPng: reportIdentity.logoPng } : {}),
+          }
+        : deps.logoPng
+          ? { logoPng: deps.logoPng }
+          : {}),
+    },
   );
   throwIfAborted(signal);
   // The file name versions the PDF to the drawing it was built

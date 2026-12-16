@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Eye, FileSignature } from "lucide-react";
 import { proposalSharesQuery, type Proposal } from "./proposal-data";
 import type { Lead } from "./data";
+import { companyIdentityQuery } from "@/lib/company-identity";
 
 export function ProposalShareDialog({
   proposal,
@@ -34,6 +35,11 @@ export function ProposalShareDialog({
   onClose: () => void;
 }) {
   const { data: shares = [], isLoading, error } = useQuery(proposalSharesQuery(proposal.id));
+  // The share email carries the PROPOSAL'S company's own identity
+  // (white-label sweep): its name and phone, from its records.
+  const company = useQuery(companyIdentityQuery(proposal.company_id));
+  const companyName = company.data?.name ?? "";
+  const companyPhone = company.data?.phone ?? null;
   const activityFn = useServerFn(getProposalSigningActivity);
   const { data: activity } = useQuery({
     queryKey: ["proposal-signing-activity", proposal.id],
@@ -159,7 +165,7 @@ export function ProposalShareDialog({
           {shares.map((share) => {
             const url = `${window.location.origin}/proposal/${share.token}`;
             const active = shareIsActive(share);
-            const body = `Hello${customer ? ` ${customer.name}` : ""},\n\nHere is your roofing proposal from Roofer Masters:\n${url}\n\nPlease call 305-942-3093 with any questions.`;
+            const body = `Hello${customer ? ` ${customer.name}` : ""},\n\nHere is your roofing proposal from ${companyName || "your roofing company"}:\n${url}${companyPhone ? `\n\nPlease call ${companyPhone} with any questions.` : ""}`;
             return (
               <div key={share.id} className="rounded-lg border border-border p-4">
                 <p className="text-xs font-semibold text-muted-foreground">
@@ -257,7 +263,7 @@ export function ProposalShareDialog({
                       </Button>
                       <Button size="sm" variant="outline" asChild>
                         <a
-                          href={`mailto:${customer?.email ?? ""}?subject=${encodeURIComponent(proposal.title + " | Roofer Masters")}&body=${encodeURIComponent(body)}`}
+                          href={`mailto:${customer?.email ?? ""}?subject=${encodeURIComponent(proposal.title + (companyName ? ` | ${companyName}` : ""))}&body=${encodeURIComponent(body)}`}
                         >
                           <Mail /> Email draft
                         </a>

@@ -403,7 +403,7 @@ function EmailComposer({ result, defaultSubject }: { result: StudioDoc; defaultS
         <Input
           value={subject}
           onChange={(event) => setSubject(event.target.value)}
-          placeholder="Your document from Roofer Masters"
+          placeholder="Your document"
         />
       </Label>
       <Label>
@@ -4248,7 +4248,10 @@ function CommentsPanel({ doc, onResult, openDoc, registerInteraction }: PanelPro
                 x: pending!.x,
                 y: pending!.y,
                 text: text.trim(),
-                author: "Roofer Masters",
+                // No baked-in author name (white-label sweep): the
+                // comments page prints the author when set, and the
+                // studio belongs to whichever company is using it.
+                author: "",
               },
             ]);
             setText("");

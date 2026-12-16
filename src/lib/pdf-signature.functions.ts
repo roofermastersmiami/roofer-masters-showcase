@@ -265,10 +265,23 @@ export const getPublicSignatureRequest = createServerFn({ method: "GET" })
       .from(BUCKET)
       .createSignedUrl(path, 900);
     if (signedError || !signed?.signedUrl) throw new Error("Could not prepare the document");
-    // The page wears the ISSUING company's brand (name + uploaded logo),
-    // resolved from the request's own company_id — never the platform's.
+    // The page wears the ISSUING company's brand (name + uploaded
+    // logo) and carries that company's own phone for questions —
+    // both resolved from the request's own company_id, never the
+    // platform operator's (PR #495 branding + white-label sweep,
+    // Dec 2026). Tolerant: a failed identity read leaves the phone
+    // empty rather than substituting anyone else's.
     const { loadCompanyBranding } = await import("./company-branding.server");
-    const company = await loadCompanyBranding(supabaseAdmin, request.company_id);
+    const { loadCompanyIdentity } = await import("./company-identity");
+    const branding = await loadCompanyBranding(supabaseAdmin, request.company_id);
+    const identity = await loadCompanyIdentity(supabaseAdmin as never, request.company_id).catch(
+      () => ({ name: "", phone: null as string | null }),
+    );
+    const company = {
+      name: branding?.name || identity.name,
+      logoUrl: branding?.logoUrl ?? null,
+      phone: identity.phone,
+    };
     return {
       company,
       documentName: request.document_name,

@@ -1,7 +1,7 @@
-// Fredy's canonical logo (flat-navy full lockup on white, 1170x780,
-// 3:2 aspect). The embedLogo slot is 185x118pt and scaleToFit keeps
-// the whole artwork inside it, so the wider 3:2 art fits by height.
-import logoCanonical from "@/assets/logo-canonical.jpg";
+// The cover logo slot is 185x118pt and scaleToFit keeps the whole
+// artwork inside it. The artwork itself is the SENDING company's own
+// branding logo, supplied by the caller via options.logoPng
+// (white-label sweep, Dec 14 2026) — this module bundles no logo.
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFPage } from "pdf-lib";
 import polygonClipping from "polygon-clipping";
 import {
@@ -70,7 +70,7 @@ export const ROOF_REPORT_THEMES: Record<RoofReportThemeId, RoofReportTheme> = {
     facetFill: rgb(0.87, 0.93, 0.98),
   },
   navy: {
-    label: "Roofer Masters Navy",
+    label: "Navy",
     header: rgb(0.055, 0.16, 0.27),
     footer: rgb(0.05, 0.22, 0.38),
     footerDark: rgb(0.03, 0.13, 0.24),
@@ -99,13 +99,18 @@ export type RoofReportOptions = {
   theme?: RoofReportThemeId;
   /** Page-1 logo size multiplier (0.5–1.6). Default 1. */
   logoScale?: number;
-  /** PNG bytes of the company logo, for runtimes without a DOM
-   * (the server-side finisher tick passes src/lib/roof-logo-png.ts
-   * here). When present the logo is embedded directly with
-   * pdf-lib; the browser path still converts the bundled webp
-   * through a canvas. Absent, the PDF falls back to its text
-   * header on a DOM-less runtime. */
+  /** Logo image bytes of the SENDING company's own branding logo
+   * (white-label sweep, Dec 14 2026). When present the logo is
+   * embedded directly with pdf-lib (PNG tried first, then JPG).
+   * There is no bundled fallback logo — the previous build drew the
+   * platform operator's canonical logo on every company's report;
+   * absent bytes, the cover falls back to the company-name text
+   * header below. */
   logoPng?: Uint8Array;
+  /** The sending company's identity for the metadata, the cover's
+   * "Prepared by" block and the inner-page footer — from its own
+   * records (src/lib/company-identity.ts). Unset parts are omitted. */
+  company?: { name?: string | null; phone?: string | null; email?: string | null };
   /** Which structure of a multi-structure property this report
    * covers (e.g. "Detached structure 1", "All structures"). Drawn
    * on the cover so a printed report can never be mistaken for a
@@ -269,8 +274,12 @@ export async function roofDrawingPdf(
   // the "AUTOMATED REPORT QUALITY CHECK" block removed 2026-11-30.
   const placement = auditDrawingPlacement(d);
   const pdf = await PDFDocument.create();
-  pdf.setTitle(`${title} - Roofer Masters`);
-  pdf.setAuthor("Roofer Masters");
+  // Metadata carries the SENDING company's name (white-label sweep,
+  // Dec 14 2026) — the report belongs to the company that ordered
+  // it, never the platform operator. No company name, no suffix.
+  const companyName = (options.company?.name ?? "").trim();
+  pdf.setTitle(companyName ? `${title} - ${companyName}` : title);
+  if (companyName) pdf.setAuthor(companyName);
   pdf.setSubject(
     options.structureLabel
       ? `Roof measurement and material report — ${options.structureLabel}`
@@ -556,8 +565,25 @@ export async function roofDrawingPdf(
       ),
       218,
     );
-    block("Prepared by", ["Roofer Masters", "(305) 942-3093", "roofermasters@gmail.com"], 428);
-    p.drawText("ROOFER MASTERS", { x: 30, y: 10, size: 7, font: bold, color: SILVER });
+    block(
+      "Prepared by",
+      dedupeLines(
+        [
+          companyName,
+          (options.company?.phone ?? "").trim(),
+          (options.company?.email ?? "").trim(),
+        ].filter(Boolean),
+      ),
+      428,
+    );
+    if (companyName)
+      p.drawText(companyName.toUpperCase(), {
+        x: 30,
+        y: 10,
+        size: 7,
+        font: bold,
+        color: SILVER,
+      });
     const centerLabel = heading;
     p.drawText(centerLabel, {
       x: (PAGE_W - font.widthOfTextAtSize(centerLabel, 7.5)) / 2,
@@ -578,42 +604,20 @@ export async function roofDrawingPdf(
   };
 
   const embedLogo = async (p: PDFPage, maxW: number, maxH: number, yBottom: number) => {
-    // A caller-supplied PNG (the server-side finisher) embeds
-    // directly — no DOM, no canvas, no fetch.
-    if (options.logoPng) {
-      try {
-        const logo = await pdf.embedPng(options.logoPng);
-        const fit = logo.scaleToFit(maxW, maxH);
-        p.drawImage(logo, {
-          x: PAGE_W - MARGIN - fit.width,
-          y: yBottom,
-          width: fit.width,
-          height: fit.height,
-        });
-        return true;
-      } catch (error) {
-        console.warn("Roof report logo could not be embedded; using text fallback.", error);
-        return false;
-      }
-    }
-    if (typeof document === "undefined" || typeof createImageBitmap !== "function") return false;
+    // Only the SENDING company's own branding logo embeds here
+    // (options.logoPng, supplied by the caller from that company's
+    // branding record). There is no bundled logo: the previous build
+    // fetched the platform operator's canonical logo on every
+    // company's report. PNG first, then JPG (the branding upload
+    // accepts both).
+    if (!options.logoPng) return false;
     try {
-      const response = await fetch(logoCanonical);
-      const bitmap = await createImageBitmap(await response.blob());
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("Logo canvas unavailable");
-      context.drawImage(bitmap, 0, 0);
-      bitmap.close();
-      const logoBlob = await new Promise<Blob>((resolve, reject) =>
-        canvas.toBlob(
-          (blob) => (blob ? resolve(blob) : reject(new Error("Logo conversion failed"))),
-          "image/png",
-        ),
-      );
-      const logo = await pdf.embedPng(new Uint8Array(await logoBlob.arrayBuffer()));
+      let logo;
+      try {
+        logo = await pdf.embedPng(options.logoPng);
+      } catch {
+        logo = await pdf.embedJpg(options.logoPng);
+      }
       const fit = logo.scaleToFit(maxW, maxH);
       p.drawImage(logo, {
         x: PAGE_W - MARGIN - fit.width,
@@ -844,13 +848,17 @@ export async function roofDrawingPdf(
   // below the photo — the address appears exactly once on page 1.
   infoBlock(
     "Prepared by",
-    ["Roofer Masters", "(305) 942-3093", "roofermasters@gmail.com"],
+    [
+      companyName,
+      (options.company?.phone ?? "").trim(),
+      (options.company?.email ?? "").trim(),
+    ].filter(Boolean),
     30,
     150,
   );
   const logoDrawn = await embedLogo(firstPage, 185 * logoScale, 118 * logoScale, 120);
-  if (!logoDrawn) {
-    const brandText = "ROOFER MASTERS";
+  if (!logoDrawn && companyName) {
+    const brandText = companyName.toUpperCase();
     firstPage.drawText(brandText, {
       x: PAGE_W - MARGIN - bold.widthOfTextAtSize(brandText, 18 * logoScale),
       y: 196,
@@ -858,22 +866,19 @@ export async function roofDrawingPdf(
       font: bold,
       color: NAVY,
     });
-    const taglineText = "YOUR ROOF, OUR MASTERPIECE";
-    firstPage.drawText(taglineText, {
-      x: PAGE_W - MARGIN - font.widthOfTextAtSize(taglineText, 8),
-      y: 180,
-      size: 8,
+  }
+  firstPage.drawText(
+    companyName
+      ? `${companyName.toUpperCase()}  |  PRELIMINARY - FIELD VERIFY`
+      : "PRELIMINARY - FIELD VERIFY",
+    {
+      x: 30,
+      y: 12,
+      size: 6.5,
       font,
       color: MUTED,
-    });
-  }
-  firstPage.drawText("ROOFER MASTERS  |  PRELIMINARY - FIELD VERIFY", {
-    x: 30,
-    y: 12,
-    size: 6.5,
-    font,
-    color: MUTED,
-  });
+    },
+  );
   firstPage.drawRectangle({ x: PAGE_W - 46, y: 0, width: 46, height: 26, color: BLACK });
   firstPage.drawText("1", {
     x: PAGE_W - 23 - bold.widthOfTextAtSize("1", 10) / 2,

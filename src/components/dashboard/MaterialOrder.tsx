@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { companyIdentityForJobQuery } from "@/lib/company-identity";
 import { Package, Save, Printer, Mail, FileUp, FileDown, Plus, Trash2 } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { extractRoofReport } from "@/lib/roof-report.functions";
@@ -43,6 +44,9 @@ export function MaterialOrder({
   saved: Json | null;
 }) {
   const qc = useQueryClient();
+  // The order text footer carries the JOB'S company's own identity
+  // (white-label sweep), from its records.
+  const company = useQuery(companyIdentityForJobQuery(jobId));
   const init = reportSchema.safeParse((saved as { report?: unknown } | null)?.report);
   const [r, setR] = useState<RoofReport>(
     init.success
@@ -143,9 +147,7 @@ export function MaterialOrder({
 Source: ${sourceLabel}
 ${r.roof_type}, ${r.area_sqft} sq ft (+${wastePct}% waste)
 ${warnings.length ? `\nREVIEW REQUIRED:\n${warnings.map((warning) => `- ${warning}`).join("\n")}\n` : ""}
-${lines.map((l) => `- ${l.item}: ${l.qty} ${l.unit}${l.notes ? `\n  ${l.notes}` : ""}`).join("\n")}
-
-Roofer Masters · 305-942-3093`;
+${lines.map((l) => `- ${l.item}: ${l.qty} ${l.unit}${l.notes ? `\n  ${l.notes}` : ""}`).join("\n")}${company.data?.name ? `\n\n${company.data.phone ? `${company.data.name} · ${company.data.phone}` : company.data.name}` : ""}`;
   async function save() {
     if (!valid.success) return;
     setBusy(true);

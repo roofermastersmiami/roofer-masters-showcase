@@ -8,9 +8,13 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { createClientPortal, revokeClientPortal } from "@/lib/client-portal.functions";
 import { portalLinkIsActive } from "@/lib/client-portal-schema";
+import { myCompanyIdentityQuery } from "@/lib/company-identity";
 
 export function ClientPortalShare({ leadId, email }: { leadId: string; email: string | null }) {
   const qc = useQueryClient();
+  // The portal email subject names the SIGNED-IN user's own
+  // company (white-label sweep), from its records.
+  const company = useQuery(myCompanyIdentityQuery);
   const create = useServerFn(createClientPortal);
   const revoke = useServerFn(revokeClientPortal);
   const [busy, setBusy] = useState(false);
@@ -96,7 +100,7 @@ export function ClientPortalShare({ leadId, email }: { leadId: string; email: st
               {email && (
                 <Button asChild size="sm" variant="outline">
                   <a
-                    href={`mailto:${email}?subject=${encodeURIComponent("Your Roofer Masters client portal")}&body=${encodeURIComponent(`Your roofing estimates, signed proposal, job updates and invoices are available here:\n${url}\n\nPlease keep this private link secure.`)}`}
+                    href={`mailto:${email}?subject=${encodeURIComponent(`Your ${company.data?.name ? `${company.data.name} ` : ""}client portal`)}&body=${encodeURIComponent(`Your roofing estimates, signed proposal, job updates and invoices are available here:\n${url}\n\nPlease keep this private link secure.`)}`}
                   >
                     <Mail /> Email draft
                   </a>

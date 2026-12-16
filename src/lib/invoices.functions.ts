@@ -206,15 +206,27 @@ export const getSharedInvoice = createServerFn({ method: "GET" })
     } catch {
       installments = [];
     }
-    // The page wears the ISSUING company's brand (name + uploaded logo),
-    // resolved from the invoice's own company_id — never the platform's.
-    // Tolerant like the reads above: a branding failure leaves the page
-    // exactly as it renders today, minus the wrong brand.
-    let company: CompanyBranding | null = null;
+    // The page wears the ISSUING company's brand (name + uploaded
+    // logo) and carries that company's own phone for its footer and
+    // the downloaded PDF — both resolved from the invoice's own
+    // company_id, never the platform operator's (PR #495 branding +
+    // white-label sweep, Dec 2026). Tolerant like the reads above: a
+    // failed read leaves the identity empty rather than substituting
+    // anyone else's.
+    let company: (CompanyBranding & { phone: string | null }) | null = null;
     try {
       if (companyId) {
         const { loadCompanyBranding } = await import("./company-branding.server");
-        company = await loadCompanyBranding(supabaseAdmin, companyId);
+        const { loadCompanyIdentity } = await import("./company-identity");
+        const branding = await loadCompanyBranding(supabaseAdmin, companyId);
+        const identity = await loadCompanyIdentity(supabaseAdmin as never, companyId).catch(
+          () => ({ name: "", phone: null as string | null }),
+        );
+        company = {
+          name: branding?.name || identity.name,
+          logoUrl: branding?.logoUrl ?? null,
+          phone: identity.phone,
+        };
       }
     } catch {
       company = null;

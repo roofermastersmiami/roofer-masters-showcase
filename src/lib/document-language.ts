@@ -33,7 +33,6 @@ export function parseDocumentLanguage(value: unknown): DocumentLanguage {
 
 const en = {
   // Proposal PDF chrome (src/lib/proposal-pdf.ts)
-  proposalTagline: "YOUR ROOF, OUR MASTERPIECE",
   preparedFor: "Prepared for",
   scopeHeading: "SCOPE OF WORK",
   scopeFallback: "Scope to be confirmed.",
@@ -52,8 +51,9 @@ const en = {
   balanceDue: "Balance due",
   // Shared invoice page (src/routes/invoice.$token.tsx)
   invoiceUnavailableTitle: "Invoice unavailable",
-  invoiceUnavailableBody:
-    "This link may be expired or the invoice was withdrawn. Call 305-942-3093.",
+  // Dead-link text: the token resolved to nothing, so no company
+  // identity exists to name — the wording stays company-neutral.
+  invoiceUnavailableBody: "This link may be expired or the invoice was withdrawn.",
   confirmingPayment: "Confirming payment…",
   paymentConfirmed: "Payment confirmed. Thank you!",
   paymentProcessing: "Payment is processing; your balance will update after confirmation.",
@@ -74,14 +74,10 @@ const en = {
   installmentPartPaid: "Part paid",
   installmentDue: "Due",
   installmentOverdue: "Overdue",
-  onlinePaymentUnavailable:
-    "Online payment is not yet available. Call 305-942-3093 to arrange payment.",
   securePayment: "Secure payment",
   close: "Close",
   paymentLoadFailed: "Could not load payment",
   checkoutUnavailable: "Payment checkout unavailable",
-  paymentSetupIncomplete:
-    "Online payment is not ready yet. The business needs to complete its payment account address setup. Call 305-942-3093 to arrange payment.",
   // Invoice share drafts composed in the CRM (mailto / WhatsApp openers)
   emailGreeting: "Hello",
   // Automated invoice email (phase 3): CRM-generated lines only —
@@ -93,11 +89,9 @@ const en = {
   receiptBodyLine: "Thank you — we received your payment. Your updated invoice is here:",
   amountReceived: "Amount received",
   invoiceReadyLine: "Your roofing invoice is ready:",
-  whatsappInvoiceLine: "Your Roofer Masters invoice:",
   // Shared proposal page + sign-off (src/routes/proposal.$token.tsx)
   signedBy: "Signed by",
   signedOn: "on",
-  signedFollowUp: "Roofer Masters will be in touch about next steps.",
   acceptAndSign: "Accept and sign",
   signInstructions:
     "To accept this proposal, enter your full name and draw your signature below. The date is recorded automatically.",
@@ -124,8 +118,6 @@ const en = {
   typeSignatureTab: "Type",
   typedSignatureHelp:
     "Type your full name exactly as it appears above — it becomes your signature.",
-  consentLabel:
-    "I agree to sign this proposal electronically. I understand my electronic signature is the legal equivalent of my handwritten signature, that I will receive a signed copy, and that I can call Roofer Masters at 305-942-3093 to request a paper copy instead.",
   consentRequired: "Please check the consent box to sign electronically",
   chooseOptionRequired: "Please choose an option first",
   downloadSignedCopy: "Download signed copy",
@@ -142,8 +134,8 @@ const en = {
   portalWelcome: "Welcome",
   portalTitle: "Your roof project",
   portalUnavailableTitle: "Portal link unavailable",
-  portalUnavailableBody:
-    "This link has expired or been revoked. Call Roofer Masters for a new link.",
+  // Dead-link text (see invoiceUnavailableBody): company-neutral.
+  portalUnavailableBody: "This link has expired or been revoked.",
   portalProgress: "Project progress",
   portalSchedule: "Schedule",
   portalPhotos: "Project photos",
@@ -168,14 +160,13 @@ const en = {
 
   openPdf: "Open / download PDF",
   proposalUnavailableTitle: "Proposal link unavailable",
-  proposalUnavailableBody:
-    "This link has expired or been revoked. Call Roofer Masters for a new copy.",
+  // Dead-link text (see invoiceUnavailableBody): company-neutral.
+  proposalUnavailableBody: "This link has expired or been revoked.",
 } as const;
 
 export type DocumentStringKey = keyof typeof en;
 
 const es: Record<DocumentStringKey, string> = {
-  proposalTagline: "SU TECHO, NUESTRA OBRA MAESTRA",
   preparedFor: "Preparado para",
   scopeHeading: "ALCANCE DEL TRABAJO",
   scopeFallback: "Alcance por confirmar.",
@@ -193,7 +184,7 @@ const es: Record<DocumentStringKey, string> = {
   balanceDue: "Saldo pendiente",
   invoiceUnavailableTitle: "Factura no disponible",
   invoiceUnavailableBody:
-    "Es posible que este enlace haya vencido o que la factura haya sido retirada. Llame al 305-942-3093.",
+    "Es posible que este enlace haya vencido o que la factura haya sido retirada.",
   confirmingPayment: "Confirmando su pago…",
   paymentConfirmed: "Pago confirmado. ¡Gracias!",
   paymentProcessing:
@@ -213,14 +204,10 @@ const es: Record<DocumentStringKey, string> = {
   installmentPartPaid: "Pago parcial",
   installmentDue: "Pendiente",
   installmentOverdue: "Vencido",
-  onlinePaymentUnavailable:
-    "El pago en línea aún no está disponible. Llame al 305-942-3093 para coordinar el pago.",
   securePayment: "Pago seguro",
   close: "Cerrar",
   paymentLoadFailed: "No se pudo cargar el pago",
   checkoutUnavailable: "El pago en línea no está disponible",
-  paymentSetupIncomplete:
-    "El pago en línea aún no está listo. La empresa debe completar la dirección de su cuenta de pagos. Llame al 305-942-3093 para coordinar el pago.",
   emailGreeting: "Hola",
   reminderSubjectStart: "Recordatorio de pago",
   reminderBodyLine:
@@ -229,10 +216,8 @@ const es: Record<DocumentStringKey, string> = {
   receiptBodyLine: "Gracias: recibimos su pago. Su factura actualizada está aquí:",
   amountReceived: "Cantidad recibida",
   invoiceReadyLine: "Su factura de techado está lista:",
-  whatsappInvoiceLine: "Su factura de Roofer Masters:",
   signedBy: "Firmado por",
   signedOn: "el",
-  signedFollowUp: "Roofer Masters se comunicará con usted para coordinar los próximos pasos.",
   acceptAndSign: "Aceptar y firmar",
   signInstructions:
     "Para aceptar esta propuesta, escriba su nombre completo y dibuje su firma a continuación. La fecha se registra automáticamente.",
@@ -257,8 +242,6 @@ const es: Record<DocumentStringKey, string> = {
   typeSignatureTab: "Escribir",
   typedSignatureHelp:
     "Escriba su nombre completo exactamente como aparece arriba: se convertirá en su firma.",
-  consentLabel:
-    "Acepto firmar esta propuesta electrónicamente. Entiendo que mi firma electrónica es el equivalente legal de mi firma manuscrita, que recibiré una copia firmada y que puedo llamar a Roofer Masters al 305-942-3093 para solicitar una copia en papel.",
   consentRequired: "Marque la casilla de consentimiento para firmar electrónicamente",
   chooseOptionRequired: "Primero elija una opción",
   downloadSignedCopy: "Descargar copia firmada",
@@ -268,8 +251,7 @@ const es: Record<DocumentStringKey, string> = {
   portalWelcome: "Le damos la bienvenida",
   portalTitle: "Su proyecto de techo",
   portalUnavailableTitle: "Enlace del portal no disponible",
-  portalUnavailableBody:
-    "Este enlace ha vencido o ha sido revocado. Llame a Roofer Masters para solicitar uno nuevo.",
+  portalUnavailableBody: "Este enlace ha vencido o ha sido revocado.",
   portalProgress: "Avance del proyecto",
   portalSchedule: "Calendario",
   portalPhotos: "Fotos del proyecto",
@@ -294,8 +276,7 @@ const es: Record<DocumentStringKey, string> = {
 
   openPdf: "Abrir / descargar el PDF",
   proposalUnavailableTitle: "Enlace de propuesta no disponible",
-  proposalUnavailableBody:
-    "Este enlace ha vencido o ha sido revocado. Llame a Roofer Masters para solicitar una copia nueva.",
+  proposalUnavailableBody: "Este enlace ha vencido o ha sido revocado.",
 };
 
 export const DOCUMENT_STRINGS: Record<DocumentLanguage, Record<DocumentStringKey, string>> = {
@@ -306,6 +287,112 @@ export const DOCUMENT_STRINGS: Record<DocumentLanguage, Record<DocumentStringKey
 /** One generated customer-facing string in the document's language. */
 export function docText(language: DocumentLanguage, key: DocumentStringKey): string {
   return DOCUMENT_STRINGS[language][key];
+}
+
+// ---------------------------------------------------------------------------
+// Company-identity strings (white-label sweep, Dec 14 2026).
+//
+// A handful of generated strings name the SENDING company or its
+// phone. Those cannot live in the static table above — the table is
+// per-language only, and baking one company's name/phone into it put
+// the platform operator's details on every subscriber's documents.
+// These builders take the sending company's own identity (see
+// src/lib/company-identity.ts) and omit the name/phone segment
+// cleanly when the company has not set it. Dead-link strings (a
+// token that resolved to nothing, so no company is known) stay in
+// the table in company-neutral wording instead.
+// ---------------------------------------------------------------------------
+
+const cleanIdentityPart = (value: string | null | undefined): string =>
+  typeof value === "string" ? value.trim() : "";
+
+/** "Online payment is not yet available…" with the company's own phone. */
+export function onlinePaymentUnavailable(
+  language: DocumentLanguage,
+  phone: string | null | undefined,
+): string {
+  const p = cleanIdentityPart(phone);
+  if (language === "es")
+    return p
+      ? `El pago en línea aún no está disponible. Llame al ${p} para coordinar el pago.`
+      : "El pago en línea aún no está disponible.";
+  return p
+    ? `Online payment is not yet available. Call ${p} to arrange payment.`
+    : "Online payment is not yet available.";
+}
+
+/** "Online payment is not ready yet…" with the company's own phone. */
+export function paymentSetupIncomplete(
+  language: DocumentLanguage,
+  phone: string | null | undefined,
+): string {
+  const p = cleanIdentityPart(phone);
+  if (language === "es")
+    return p
+      ? `El pago en línea aún no está listo. La empresa debe completar la dirección de su cuenta de pagos. Llame al ${p} para coordinar el pago.`
+      : "El pago en línea aún no está listo. La empresa debe completar la dirección de su cuenta de pagos.";
+  return p
+    ? `Online payment is not ready yet. The business needs to complete its payment account address setup. Call ${p} to arrange payment.`
+    : "Online payment is not ready yet. The business needs to complete its payment account address setup.";
+}
+
+/** The WhatsApp invoice opener, naming the sending company. */
+export function whatsappInvoiceLine(
+  language: DocumentLanguage,
+  companyName: string | null | undefined,
+): string {
+  const name = cleanIdentityPart(companyName);
+  if (language === "es") return name ? `Su factura de ${name}:` : "Su factura:";
+  return name ? `Your ${name} invoice:` : "Your invoice:";
+}
+
+/** The post-signing follow-up line, naming the sending company. */
+export function signedFollowUp(
+  language: DocumentLanguage,
+  companyName: string | null | undefined,
+): string {
+  const name = cleanIdentityPart(companyName);
+  if (language === "es")
+    return name
+      ? `${name} se comunicará con usted para coordinar los próximos pasos.`
+      : "Su empresa de techos se comunicará con usted para coordinar los próximos pasos.";
+  return name
+    ? `${name} will be in touch about next steps.`
+    : "Your roofing company will be in touch about next steps.";
+}
+
+/**
+ * The ESIGN consent sentence. The call-to-paper-copy clause carries
+ * the sending company's name and phone; each part drops out cleanly
+ * when the company has not set it.
+ */
+export function consentLabel(
+  language: DocumentLanguage,
+  companyName: string | null | undefined,
+  phone: string | null | undefined,
+): string {
+  const name = cleanIdentityPart(companyName);
+  const p = cleanIdentityPart(phone);
+  if (language === "es") {
+    const call =
+      name && p
+        ? `llamar a ${name} al ${p} para solicitar una copia en papel.`
+        : name
+          ? `llamar a ${name} para solicitar una copia en papel.`
+          : p
+            ? `llamar al ${p} para solicitar una copia en papel.`
+            : "solicitar una copia en papel.";
+    return `Acepto firmar esta propuesta electrónicamente. Entiendo que mi firma electrónica es el equivalente legal de mi firma manuscrita, que recibiré una copia firmada y que puedo ${call}`;
+  }
+  const call =
+    name && p
+      ? `call ${name} at ${p} to request a paper copy instead.`
+      : name
+        ? `call ${name} to request a paper copy instead.`
+        : p
+          ? `call ${p} to request a paper copy instead.`
+          : "request a paper copy instead.";
+  return `I agree to sign this proposal electronically. I understand my electronic signature is the legal equivalent of my handwritten signature, that I will receive a signed copy, and that I can ${call}`;
 }
 
 /**

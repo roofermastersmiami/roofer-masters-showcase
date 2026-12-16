@@ -11,7 +11,13 @@ import { CompanyBrand } from "@/components/site/CompanyBrand";
 import { brandedPageTitle } from "@/lib/company-branding";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { getSharedInvoice } from "@/lib/invoices.functions";
-import { docText, formatDocumentDate, parseDocumentLanguage } from "@/lib/document-language";
+import {
+  docText,
+  formatDocumentDate,
+  onlinePaymentUnavailable,
+  parseDocumentLanguage,
+  paymentSetupIncomplete,
+} from "@/lib/document-language";
 import { createInvoiceCheckout, confirmInvoiceCheckout } from "@/lib/invoice-payments.functions";
 import { createInvoiceAchCheckout } from "@/lib/payments/payment-settings.functions";
 import {
@@ -122,10 +128,10 @@ function SharedInvoice() {
   if (!invoice)
     return (
       <main className="mx-auto max-w-lg px-6 py-20 text-center">
-        <h1 className="text-2xl font-bold text-foreground">Invoice unavailable</h1>
-        <p className="mt-3 text-muted-foreground">
-          This link may be expired or the invoice was withdrawn. Call 305-942-3093.
-        </p>
+        <h1 className="text-2xl font-bold text-foreground">
+          {docText(lang, "invoiceUnavailableTitle")}
+        </h1>
+        <p className="mt-3 text-muted-foreground">{docText(lang, "invoiceUnavailableBody")}</p>
       </main>
     );
   // A malformed items payload must not take the homeowner's payment
@@ -244,7 +250,13 @@ function SharedInvoice() {
             onClick={async () => {
               try {
                 const { generateInvoicePdf } = await import("@/lib/invoice-pdf");
-                downloadPdf(await generateInvoicePdf(invoice), `Invoice RM-${invoice.number}`);
+                downloadPdf(
+                  await generateInvoicePdf(invoice, "", lang, {
+                    name: invoice.company?.name ?? null,
+                    phone: invoice.company?.phone ?? null,
+                  }),
+                  `Invoice RM-${invoice.number}`,
+                );
               } catch {
                 toast.error(docText(lang, "downloadFailed"));
               }
@@ -264,7 +276,7 @@ function SharedInvoice() {
               </Button>
             ) : (
               <p className="text-sm text-muted-foreground">
-                {docText(lang, "onlinePaymentUnavailable")}
+                {onlinePaymentUnavailable(lang, invoice.company?.phone)}
               </p>
             )
           ) : canPay ? (
@@ -280,7 +292,7 @@ function SharedInvoice() {
             </>
           ) : (
             <p className="text-sm text-muted-foreground">
-              {docText(lang, "onlinePaymentUnavailable")}
+              {onlinePaymentUnavailable(lang, invoice.company?.phone)}
             </p>
           )}
         </div>
@@ -293,7 +305,13 @@ function SharedInvoice() {
               </Button>
             </div>
             <ClientOnly>
-              <InvoiceCheckout key={kind} token={token} kind={kind} lang={lang} />
+              <InvoiceCheckout
+                key={kind}
+                token={token}
+                kind={kind}
+                lang={lang}
+                companyPhone={invoice.company?.phone ?? null}
+              />
             </ClientOnly>
           </section>
         )}
@@ -330,10 +348,18 @@ function SharedInvoice() {
           </section>
         )}
         <footer className="mt-12 border-t border-border pt-6 text-sm text-muted-foreground">
-          <a href="tel:3059423093" className="font-semibold text-primary">
-            305-942-3093
-          </a>{" "}
-          · roofermasters@gmail.com
+          {invoice.company?.name}
+          {invoice.company?.phone && (
+            <>
+              {" · "}
+              <a
+                href={`tel:${invoice.company.phone.replace(/[^+\d]/g, "")}`}
+                className="font-semibold text-primary"
+              >
+                {invoice.company.phone}
+              </a>
+            </>
+          )}
         </footer>
       </main>
     </>
@@ -343,10 +369,12 @@ function InvoiceCheckout({
   token,
   kind,
   lang,
+  companyPhone,
 }: {
   token: string;
   kind: "deposit" | "balance" | "installment";
   lang: ReturnType<typeof parseDocumentLanguage>;
+  companyPhone: string | null;
 }) {
   const create = useServerFn(createInvoiceCheckout);
   const [error, setError] = useState("");
@@ -365,7 +393,7 @@ function InvoiceCheckout({
   if (error)
     return (
       <p role="alert" className="text-sm text-destructive">
-        {error.includes("head office address") ? docText(lang, "paymentSetupIncomplete") : error}
+        {error.includes("head office address") ? paymentSetupIncomplete(lang, companyPhone) : error}
       </p>
     );
   return (

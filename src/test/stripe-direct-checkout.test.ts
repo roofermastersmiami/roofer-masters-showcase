@@ -82,6 +82,17 @@ class FakeQuery {
 vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: {
     from: (table: string) => {
+      if (table === "crm_companies") {
+        // The white-label charge description names the invoice's own
+        // company, read tolerantly by loadCompanyIdentity.
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { name: "Roofer Masters" }, error: null }),
+            }),
+          }),
+        };
+      }
       if (table === "crm_invoices") {
         return {
           select: () => ({

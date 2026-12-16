@@ -273,7 +273,15 @@ export const gocardlessInvoicePaymentProvider: GoCardlessInvoicePaymentProvider 
       }
       const reserved = parsedReservation.data;
       try {
-        const description = `Roofer Masters invoice RM-${invoice.number} — ${invoice.title}`;
+        // White-label (Dec 14 2026): the payment description names
+        // the INVOICE'S company, loaded tolerantly from its own
+        // record — never the platform operator. A missing name drops
+        // the prefix cleanly.
+        const { loadCompanyIdentity } = await import("../company-identity");
+        const identity = await loadCompanyIdentity(admin as never, invoice.company_id);
+        const description = identity.name
+          ? `${identity.name} invoice RM-${invoice.number} — ${invoice.title}`
+          : `Invoice RM-${invoice.number} — ${invoice.title}`;
         const metadata = {
           checkout_id: reserved.id,
           invoice_id: invoice.id,

@@ -57,6 +57,8 @@ describe("review request message", () => {
     customerName: "Maria Piega",
     work: plainWorkDescription("Tile Roof Replacement", null),
     reviewUrl: LINK,
+    companyName: "Roofer Masters",
+    companyPhone: "305-942-3093",
   });
 
   it("greets the homeowner by first name and thanks them", () => {

@@ -20,6 +20,7 @@ import {
 import type { Job } from "./operations-data";
 import type { Lead } from "./data";
 import { useRoles } from "./RolesContext";
+import { companyIdentityQuery } from "@/lib/company-identity";
 
 // review_requested_at (roof_jobs) and google_review_url
 // (crm_company_branding) arrive with migration 0094; the generated
@@ -232,10 +233,13 @@ function ReadyRequest({
   onChannel: (label: string) => void;
   onMarkSent: () => void;
 }) {
+  const company = useQuery(companyIdentityQuery(job.company_id));
   const message = buildReviewRequestMessage({
     customerName: lead?.name,
     work: plainWorkDescription(job.title, lead?.service),
     reviewUrl,
+    ...(company.data?.name ? { companyName: company.data.name } : {}),
+    ...(company.data?.phone ? { companyPhone: company.data.phone } : {}),
   });
   const hasPhone = Boolean(lead?.phone?.trim());
   const hasEmail = Boolean(lead?.email?.trim());

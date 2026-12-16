@@ -40,8 +40,13 @@ export type NeighborFlyerInput = {
 };
 
 export async function neighborFlyerPdf(input: NeighborFlyerInput): Promise<Uint8Array> {
-  const company = (input.companyName ?? "").trim() || "Roofer Masters";
-  const phone = (input.companyPhone ?? "").trim() || "305-942-3093";
+  // White-label rule (Dec 14 2026): the flyer carries the SENDING
+  // company's own name and phone. No platform fallback — an unset
+  // name reads as a plain "your roofing company", and an unset phone
+  // turns the call-out into a say-hello line and drops the footer
+  // phone instead of printing another company's number.
+  const company = (input.companyName ?? "").trim() || "your roofing company";
+  const phone = (input.companyPhone ?? "").trim();
   const street = input.streetLabel.trim().replace(/\s+/g, " ");
   if (!street) throw new Error("The flyer needs the completed job's street");
   const city = (input.city ?? "").trim().replace(/\s+/g, " ");
@@ -50,7 +55,9 @@ export async function neighborFlyerPdf(input: NeighborFlyerInput): Promise<Uint8
   const intro = `Hello from ${company} — we just finished a new roof for one of your neighbors on ${street}${city ? ` in ${city}` : ""}. While our work is right here on the street to see, we wanted to introduce ourselves.`;
   const body =
     "If you pass by, take a look — that is the standard we bring to every home we work on. If your own roof is getting older, leaking, or just due for a professional look, we would be glad to come by and talk through what it needs, in person and with no pressure.";
-  const callout = `Thinking about your roof? Call us at ${phone} and mention you're on ${street}.`;
+  const callout = phone
+    ? `Thinking about your roof? Call us at ${phone} and mention you're on ${street}.`
+    : `Thinking about your roof? Say hello when you see our crew on ${street}.`;
   for (const text of [company, headline, intro, body, callout]) {
     if (!reviewCopyIsClean(text)) throw new Error("Flyer copy failed the banned-claims check");
   }
@@ -124,7 +131,7 @@ export async function neighborFlyerPdf(input: NeighborFlyerInput): Promise<Uint8
     cy -= 20;
   }
 
-  page.drawText(`${safeText(company)} · ${safeText(phone)}`, {
+  page.drawText(phone ? `${safeText(company)} · ${safeText(phone)}` : safeText(company), {
     x: LEFT,
     y: 56,
     size: 10,

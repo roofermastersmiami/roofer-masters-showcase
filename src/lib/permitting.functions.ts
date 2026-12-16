@@ -42,6 +42,7 @@ import {
   type PermitApplicationStatus,
 } from "@/lib/permitting-rules";
 import type { RoofAssemblyRow } from "@/lib/roof-assemblies";
+import { loadCompanyIdentity, type CompanyIdentityDb } from "@/lib/company-identity";
 
 const applicationStatuses = [
   "draft",
@@ -532,7 +533,13 @@ async function onPermitStatusChanged(
     applicationId: application.id,
   });
   if (contact.email) {
-    const email = permitStatusChangeEmail(application, toStatus, contact.name ?? "there");
+    const identity = await loadCompanyIdentity(db as unknown as CompanyIdentityDb, companyId);
+    const email = permitStatusChangeEmail(
+      application,
+      toStatus,
+      contact.name ?? "there",
+      identity.name,
+    );
     await attemptPermitCustomerEmail(db, {
       companyId,
       leadId: contact.leadId,
@@ -568,7 +575,14 @@ async function onInspectionResult(
     applicationId: application.id,
   });
   if (contact.email) {
-    const email = inspectionResultEmail(inspection, application, result, contact.name ?? "there");
+    const identity = await loadCompanyIdentity(db as unknown as CompanyIdentityDb, companyId);
+    const email = inspectionResultEmail(
+      inspection,
+      application,
+      result,
+      contact.name ?? "there",
+      identity.name,
+    );
     await attemptPermitCustomerEmail(db, {
       companyId,
       leadId: contact.leadId,

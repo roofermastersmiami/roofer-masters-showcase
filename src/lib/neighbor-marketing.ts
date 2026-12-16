@@ -260,8 +260,13 @@ export function buildNeighborMessage(input: {
   companyName?: string;
   companyPhone?: string;
 }): NeighborMessage {
-  const company = (input.companyName ?? "").trim() || "Roofer Masters";
-  const phone = (input.companyPhone ?? "").trim() || "305-942-3093";
+  // White-label rule (Dec 14 2026): the message carries the SENDING
+  // company's own name and phone. No platform fallback — an unset
+  // name reads as "your roofing company", and an unset phone swaps
+  // the call line for a get-in-touch line and drops the sign-off
+  // phone instead of printing another company's number.
+  const company = (input.companyName ?? "").trim() || "your roofing company";
+  const phone = (input.companyPhone ?? "").trim();
   const street = input.streetLabel.trim().replace(/\s+/g, " ");
   if (!street) throw new Error("The campaign needs the completed job's street");
   const city = (input.city ?? "").trim().replace(/\s+/g, " ");
@@ -274,11 +279,13 @@ export function buildNeighborMessage(input: {
     "",
     "If you pass by, take a look — that is the standard we bring to every home we work on. And if your own roof is getting older, leaking, or just due for a professional look, we would be glad to come by and talk through what it needs.",
     "",
-    `Call us at ${phone} and mention you're on ${street} — we'll take good care of you.`,
+    phone
+      ? `Call us at ${phone} and mention you're on ${street} — we'll take good care of you.`
+      : `Mention you're on ${street} when you get in touch — we'll take good care of you.`,
     "",
     "Thank you,",
     company,
-    phone,
+    ...(phone ? [phone] : []),
   ].join("\n");
   if (!reviewCopyIsClean(subject) || !reviewCopyIsClean(body))
     throw new Error("Neighbor campaign copy failed the banned-claims check");

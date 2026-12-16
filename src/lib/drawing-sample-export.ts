@@ -6,11 +6,12 @@
  *
  * All rendering is client-side from the sample's stored strokes —
  * the same strokes the editor shows — so a download can never
- * diverge from what the roofer saved. The PDF carries Fredy's
- * canonical company logo through the same asset the measurement
- * report PDF uses (src/lib/roof-logo-png.ts). Samples are hand
- * drawings, and every surface here says so: nothing in this module
- * presents a sample as a measured drawing.
+ * diverge from what the roofer saved. The PDF carries a logo only
+ * when the caller supplies the company's own branding bytes
+ * (white-label sweep, Dec 14 2026) — it previously embedded the
+ * platform operator's canonical logo on every tenant's sample.
+ * Samples are hand drawings, and every surface here says so:
+ * nothing in this module presents a sample as a measured drawing.
  */
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import type { RoofDrawing } from "@/lib/roof-geometry";
@@ -23,7 +24,6 @@ import {
   type SampleStroke,
 } from "@/lib/drawing-samples";
 import { drawingPointToLatLon, latLonToWorldPx } from "@/lib/sketch-editor";
-import { ROOF_LOGO_PNG_BASE64 } from "@/lib/roof-logo-png";
 
 export interface PlanViewTransform {
   scale: number;
@@ -324,14 +324,16 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
 }
 
 /**
- * Simple report-style PDF: canonical logo, the measurement title,
- * the sample's lines drawing, a per-class length legend, and an
- * explicit "hand-drawn sample — not a measured drawing" footer.
+ * Simple report-style PDF: the company's own logo when the caller
+ * supplies its branding bytes, the measurement title, the sample's
+ * lines drawing, a per-class length legend, and an explicit
+ * "hand-drawn sample — not a measured drawing" footer.
  */
 export async function renderSamplePdf(
   sample: DrawingSample,
   drawing: RoofDrawing,
   meta: { title: string },
+  logoBytes?: Uint8Array,
 ): Promise<Blob> {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage([612, 792]); // US Letter
@@ -340,13 +342,24 @@ export async function renderSamplePdf(
   const navy = rgb(0.07, 0.13, 0.29);
   const gray = rgb(0.32, 0.36, 0.42);
 
-  const logoBytes = Uint8Array.from(atob(ROOF_LOGO_PNG_BASE64), (char) => char.charCodeAt(0));
-  try {
-    const logo = await pdf.embedPng(logoBytes);
-    const fit = logo.scaleToFit(185, 118);
-    page.drawImage(logo, { x: 48, y: 792 - 48 - fit.height, width: fit.width, height: fit.height });
-  } catch {
-    page.drawText("ROOFER MASTERS", { x: 48, y: 730, size: 18, font: fontBold, color: navy });
+  if (logoBytes) {
+    try {
+      let logo;
+      try {
+        logo = await pdf.embedPng(logoBytes);
+      } catch {
+        logo = await pdf.embedJpg(logoBytes);
+      }
+      const fit = logo.scaleToFit(185, 118);
+      page.drawImage(logo, {
+        x: 48,
+        y: 792 - 48 - fit.height,
+        width: fit.width,
+        height: fit.height,
+      });
+    } catch {
+      // A logo that will not embed never blocks the sample PDF.
+    }
   }
 
   let y = 640;

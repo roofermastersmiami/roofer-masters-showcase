@@ -183,6 +183,8 @@ describe("storm check-in message", () => {
   const message = buildStormCheckInMessage({
     customerName: "Maria Piega",
     stormName: "Hurricane Milton",
+    companyName: "Roofer Masters",
+    companyPhone: "305-942-3093",
   });
 
   it("names the storm, offers a roof-check visit, and carries no banned claim", () => {

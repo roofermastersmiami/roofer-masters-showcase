@@ -25,6 +25,7 @@ import {
   STORM_FOLLOWUP_ACTIVITY_KIND,
   type StormTarget,
 } from "@/lib/storm-followups";
+import { companyIdentityQuery } from "@/lib/company-identity";
 import { customersQuery, propertiesQuery } from "./foundation-data";
 import { Field, SectionHeading, Empty } from "./CrmControls";
 import { StormMode } from "./StormMode";
@@ -575,6 +576,7 @@ export function StormFollowUps({
                             <CheckInPanel
                               person={person}
                               stormName={event.name}
+                              companyId={row.company_id}
                               busy={busy}
                               onChannel={setChannel}
                               onMarkSent={() => void setStatus(row, "sent", event)}
@@ -597,19 +599,27 @@ export function StormFollowUps({
 function CheckInPanel({
   person,
   stormName,
+  companyId,
   busy,
   onChannel,
   onMarkSent,
 }: {
   person: StormTarget;
   stormName: string;
+  companyId: string;
   busy: boolean;
   onChannel: (label: string) => void;
   onMarkSent: () => void;
 }) {
+  const company = useQuery(companyIdentityQuery(companyId));
   let message: ReturnType<typeof buildStormCheckInMessage> | null = null;
   try {
-    message = buildStormCheckInMessage({ customerName: person.name, stormName });
+    message = buildStormCheckInMessage({
+      customerName: person.name,
+      stormName,
+      ...(company.data?.name ? { companyName: company.data.name } : {}),
+      ...(company.data?.phone ? { companyPhone: company.data.phone } : {}),
+    });
   } catch {
     message = null;
   }

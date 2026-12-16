@@ -38,6 +38,7 @@ describe("invoice email automation rules", () => {
       kind: "invoice_sent",
       invoice,
       link: "https://example.com/invoice/abc",
+      company: { name: "Roofer Masters", phone: "305-942-3093" },
     });
     expect(composed.subject).toContain("Invoice RM-42");
     expect(composed.message).toContain("https://example.com/invoice/abc");
@@ -51,6 +52,7 @@ describe("invoice email automation rules", () => {
       kind: "reminder_7",
       invoice,
       link: "https://example.com/invoice/abc",
+      company: { name: "Roofer Masters", phone: "305-942-3093" },
     });
     expect(reminder.subject).toContain("Payment reminder");
     expect(reminder.message).toContain("still open");
@@ -60,6 +62,7 @@ describe("invoice email automation rules", () => {
       invoice,
       link: "https://example.com/invoice/abc",
       amountCents: 900_000,
+      company: { name: "Roofer Masters", phone: "305-942-3093" },
     });
     expect(receipt.subject).toContain("Payment receipt");
     expect(receipt.message).toContain("Amount received: $9,000.00");
@@ -68,6 +71,7 @@ describe("invoice email automation rules", () => {
       kind: "reminder_due",
       invoice: { ...invoice, language: "es" },
       link: "https://example.com/invoice/abc",
+      company: { name: "Roofer Masters", phone: "305-942-3093" },
     });
     expect(spanish.subject).toContain("Recordatorio de pago");
     expect(spanish.message).toContain("Saldo pendiente: $23,000.00");

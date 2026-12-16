@@ -81,7 +81,11 @@ describe("document language table (CRM improvement #7)", () => {
   it("pins the historic English strings byte-for-byte", () => {
     // English output is the product's existing behavior; these literals
     // are what the PDFs and pages have always printed.
-    expect(docText("en", "proposalTagline")).toBe("YOUR ROOF, OUR MASTERPIECE");
+    // White-label sweep (Dec 2026): the platform operator's tagline is
+    // no longer a document string at all — a tenant's proposal carries
+    // its own company's identity, never "YOUR ROOF, OUR MASTERPIECE".
+    expect("proposalTagline" in DOCUMENT_STRINGS.en).toBe(false);
+    expect("proposalTagline" in DOCUMENT_STRINGS.es).toBe(false);
     expect(docText("en", "preparedFor")).toBe("Prepared for");
     expect(docText("en", "scopeHeading")).toBe("SCOPE OF WORK");
     expect(docText("en", "scopeFallback")).toBe("Scope to be confirmed.");

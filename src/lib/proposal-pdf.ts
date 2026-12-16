@@ -1,4 +1,3 @@
-import logoMark from "@/assets/logo-mark.webp";
 import {
   PDFDocument,
   StandardFonts,
@@ -11,6 +10,23 @@ import {
 import type { ProposalDetails } from "./proposal-schema";
 import { formatMeasurementAddress, isSamePropertyAddress } from "./roof-address-display";
 import { categoryLabel, docText, type DocumentLanguage } from "./document-language";
+import { companyContactLine } from "./company-identity";
+
+/**
+ * The sending company's identity for the PDF header (white-label
+ * sweep, Dec 14 2026): name/phone/email come from the company's own
+ * records (src/lib/company-identity.ts) and logoPng is the company's
+ * own branding logo as PNG bytes when the caller has it. There is no
+ * bundled fallback logo and no default contact line — a company that
+ * has not set a value simply does not print it, and the platform
+ * operator's details never appear on another company's proposal.
+ */
+export type ProposalCompanyIdentity = {
+  name?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  logoPng?: Uint8Array;
+};
 
 // PDF ink is document content, not an application theme color.
 const ink = rgb(0.1, 0.12, 0.15);
@@ -19,44 +35,26 @@ const clean = (text: string) =>
   text.replace(/[^\x20-\x7E\n\r\u00A0-\u00FF]/g, (c) =>
     c === "•" ? "-" : c === "—" || c === "–" ? "-" : "",
   );
-async function loadLogoPng(): Promise<Uint8Array> {
-  const response = await fetch(logoMark);
-  const bitmap = await createImageBitmap(await response.blob());
-  const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Could not prepare company logo.");
-
-  context.drawImage(bitmap, 0, 0);
-  bitmap.close();
-
-  const png = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error("Logo conversion failed."))),
-      "image/png",
-    );
-  });
-
-  return new Uint8Array(await png.arrayBuffer());
-}
 export async function generateProposalPdf(
   details: ProposalDetails,
   customer?: { name: string; address: string | null; email: string | null },
   language: DocumentLanguage = "en",
+  company?: ProposalCompanyIdentity,
 ) {
   const pdf = await PDFDocument.create();
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
 
   let page = pdf.addPage([612, 792]);
-  // Browser image APIs are required to convert the imported WebP logo to PNG.
-  // In Node/test environments, skip the fetch entirely and use the text header.
+  // The header logo is the SENDING company's own branding logo when
+  // the caller supplies it as PNG bytes; there is no bundled logo —
+  // the previous build drew the platform operator's mark on every
+  // company's proposal. In Node/test environments (or with no logo)
+  // the text header below carries the company's name instead.
   let logoEmbedded = false;
-  if (typeof document !== "undefined" && typeof createImageBitmap === "function") {
+  if (company?.logoPng) {
     try {
-      const logo = await pdf.embedPng(await loadLogoPng());
+      const logo = await pdf.embedPng(company.logoPng);
       const logoSize = logo.scaleToFit(180, 62);
       page.drawImage(logo, {
         x: 50,
@@ -66,18 +64,18 @@ export async function generateProposalPdf(
       });
       logoEmbedded = true;
     } catch (error) {
-      // A logo conversion failure must never prevent a customer proposal.
+      // A logo failure must never prevent a customer proposal.
       console.warn("Proposal logo could not be embedded; using text header.", error);
     }
   }
-  if (!logoEmbedded) {
-    page.drawText("ROOFER MASTERS", { x: 50, y: 738, font: bold, size: 20, color: brand });
-    page.drawText(docText(language, "proposalTagline"), {
+  const companyName = (company?.name ?? "").trim();
+  if (!logoEmbedded && companyName) {
+    page.drawText(clean(companyName).toUpperCase(), {
       x: 50,
-      y: 718,
-      font: regular,
-      size: 8,
-      color: ink,
+      y: 738,
+      font: bold,
+      size: 20,
+      color: brand,
     });
   }
 
@@ -117,7 +115,13 @@ export async function generateProposalPdf(
       }
     }
   };
-  line("305-942-3093  |  roofermasters@gmail.com", 10);
+  // The sending company's own contact line, from its records; a
+  // company that has set neither phone nor email prints no line.
+  const contactLine = companyContactLine({
+    phone: company?.phone ?? null,
+    email: company?.email ?? null,
+  });
+  if (contactLine) line(contactLine, 10);
   y -= 24;
   line(details.title, 19, true);
   line(categoryLabel(details.category, language), 11);

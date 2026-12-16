@@ -28,7 +28,13 @@ import {
 } from "@/components/ui/dialog";
 import { PaymentTestModeBanner } from "@/components/PaymentTestModeBanner";
 import { createInvoice, changeInvoiceStatus } from "@/lib/invoices.functions";
-import { docText, parseDocumentLanguage, type DocumentLanguage } from "@/lib/document-language";
+import {
+  docText,
+  parseDocumentLanguage,
+  whatsappInvoiceLine,
+  type DocumentLanguage,
+} from "@/lib/document-language";
+import { companyIdentityQuery } from "@/lib/company-identity";
 import { cancelInvoiceCheckout } from "@/lib/invoice-payments.functions";
 import { getStripeEnvironment } from "@/lib/stripe";
 import {
@@ -456,6 +462,12 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
   const [received, setReceived] = useState(new Date().toISOString().slice(0, 10));
   const rows = z.array(itemSchema).safeParse(invoice.items);
   const lang = parseDocumentLanguage(invoice.language);
+  // The invoice's own company's identity (white-label sweep): the
+  // PDF header, the email draft and the WhatsApp opener carry THIS
+  // company's name and phone, from its own records.
+  const company = useQuery(companyIdentityQuery(invoice.company_id));
+  const companyName = company.data?.name ?? "";
+  const companyPhone = company.data?.phone ?? null;
   const url = `${window.location.origin}/invoice/${invoice.token}`;
   async function action(fn: () => Promise<unknown>, message: string) {
     setBusy(true);
@@ -570,6 +582,8 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
                   await generateInvoicePdf(
                     { ...invoice, installments: schedule },
                     invoice.customer_address,
+                    lang,
+                    { name: companyName, phone: companyPhone },
                   ),
                   `Invoice RM-${invoice.number}`,
                 );
@@ -638,7 +652,7 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
               )}
               <Button variant="outline" asChild>
                 <a
-                  href={`mailto:${invoice.customer_email}?subject=${encodeURIComponent(`${docText(lang, "invoiceSubjectWord")} RM-${invoice.number} | Roofer Masters`)}&body=${encodeURIComponent(`${docText(lang, "emailGreeting")} ${invoice.customer_name},\n\n${docText(lang, "invoiceReadyLine")}\n${url}\n\nRoofer Masters · 305-942-3093`)}`}
+                  href={`mailto:${invoice.customer_email}?subject=${encodeURIComponent(`${docText(lang, "invoiceSubjectWord")} RM-${invoice.number}${companyName ? ` | ${companyName}` : ""}`)}&body=${encodeURIComponent(`${docText(lang, "emailGreeting")} ${invoice.customer_name},\n\n${docText(lang, "invoiceReadyLine")}\n${url}${companyName ? `\n\n${companyPhone ? `${companyName} · ${companyPhone}` : companyName}` : ""}`)}`}
                 >
                   <Mail /> Email draft
                 </a>
@@ -647,7 +661,7 @@ function InvoiceDetail({ invoice, onClose }: { invoice: Invoice; onClose: () => 
                 <a
                   target="_blank"
                   rel="noreferrer"
-                  href={`https://wa.me/?text=${encodeURIComponent(`${docText(lang, "whatsappInvoiceLine")} ${url}`)}`}
+                  href={`https://wa.me/?text=${encodeURIComponent(`${whatsappInvoiceLine(lang, companyName)} ${url}`)}`}
                 >
                   WhatsApp
                 </a>

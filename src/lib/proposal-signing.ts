@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { consentLabel } from "./document-language";
 
 /**
  * Built-in proposal signing (migration 0108) — the native flow that
@@ -86,10 +87,22 @@ export const signProposalSchema = z
   });
 export type SignProposalInput = z.infer<typeof signProposalSchema>;
 
-/** Plain consent language shown above the sign button (EN source text;
- * the Spanish rendering lives in document-language.ts). */
-export const ESIGN_CONSENT_EN =
-  "I agree to sign this proposal electronically. I understand my electronic signature is the legal equivalent of my handwritten signature, that I will receive a signed copy, and that I can call Roofer Masters at 305-942-3093 to request a paper copy instead.";
+/**
+ * Plain consent language shown above the sign button. The sentence
+ * names the SENDING company and its phone, so it is built per
+ * company (white-label sweep, Dec 14 2026) from the shared
+ * document-language builder — both languages, clean omission when
+ * the company has set neither. (The previous constant embedded the
+ * platform operator's name and phone; it had no remaining importers
+ * and is replaced by this builder.)
+ */
+export function esignConsentText(
+  language: "en" | "es",
+  companyName: string | null | undefined,
+  phone: string | null | undefined,
+): string {
+  return consentLabel(language, companyName, phone);
+}
 
 /**
  * Canonical string the document hash is computed over. Field order and

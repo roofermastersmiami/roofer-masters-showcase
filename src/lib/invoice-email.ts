@@ -73,6 +73,14 @@ export function composeInvoiceEmail(input: {
   kind: InvoiceEmailKind;
   invoice: InvoiceEmailInvoice;
   link: string;
+  /**
+   * The sending company's own identity (white-label sweep, Dec 14
+   * 2026): the subject suffix and the sign-off footer are the
+   * company's name and phone from its own records — never the
+   * platform operator's. An unset phone drops out of the footer; an
+   * unset name drops the subject suffix.
+   */
+  company: { name: string; phone?: string | null };
   /** Receipts only: the payment amount that just landed. */
   amountCents?: number;
 }): { subject: string; message: string } {
@@ -80,7 +88,10 @@ export function composeInvoiceEmail(input: {
   const lang = parseDocumentLanguage(invoice.language);
   const balance = invoice.total_cents - invoice.paid_cents;
   const subjectWord = docText(lang, "invoiceSubjectWord");
-  const footer = "Roofer Masters · 305-942-3093";
+  const companyName = input.company.name.trim();
+  const companyPhone = (input.company.phone ?? "").trim();
+  const subjectSuffix = companyName ? ` | ${companyName}` : "";
+  const footer = companyPhone ? `${companyName} · ${companyPhone}` : companyName;
   const balanceBlock = [
     `${docText(lang, "invoiceTotal")}: ${money(invoice.total_cents)}`,
     `${docText(lang, "paymentsRecorded")}: ${money(invoice.paid_cents)}`,
@@ -90,7 +101,7 @@ export function composeInvoiceEmail(input: {
   switch (input.kind) {
     case "invoice_sent":
       return {
-        subject: `${subjectWord} RM-${invoice.number} | Roofer Masters`,
+        subject: `${subjectWord} RM-${invoice.number}${subjectSuffix}`,
         message: [
           `${docText(lang, "emailGreeting")} ${invoice.customer_name},`,
           "",
@@ -105,7 +116,7 @@ export function composeInvoiceEmail(input: {
       };
     case "receipt":
       return {
-        subject: `${docText(lang, "receiptSubjectStart")} — ${subjectWord} RM-${invoice.number} | Roofer Masters`,
+        subject: `${docText(lang, "receiptSubjectStart")} — ${subjectWord} RM-${invoice.number}${subjectSuffix}`,
         message: [
           `${docText(lang, "emailGreeting")} ${invoice.customer_name},`,
           "",
@@ -120,7 +131,7 @@ export function composeInvoiceEmail(input: {
       };
     default:
       return {
-        subject: `${docText(lang, "reminderSubjectStart")} — ${subjectWord} RM-${invoice.number} | Roofer Masters`,
+        subject: `${docText(lang, "reminderSubjectStart")} — ${subjectWord} RM-${invoice.number}${subjectSuffix}`,
         message: [
           `${docText(lang, "emailGreeting")} ${invoice.customer_name},`,
           "",

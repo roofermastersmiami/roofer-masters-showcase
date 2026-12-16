@@ -120,13 +120,19 @@ export function ProposalComposer({
         newPath = await uploadProposalPdf(id, bytes);
         path = newPath;
       } else if (pdfSource === "details") {
+        // White-label: the proposal header carries the lead's
+        // company's own identity (name/phone from its records).
+        const composerLead = leads.find((l) => l.id === details.lead_id);
+        const { loadCompanyIdentity } = await import("@/lib/company-identity");
+        const identity = composerLead?.company_id
+          ? await loadCompanyIdentity(supabase as never, composerLead.company_id)
+          : null;
         newPath = await uploadProposalPdf(
           id,
-          await generateProposalPdf(
-            details,
-            leads.find((l) => l.id === details.lead_id),
-            language,
-          ),
+          await generateProposalPdf(details, composerLead, language, {
+            name: identity?.name ?? null,
+            phone: identity?.phone ?? null,
+          }),
         );
         path = newPath;
       } else if (config.fromTemplate?.file_path) {

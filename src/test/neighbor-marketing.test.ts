@@ -199,6 +199,7 @@ describe("buildNeighborMessage", () => {
       streetLabel: "SW 139th Ct",
       city: "Miami",
       companyName: "Roofer Masters",
+      companyPhone: "305-942-3093",
     });
     expect(message.subject).toContain("SW 139th Ct");
     expect(message.body).toContain("Hi Ana,");
