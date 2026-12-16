@@ -1043,6 +1043,11 @@ export async function roofDrawingPdf(
         // the drawing's own seam classification — the same source
         // the diagrams draw — supplies it (Stage AO's approach).
         step: serviceEdges.step ?? m.edges.step,
+        // Wall prints from the service's D3 total when it measured
+        // one, with the same pre-D3 fallback as step (Stage BL).
+        // Display only: wall carries no waste-note credit and no
+        // term in the suggested-extra formula.
+        wall: serviceEdges.wall ?? m.edges.wall,
       }
     : m.edges;
   const pitchChangeLf = serviceEdges ? serviceEdges.pitch_change : 0;
@@ -1188,7 +1193,7 @@ export async function roofDrawingPdf(
       ["Hips", ft(edges.hip)],
       ["Valleys", ft(edges.valley)],
       ["Step", ft(edges.step)],
-      ["Wall", ft(0)],
+      ["Wall", ft(edges.wall)],
       ["Pitch change", ft(pitchChangeLf)],
       ...(coverJunctionLf > 0
         ? ([["Cover junction", ft(coverJunctionLf)]] as Array<[string, string]>)
