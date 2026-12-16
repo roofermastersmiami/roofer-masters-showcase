@@ -280,6 +280,7 @@ export const getPublicSignatureRequest = createServerFn({ method: "GET" })
     const company = {
       name: branding?.name || identity.name,
       logoUrl: branding?.logoUrl ?? null,
+      primaryColor: branding?.primaryColor ?? null,
       phone: identity.phone,
     };
     return {

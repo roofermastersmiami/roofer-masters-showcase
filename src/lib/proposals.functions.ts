@@ -205,13 +205,11 @@ export const getProposalSigningActivity = createServerFn({ method: "GET" })
     return {
       status: proposalStatus,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      shares: (shares ?? []).map(
-        (s: any): SigningActivityShare => ({
-          ...(s as SigningActivityShare),
-          options: parseProposalOptions(s.options),
-          views: views.filter((v: { share_id: string }) => v.share_id === s.id),
-        }),
-      ),
+      shares: (shares ?? []).map((s: any): SigningActivityShare => ({
+        ...(s as SigningActivityShare),
+        options: parseProposalOptions(s.options),
+        views: views.filter((v: { share_id: string }) => v.share_id === s.id),
+      })),
     };
   });
 
@@ -353,10 +351,11 @@ export const getSharedProposal = createServerFn({ method: "GET" })
           return {
             name: branding?.name || company.name,
             logoUrl: branding?.logoUrl ?? null,
+            primaryColor: branding?.primaryColor ?? null,
             phone: company.phone,
           };
         } catch {
-          return { name: company.name, logoUrl: null, phone: company.phone };
+          return { name: company.name, logoUrl: null, primaryColor: null, phone: company.phone };
         }
       })(),
     };

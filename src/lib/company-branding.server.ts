@@ -1,9 +1,11 @@
 // tenant-audit: reviewed — this helper only ever reads the branding of the
 // ONE company_id its caller already resolved from a capability token (or an
 // authenticated membership check); the company id never comes from public
-// input, and the only values returned are that company's display name and a
-// short-lived signed URL for its own uploaded logo.
+// input, and the only values returned are that company's display name, a
+// short-lived signed URL for its own uploaded logo, and the brand colour
+// resolved from its own stored palette/accent.
 import type { CompanyBranding } from "./company-branding";
+import { resolveBrandColor } from "./crm-theme";
 
 /**
  * The minimal shape of the service-role client this loader needs. Callers
@@ -35,8 +37,9 @@ interface BrandingAdminClient {
 }
 
 /**
- * Resolve the display branding for one company: its crm_companies name and,
- * when the company uploaded a logo, a signed URL for it.
+ * Resolve the display branding for one company: its crm_companies name,
+ * when the company uploaded a logo a signed URL for it, and the brand
+ * colour its stored palette/accent resolves to.
  *
  * The branding row is read exactly as the CRM shell reads it —
  * crm_company_branding keyed by company_id — and the logo lives in the
@@ -62,12 +65,14 @@ export async function loadCompanyBranding(
     if (companyError || typeof company?.["name"] !== "string" || !company["name"]) return null;
     const name = company["name"] as string;
     let logoUrl: string | null = null;
+    let brandingRow: Record<string, unknown> | null = null;
     try {
       const { data: branding } = await admin
         .from("crm_company_branding")
-        .select("logo_path")
+        .select("logo_path, theme_palette, theme_accent")
         .eq("company_id", companyId)
         .maybeSingle();
+      brandingRow = branding;
       const logoPath = branding?.["logo_path"];
       if (typeof logoPath === "string" && logoPath) {
         const { data: signed } = await admin.storage
@@ -78,7 +83,11 @@ export async function loadCompanyBranding(
     } catch {
       logoUrl = null;
     }
-    return { name, logoUrl };
+    const primaryColor = resolveBrandColor(
+      brandingRow?.["theme_palette"],
+      brandingRow?.["theme_accent"],
+    );
+    return { name, logoUrl, primaryColor };
   } catch {
     return null;
   }

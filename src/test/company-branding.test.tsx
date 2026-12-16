@@ -20,7 +20,7 @@ const COMPANY_B = "22222222-2222-4222-8222-222222222222";
 afterEach(cleanup);
 
 describe("branded page titles", () => {
-  const branding: CompanyBranding = { name: "Acme Roofing", logoUrl: null };
+  const branding: CompanyBranding = { name: "Acme Roofing", logoUrl: null, primaryColor: null };
   it("suffixes the issuing company's name", () => {
     expect(brandedPageTitle("Your Client Portal", branding)).toBe(
       "Your Client Portal | Acme Roofing",
@@ -42,14 +42,18 @@ describe("CompanyBrand", () => {
   it("renders the company's own logo when one is set", () => {
     render(
       <CompanyBrand
-        branding={{ name: "Acme Roofing", logoUrl: "https://example.test/acme-logo.png" }}
+        branding={{
+          name: "Acme Roofing",
+          logoUrl: "https://example.test/acme-logo.png",
+          primaryColor: null,
+        }}
       />,
     );
     const img = screen.getByAltText("Acme Roofing");
     expect(img.getAttribute("src")).toBe("https://example.test/acme-logo.png");
   });
   it("falls back to the company name as text when no logo is set", () => {
-    render(<CompanyBrand branding={{ name: "Acme Roofing", logoUrl: null }} />);
+    render(<CompanyBrand branding={{ name: "Acme Roofing", logoUrl: null, primaryColor: null }} />);
     expect(screen.getByText("Acme Roofing")).toBeTruthy();
     expect(screen.queryByRole("img")).toBeNull();
   });
@@ -65,9 +69,16 @@ function fakeAdmin() {
     [COMPANY_A]: { name: "Acme Roofing" },
     [COMPANY_B]: { name: "Bayou Roof Co" },
   };
-  const brandingRows: Record<string, { logo_path: string | null }> = {
-    [COMPANY_A]: { logo_path: `${COMPANY_A}/logo.png` },
-    [COMPANY_B]: { logo_path: null },
+  const brandingRows: Record<
+    string,
+    { logo_path: string | null; theme_palette: string; theme_accent: string }
+  > = {
+    [COMPANY_A]: {
+      logo_path: `${COMPANY_A}/logo.png`,
+      theme_palette: "default",
+      theme_accent: "navy",
+    },
+    [COMPANY_B]: { logo_path: null, theme_palette: "default", theme_accent: "navy" },
   };
   const signedFor: string[] = [];
   const client = {
@@ -106,6 +117,7 @@ describe("loadCompanyBranding", () => {
     expect(branding).toEqual({
       name: "Acme Roofing",
       logoUrl: `https://example.test/signed/${COMPANY_A}/logo.png`,
+      primaryColor: null,
     });
     // The logo comes from the private branding bucket, signed server-side.
     expect(signedFor).toEqual([`crm-company-branding:${COMPANY_A}/logo.png`]);
@@ -113,7 +125,7 @@ describe("loadCompanyBranding", () => {
   it("returns only the requested company's branding, never another company's", async () => {
     const { client, signedFor } = fakeAdmin();
     const branding = await loadCompanyBranding(client as never, COMPANY_B);
-    expect(branding).toEqual({ name: "Bayou Roof Co", logoUrl: null });
+    expect(branding).toEqual({ name: "Bayou Roof Co", logoUrl: null, primaryColor: null });
     expect(signedFor).toEqual([]);
   });
   it("degrades to null for an unknown company instead of throwing", async () => {
