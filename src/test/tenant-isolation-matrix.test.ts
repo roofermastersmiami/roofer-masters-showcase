@@ -21,10 +21,7 @@ const baselineScript = readFileSync(
   resolve(process.cwd(), "scripts/establish-production-migration-baseline.mjs"),
   "utf8",
 );
-const types = readFileSync(
-  resolve(process.cwd(), "src/integrations/supabase/types.ts"),
-  "utf8",
-);
+const types = readFileSync(resolve(process.cwd(), "src/integrations/supabase/types.ts"), "utf8");
 
 // Every public table belongs to exactly one isolation class. A new
 // table added to the schema fails this test until it is classified —
@@ -192,9 +189,9 @@ describe("two-company isolation matrix", () => {
     // tables), so they are a floor, not the inventory: every table they
     // name must be classified. The full inventory is enforced against
     // the live catalog inside the SQL matrix itself (Part 3).
-    const typeTables = [
-      ...types.matchAll(/^      (\w+): \{\n        Row: \{/gm),
-    ].map((match) => match[1]);
+    const typeTables = [...types.matchAll(/^      (\w+): \{\n        Row: \{/gm)].map(
+      (match) => match[1],
+    );
     expect(typeTables.length).toBeGreaterThan(0);
     const classified = [...COMPANY_SWEPT, ...SERVICE_ONLY, ...PLATFORM_SHARED];
     expect(new Set(classified).size).toBe(classified.length);
@@ -204,13 +201,9 @@ describe("two-company isolation matrix", () => {
   });
 
   it("keeps the TS classification in lockstep with the SQL matrix", () => {
-    const cfgBlock = matrixSql.match(
-      /INSERT INTO matrix_cfg \(tbl, pred\) VALUES([\s\S]*?);/,
-    );
+    const cfgBlock = matrixSql.match(/INSERT INTO matrix_cfg \(tbl, pred\) VALUES([\s\S]*?);/);
     expect(cfgBlock).not.toBeNull();
-    const cfgTables = [...(cfgBlock?.[1] ?? "").matchAll(/\('(\w+)',/g)].map(
-      (m) => m[1],
-    );
+    const cfgTables = [...(cfgBlock?.[1] ?? "").matchAll(/\('(\w+)',/g)].map((m) => m[1]);
     expect([...cfgTables].sort()).toEqual([...COMPANY_SWEPT].sort());
 
     const specialBlock = matrixSql.match(
@@ -221,10 +214,16 @@ describe("two-company isolation matrix", () => {
       (m) => ({ tbl: m[1], cls: m[2] }),
     );
     expect(
-      special.filter((s) => s.cls === "service-only").map((s) => s.tbl).sort(),
+      special
+        .filter((s) => s.cls === "service-only")
+        .map((s) => s.tbl)
+        .sort(),
     ).toEqual([...SERVICE_ONLY].sort());
     expect(
-      special.filter((s) => s.cls === "platform-shared").map((s) => s.tbl).sort(),
+      special
+        .filter((s) => s.cls === "platform-shared")
+        .map((s) => s.tbl)
+        .sort(),
     ).toEqual([...PLATFORM_SHARED].sort());
   });
 
