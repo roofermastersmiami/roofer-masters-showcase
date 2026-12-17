@@ -29,9 +29,9 @@ describe("homeowner portal migration 0109", () => {
     expect(entry).toMatchObject({ idx: 109, tag: "0109_homeowner_portal" });
     expect(previous).toMatchObject({ idx: 108, tag: "0108_proposal_signing" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(125);
-    expect(replayWorkflow).toContain("journal.entries.length !== 125");
-    expect(replayWorkflow).toContain("applied_count <> 125");
+    expect(journal.entries).toHaveLength(126);
+    expect(replayWorkflow).toContain("journal.entries.length !== 126");
+    expect(replayWorkflow).toContain("applied_count <> 126");
     expect(replayWorkflow).toContain("Verify homeowner portal schema and per-job isolation (0109)");
   });
 

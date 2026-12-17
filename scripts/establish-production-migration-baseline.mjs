@@ -166,7 +166,8 @@ try {
           'leads','crm_customers','crm_properties','roof_jobs','roof_report_orders',
           'client_portal_links','crm_activity','crm_expenses','crm_invoices','crm_tasks',
           'invoice_checkouts','invoice_payments','invoice_project_links','job_change_orders',
-          'lead_messages','proposal_shares','proposals','roof_estimates'
+          'lead_messages','proposal_shares','proposals','roof_estimates',
+          'appointments','receptionist_logs','pdf_sign_templates'
         ]::text[])
         AND (
           coalesce(qual,'') ILIKE '%user_roles%'

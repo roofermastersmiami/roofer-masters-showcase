@@ -25,9 +25,9 @@ describe("proposal signing migration 0108", () => {
     expect(entry).toMatchObject({ idx: 108, tag: "0108_proposal_signing" });
     expect(previous).toMatchObject({ idx: 107, tag: "0107_company_setup_slug" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(125);
-    expect(replayWorkflow).toContain("journal.entries.length !== 125");
-    expect(replayWorkflow).toContain("applied_count <> 125");
+    expect(journal.entries).toHaveLength(126);
+    expect(replayWorkflow).toContain("journal.entries.length !== 126");
+    expect(replayWorkflow).toContain("applied_count <> 126");
   });
 
   it("adds the proposal status column and the share audit/option/view columns additively", () => {
