@@ -10,8 +10,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, SectionHeading } from "./CrmControls";
+import { usePlatformOwner } from "./platform-owner-context";
 import { toast } from "sonner";
 export function InstantEstimateSettings() {
+  // Stage BV: instant_roof_rates are platform reference data — they
+  // feed the platform's public website estimator — and their writes
+  // are gated to the platform company (migration 0127). Other
+  // companies see the rates read-only; their own pricing surfaces
+  // (proposal templates, roof assemblies below) stay fully editable.
+  const platformOwner = usePlatformOwner();
   const query = useQuery({
     queryKey: ["owner-instant-rates"],
     queryFn: async () => {
@@ -23,14 +30,22 @@ export function InstantEstimateSettings() {
   return (
     <div>
       <SectionHeading title="Roof pricing & materials templates" />
-      <p className="mb-6 text-sm text-muted-foreground">
-        Your price for every roof system, in one place. The installed USD price per roofing square
-        (100 sq ft) below feeds the website instant estimator automatically — change a number here
-        and the next estimate a customer gets uses it. Only enabled rates appear in customer
-        estimates; final quotes require inspection. The suggested starting numbers come from your
-        own past proposals and current Miami-Dade / Broward market rates — adjust them to your
-        numbers.
-      </p>
+      {platformOwner ? (
+        <p className="mb-6 text-sm text-muted-foreground">
+          Your price for every roof system, in one place. The installed USD price per roofing square
+          (100 sq ft) below feeds the website instant estimator automatically — change a number here
+          and the next estimate a customer gets uses it. Only enabled rates appear in customer
+          estimates; final quotes require inspection. The suggested starting numbers come from your
+          own past proposals and current Miami-Dade / Broward market rates — adjust them to your
+          numbers.
+        </p>
+      ) : (
+        <p className="mb-6 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          These are the platform's installed rates for every roof system, maintained by Roofer
+          Masters; enabled rates feed the website instant estimator. They are read-only here — your
+          own per-system pricing lives in Proposal templates and in your roof assemblies below.
+        </p>
+      )}
       {query.error ? (
         <p className="text-destructive">Could not load pricing.</p>
       ) : query.isLoading ? (
@@ -67,6 +82,7 @@ function Rate({
   high: number;
   active: boolean;
 }) {
+  const platformOwner = usePlatformOwner();
   const qc = useQueryClient();
   const [min, setMin] = useState(String(low / 100 || ""));
   const [max, setMax] = useState(String(high / 100 || ""));
@@ -117,6 +133,7 @@ function Rate({
         <Field label="Minimum ($/square)">
           <Input
             required
+            disabled={!platformOwner}
             type="number"
             min="0.01"
             step="0.01"
@@ -127,6 +144,7 @@ function Rate({
         <Field label="Maximum ($/square)">
           <Input
             required
+            disabled={!platformOwner}
             type="number"
             min="0.01"
             step="0.01"
@@ -137,13 +155,19 @@ function Rate({
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={enabled} onCheckedChange={(v) => setEnabled(v === true)} />
+          <Checkbox
+            checked={enabled}
+            disabled={!platformOwner}
+            onCheckedChange={(v) => setEnabled(v === true)}
+          />
           Enable instant estimates
         </label>
-        <Button size="sm" disabled={busy}>
-          <Save />
-          Save
-        </Button>
+        {platformOwner && (
+          <Button size="sm" disabled={busy}>
+            <Save />
+            Save
+          </Button>
+        )}
       </div>
     </form>
   );

@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, Choice } from "./CrmControls";
+import { usePlatformOwner } from "./platform-owner-context";
 
 type MaterialRow = {
   id: string;
@@ -33,6 +34,10 @@ const systemTabLabel = (system: string) => system.replace(/ Roof$/, "");
 type RoofSystem = (typeof ROOF_TYPES)[number];
 
 export function MaterialsTemplates() {
+  // Stage BV: this list IS the shared platform catalog (roof_cost_catalog);
+  // writes are platform-gated (migration 0127), so other companies see
+  // it read-only. Their own per-system pricing lives in proposal templates.
+  const platformOwner = usePlatformOwner();
   const [activeSystem, setActiveSystem] = useState<RoofSystem>("Metal Roof");
   const query = useQuery({
     queryKey: ["roof-material-templates"],
@@ -54,6 +59,12 @@ export function MaterialsTemplates() {
         calculations are shown at waste scenarios of {WASTE_SCENARIOS.join("% / ")}% (the takeoff
         applies 10% on flat roofs and 12–15% by complexity unless a job sets its own waste %).
       </p>
+      {!platformOwner && (
+        <p className="mt-2 max-w-3xl rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          This list is the shared platform catalog, maintained by Roofer Masters — it is read-only
+          here. Your own per-system pricing lives in Proposal templates.
+        </p>
+      )}
       {query.error ? (
         <p className="mt-6 text-destructive">Could not load materials.</p>
       ) : query.isLoading ? (
@@ -97,6 +108,7 @@ function SystemMaterials({
   system: (typeof ROOF_TYPES)[number];
   materials: MaterialRow[];
 }) {
+  const platformOwner = usePlatformOwner();
   const [adding, setAdding] = useState(false);
   return (
     <div className="mt-6">
@@ -107,17 +119,18 @@ function SystemMaterials({
             · {materials.length} material{materials.length === 1 ? "" : "s"}
           </span>
         </h4>
-        {!adding && (
+        {!adding && platformOwner && (
           <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
             <Plus /> Add a material
           </Button>
         )}
       </div>
-      {adding && <MaterialForm system={system} onDone={() => setAdding(false)} />}
+      {adding && platformOwner && <MaterialForm system={system} onDone={() => setAdding(false)} />}
       {materials.length === 0 && !adding ? (
         <p className="rounded-lg border border-dashed border-border p-5 text-sm text-muted-foreground">
-          No materials yet for {system}. Add your standard stack — underlayment, covering, flashing,
-          fasteners — and measured estimates will price from it automatically.
+          {platformOwner
+            ? `No materials yet for ${system}. Add your standard stack — underlayment, covering, flashing, fasteners — and measured estimates will price from it automatically.`
+            : `No materials yet for ${system}.`}
         </p>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -131,6 +144,7 @@ function SystemMaterials({
 }
 
 function MaterialCard({ material }: { material: MaterialRow }) {
+  const platformOwner = usePlatformOwner();
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -184,25 +198,27 @@ function MaterialCard({ material }: { material: MaterialRow }) {
               <span className="text-sm font-medium text-muted-foreground">/ {material.unit}</span>
             </p>
           </div>
-          <div className="flex gap-1">
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={`Edit ${material.item}`}
-              onClick={() => setEditing(true)}
-            >
-              <Pencil />
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={`Delete ${material.item}`}
-              disabled={busy}
-              onClick={() => void remove()}
-            >
-              <Trash2 />
-            </Button>
-          </div>
+          {platformOwner && (
+            <div className="flex gap-1">
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={`Edit ${material.item}`}
+                onClick={() => setEditing(true)}
+              >
+                <Pencil />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={`Delete ${material.item}`}
+                disabled={busy}
+                onClick={() => void remove()}
+              >
+                <Trash2 />
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     </article>

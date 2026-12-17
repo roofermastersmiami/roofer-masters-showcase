@@ -78,7 +78,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
           const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8"));
-          if (journal.entries.length !== 126) throw new Error(`Expected 126 journal entries, found ${journal.entries.length}`);
+          if (journal.entries.length !== 127) throw new Error(`Expected 127 journal entries, found ${journal.entries.length}`);
           const manifest = [];
           for (const [index, entry] of journal.entries.entries()) {
             const filename = `/tmp/permitting-migrations/${String(index + 1).padStart(3, "0")}_${entry.tag}.sql`;
@@ -175,7 +175,7 @@ jobs:
           import { readFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(0, 42)) {
-            console.log(`Applying ${item.index}/126: ${item.tag}`);
+            console.log(`Applying ${item.index}/127: ${item.tag}`);
             const { spawnSync } = await import("node:child_process");
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
@@ -223,7 +223,7 @@ jobs:
           import { spawnSync } from "node:child_process";
           const manifest = JSON.parse(readFileSync("/tmp/permitting-migrations/manifest.json", "utf8"));
           for (const item of manifest.slice(42)) {
-            console.log(`Applying ${item.index}/126: ${item.tag}`);
+            console.log(`Applying ${item.index}/127: ${item.tag}`);
             const result = spawnSync("psql", [process.env.DATABASE_URL, "-v", "ON_ERROR_STOP=1", "-f", item.filename], { stdio: "inherit", env: process.env });
             if (result.status !== 0) process.exit(result.status ?? 1);
             const sql = `INSERT INTO public.migration_replay_history(sequence_no,version,migration_name) VALUES (${item.index}, '${item.version}', '${item.tag}')`;
@@ -232,7 +232,7 @@ jobs:
           }
           NODE
 
-      - name: Verify all 126 migrations and Permitting schema/security
+      - name: Verify all 127 migrations and Permitting schema/security
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +243,11 @@ jobs:
             missing_object text;
           BEGIN
             SELECT count(*) INTO applied_count FROM public.migration_replay_history;
-            IF applied_count <> 126 THEN
-              RAISE EXCEPTION 'Expected 126 applied migrations, found %', applied_count;
+            IF applied_count <> 127 THEN
+              RAISE EXCEPTION 'Expected 127 applied migrations, found %', applied_count;
             END IF;
             IF (SELECT min(sequence_no) FROM public.migration_replay_history) <> 1
-               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 126 THEN
+               OR (SELECT max(sequence_no) FROM public.migration_replay_history) <> 127 THEN
               RAISE EXCEPTION 'Migration replay sequence is incomplete';
             END IF;
 
@@ -301,7 +301,7 @@ jobs:
               RAISE EXCEPTION 'Trigger-only function EXECUTE remains granted to an API role';
             END IF;
 
-            RAISE NOTICE 'Verified all 126 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
+            RAISE NOTICE 'Verified all 127 ordered migrations, permit tables, RLS, and private Storage bucket/policies.';
           END
           $verify$;
           SQL
@@ -1853,6 +1853,75 @@ jobs:
             RAISE NOTICE 'Verified owner-role trigger removed (0125): trigger and function gone, signup RPC and user_roles intact.';
           END
           $verify_owner_trigger$;
+          SQL
+
+      - name: Verify shared catalog platform write gate (0127)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Stage BV: the shared pricing catalog (roof_cost_catalog,
+          # roof_cost_catalog_price_history, instant_roof_rates) is
+          # platform reference data; migration 0127 gates its writes
+          # (and record_catalog_price) to the platform company while
+          # preserving reads. Behaviour is proven by the isolation
+          # matrix step below; this step pins the policy inventory.
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify_catalog_gate$
+          DECLARE
+            policy_count integer;
+          BEGIN
+            -- The legacy global-role policies are gone.
+            IF EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public'
+                AND policyname IN (
+                  'Owner cost catalog', 'Accounting cost catalog',
+                  'Owner catalog price history', 'Owner roof rates'
+                )
+            ) THEN
+              RAISE EXCEPTION 'a legacy catalog write policy survived (0127)';
+            END IF;
+            -- The platform-gated write policies are in place.
+            SELECT count(*) INTO policy_count FROM pg_policies
+            WHERE schemaname = 'public'
+              AND policyname IN (
+                'Platform admins add cost catalog items',
+                'Platform admins edit cost catalog items',
+                'Platform admins delete cost catalog items',
+                'Platform admins add catalog price history',
+                'Platform admins edit catalog price history',
+                'Platform admins delete catalog price history',
+                'Platform admins add instant roof rates',
+                'Platform admins edit instant roof rates',
+                'Platform admins delete instant roof rates'
+              );
+            IF policy_count <> 9 THEN
+              RAISE EXCEPTION 'expected 9 platform-gated catalog write policies, found % (0127)', policy_count;
+            END IF;
+            -- The preserved read policies exist, and the anon public
+            -- read of enabled rates (the website estimator's feed) is
+            -- untouched.
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'roof_cost_catalog'
+                AND policyname = 'Admins and accounting read the cost catalog'
+            ) OR NOT EXISTS (
+              SELECT 1 FROM pg_policies
+              WHERE schemaname = 'public' AND tablename = 'instant_roof_rates'
+                AND policyname = 'Public active roof rates'
+            ) THEN
+              RAISE EXCEPTION 'a preserved catalog read policy is missing (0127)';
+            END IF;
+            -- The RPC carries the platform gate, not the global role.
+            IF pg_get_functiondef('public.record_catalog_price(uuid,integer,text,boolean)'::regprocedure)
+                 NOT LIKE '%roofer-masters%'
+               OR pg_get_functiondef('public.record_catalog_price(uuid,integer,text,boolean)'::regprocedure)
+                 LIKE '%has_role%' THEN
+              RAISE EXCEPTION 'record_catalog_price does not carry the platform gate (0127)';
+            END IF;
+            RAISE NOTICE 'Verified shared catalog platform write gate (0127): legacy policies gone, 9 gated write policies, reads and the public estimator feed preserved, RPC gated.';
+          END
+          $verify_catalog_gate$;
           SQL
 
       - name: Verify two-company isolation matrix (0126)

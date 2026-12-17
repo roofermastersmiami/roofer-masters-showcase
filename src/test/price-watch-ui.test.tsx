@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CostCatalog } from "@/components/dashboard/CostCatalog";
+import { PlatformOwnerContext } from "@/components/dashboard/platform-owner-context";
 
 // Mutable per-test database state behind the supabase mock.
 const state = {
@@ -97,9 +98,12 @@ function seed() {
 
 function renderCatalog() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Platform owner's editor (see cost-catalog.test.tsx).
   return render(
     <QueryClientProvider client={queryClient}>
-      <CostCatalog />
+      <PlatformOwnerContext.Provider value={true}>
+        <CostCatalog />
+      </PlatformOwnerContext.Provider>
     </QueryClientProvider>,
   );
 }

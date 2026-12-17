@@ -34,12 +34,12 @@ describe("branding company_id migration 0124", () => {
     expect(previous).toBeDefined();
     expect(entry.idx).toBe(previous.idx + 1);
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(126);
-    expect(replayWorkflow).toContain("journal.entries.length !== 126");
-    expect(replayWorkflow).toContain("Expected 126 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 126");
+    expect(journal.entries).toHaveLength(127);
+    expect(replayWorkflow).toContain("journal.entries.length !== 127");
+    expect(replayWorkflow).toContain("Expected 127 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 127");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 126",
+      "max(sequence_no) FROM public.migration_replay_history) <> 127",
     );
     expect(replayWorkflow).toContain("Verify branding company_id (0124)");
   });

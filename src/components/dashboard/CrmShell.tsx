@@ -1,4 +1,5 @@
 import { useRoles } from "./RolesContext";
+import { PlatformOwnerContext } from "./platform-owner-context";
 import {
   CRM_BRAND_ACCENT,
   CRM_THEME_CLASSNAMES,
@@ -1196,7 +1197,9 @@ export function CrmShell({
               ) : isPending ? (
                 <p className="py-20 text-center text-muted-foreground">{t("loadingWorkspace")}</p>
               ) : (
-                children
+                <PlatformOwnerContext.Provider value={platformOwner}>
+                  {children}
+                </PlatformOwnerContext.Provider>
               )}
             </PullToRefresh>
           </main>

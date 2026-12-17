@@ -13,6 +13,7 @@ import { ROOF_TYPES } from "@/lib/instant-estimate-schema";
 import { money } from "@/lib/crm-schema";
 import { entriesForItem } from "@/lib/price-watch";
 import { costCatalogQuery, priceHistoryQuery, recordCatalogPrice } from "./cost-data";
+import { usePlatformOwner } from "./platform-owner-context";
 import { PriceWatchBadges, PriceWatchPanel, RecordPriceForm } from "./PriceWatch";
 import { Field, Choice, SectionHeading } from "./CrmControls";
 
@@ -22,6 +23,10 @@ const systemTabLabel = (system: string) => system.replace(/ Roof$/, "");
 type RoofSystem = (typeof ROOF_TYPES)[number];
 
 export function CostCatalog() {
+  // Stage BV: the catalog is shared platform reference data and its
+  // writes are gated to the platform company (migration 0127). Other
+  // companies keep the full read view; the write affordances hide.
+  const platformOwner = usePlatformOwner();
   const catalog = useQuery(costCatalogQuery),
     priceHistory = useQuery(priceHistoryQuery),
     qc = useQueryClient();
@@ -119,74 +124,83 @@ export function CostCatalog() {
   return (
     <div>
       <SectionHeading title="Material & labor prices" />
+      {!platformOwner && (
+        <p className="mb-6 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          This is the shared platform price catalog, maintained by Roofer Masters. Your estimates
+          price from it automatically; your own per-system pricing lives in Materials &amp;
+          templates.
+        </p>
+      )}
       <PriceWatchPanel rows={rows} entries={historyEntries} />
-      <form
-        className="mb-8 grid gap-4 sm:grid-cols-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-      >
-        <Choice
-          label="Roof system"
-          value={form.system}
-          onChange={(v) => setForm({ ...form, system: v })}
-          options={[
-            ...(form.system && !(ROOF_TYPES as readonly string[]).includes(form.system)
-              ? [{ value: form.system, label: `${form.system} — not a standard system` }]
-              : []),
-            ...ROOF_TYPES.map((v) => ({ value: v, label: v })),
-          ]}
-        />
-        <Field label="Item">
-          <Input
-            required
-            value={form.item}
-            onChange={(e) => setForm({ ...form, item: e.target.value })}
+      {platformOwner && (
+        <form
+          className="mb-8 grid gap-4 sm:grid-cols-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <Choice
+            label="Roof system"
+            value={form.system}
+            onChange={(v) => setForm({ ...form, system: v })}
+            options={[
+              ...(form.system && !(ROOF_TYPES as readonly string[]).includes(form.system)
+                ? [{ value: form.system, label: `${form.system} — not a standard system` }]
+                : []),
+              ...ROOF_TYPES.map((v) => ({ value: v, label: v })),
+            ]}
           />
-        </Field>
-        <Choice
-          label="Cost category"
-          value={form.category}
-          onChange={(v) => setForm({ ...form, category: v })}
-          options={COST_CATEGORIES.map((v) => ({ value: v, label: v.replaceAll("_", " ") }))}
-        />
-        <Field label="Unit">
-          <Input
-            required
-            value={form.unit}
-            onChange={(e) => setForm({ ...form, unit: e.target.value })}
+          <Field label="Item">
+            <Input
+              required
+              value={form.item}
+              onChange={(e) => setForm({ ...form, item: e.target.value })}
+            />
+          </Field>
+          <Choice
+            label="Cost category"
+            value={form.category}
+            onChange={(v) => setForm({ ...form, category: v })}
+            options={COST_CATEGORIES.map((v) => ({ value: v, label: v.replaceAll("_", " ") }))}
           />
-        </Field>
-        <Field label="Price per unit ($)">
-          <Input
-            type="number"
-            min={0}
-            step="0.01"
-            value={form.price}
-            onChange={(e) => setForm({ ...form, price: Number(e.target.value) })}
-          />
-        </Field>
-        <Field label="Description">
-          <Textarea
-            rows={2}
-            value={form.description}
-            onChange={(e) => setForm({ ...form, description: e.target.value })}
-            placeholder="What it is, specs, approvals, coverage."
-          />
-        </Field>
-        <Field label="Photo URL">
-          <Input
-            value={form.photo_url}
-            onChange={(e) => setForm({ ...form, photo_url: e.target.value })}
-            placeholder="/materials/xfr-underlayment.jpg or https://…"
-          />
-        </Field>
-        <Button className="self-end" disabled={busy} type="submit">
-          <Save />
-          {id ? "Update price" : "Save price"}
-        </Button>
-      </form>
+          <Field label="Unit">
+            <Input
+              required
+              value={form.unit}
+              onChange={(e) => setForm({ ...form, unit: e.target.value })}
+            />
+          </Field>
+          <Field label="Price per unit ($)">
+            <Input
+              type="number"
+              min={0}
+              step="0.01"
+              value={form.price}
+              onChange={(e) => setForm({ ...form, price: Number(e.target.value) })}
+            />
+          </Field>
+          <Field label="Description">
+            <Textarea
+              rows={2}
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="What it is, specs, approvals, coverage."
+            />
+          </Field>
+          <Field label="Photo URL">
+            <Input
+              value={form.photo_url}
+              onChange={(e) => setForm({ ...form, photo_url: e.target.value })}
+              placeholder="/materials/xfr-underlayment.jpg or https://…"
+            />
+          </Field>
+          <Button className="self-end" disabled={busy} type="submit">
+            <Save />
+            {id ? "Update price" : "Save price"}
+          </Button>
+        </form>
+      )}
       {catalog.error && <p className="text-destructive">Catalog unavailable.</p>}
       <Tabs
         value={activeSystem}
@@ -260,31 +274,35 @@ export function CostCatalog() {
                       >
                         History
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => editRow(c)}>
-                        Edit
-                      </Button>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        title="Delete catalog item"
-                        aria-label="Delete catalog item"
-                        onClick={async () => {
-                          if (
-                            !confirm(
-                              "Delete this catalog price? Saved estimates keep their prices.",
-                            )
-                          )
-                            return;
-                          const { error } = await supabase
-                            .from("roof_cost_catalog")
-                            .delete()
-                            .eq("id", c.id);
-                          if (error) toast.error("Could not delete item");
-                          else await invalidateCatalog();
-                        }}
-                      >
-                        <Trash2 />
-                      </Button>
+                      {platformOwner && (
+                        <>
+                          <Button size="sm" variant="outline" onClick={() => editRow(c)}>
+                            Edit
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            title="Delete catalog item"
+                            aria-label="Delete catalog item"
+                            onClick={async () => {
+                              if (
+                                !confirm(
+                                  "Delete this catalog price? Saved estimates keep their prices.",
+                                )
+                              )
+                                return;
+                              const { error } = await supabase
+                                .from("roof_cost_catalog")
+                                .delete()
+                                .eq("id", c.id);
+                              if (error) toast.error("Could not delete item");
+                              else await invalidateCatalog();
+                            }}
+                          >
+                            <Trash2 />
+                          </Button>
+                        </>
+                      )}
                     </td>
                   </tr>
                   {expanded && (
@@ -329,9 +347,11 @@ export function CostCatalog() {
                             quote.
                           </p>
                         )}
-                        <div className="mt-3">
-                          <RecordPriceForm item={c} />
-                        </div>
+                        {platformOwner && (
+                          <div className="mt-3">
+                            <RecordPriceForm item={c} />
+                          </div>
+                        )}
                       </td>
                     </tr>
                   )}
@@ -343,7 +363,9 @@ export function CostCatalog() {
       </div>
       {!rows.length && (
         <p className="py-8 text-sm text-muted-foreground">
-          No prices recorded. Add your supplier and labor prices.
+          {platformOwner
+            ? "No prices recorded. Add your supplier and labor prices."
+            : "No prices recorded yet."}
         </p>
       )}
       {!!rows.length && !visibleRows.length && (
@@ -356,8 +378,9 @@ export function CostCatalog() {
           <h3 className="text-sm font-bold">Prices with an unrecognized roof system</h3>
           <p className="mt-1 text-sm text-muted-foreground">
             These prices are recorded under a system name that matches no tab, so they don't appear
-            in the lists above. Edit one and choose its roof system from the list to file it where
-            it belongs.
+            in the lists above.
+            {platformOwner &&
+              " Edit one and choose its roof system from the list to file it where it belongs."}
           </p>
           <ul className="mt-3 grid gap-2">
             {orphanRows.map((c) => (
@@ -368,31 +391,35 @@ export function CostCatalog() {
                     — recorded as “{c.system}” · {money(c.unit_cents)} / {c.unit}
                   </span>
                 </span>
-                <Button size="sm" variant="outline" onClick={() => editRow(c)}>
-                  Edit
-                </Button>
+                {platformOwner && (
+                  <Button size="sm" variant="outline" onClick={() => editRow(c)}>
+                    Edit
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
         </div>
       )}
-      <Button
-        className="mt-4"
-        variant="outline"
-        onClick={() => {
-          setId(null);
-          setForm({
-            ...form,
-            system: activeSystem,
-            item: "",
-            price: 0,
-            description: "",
-            photo_url: "",
-          });
-        }}
-      >
-        <Plus /> New catalog item
-      </Button>
+      {platformOwner && (
+        <Button
+          className="mt-4"
+          variant="outline"
+          onClick={() => {
+            setId(null);
+            setForm({
+              ...form,
+              system: activeSystem,
+              item: "",
+              price: 0,
+              description: "",
+              photo_url: "",
+            });
+          }}
+        >
+          <Plus /> New catalog item
+        </Button>
+      )}
     </div>
   );
 }

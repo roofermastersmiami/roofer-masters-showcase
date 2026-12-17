@@ -21,12 +21,12 @@ describe("server-side finisher migration 0091", () => {
     expect(entry).toMatchObject({ idx: 91, tag: "0091_server_side_finisher" });
     expect(previous).toMatchObject({ idx: 90, tag: "0090_manual_lead_creation" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(126);
-    expect(replayWorkflow).toContain("journal.entries.length !== 126");
-    expect(replayWorkflow).toContain("Expected 126 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 126");
+    expect(journal.entries).toHaveLength(127);
+    expect(replayWorkflow).toContain("journal.entries.length !== 127");
+    expect(replayWorkflow).toContain("Expected 127 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 127");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 126",
+      "max(sequence_no) FROM public.migration_replay_history) <> 127",
     );
   });
 

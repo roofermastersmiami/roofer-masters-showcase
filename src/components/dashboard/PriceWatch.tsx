@@ -24,6 +24,7 @@ import {
   type CostCatalogRow,
 } from "./cost-data";
 import { Field } from "./CrmControls";
+import { usePlatformOwner } from "./platform-owner-context";
 
 const dateLabel = (iso: string) =>
   new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -145,6 +146,10 @@ export function PriceWatchPanel({
   entries: CatalogPriceHistoryRow[];
 }) {
   const qc = useQueryClient();
+  // Stage BV: recording and verifying prices writes the shared
+  // platform catalog (migration 0127), so those actions show only to
+  // the platform company; everyone else gets the read-only watch.
+  const platformOwner = usePlatformOwner();
   const [recordingFor, setRecordingFor] = useState<string | null>(null);
   if (!rows.length) return null;
   const summary = summarizePriceWatch(rows, entries, new Date());
@@ -167,8 +172,10 @@ export function PriceWatchPanel({
       <p className="mt-1 text-sm text-muted-foreground">
         {summary.total} catalog prices · {summary.unverified} never checked against an invoice ·{" "}
         {summary.stale} stale (no check in {PRICE_STALE_DAYS}+ days) · {summary.moved} moved{" "}
-        {PRICE_MOVE_THRESHOLD_PCT}%+ on the last check. Prices here are the ones you record from
-        invoices and quotes — there is no supplier feed, so a price only moves when you record it.
+        {PRICE_MOVE_THRESHOLD_PCT}%+ on the last check.{" "}
+        {platformOwner
+          ? "Prices here are the ones you record from invoices and quotes — there is no supplier feed, so a price only moves when you record it."
+          : "Prices here are recorded by Roofer Masters from invoices and quotes — there is no supplier feed."}
       </p>
       {movements.length > 0 && (
         <div className="mt-4">
@@ -206,18 +213,20 @@ export function PriceWatchPanel({
                   <span>
                     {item.item} — {item.system} · {money(item.unit_cents)} / {item.unit}
                   </span>
-                  <span className="flex gap-2">
-                    <Button size="sm" variant="outline" onClick={() => void markVerified(item)}>
-                      <BadgeCheck /> Mark verified
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setRecordingFor(recordingFor === item.id ? null : item.id)}
-                    >
-                      Record price
-                    </Button>
-                  </span>
+                  {platformOwner && (
+                    <span className="flex gap-2">
+                      <Button size="sm" variant="outline" onClick={() => void markVerified(item)}>
+                        <BadgeCheck /> Mark verified
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setRecordingFor(recordingFor === item.id ? null : item.id)}
+                      >
+                        Record price
+                      </Button>
+                    </span>
+                  )}
                 </div>
                 {recordingFor === item.id && (
                   <div className="mt-2 rounded-lg bg-muted/50 p-3">

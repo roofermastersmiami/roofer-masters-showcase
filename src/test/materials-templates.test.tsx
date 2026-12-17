@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MaterialsTemplates } from "@/components/dashboard/MaterialsTemplates";
+import { PlatformOwnerContext } from "@/components/dashboard/platform-owner-context";
 
 const catalogRows = [
   {
@@ -63,9 +64,12 @@ vi.mock("@/integrations/supabase/client", () => ({
 
 function renderTemplates() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Platform owner's editor (see cost-catalog.test.tsx).
   return render(
     <QueryClientProvider client={queryClient}>
-      <MaterialsTemplates />
+      <PlatformOwnerContext.Provider value={true}>
+        <MaterialsTemplates />
+      </PlatformOwnerContext.Provider>
     </QueryClientProvider>,
   );
 }
