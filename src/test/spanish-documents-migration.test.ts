@@ -21,12 +21,12 @@ describe("Spanish documents migration 0098", () => {
     expect(entry).toMatchObject({ idx: 98, tag: "0098_spanish_documents" });
     expect(previous).toMatchObject({ idx: 97, tag: "0097_supplier_price_watch" });
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(126);
-    expect(replayWorkflow).toContain("journal.entries.length !== 126");
-    expect(replayWorkflow).toContain("Expected 126 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 126");
+    expect(journal.entries).toHaveLength(127);
+    expect(replayWorkflow).toContain("journal.entries.length !== 127");
+    expect(replayWorkflow).toContain("Expected 127 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 127");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 126",
+      "max(sequence_no) FROM public.migration_replay_history) <> 127",
     );
   });
 

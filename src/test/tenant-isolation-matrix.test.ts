@@ -125,12 +125,12 @@ describe("tenant isolation sweep migration 0126", () => {
     expect(previous).toBeDefined();
     expect(entry.idx).toBe(previous.idx + 1);
     expect(entry.when).toBeGreaterThan(previous.when);
-    expect(journal.entries).toHaveLength(126);
-    expect(replayWorkflow).toContain("journal.entries.length !== 126");
-    expect(replayWorkflow).toContain("Expected 126 journal entries");
-    expect(replayWorkflow).toContain("applied_count <> 126");
+    expect(journal.entries).toHaveLength(127);
+    expect(replayWorkflow).toContain("journal.entries.length !== 127");
+    expect(replayWorkflow).toContain("Expected 127 journal entries");
+    expect(replayWorkflow).toContain("applied_count <> 127");
     expect(replayWorkflow).toContain(
-      "max(sequence_no) FROM public.migration_replay_history) <> 126",
+      "max(sequence_no) FROM public.migration_replay_history) <> 127",
     );
   });
 
@@ -253,5 +253,33 @@ describe("two-company isolation matrix", () => {
     // every tenant owner.
     expect(matrixSql).toContain("matrix-owner-b@example.test");
     expect(matrixSql).toContain("'e0000000-0000-4000-8000-0000000000b2', 'admin'");
+  });
+
+  it("asserts the Stage BV catalog gate instead of reporting it as a finding", () => {
+    // Stage BU recorded the shared catalog's tenant-writability as a
+    // FINDING; Stage BV gated the writes (migration 0127), so the
+    // matrix now hard-asserts refusal for the tenant and preserved
+    // access for the platform owner.
+    expect(matrixSql).not.toContain("platform-shared integrity exposure");
+    for (const probe of [
+      "tenant owner can still read the shared cost catalog",
+      "tenant owner cannot edit the shared cost catalog",
+      "tenant owner cannot add to the shared cost catalog",
+      "tenant owner cannot delete from the shared cost catalog",
+      "tenant owner cannot add catalog price history",
+      "record_catalog_price refused a non-platform caller",
+      "tenant owner cannot edit shared instant rates",
+      "tenant owner cannot delete shared instant rates",
+      "platform owner can still edit the shared catalog",
+      "platform owner can still edit shared instant rates",
+      "platform owner can still record catalog prices",
+    ]) {
+      expect(matrixSql).toContain(probe);
+    }
+    // The catalog tables stay classified platform-shared: the gate
+    // changes who may write them, not what they are.
+    expect(PLATFORM_SHARED).toContain("roof_cost_catalog");
+    expect(PLATFORM_SHARED).toContain("roof_cost_catalog_price_history");
+    expect(PLATFORM_SHARED).toContain("instant_roof_rates");
   });
 });

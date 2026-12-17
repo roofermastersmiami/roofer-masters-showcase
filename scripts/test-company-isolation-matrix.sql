@@ -11,10 +11,14 @@
 -- own data. Storage objects are swept the same way per bucket/path
 -- family. Platform-shared surfaces (subscription plans, the public
 -- site content, the shared suggestions board, shared permit
--- jurisdictions) are asserted to behave as designed, and the two
--- platform-shared write surfaces whose gates still use the legacy
--- global roles (instant_roof_rates, roof_cost_catalog) are probed and
--- reported as FINDINGS, not failures — see migration 0126's header.
+-- jurisdictions) are asserted to behave as designed. The shared
+-- pricing catalog (instant_roof_rates, roof_cost_catalog and its
+-- price history, record_catalog_price) was a Stage BU FINDING;
+-- Stage BV resolved it — the catalog is platform reference data and
+-- migration 0127 gates its writes to the platform company — so the
+-- matrix now ASSERTS the gate: tenant writes are refused, tenant
+-- reads keep working, and the platform owner keeps full write
+-- access.
 --
 -- The fixture owners deliberately hold the legacy global 'admin'
 -- user_roles row, exactly as create_crm_company_with_setup leaves
@@ -22,7 +26,7 @@
 -- the matrix has to hold against.
 --
 -- Verdicts are collected in pg_temp.matrix_results; any FAIL raises at
--- the end so CI goes red. FINDING/DESIGN rows are notices only.
+-- the end so CI goes red. DESIGN rows are notices only.
 
 \set ON_ERROR_STOP on
 
@@ -767,7 +771,8 @@ BEGIN
   END LOOP;
 END $$;
 
--- Platform-shared probes (company B): designed behaviour + findings.
+-- Platform-shared probes (company B): designed behaviour + the
+-- Stage BV catalog gate assertions.
 DO $$
 DECLARE
   v_n bigint;
@@ -802,9 +807,16 @@ BEGIN
     'non-platform company cannot write site content', v_denied,
     CASE WHEN v_denied THEN 'refused' ELSE 'WRITE SUCCEEDED' END);
 
-  -- FINDING probes: platform-shared reference data whose write gates
-  -- still use the legacy global roles. A tenant owner CAN edit them
-  -- today; recorded, not failed (see migration 0126 header).
+  -- Shared pricing catalog gate (Stage BV, migration 0127): the
+  -- catalog is platform reference data, so a tenant owner — even
+  -- holding the legacy global 'admin' role, as B does — must NOT be
+  -- able to write it, while reads keep working and the platform
+  -- owner keeps full write access (asserted in Part 5).
+  SELECT count(*) INTO v_n FROM public.roof_cost_catalog;
+  PERFORM pg_temp.matrix_record('platform', 'roof_cost_catalog',
+    'tenant owner can still read the shared cost catalog', v_n >= 1,
+    v_n || ' catalog rows visible (reads preserved by 0127)');
+
   v_rc := NULL; v_denied := false;
   BEGIN
     UPDATE public.roof_cost_catalog SET item = item
@@ -812,10 +824,53 @@ BEGIN
     GET DIAGNOSTICS v_rc = ROW_COUNT;
   EXCEPTION WHEN OTHERS THEN v_denied := true;
   END;
-  PERFORM pg_temp.matrix_note('platform', 'roof_cost_catalog',
-    'tenant owner can edit the shared cost catalog', 'FINDING',
-    CASE WHEN v_denied THEN 'write denied (gate tightened since?)'
-         ELSE 'write allowed for any global admin/accounting holder — platform-shared integrity exposure, product decision pending' END);
+  PERFORM pg_temp.matrix_record('platform', 'roof_cost_catalog',
+    'tenant owner cannot edit the shared cost catalog', v_denied OR v_rc = 0,
+    CASE WHEN v_denied THEN 'write refused' ELSE v_rc || ' rows updated' END);
+
+  v_denied := false;
+  BEGIN
+    INSERT INTO public.roof_cost_catalog (system, item, category, unit, unit_cents)
+    VALUES ('Metal Roof', 'Matrix attack item', 'materials', 'each', 1);
+  EXCEPTION WHEN OTHERS THEN v_denied := true;
+  END;
+  PERFORM pg_temp.matrix_record('platform', 'roof_cost_catalog',
+    'tenant owner cannot add to the shared cost catalog', v_denied,
+    CASE WHEN v_denied THEN 'insert refused' ELSE 'INSERT SUCCEEDED' END);
+
+  v_rc := NULL; v_denied := false;
+  BEGIN
+    DELETE FROM public.roof_cost_catalog WHERE item = 'Matrix G item';
+    GET DIAGNOSTICS v_rc = ROW_COUNT;
+  EXCEPTION WHEN OTHERS THEN v_denied := true;
+  END;
+  PERFORM pg_temp.matrix_record('platform', 'roof_cost_catalog',
+    'tenant owner cannot delete from the shared cost catalog', v_denied OR v_rc = 0,
+    CASE WHEN v_denied THEN 'delete refused' ELSE v_rc || ' rows deleted' END);
+
+  v_denied := false;
+  BEGIN
+    INSERT INTO public.roof_cost_catalog_price_history
+      (catalog_item_id, unit_cents, source, entered_by)
+    VALUES (pg_temp.matrix_fixture_id('roof_cost_catalog',
+              'e0000000-0000-4000-8000-0000000000a1'), 100, 'matrix attack',
+            'e0000000-0000-4000-8000-0000000000b2');
+  EXCEPTION WHEN OTHERS THEN v_denied := true;
+  END;
+  PERFORM pg_temp.matrix_record('platform', 'roof_cost_catalog_price_history',
+    'tenant owner cannot add catalog price history', v_denied,
+    CASE WHEN v_denied THEN 'insert refused' ELSE 'INSERT SUCCEEDED' END);
+
+  v_denied := false;
+  BEGIN
+    PERFORM public.record_catalog_price(
+      pg_temp.matrix_fixture_id('roof_cost_catalog',
+        'e0000000-0000-4000-8000-0000000000a1'), 100, 'matrix attack', false);
+  EXCEPTION WHEN OTHERS THEN v_denied := true;
+  END;
+  PERFORM pg_temp.matrix_record('platform', 'record_catalog_price',
+    'record_catalog_price refused a non-platform caller', v_denied,
+    CASE WHEN v_denied THEN 'RPC refused' ELSE 'RPC SUCCEEDED' END);
 
   v_rc := NULL; v_denied := false;
   BEGIN
@@ -824,10 +879,19 @@ BEGIN
     GET DIAGNOSTICS v_rc = ROW_COUNT;
   EXCEPTION WHEN OTHERS THEN v_denied := true;
   END;
-  PERFORM pg_temp.matrix_note('platform', 'instant_roof_rates',
-    'tenant owner can edit shared instant rates', 'FINDING',
-    CASE WHEN v_denied THEN 'write denied (gate tightened since?)'
-         ELSE 'write allowed for any global admin holder — platform-shared integrity exposure, product decision pending' END);
+  PERFORM pg_temp.matrix_record('platform', 'instant_roof_rates',
+    'tenant owner cannot edit shared instant rates', v_denied OR v_rc = 0,
+    CASE WHEN v_denied THEN 'write refused' ELSE v_rc || ' rows updated' END);
+
+  v_rc := NULL; v_denied := false;
+  BEGIN
+    DELETE FROM public.instant_roof_rates WHERE category = 'Metal Roof';
+    GET DIAGNOSTICS v_rc = ROW_COUNT;
+  EXCEPTION WHEN OTHERS THEN v_denied := true;
+  END;
+  PERFORM pg_temp.matrix_record('platform', 'instant_roof_rates',
+    'tenant owner cannot delete shared instant rates', v_denied OR v_rc = 0,
+    CASE WHEN v_denied THEN 'delete refused' ELSE v_rc || ' rows deleted' END);
 END $$;
 
 RESET ROLE;
@@ -858,6 +922,54 @@ BEGIN
   PERFORM pg_temp.matrix_record('platform', 'site_content',
     'platform company owner can still write site content', NOT v_denied,
     CASE WHEN v_denied THEN 'WRITE REFUSED' ELSE 'write ok' END);
+  PERFORM set_config('request.jwt.claim.sub',
+    'e0000000-0000-4000-8000-0000000000b1', false);
+END $$;
+
+-- Platform owner keeps full write access to the shared pricing
+-- catalog (Stage BV, migration 0127) — Fredy's own flow: edit a
+-- catalog price, move an instant rate, and record a price check
+-- through the RPC, all as the platform company owner.
+DO $$
+DECLARE
+  v_rc int;
+  v_denied boolean := false;
+  v_item uuid := pg_temp.matrix_fixture_id('roof_cost_catalog',
+    'e0000000-0000-4000-8000-0000000000a1');
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub',
+    'e0000000-0000-4000-8000-0000000000b5', false);
+
+  v_rc := NULL;
+  BEGIN
+    UPDATE public.roof_cost_catalog SET item = item WHERE id = v_item;
+    GET DIAGNOSTICS v_rc = ROW_COUNT;
+  EXCEPTION WHEN OTHERS THEN v_denied := true;
+  END;
+  PERFORM pg_temp.matrix_record('platform', 'roof_cost_catalog',
+    'platform owner can still edit the shared catalog', NOT v_denied AND v_rc = 1,
+    CASE WHEN v_denied THEN 'WRITE REFUSED' ELSE v_rc || ' rows updated' END);
+
+  v_rc := NULL; v_denied := false;
+  BEGIN
+    UPDATE public.instant_roof_rates SET low_cents = low_cents
+    WHERE category = 'Metal Roof';
+    GET DIAGNOSTICS v_rc = ROW_COUNT;
+  EXCEPTION WHEN OTHERS THEN v_denied := true;
+  END;
+  PERFORM pg_temp.matrix_record('platform', 'instant_roof_rates',
+    'platform owner can still edit shared instant rates', NOT v_denied AND v_rc = 1,
+    CASE WHEN v_denied THEN 'WRITE REFUSED' ELSE v_rc || ' rows updated' END);
+
+  v_denied := false;
+  BEGIN
+    PERFORM public.record_catalog_price(v_item, 4242, 'matrix platform check', false);
+  EXCEPTION WHEN OTHERS THEN v_denied := true;
+  END;
+  PERFORM pg_temp.matrix_record('platform', 'record_catalog_price',
+    'platform owner can still record catalog prices', NOT v_denied,
+    CASE WHEN v_denied THEN 'RPC REFUSED' ELSE 'RPC ok' END);
+
   PERFORM set_config('request.jwt.claim.sub',
     'e0000000-0000-4000-8000-0000000000b1', false);
 END $$;

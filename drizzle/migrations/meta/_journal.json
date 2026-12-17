@@ -883,6 +883,13 @@
       "when": 1798056000030,
       "tag": "0126_tenant_isolation_sweep",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "tag": "0127_catalog_write_platform_gate",
+      "when": 1798056000031,
+      "breakpoints": true
     }
   ]
 }

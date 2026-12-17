@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CostCatalog } from "@/components/dashboard/CostCatalog";
+import { PlatformOwnerContext } from "@/components/dashboard/platform-owner-context";
 
 const catalogRows = [
   {
@@ -69,9 +70,14 @@ vi.mock("@/integrations/supabase/client", () => ({
 
 function renderCatalog() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // These tests exercise the platform owner's editor (Stage BV:
+  // catalog writes are platform-gated), so render as the platform
+  // company; the read-only tenant view has its own test file.
   return render(
     <QueryClientProvider client={queryClient}>
-      <CostCatalog />
+      <PlatformOwnerContext.Provider value={true}>
+        <CostCatalog />
+      </PlatformOwnerContext.Provider>
     </QueryClientProvider>,
   );
 }
