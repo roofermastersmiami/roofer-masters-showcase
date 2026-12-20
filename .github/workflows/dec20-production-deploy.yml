@@ -1,0 +1,130 @@
+name: Dec 20 cutover — production Worker deploy
+
+# Step 3/4 of the Dec 20 cutover: build main (post independence merge,
+# PR #516) and deploy the production Worker to Fredy's own Cloudflare
+# account, wired to Fredy's own Supabase (the STAGING_VITE_* repository
+# variables point at that project — it is the production target now).
+# Custom domains (roofermasterscrm.com + app.roofermasterscrm.com) are
+# attached only if the Cloudflare zone is already active; otherwise the
+# Worker ships on workers.dev and the run summary names the Name.com
+# nameserver step that remains Fredy's.
+on:
+  push:
+    branches: [ops/dec20-cutover]
+    paths:
+      - .github/workflows/dec20-production-deploy.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dec20-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test and build main
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --no-save
+
+      - name: Run unit tests
+        run: bun run test
+
+      - name: Validate migration journal
+        run: bun run check:migrations
+
+      - name: Build production application
+        env:
+          VITE_SUPABASE_URL: ${{ vars.STAGING_VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_SUPABASE_PROJECT_ID: ${{ vars.STAGING_VITE_SUPABASE_PROJECT_ID }}
+          VITE_ROOF_DETECTION_API_URL: ${{ vars.STAGING_VITE_ROOF_DETECTION_API_URL }}
+          VITE_GOOGLE_OAUTH_ENABLED: "false"
+        run: bun run build
+
+      - name: Upload Worker build
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-worker-build
+          path: .output
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
+
+  deploy:
+    name: Deploy production Worker
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      SUPABASE_URL: ${{ vars.STAGING_VITE_SUPABASE_URL }}
+      SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_VITE_SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: Download Worker build
+        uses: actions/download-artifact@v4
+        with:
+          name: prod-worker-build
+          path: .output
+
+      - name: Check Cloudflare zone for roofermasterscrm.com
+        id: zone
+        run: |
+          set -euo pipefail
+          resp=$(curl -s "https://api.cloudflare.com/client/v4/zones?name=roofermasterscrm.com" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+          echo "$resp" | jq -c '.result[] | {name, status}' || true
+          status=$(echo "$resp" | jq -r '.result[0].status // "absent"')
+          echo "zone_status=$status" >> "$GITHUB_OUTPUT"
+          echo "Zone status: $status"
+
+      - name: Deploy production Worker
+        run: |
+          set -euo pipefail
+          cd .output/server
+          if [ "${{ steps.zone.outputs.zone_status }}" = "active" ]; then
+            jq --arg url "$SUPABASE_URL" --arg key "$SUPABASE_PUBLISHABLE_KEY" '
+              .name = "roofer-masters-crm"
+              | .workers_dev = true
+              | .vars = ((.vars // {}) + {SUPABASE_URL: $url, SUPABASE_PUBLISHABLE_KEY: $key})
+              | .routes = [
+                  {pattern: "roofermasterscrm.com", custom_domain: true},
+                  {pattern: "app.roofermasterscrm.com", custom_domain: true}
+                ]' wrangler.json > wrangler.prod.json
+          else
+            jq --arg url "$SUPABASE_URL" --arg key "$SUPABASE_PUBLISHABLE_KEY" '
+              .name = "roofer-masters-crm"
+              | .workers_dev = true
+              | .vars = ((.vars // {}) + {SUPABASE_URL: $url, SUPABASE_PUBLISHABLE_KEY: $key})' wrangler.json > wrangler.prod.json
+            echo "::warning title=Zone not active::roofermasterscrm.com is not an active Cloudflare zone, so custom domains were NOT attached. Deploying on workers.dev only. Fredy: point the domain's nameservers at Cloudflare (Name.com -> Cloudflare) and re-run."
+          fi
+          mv wrangler.prod.json wrangler.json
+          cat wrangler.json
+          npx --yes wrangler@4 deploy 2>&1 | tee /tmp/wrangler-deploy.log
+
+      - name: Probe the deployed Worker
+        run: |
+          set -uo pipefail
+          base="https://roofer-masters-crm.roofermasters.workers.dev"
+          for path in / /for-roofers /auth /version.json; do
+            echo "$path -> $(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$base$path")"
+          done
+          echo "webhook unsigned POST -> $(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST "$base/api/public/payments/webhook?env=sandbox" -d '{}')"
+          echo "finisher no-secret POST -> $(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST "$base/api/roof-finisher" -d '{}')"
+          if [ "${{ steps.zone.outputs.zone_status }}" = "active" ]; then
+            for host in roofermasterscrm.com app.roofermasterscrm.com; do
+              echo "$host -> $(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "https://$host/")"
+            done
+          fi
