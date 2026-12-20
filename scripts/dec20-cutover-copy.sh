@@ -27,15 +27,9 @@ PROD_ORIGIN="https://app.roofermasterscrm.com"
 WORK="$(pwd)/cutover-work"
 mkdir -p "$WORK"
 
-pg() { # pg <SRC|DST> <tool> [args...]  — runs a postgres:17 tool against a URL
-  local which="$1" tool="$2"; shift 2
-  local url="$SRC_URL"; [ "$which" = "DST" ] && url="$DST_URL"
-  docker run --rm -i -e PGURL="$url" postgres:17 \
-    sh -c '"$0" "$@" "$PGURL"' "$tool" "$@"
-}
-psql_src() { pg SRC psql -X -q -v ON_ERROR_STOP=1 -At -c "$1"; }
-psql_dst() { pg DST psql -X -q -v ON_ERROR_STOP=1 -At -c "$1"; }
-psql_dst_file() { pg DST psql -X -q -v ON_ERROR_STOP=0 -f - < "$1"; }
+psql_src() { psql "$SRC_URL" -X -q -v ON_ERROR_STOP=1 -At -c "$1"; }
+psql_dst() { psql "$DST_URL" -X -q -v ON_ERROR_STOP=1 -At -c "$1"; }
+psql_dst_file() { psql "$DST_URL" -X -q -v ON_ERROR_STOP=0 -f "$1"; }
 
 step() { echo; echo "=== $* ==="; }
 
@@ -100,11 +94,11 @@ echo "target companies now: $(psql_dst 'SELECT count(*) FROM public.crm_companie
 psql_dst "SELECT id::text || '  ' || coalesce(email,'(no email)') FROM auth.users ORDER BY email"
 
 step "P4 dumps from source"
-pg SRC pg_dump --no-owner --no-privileges -n public -f /dev/stdout > "$WORK/public.sql" 2>"$WORK/dump-public.log" \
+pg_dump "$SRC_URL" --no-owner --no-privileges -n public -f "$WORK/public.sql" 2>"$WORK/dump-public.log" \
   || { echo "ERROR: public dump failed"; tail -5 "$WORK/dump-public.log"; exit 1; }
-pg SRC pg_dump --no-owner --no-privileges --data-only -t auth.users -t auth.identities -f /dev/stdout > "$WORK/auth.sql" 2>"$WORK/dump-auth.log" \
+pg_dump "$SRC_URL" --no-owner --no-privileges --data-only -t auth.users -t auth.identities -f "$WORK/auth.sql" 2>"$WORK/dump-auth.log" \
   || { echo "ERROR: auth dump failed"; tail -5 "$WORK/dump-auth.log"; exit 1; }
-pg SRC pg_dump --no-owner --no-privileges --data-only -t storage.buckets -t storage.objects -f /dev/stdout > "$WORK/storage.sql" 2>"$WORK/dump-storage.log" \
+pg_dump "$SRC_URL" --no-owner --no-privileges --data-only -t storage.buckets -t storage.objects -f "$WORK/storage.sql" 2>"$WORK/dump-storage.log" \
   || { echo "ERROR: storage dump failed"; tail -5 "$WORK/dump-storage.log"; exit 1; }
 ls -la "$WORK"
 
@@ -142,7 +136,7 @@ else
   STAGING_APP_BASE_URL="$PROD_ORIGIN" node scripts/bootstrap-staging-db.mjs --print-cron-sql > "$WORK/cron.sql"
 fi
 cat "$WORK/cron.sql"
-pg DST psql -X -q -v ON_ERROR_STOP=0 -f - < "$WORK/cron.sql" || true
+psql "$DST_URL" -X -q -v ON_ERROR_STOP=0 -f "$WORK/cron.sql" || true
 psql_dst "SELECT jobname || '  ' || schedule FROM cron.job ORDER BY jobname" || echo "(cron.job not readable)"
 echo "-- site_content announcement wording --"
 psql_dst "UPDATE public.site_content SET value = 'Roofing across Miami-Dade & Broward · Hablamos español' WHERE key = 'announcement';"

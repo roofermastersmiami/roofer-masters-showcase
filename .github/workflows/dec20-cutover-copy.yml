@@ -40,6 +40,13 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install PostgreSQL 17 client (matches Supabase server major)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17 || sudo apt-get install -y -qq postgresql-client
+          pg_dump --version; psql --version
+
       - name: Print pg_cron recreation SQL (temp dir — repo npm tree is unusable)
         env:
           STAGING_APP_BASE_URL: https://app.roofermasterscrm.com
