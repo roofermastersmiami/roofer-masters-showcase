@@ -1,3 +1,9 @@
+// tenant-audit: reviewed — Dec 20 cutover merge review: the handler still
+// requires an authenticated caller and the same has_any_role check
+// (office/sales/production_manager) on the caller's own RLS client before
+// delegating to roof-report-ai.server.ts, which makes only an outbound
+// OpenAI call with the server key and touches no database or service-role
+// client. No new privileged surface from the Lovable-gateway rewire.
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
