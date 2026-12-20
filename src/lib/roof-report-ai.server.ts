@@ -59,7 +59,10 @@ function buildRequestBody(data: { filename: string; mime: string; base64: string
     input: [
       {
         role: "user",
-        content: [{ type: "input_text", text: "Extract the roof measurements from this report." }, file],
+        content: [
+          { type: "input_text", text: "Extract the roof measurements from this report." },
+          file,
+        ],
       },
     ],
     text: {
@@ -143,7 +146,10 @@ export async function extractRoofReportFromFile(
     });
   } catch (e) {
     console.error("roof report AI request failed", e);
-    return { ok: false, error: "The AI service could not be reached. Please try again in a minute." };
+    return {
+      ok: false,
+      error: "The AI service could not be reached. Please try again in a minute.",
+    };
   }
 
   if (!res.ok) {

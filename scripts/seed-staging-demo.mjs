@@ -103,9 +103,24 @@ try {
 
   // --- Fake customers + properties ---------------------------------------
   const customers = [
-    { name: "Sample Customer A (Demo)", phone: "305-555-0111", email: "sample-a@example.invalid", address: "123 Demo Palmetto Way, Miami, FL 33177" },
-    { name: "Sample Customer B (Demo)", phone: "305-555-0112", email: "sample-b@example.invalid", address: "456 Demo Coral Ave, Hialeah, FL 33010" },
-    { name: "Sample Customer C (Demo)", phone: "305-555-0113", email: "sample-c@example.invalid", address: "789 Demo Biscayne Blvd, Miami, FL 33132" },
+    {
+      name: "Sample Customer A (Demo)",
+      phone: "305-555-0111",
+      email: "sample-a@example.invalid",
+      address: "123 Demo Palmetto Way, Miami, FL 33177",
+    },
+    {
+      name: "Sample Customer B (Demo)",
+      phone: "305-555-0112",
+      email: "sample-b@example.invalid",
+      address: "456 Demo Coral Ave, Hialeah, FL 33010",
+    },
+    {
+      name: "Sample Customer C (Demo)",
+      phone: "305-555-0113",
+      email: "sample-c@example.invalid",
+      address: "789 Demo Biscayne Blvd, Miami, FL 33132",
+    },
   ];
   const customerIds = [];
   for (const c of customers) {
@@ -141,7 +156,11 @@ try {
   const leadSeeds = [
     { name: "Demo Lead One", service: "Metal Roof", status: statuses[0] ?? "new" },
     { name: "Demo Lead Two", service: "Tile Roof", status: statuses[1] ?? statuses[0] ?? "new" },
-    { name: "Demo Lead Three", service: "Shingle Roof", status: statuses[2] ?? statuses[0] ?? "new" },
+    {
+      name: "Demo Lead Three",
+      service: "Shingle Roof",
+      status: statuses[2] ?? statuses[0] ?? "new",
+    },
     { name: "Demo Lead Four", service: "Flat Roof", status: statuses[0] ?? "new" },
   ];
   let leadCount = 0;

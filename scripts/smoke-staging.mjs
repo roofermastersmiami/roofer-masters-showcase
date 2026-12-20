@@ -54,12 +54,20 @@ async function probe(name, path, init = {}) {
         exceeded: body.includes("error code: 1102") || body.includes("Error 1102"),
       });
     } catch (e) {
-      attempts.push({ status: "TIMEOUT/ERROR", ms: Math.round(performance.now() - started), exceeded: false, error: String(e) });
+      attempts.push({
+        status: "TIMEOUT/ERROR",
+        ms: Math.round(performance.now() - started),
+        exceeded: false,
+        error: String(e),
+      });
     }
   }
   const worst = attempts.reduce((a, b) => (b.ms > a.ms ? b : a), attempts[0]);
   const failed = attempts.some(
-    (a) => a.exceeded || a.status === "TIMEOUT/ERROR" || (typeof a.status === "number" && a.status >= 500),
+    (a) =>
+      a.exceeded ||
+      a.status === "TIMEOUT/ERROR" ||
+      (typeof a.status === "number" && a.status >= 500),
   );
   console.log(
     `${failed ? "FAIL" : " ok "}  ${name.padEnd(38)} status=${String(worst.status).padEnd(13)} worst=${worst.ms}ms  attempts=${attempts
@@ -83,17 +91,33 @@ allOk = (await probe("dashboard shell (SSR, signed out)", "/dashboard")) && allO
 // (400) — the point is exercising the SDK load + signature-verification
 // path, which is the CPU-relevant part, without a real event.
 allOk =
-  (await probe("stripe webhook, unsigned (expect 400)", "/api/public/payments/webhook?env=sandbox", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "stripe-signature": "t=0,v1=invalid" },
-    body: JSON.stringify({ id: "evt_staging_smoke", type: "checkout.session.completed", data: { object: {} } }),
-  })) && allOk;
+  (await probe(
+    "stripe webhook, unsigned (expect 400)",
+    "/api/public/payments/webhook?env=sandbox",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "stripe-signature": "t=0,v1=invalid" },
+      body: JSON.stringify({
+        id: "evt_staging_smoke",
+        type: "checkout.session.completed",
+        data: { object: {} },
+      }),
+    },
+  )) && allOk;
 allOk =
-  (await probe("connect webhook, unsigned (expect 400)", "/api/public/payments/connect-webhook?env=sandbox", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "stripe-signature": "t=0,v1=invalid" },
-    body: JSON.stringify({ id: "evt_staging_smoke", type: "account.updated", data: { object: {} } }),
-  })) && allOk;
+  (await probe(
+    "connect webhook, unsigned (expect 400)",
+    "/api/public/payments/connect-webhook?env=sandbox",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "stripe-signature": "t=0,v1=invalid" },
+      body: JSON.stringify({
+        id: "evt_staging_smoke",
+        type: "account.updated",
+        data: { object: {} },
+      }),
+    },
+  )) && allOk;
 
 // Cron endpoints without their shared secrets must refuse (401/403) —
 // reaching the guard proves the route + its server code loaded and ran.
@@ -107,13 +131,18 @@ const publishableKey = process.env.STAGING_SUPABASE_PUBLISHABLE_KEY;
 const demoEmail = process.env.STAGING_DEMO_EMAIL;
 const demoPassword = process.env.STAGING_DEMO_PASSWORD;
 if (supabaseUrl && publishableKey && demoEmail && demoPassword) {
-  const signIn = await fetch(`${supabaseUrl.replace(/\/+$/, "")}/auth/v1/token?grant_type=password`, {
-    method: "POST",
-    headers: { apikey: publishableKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ email: demoEmail, password: demoPassword }),
-  });
+  const signIn = await fetch(
+    `${supabaseUrl.replace(/\/+$/, "")}/auth/v1/token?grant_type=password`,
+    {
+      method: "POST",
+      headers: { apikey: publishableKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ email: demoEmail, password: demoPassword }),
+    },
+  );
   if (!signIn.ok) {
-    console.log(`FAIL  supabase sign-in for the demo user returned ${signIn.status} — check the seed ran and the credentials match.`);
+    console.log(
+      `FAIL  supabase sign-in for the demo user returned ${signIn.status} — check the seed ran and the credentials match.`,
+    );
     allOk = false;
   } else {
     const { access_token: accessToken } = await signIn.json();

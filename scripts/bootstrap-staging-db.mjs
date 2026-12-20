@@ -219,7 +219,9 @@ try {
   // the one connection that should make the change.)
   try {
     await db.unsafe(cronSql(baseUrl));
-    console.log(`pg_cron jobs scheduled against ${baseUrl}: roof-finisher-tick, invoice-email-tick, crm-nightly-data-export`);
+    console.log(
+      `pg_cron jobs scheduled against ${baseUrl}: roof-finisher-tick, invoice-email-tick, crm-nightly-data-export`,
+    );
   } catch (e) {
     console.error(`pg_cron scheduling FAILED: ${e.message}`);
     process.exit(1);
