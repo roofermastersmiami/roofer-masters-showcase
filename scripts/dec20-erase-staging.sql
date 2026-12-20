@@ -45,6 +45,16 @@ BEGIN
     END IF;
   END LOOP;
   INSERT INTO _marks SELECT 'crm_companies', ctid FROM public.crm_companies WHERE id = ANY(v_companies);
+  FOR r IN SELECT tbl, count(*) AS n FROM _marks GROUP BY tbl ORDER BY tbl LOOP
+    RAISE NOTICE 'seed mark: % = %', r.tbl, r.n;
+  END LOOP;
+  SELECT count(*) INTO total FROM pg_constraint c
+    JOIN pg_class pf ON pf.oid = c.confrelid
+    JOIN pg_namespace np ON np.oid = pf.relnamespace AND np.nspname = 'public'
+    JOIN pg_namespace n ON n.oid = c.connamespace AND n.nspname = 'public'
+    WHERE c.contype = 'f';
+  RAISE NOTICE 'public->public FK columns visible: %', total;
+  total := 0;
 
   -- Propagate along FKs: child rows referencing a marked parent row.
   LOOP
