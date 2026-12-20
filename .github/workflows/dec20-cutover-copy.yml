@@ -40,8 +40,19 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install script dependencies for the cron-SQL printer
-        run: npm install --no-save postgres@3
+      - name: Print pg_cron recreation SQL (temp dir — repo npm tree is unusable)
+        env:
+          STAGING_APP_BASE_URL: https://app.roofermasterscrm.com
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/cronprint && cd /tmp/cronprint
+          npm init -y >/dev/null 2>&1
+          npm install postgres@3 >/dev/null 2>&1
+          cp "$GITHUB_WORKSPACE/scripts/bootstrap-staging-db.mjs" .
+          node bootstrap-staging-db.mjs --print-cron-sql > "$GITHUB_WORKSPACE/cutover-cron.sql"
+          head -5 "$GITHUB_WORKSPACE/cutover-cron.sql"
 
       - name: Run the copy
+        env:
+          CRON_SQL_FILE: ${{ github.workspace }}/cutover-cron.sql
         run: bash scripts/dec20-cutover-copy.sh

@@ -136,7 +136,11 @@ echo "-- roof-job-photos bucket --"
 psql_dst "SELECT id || ' public=' || public FROM storage.buckets ORDER BY id"
 psql_dst "INSERT INTO storage.buckets (id, name, public) SELECT 'roof-job-photos','roof-job-photos', false WHERE NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id='roof-job-photos');" || true
 echo "-- pg_cron jobs -> $PROD_ORIGIN --"
-STAGING_APP_BASE_URL="$PROD_ORIGIN" node scripts/bootstrap-staging-db.mjs --print-cron-sql > "$WORK/cron.sql"
+if [ -n "${CRON_SQL_FILE:-}" ] && [ -f "$CRON_SQL_FILE" ]; then
+  cp "$CRON_SQL_FILE" "$WORK/cron.sql"
+else
+  STAGING_APP_BASE_URL="$PROD_ORIGIN" node scripts/bootstrap-staging-db.mjs --print-cron-sql > "$WORK/cron.sql"
+fi
 cat "$WORK/cron.sql"
 pg DST psql -X -q -v ON_ERROR_STOP=0 -f - < "$WORK/cron.sql" || true
 psql_dst "SELECT jobname || '  ' || schedule FROM cron.job ORDER BY jobname" || echo "(cron.job not readable)"
