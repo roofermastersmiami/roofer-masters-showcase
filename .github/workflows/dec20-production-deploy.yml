@@ -131,3 +131,5 @@ jobs:
 
 # Dec 20 re-run: roofermasterscrm.com zone is now active on Cloudflare
 # (nameservers switched at Name.com) — attach the custom domains.
+
+# re-run: parking DNS records deleted from the zone; attach custom domains
