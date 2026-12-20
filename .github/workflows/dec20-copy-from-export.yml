@@ -1,0 +1,76 @@
+name: Dec 20 cutover — data copy from Lovable export
+
+# Export variant of the Stage 3 copy. The live-source workflow
+# (dec20-cutover-copy.yml) needs the Lovable-managed project's Postgres
+# connection string, which Lovable does not expose anywhere in Fredy's
+# account (verified Dec 20). Lovable's official database export
+# (Dec 20, 10:33 AM ET) is staged in Fredy's own Supabase Storage
+# (private bucket cutover-tmp + a temporary anon SELECT policy) and this
+# workflow restores from it into Fredy's Supabase. Push-triggered on its
+# own branch + file paths, like the original.
+on:
+  push:
+    branches: [ops/dec20-cutover]
+    paths:
+      - .github/workflows/dec20-copy-from-export.yml
+      - scripts/dec20-cutover-copy-from-export.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dec20-cutover-copy
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    name: Restore Lovable export into Fredy's Supabase
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DST_URL: ${{ secrets.STAGING_SUPABASE_DB_URL }}
+      DUMP_BASE: ${{ vars.STAGING_VITE_SUPABASE_URL }}
+      DUMP_KEY: ${{ vars.STAGING_VITE_SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ops/dec20-cutover
+
+      - name: Require target database secret (value never printed)
+        run: |
+          set -euo pipefail
+          [[ -n "${DST_URL:-}" ]] || { echo "::error::STAGING_SUPABASE_DB_URL missing"; exit 1; }
+          [[ -n "${DUMP_BASE:-}" ]] || { echo "::error::STAGING_VITE_SUPABASE_URL var missing"; exit 1; }
+          [[ -n "${DUMP_KEY:-}" ]] || { echo "::error::STAGING_VITE_SUPABASE_PUBLISHABLE_KEY var missing"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install PostgreSQL 17 client (matches Supabase server + dump format)
+        run: |
+          set -euo pipefail
+          sudo install -m 644 /dev/null /usr/share/keyrings/pgdg.asc 2>/dev/null || true
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/keyrings/pgdg.asc > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] http://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17 unzip
+          pg_restore --version; psql --version
+
+      - name: Print pg_cron recreation SQL (pointed at the workers.dev origin for now)
+        env:
+          STAGING_APP_BASE_URL: https://roofer-masters-crm.roofermasters.workers.dev
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/cronprint && cd /tmp/cronprint
+          npm init -y >/dev/null 2>&1
+          npm install postgres@3 >/dev/null 2>&1
+          cp "$GITHUB_WORKSPACE/scripts/bootstrap-staging-db.mjs" .
+          node bootstrap-staging-db.mjs --print-cron-sql > "$GITHUB_WORKSPACE/cutover-cron.sql"
+          head -5 "$GITHUB_WORKSPACE/cutover-cron.sql"
+
+      - name: Run the copy from the export
+        env:
+          CRON_SQL_FILE: ${{ github.workspace }}/cutover-cron.sql
+          APP_ORIGIN: https://roofer-masters-crm.roofermasters.workers.dev
+        run: bash scripts/dec20-cutover-copy-from-export.sh
