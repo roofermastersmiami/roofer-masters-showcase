@@ -50,14 +50,17 @@ BEGIN
   LOOP
     changed := 0;
     FOR r IN
-      SELECT ccu.table_name AS parent_tbl, ccu.column_name AS parent_col,
-             kcu.table_name AS child_tbl, kcu.column_name AS child_col
-      FROM information_schema.table_constraints tc
-      JOIN information_schema.key_column_usage kcu
-        ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-      JOIN information_schema.constraint_column_usage ccu
-        ON tc.constraint_name = ccu.constraint_name AND tc.table_schema = ccu.table_schema
-      WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public'
+      SELECT pf.relname AS parent_tbl, af.attname AS parent_col,
+             cl.relname AS child_tbl, att.attname AS child_col
+      FROM pg_constraint c
+      JOIN pg_class cl ON cl.oid = c.conrelid
+      JOIN pg_class pf ON pf.oid = c.confrelid
+      JOIN pg_namespace n ON n.oid = c.connamespace AND n.nspname = 'public'
+      JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
+      JOIN LATERAL unnest(c.confkey) WITH ORDINALITY AS f(attnum, ord) ON f.ord = k.ord
+      JOIN pg_attribute att ON att.attrelid = c.conrelid AND att.attnum = k.attnum
+      JOIN pg_attribute af ON af.attrelid = c.confrelid AND af.attnum = f.attnum
+      WHERE c.contype = 'f'
     LOOP
       EXECUTE format(
         'INSERT INTO _marks SELECT %L, c.ctid FROM public.%I c
