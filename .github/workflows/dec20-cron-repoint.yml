@@ -1,0 +1,65 @@
+name: Dec 20 cutover — pg_cron repoint to app.roofermasterscrm.com
+
+# One-off finishing-pass workflow: repoints the 3 pg_cron jobs in Fredy's
+# Supabase from the workers.dev origin to https://app.roofermasterscrm.com
+# via cron.alter_job with literal command strings
+# (scripts/dec20-cron-repoint.sql), then prints the verified cron.job
+# state. Job commands contain no secret values (URLs + settings-table
+# subqueries only), so the verification output is safe to print.
+on:
+  push:
+    branches: [ops/dec20-cutover]
+    paths:
+      - .github/workflows/dec20-cron-repoint.yml
+      - scripts/dec20-cron-repoint.sql
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dec20-cron-repoint
+  cancel-in-progress: false
+
+jobs:
+  repoint:
+    name: Repoint pg_cron jobs to app.roofermasterscrm.com
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DST_URL: ${{ secrets.STAGING_SUPABASE_DB_URL }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ops/dec20-cutover
+
+      - name: Require target database secret (value never printed)
+        run: |
+          set -euo pipefail
+          [[ -n "${DST_URL:-}" ]] || { echo "::error::STAGING_SUPABASE_DB_URL missing"; exit 1; }
+
+      - name: Install PostgreSQL 17 client (matches Supabase server)
+        run: |
+          set -euo pipefail
+          sudo install -m 644 /dev/null /usr/share/keyrings/pgdg.asc 2>/dev/null || true
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/keyrings/pgdg.asc > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] http://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+          psql --version
+
+      - name: Before — current cron.job state
+        run: |
+          set -euo pipefail
+          psql "$DST_URL" -v ON_ERROR_STOP=1 -At -c \
+            "select jobid || ' | ' || jobname || ' | ' || schedule || ' | active=' || active || ' | len=' || length(command) || ' | workers.dev@' || position('workers.dev' in command) || ' | appdomain@' || position('app.roofermasterscrm.com' in command) from cron.job order by jobid;"
+
+      - name: Apply cron.alter_job repoint (literal command strings)
+        run: |
+          set -euo pipefail
+          psql "$DST_URL" -v ON_ERROR_STOP=1 -f scripts/dec20-cron-repoint.sql
+
+      - name: After — verified cron.job state (full commands; no secret values inside)
+        run: |
+          set -euo pipefail
+          psql "$DST_URL" -v ON_ERROR_STOP=1 -At -c \
+            "select jobid || ' | ' || jobname || ' | ' || schedule || ' | active=' || active || ' | ' || command from cron.job order by jobid;"
