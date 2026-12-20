@@ -13,7 +13,6 @@ const ROOT = resolve(__dirname, "../..");
 const REVIEW_NEEDED = [
   "src/lib/invoice-payments.server.ts",
   "src/lib/roof-address.functions.ts",
-  "src/lib/roof-report.functions.ts",
   "src/lib/team.functions.ts",
 ];
 
