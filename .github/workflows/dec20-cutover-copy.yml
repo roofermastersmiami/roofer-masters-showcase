@@ -1,0 +1,47 @@
+name: Dec 20 cutover — data copy to Fredy's Supabase
+
+# One-off Stage 3 copy, run by pushing to ops/dec20-cutover (this workflow
+# does not exist on the default branch, so it is push-triggered on its own
+# branch + file paths). Sequential and non-cancelling by design.
+on:
+  push:
+    branches: [ops/dec20-cutover]
+    paths:
+      - .github/workflows/dec20-cutover-copy.yml
+      - scripts/dec20-cutover-copy.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dec20-cutover-copy
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    name: Erase staging test data, then copy live data
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SRC_URL: ${{ secrets.LOVABLE_DB_MIGRATION_URL }}
+      DST_URL: ${{ secrets.STAGING_SUPABASE_DB_URL }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ops/dec20-cutover
+
+      - name: Require both database secrets (values never printed)
+        run: |
+          set -euo pipefail
+          [[ -n "${SRC_URL:-}" ]] || { echo "::error::LOVABLE_DB_MIGRATION_URL missing"; exit 1; }
+          [[ -n "${DST_URL:-}" ]] || { echo "::error::STAGING_SUPABASE_DB_URL missing"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install script dependencies for the cron-SQL printer
+        run: npm install --no-save postgres@3
+
+      - name: Run the copy
+        run: bash scripts/dec20-cutover-copy.sh
