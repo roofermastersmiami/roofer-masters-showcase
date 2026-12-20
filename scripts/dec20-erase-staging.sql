@@ -98,7 +98,7 @@ BEGIN
   BEGIN
     FOR r IN SELECT DISTINCT tbl FROM _marks LOOP
       n := n + 1;
-      stmt := stmt || format('%s d%I AS (DELETE FROM public.%I WHERE ctid IN (SELECT row_ctid FROM _marks WHERE tbl = %L) RETURNING 1)',
+      stmt := stmt || format('%s d%s AS (DELETE FROM public.%I WHERE ctid IN (SELECT row_ctid FROM _marks WHERE tbl = %L) RETURNING 1)',
         CASE WHEN n > 1 THEN ',' ELSE 'WITH' END, n, r.tbl, r.tbl);
     END LOOP;
     stmt := stmt || format(' SELECT count(*) FROM (%s) s',
