@@ -88,23 +88,44 @@ BEGIN
     total := 0;
   END LOOP;
 
-  -- Delete marked rows, pass by pass, until none remain.
-  FOR pass IN 1..40 LOOP
-    changed := 0;
+  -- Delete all marked rows in ONE statement (data-modifying CTE): RI checks
+  -- fire at statement end, so FK cycles among marked rows resolve. If an
+  -- unmarked referencer blocks the whole statement, fall back to per-table
+  -- passes for partial progress and report what remains.
+  DECLARE
+    stmt text := '';
+    n int := 0;
+  BEGIN
     FOR r IN SELECT DISTINCT tbl FROM _marks LOOP
-      BEGIN
-        EXECUTE format(
-          'DELETE FROM public.%I WHERE ctid IN (SELECT row_ctid FROM _marks WHERE tbl = %L)',
-          r.tbl, r.tbl);
-        GET DIAGNOSTICS total = ROW_COUNT;
-        changed := changed + total;
-      EXCEPTION WHEN foreign_key_violation THEN
-        NULL; -- still referenced by unmarked-for-now rows; retry next pass
-      END;
+      n := n + 1;
+      stmt := stmt || format('%s d%I AS (DELETE FROM public.%I WHERE ctid IN (SELECT row_ctid FROM _marks WHERE tbl = %L) RETURNING 1)',
+        CASE WHEN n > 1 THEN ',' ELSE 'WITH' END, n, r.tbl, r.tbl);
     END LOOP;
-    RAISE NOTICE 'delete pass % removed % rows', pass, changed;
-    EXIT WHEN changed = 0;
-  END LOOP;
+    stmt := stmt || format(' SELECT count(*) FROM (%s) s',
+      (SELECT string_agg(format('SELECT 1 FROM d%s', g), ' UNION ALL ') FROM generate_series(1, n) g));
+    BEGIN
+      EXECUTE stmt INTO total;
+      RAISE NOTICE 'one-statement delete removed % marked rows across % tables', total, n;
+    EXCEPTION WHEN foreign_key_violation THEN
+      RAISE NOTICE 'one-statement delete blocked (%); falling back to passes', SQLERRM;
+      FOR pass IN 1..40 LOOP
+        changed := 0;
+        FOR r IN SELECT DISTINCT tbl FROM _marks LOOP
+          BEGIN
+            EXECUTE format(
+              'DELETE FROM public.%I WHERE ctid IN (SELECT row_ctid FROM _marks WHERE tbl = %L)',
+              r.tbl, r.tbl);
+            GET DIAGNOSTICS total = ROW_COUNT;
+            changed := changed + total;
+          EXCEPTION WHEN foreign_key_violation THEN
+            NULL;
+          END;
+        END LOOP;
+        RAISE NOTICE 'delete pass % removed % rows', pass, changed;
+        EXIT WHEN changed = 0;
+      END LOOP;
+    END;
+  END;
 
   DELETE FROM public.crm_company_memberships WHERE user_id = v_user;
   DELETE FROM public.crm_companies WHERE id = ANY(v_companies);
