@@ -56,6 +56,7 @@ BEGIN
       JOIN pg_class cl ON cl.oid = c.conrelid
       JOIN pg_class pf ON pf.oid = c.confrelid
       JOIN pg_namespace n ON n.oid = c.connamespace AND n.nspname = 'public'
+      JOIN pg_namespace np ON np.oid = pf.relnamespace AND np.nspname = 'public'
       JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
       JOIN LATERAL unnest(c.confkey) WITH ORDINALITY AS f(attnum, ord) ON f.ord = k.ord
       JOIN pg_attribute att ON att.attrelid = c.conrelid AND att.attnum = k.attnum
