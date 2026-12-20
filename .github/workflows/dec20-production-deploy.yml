@@ -128,3 +128,6 @@ jobs:
               echo "$host -> $(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "https://$host/")"
             done
           fi
+
+# Dec 20 re-run: roofermasterscrm.com zone is now active on Cloudflare
+# (nameservers switched at Name.com) — attach the custom domains.
