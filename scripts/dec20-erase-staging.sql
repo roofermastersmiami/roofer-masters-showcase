@@ -6,7 +6,8 @@
 -- marks along every foreign key in the public schema until fixpoint, then
 -- delete marked rows in repeated passes (FK order resolves itself across
 -- passes). Idempotent: a second run finds nothing and reports 0.
-CREATE TEMP TABLE _marks (tbl text, row_ctid tid) ON COMMIT DROP;
+DROP TABLE IF EXISTS _marks;
+CREATE TEMP TABLE _marks (tbl text, row_ctid tid);
 
 DO $$
 DECLARE
