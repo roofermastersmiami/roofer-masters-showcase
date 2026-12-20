@@ -33,6 +33,9 @@ psql_dst_file() { psql "$DST_URL" -X -q -v ON_ERROR_STOP=0 -f "$1"; }
 
 step() { echo; echo "=== $* ==="; }
 
+echo "SRC_URL length: ${#SRC_URL}  scheme: ${SRC_URL%%://*}"
+echo "DST_URL length: ${#DST_URL}  scheme: ${DST_URL%%://*}"
+
 step "P0 connectivity"
 echo "source: $(psql_src 'select version()')"
 echo "target: $(psql_dst 'select version()')"
