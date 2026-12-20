@@ -29,13 +29,20 @@ BEGIN
 
   -- Seed: rows carrying company_id / user_id directly, plus the companies.
   FOR r IN
-    SELECT DISTINCT table_name FROM information_schema.columns
+    SELECT table_name, column_name FROM information_schema.columns
     WHERE table_schema = 'public' AND column_name IN ('company_id', 'user_id')
   LOOP
-    EXECUTE format(
-      'INSERT INTO _marks SELECT %L, ctid FROM public.%I WHERE company_id = ANY($1) OR user_id = $2',
-      r.table_name, r.table_name)
-      USING v_companies, v_user;
+    IF r.column_name = 'company_id' THEN
+      EXECUTE format(
+        'INSERT INTO _marks SELECT %L, ctid FROM public.%I WHERE company_id = ANY($1)',
+        r.table_name, r.table_name)
+        USING v_companies;
+    ELSE
+      EXECUTE format(
+        'INSERT INTO _marks SELECT %L, ctid FROM public.%I WHERE user_id = $1',
+        r.table_name, r.table_name)
+        USING v_user;
+    END IF;
   END LOOP;
   INSERT INTO _marks SELECT 'crm_companies', ctid FROM public.crm_companies WHERE id = ANY(v_companies);
 
