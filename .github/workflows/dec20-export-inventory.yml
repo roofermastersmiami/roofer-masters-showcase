@@ -1,0 +1,73 @@
+name: Dec 20 finishing pass — export storage inventory
+
+# One-off: reads the Lovable database export already staged in Fredy's
+# cutover-tmp bucket and prints the SOURCE storage inventory it contains
+# (buckets + per-bucket object counts + full object paths). Object paths
+# are file names only — no secret values are printed. This is the
+# authoritative source list for the storage binary move.
+on:
+  push:
+    branches: [ops/dec20-cutover]
+    paths:
+      - .github/workflows/dec20-export-inventory.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dec20-export-inventory
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    name: Print source storage inventory from the export
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DUMP_BASE: ${{ vars.STAGING_VITE_SUPABASE_URL }}
+      DUMP_KEY: ${{ vars.STAGING_VITE_SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ops/dec20-cutover
+
+      - name: Install PostgreSQL 17 client (matches dump format)
+        run: |
+          set -euo pipefail
+          sudo install -m 644 /dev/null /usr/share/keyrings/pgdg.asc 2>/dev/null || true
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/keyrings/pgdg.asc > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] http://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17 unzip
+          pg_restore --version
+
+      - name: Download export from cutover-tmp and extract storage SQL
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/exp && cd /tmp/exp
+          curl -fsS -H "apikey: $DUMP_KEY" -H "Authorization: Bearer $DUMP_KEY" \
+            "$DUMP_BASE/storage/v1/object/authenticated/cutover-tmp/bucket-database_export_20_12_26-files.zip" -o export.zip
+          unzip -o export.zip >/dev/null
+          BACKUP="$(ls ./*.backup | head -1)"
+          echo "backup file: $BACKUP ($(stat -c%s "$BACKUP") bytes)"
+          pg_restore --no-owner --no-privileges --data-only -n storage -t buckets -t objects -f storage.sql "$BACKUP"
+          wc -l storage.sql
+
+      - name: Print source buckets from the export
+        run: |
+          set -euo pipefail
+          cd /tmp/exp
+          echo "=== EXPORT BUCKETS (id | public | size limit | mime types) ==="
+          awk '/^COPY storage.buckets /{f=1;next} f&&/^\\\./{f=0} f{print $1" | "$3" | "$5" | "$6}' storage.sql
+
+      - name: Print source object counts + paths from the export
+        run: |
+          set -euo pipefail
+          cd /tmp/exp
+          awk '/^COPY storage.objects /{f=1;next} f&&/^\\\./{f=0} f{print $2" | "$3}' storage.sql > objects.txt
+          echo "=== OBJECT COUNTS PER BUCKET ==="
+          cut -d'|' -f1 objects.txt | sort | uniq -c | sort -rn
+          echo "=== TOTAL ==="
+          wc -l < objects.txt
+          echo "=== ALL OBJECT PATHS ==="
+          sort objects.txt
