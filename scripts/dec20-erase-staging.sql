@@ -6,7 +6,7 @@
 -- marks along every foreign key in the public schema until fixpoint, then
 -- delete marked rows in repeated passes (FK order resolves itself across
 -- passes). Idempotent: a second run finds nothing and reports 0.
-CREATE TEMP TABLE _marks (tbl text, ctid tid) ON COMMIT DROP;
+CREATE TEMP TABLE _marks (tbl text, row_ctid tid) ON COMMIT DROP;
 
 DO $$
 DECLARE
@@ -54,8 +54,8 @@ BEGIN
       EXECUTE format(
         'INSERT INTO _marks SELECT %L, c.ctid FROM public.%I c
          WHERE c.%I IN (SELECT p.%I FROM public.%I p
-                        JOIN _marks m ON m.tbl = %L AND m.ctid = p.ctid)
-           AND NOT EXISTS (SELECT 1 FROM _marks m2 WHERE m2.tbl = %L AND m2.ctid = c.ctid)',
+                        JOIN _marks m ON m.tbl = %L AND m.row_ctid = p.ctid)
+           AND NOT EXISTS (SELECT 1 FROM _marks m2 WHERE m2.tbl = %L AND m2.row_ctid = c.ctid)',
         r.child_tbl, r.child_tbl, r.child_col, r.parent_col, r.parent_tbl,
         r.parent_tbl, r.child_tbl);
       GET DIAGNOSTICS changed = ROW_COUNT;
@@ -72,7 +72,7 @@ BEGIN
     FOR r IN SELECT DISTINCT tbl FROM _marks LOOP
       BEGIN
         EXECUTE format(
-          'DELETE FROM public.%I WHERE ctid IN (SELECT ctid FROM _marks WHERE tbl = %L)',
+          'DELETE FROM public.%I WHERE ctid IN (SELECT row_ctid FROM _marks WHERE tbl = %L)',
           r.tbl, r.tbl);
         GET DIAGNOSTICS total = ROW_COUNT;
         changed := changed + total;
