@@ -1,0 +1,49 @@
+name: Dec 20 finishing pass — storage upload prep
+
+# One-off: creates the three missing target buckets and a temporary
+# insert-only anon policy for the cutover binary upload. The finalize
+# workflow drops the policy again. No secret values are printed.
+on:
+  push:
+    branches: [ops/dec20-cutover]
+    paths:
+      - .github/workflows/dec20-storage-upload-prep.yml
+      - scripts/dec20-storage-upload-prep.sql
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dec20-storage-upload-prep
+  cancel-in-progress: false
+
+jobs:
+  prep:
+    name: Create buckets + temporary upload policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DST_URL: ${{ secrets.STAGING_SUPABASE_DB_URL }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ops/dec20-cutover
+
+      - name: Require target database secret (value never printed)
+        run: |
+          set -euo pipefail
+          [[ -n "${DST_URL:-}" ]] || { echo "::error::STAGING_SUPABASE_DB_URL missing"; exit 1; }
+
+      - name: Install PostgreSQL 17 client (matches Supabase server)
+        run: |
+          set -euo pipefail
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/keyrings/pgdg.asc > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] http://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+          psql --version
+
+      - name: Apply upload prep SQL
+        run: |
+          set -euo pipefail
+          psql "$DST_URL" -v ON_ERROR_STOP=1 -At -F ' | ' -f scripts/dec20-storage-upload-prep.sql
